@@ -11,6 +11,30 @@ studio.staleness.cause.prompt_changed:
 studio.staleness.cause.params_changed:
   en: 'Generation parameters changed'
   zh-CN: '生成参数已修改'
+studio.staleness.cause.upstream_symbol_detail:
+  en: 'Upstream %{name} changed (%{symbol})'
+  zh-CN: '上游“%{name}”已变更（%{symbol}）'
+studio.staleness.cause.upstream_symbol_named:
+  en: 'Upstream %{name} changed'
+  zh-CN: '上游“%{name}”已变更'
+studio.staleness.cause.upstream_media:
+  en: 'Referenced media changed: %{path}'
+  zh-CN: '引用的媒体已变更：%{path}'
+studio.staleness.cause.missing_output:
+  en: 'No output has been generated yet'
+  zh-CN: '尚未生成输出'
+studio.staleness.cause.unverified_output:
+  en: 'Output has not been verified'
+  zh-CN: '输出尚未校验'
+studio.staleness.cause.pending_media_facts:
+  en: 'Waiting for media facts to finish loading'
+  zh-CN: '正在等待媒体信息载入'
+studio.staleness.cause.invalid_node:
+  en: 'Node definition is invalid'
+  zh-CN: '节点定义无效'
+studio.staleness.cause.other:
+  en: 'Needs an update'
+  zh-CN: '需要更新'
 studio.matrix.title:
   en: 'Matrix Shoot'
   zh-CN: '矩阵试拍'
@@ -36,11 +60,23 @@ studio.lightbox.shortcut.adopt:
   en: 'Adopt'
   zh-CN: '采纳'
 studio.lightbox.shortcut.play:
-  en: 'Sync play'
-  zh-CN: '同步播放'
+  en: 'Open preview'
+  zh-CN: '打开预览'
 studio.lightbox.shortcut.step:
   en: 'Step frame'
   zh-CN: '逐帧'
+studio.lightbox.action.shortlist:
+  en: 'Shortlist'
+  zh-CN: '候选'
+studio.lightbox.action.reject:
+  en: 'Reject'
+  zh-CN: '淘汰'
+studio.lightbox.action.shortlist_tooltip:
+  en: 'Shortlist (S)'
+  zh-CN: '标为候选（S）'
+studio.lightbox.action.reject_tooltip:
+  en: 'Reject (X)'
+  zh-CN: '标为淘汰（X）'
 studio.lightbox.current:
   en: 'Current'
   zh-CN: '当前'
@@ -53,6 +89,12 @@ studio.lightbox.pin_to_fix:
 studio.rough_cut.title:
   en: 'Rough-Cut & Animatic Strip'
   zh-CN: '动态分镜与粗剪条'
+studio.rough_cut.no_nodes:
+  en: 'No visual generation nodes yet'
+  zh-CN: '还没有视觉生成节点'
+studio.rough_cut.no_nodes_hint:
+  en: 'Create an image or video generation node on the canvas to build a rough cut.'
+  zh-CN: '在画布中创建图片或视频生成节点后即可生成粗剪条。'
 studio.rough_cut.cut_inspector:
   en: 'Cut-Point Inspector'
   zh-CN: '切点衔接检视器'
@@ -188,6 +230,9 @@ studio.matrix.target:
 studio.matrix.budget.approaching:
   en: 'Approaching the budget cap of %{cap}'
   zh-CN: '即将达到预算上限 %{cap}'
+studio.matrix.budget.at_cap:
+  en: 'Budget cap %{cap} reached — adding more combinations will exceed it'
+  zh-CN: '已达预算上限 %{cap}，再增加组合将超出'
 studio.matrix.budget.exceeded_run:
   en: 'Selection exceeds the per-run cap of %{cap}'
   zh-CN: '已选组合超出单次预算上限 %{cap}'
@@ -251,6 +296,12 @@ studio.audio_first.summary:
 studio.audio_first.srt_preview:
   en: 'SRT Preview'
   zh-CN: 'SRT 预览'
+studio.audio_first.copy_srt:
+  en: 'Copy SRT'
+  zh-CN: '复制 SRT'
+studio.audio_first.empty:
+  en: 'No script dialogue to plan timing from yet'
+  zh-CN: '尚未从剧本解析到台词'
 studio.rough_cut.render_preview:
   en: 'Render MP4 Preview'
   zh-CN: '渲染 MP4 预览'
@@ -270,11 +321,11 @@ studio.lightbox.pin_to_fix.send_fix:
   en: 'Send Fix to Assistant'
   zh-CN: '发送局部修复给助手'
 studio.lightbox.pin_to_fix.zone:
-  en: 'Grid Zone (%{col}, %{row})'
-  zh-CN: '画面分区 (%{col}, %{row})'
+  en: 'Grid zone: row %{row}, column %{col}'
+  zh-CN: '画面分区：第 %{row} 行，第 %{col} 列'
 studio.lightbox.pin_to_fix.region:
-  en: 'Row %{row}, column %{col}'
-  zh-CN: '第 %{row} 行，第 %{col} 列'
+  en: 'Row %{row} · Column %{col}'
+  zh-CN: '第 %{row} 行 · 第 %{col} 列'
 studio.lightbox.pin_to_fix.category:
   en: 'Category'
   zh-CN: '类别'
@@ -326,6 +377,12 @@ studio.contact_sheet.check_continuity:
 studio.contact_sheet.bind_voice:
   en: 'Bind Default Voice'
   zh-CN: '绑定角色声线'
+studio.voice.unavailable_caption:
+  en: 'No voice source is configured yet.'
+  zh-CN: '尚未配置音色来源。'
+studio.voice.unavailable_tooltip:
+  en: 'No voice catalog is configured yet, so voice binding is unavailable.'
+  zh-CN: '尚未配置音色来源，暂不可绑定角色声线。'
 studio.audio_first.synthesize_scratch:
   en: 'Write Placeholder WAVs'
   zh-CN: '写入占位音轨'
@@ -374,6 +431,15 @@ studio.script_sync.summary:
 studio.script_sync.focus_node:
   en: 'Focus Shot'
   zh-CN: '定位镜头'
+studio.script_sync.focus_shot:
+  en: 'Focus shot · %{name}'
+  zh-CN: '定位镜头 · %{name}'
+studio.script_sync.focus_entity:
+  en: 'Focus entity · %{name}'
+  zh-CN: '定位实体 · %{name}'
+studio.script_sync.locate_tooltip:
+  en: 'Locate %{name} on the canvas (%{id})'
+  zh-CN: '在画布中定位 %{name}（%{id}）'
 studio.title:
   en: 'Creative Studio'
   zh-CN: '创意工作室'
@@ -494,6 +560,12 @@ studio.recipes.params_title:
 studio.recipes.required:
   en: 'Required'
   zh-CN: '必填'
+studio.recipes.select_value:
+  en: 'Select an option'
+  zh-CN: '请选择'
+studio.recipes.select_entity:
+  en: 'Select an entity'
+  zh-CN: '请选择实体'
 studio.recipes.instantiated:
   en: 'Instantiated %{count} nodes on the canvas'
   zh-CN: '已在画布挂载 %{count} 个节点'

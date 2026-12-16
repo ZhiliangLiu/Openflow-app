@@ -10,13 +10,15 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::progress::Progress;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Selectable as _, Sizable as _, Size as ControlSize};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use project_model::{
     AnnotationCategory, BudgetStatus, ContinuityCheck, ContinuityIssue, ContinuityIssueKind,
-    ContinuityReport, CutPointPair, LightboxTake, MatrixCell, ProjectBudgetLedger, RoughCutShot,
-    RoughCutTimeline, SemanticSnapshot, ShotSourceKind, SubgraphRecipe, TakeDecision,
+    ContinuityReport, CutPointPair, LightboxTake, MatrixCell, ProjectBudgetLedger, RecipeParamKind,
+    RoughCutShot, RoughCutTimeline, SemanticSnapshot, ShotSourceKind, StalenessCause,
+    SubgraphRecipe, SymbolCategory, TakeDecision, TriageCommand,
 };
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
@@ -28,9 +30,10 @@ use crate::design::media::extract::ExtractionService;
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
 use crate::design::{
     CheckboxField, ColumnAlign, ColumnWidth, EmptyState, EmptyStateVariant, InlineAlert,
-    InputField, ScrollRegion, SimpleTable, StatusBadge, StatusTone, Surface, SurfaceVariant,
-    TableColumn, TableRow, TabItem, Tabs, TabsVariant, ToggleChip, IconButton, SelectTrigger,
-    action_button, action_button_sized, menu_item, reference_source_address, typography,
+    InputField, ScrollRegion, SimpleTable, StatusBadge, StatusDot, StatusTone, Surface,
+    SurfaceVariant, TableColumn, TableRow, TabItem, Tabs, TabsVariant, ToggleChip, IconButton,
+    SelectTrigger, action_button, action_button_sized, menu_item, reference_source_address,
+    typography,
 };
 use crate::format;
 use crate::state::AppState;
@@ -41,6 +44,7 @@ use crate::workspace::creative_studio::{
 const LIGHTBOX_MEDIA_ASPECT: f32 = 16.0 / 9.0;
 const LIGHTBOX_CARD_MIN_WIDTH: Pixels = px(200.);
 const ROUGH_CUT_THUMBNAIL_WIDTH: Pixels = px(64.);
+const ROUGH_CUT_CUT_FRAME_WIDTH: Pixels = px(96.);
 const MATRIX_SELECTION_COLUMN_WIDTH: Pixels = px(40.);
 const MATRIX_COST_COLUMN_WIDTH: Pixels = px(96.);
 const MATRIX_BADGE_LIMIT: usize = 3;
@@ -182,9 +186,6 @@ pub enum CreativeStudioEvent {
     },
     SynthesizeScratchAudio,
     ExportDialogueSrt,
-    BindEntityDefaultVoice {
-        entity_id: String,
-    },
 }
 
 #[derive(Default)]
@@ -942,8 +943,9 @@ impl CreativeStudioPanel {
             return EmptyState::new(
                 "studio-rough-cut-empty",
                 concept(Concept::Video),
-                t!("studio.rough_cut.title").to_string(),
+                t!("studio.rough_cut.no_nodes").to_string(),
             )
+            .description(t!("studio.rough_cut.no_nodes_hint").to_string())
             .variant(EmptyStateVariant::Inline)
             .into_any_element();
         };
@@ -953,6 +955,7 @@ impl CreativeStudioPanel {
                 concept(Concept::Video),
                 t!("studio.rough_cut.empty").to_string(),
             )
+            .description(t!("studio.rough_cut.no_nodes_hint").to_string())
             .variant(EmptyStateVariant::Inline)
             .into_any_element();
         }
@@ -1105,21 +1108,28 @@ impl CreativeStudioPanel {
                         v_flex()
                             .w_full()
                             .gap(space.control_gap)
-                            .child(typography(
-                                div().child(t!("studio.rough_cut.cut_inspector").to_string()),
-                                TypographyRole::Eyebrow,
-                                ControlSize::Small,
-                                cx,
-                            ))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(space.control_gap)
+                                    .child(typography(
+                                        div().child(t!("studio.rough_cut.cut_inspector").to_string()),
+                                        TypographyRole::Eyebrow,
+                                        ControlSize::Small,
+                                        cx,
+                                    ))
+                                    .when_some(cut_time_label(cut), |row, label| {
+                                        row.child(typography(
+                                            div().child(label),
+                                            TypographyRole::Caption,
+                                            ControlSize::Small,
+                                            cx,
+                                        ))
+                                    }),
+                            )
                             .child(cut_side_row(tl, cut, frames, cx))
-                            .when_some(cut_time_label(cut), |el, label| {
-                                el.child(typography(
-                                    div().child(label),
-                                    TypographyRole::Caption,
-                                    ControlSize::Small,
-                                    cx,
-                                ))
-                            })
                             .when(!cut.warnings.is_empty(), |el| {
                                 el.child(
                                     h_flex()
@@ -1212,7 +1222,7 @@ impl CreativeStudioPanel {
             .w_full()
             .size_full()
             .min_h_0()
-            .gap(space.section_gap)
+            .gap(space.control_gap)
             .child(
                 div().id("rough-cut-summary").test_support().w_full().child(
                     v_flex()
@@ -1273,7 +1283,7 @@ impl CreativeStudioPanel {
             return EmptyState::new(
                 "studio-lightbox-empty",
                 concept(Concept::AssetLibrary),
-                t!("studio.lightbox.title").to_string(),
+                t!("studio.lightbox.select_node").to_string(),
             )
             .variant(EmptyStateVariant::Inline)
             .into_any_element();
@@ -1327,6 +1337,66 @@ impl CreativeStudioPanel {
             let preview_label = take.label.clone();
             let preview_path = take.media_path.clone();
             let caption = take_caption(take, can_open_media);
+            let title_text = format!("[{}] {}", idx + 1, take.label);
+            let title_tooltip = SharedString::from(title_text.clone());
+            let annotation_label = t!(
+                "studio.lightbox.annotations",
+                count = take.annotations.len()
+            )
+            .to_string();
+            let annotation_tooltip = SharedString::from(annotation_label.clone());
+            let caption_tooltip =
+                SharedString::from(format!("{caption} · {annotation_label}"));
+            let frame = div().relative().w_full().child(frames.frame(
+                media_id,
+                media_source,
+                asset_type,
+                MediaFit::Contain,
+                LIGHTBOX_CARD_MIN_WIDTH,
+                cx,
+            ));
+            let frame = if is_active {
+                frame.child(render_region_grid(self.state.pin_to_fix_zone, cx))
+            } else {
+                frame
+            };
+            let shortlisted = take.decision == TakeDecision::Shortlisted;
+            let shortlist_tip =
+                SharedString::from(t!("studio.lightbox.action.shortlist_tooltip").to_string());
+            let reject_tip =
+                SharedString::from(t!("studio.lightbox.action.reject_tooltip").to_string());
+            let shortlist_button = IconButton::new(
+                SharedString::from(format!("lightbox-shortlist-{}", take.take_id)),
+                concept(Concept::Focus),
+                t!("studio.lightbox.action.shortlist").to_string(),
+            )
+            .with_size(ControlSize::Small)
+            .selected(shortlisted)
+            .toggled(shortlisted)
+            .tooltip(shortlist_tip)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(session) = this.state.lightbox.as_mut() {
+                    session.apply(TriageCommand::FocusSlot(idx));
+                    session.apply(TriageCommand::ToggleShortlistActive);
+                }
+                this.focus(window, cx);
+                cx.notify();
+            }));
+            let reject_button = IconButton::new(
+                SharedString::from(format!("lightbox-reject-{}", take.take_id)),
+                concept(Concept::Close),
+                t!("studio.lightbox.action.reject").to_string(),
+            )
+            .with_size(ControlSize::Small)
+            .tooltip(reject_tip)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(session) = this.state.lightbox.as_mut() {
+                    session.apply(TriageCommand::FocusSlot(idx));
+                    session.apply(TriageCommand::RejectActive);
+                }
+                this.focus(window, cx);
+                cx.notify();
+            }));
 
             cards = cards.child(
                 div()
@@ -1352,62 +1422,85 @@ impl CreativeStudioPanel {
                             .child(
                                 v_flex()
                                     .w_full()
+                                    .min_w_0()
                                     .gap(space.control_gap)
-                                    .child(frames.frame(
-                                        media_id,
-                                        media_source,
-                                        asset_type,
-                                        MediaFit::Contain,
-                                        LIGHTBOX_CARD_MIN_WIDTH,
-                                        cx,
-                                    ))
+                                    .child(frame)
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!(
+                                                "lightbox-title-{}",
+                                                take.take_id
+                                            )))
+                                            .w_full()
+                                            .min_w_0()
+                                            .tooltip(move |window, cx| {
+                                                Tooltip::new(title_tooltip.clone())
+                                                    .build(window, cx)
+                                            })
+                                            .child(typography(
+                                                div().truncate().child(title_text),
+                                                TypographyRole::Body,
+                                                ControlSize::Medium,
+                                                cx,
+                                            )),
+                                    )
                                     .child(
                                         h_flex()
                                             .w_full()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(space.control_gap)
+                                            .when(is_active, |row| {
+                                                row.child(StatusBadge::new(
+                                                    StatusTone::Info,
+                                                    t!("studio.lightbox.current").to_string(),
+                                                ))
+                                            })
+                                            .child(StatusBadge::new(tone, status_label)),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .min_w_0()
                                             .items_center()
                                             .justify_between()
                                             .gap(space.control_gap)
                                             .child(
-                                                v_flex()
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "lightbox-caption-{}",
+                                                        take.take_id
+                                                    )))
+                                                    .flex_1()
                                                     .min_w_0()
-                                                    .gap(space.control_gap)
+                                                    .tooltip(move |window, cx| {
+                                                        Tooltip::new(caption_tooltip.clone())
+                                                            .build(window, cx)
+                                                    })
                                                     .child(typography(
-                                                        div().truncate().child(format!(
-                                                            "[{}] {}",
-                                                            idx + 1,
-                                                            take.label
-                                                        )),
-                                                        TypographyRole::Body,
-                                                        ControlSize::Medium,
-                                                        cx,
-                                                    ))
-                                                    .child(typography(
-                                                        div().truncate().child(format!(
-                                                            "{} · {}",
-                                                            caption,
-                                                            t!(
-                                                                "studio.lightbox.annotations",
-                                                                count = take.annotations.len()
-                                                            )
-                                                        )),
+                                                        div().truncate().child(caption),
                                                         TypographyRole::Caption,
                                                         ControlSize::Small,
                                                         cx,
                                                     )),
                                             )
                                             .child(
-                                                h_flex()
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "lightbox-annotations-{}",
+                                                        take.take_id
+                                                    )))
                                                     .flex_shrink_0()
-                                                    .items_center()
-                                                    .gap(space.control_gap)
-                                                    .when(is_active, |row| {
-                                                        row.child(StatusBadge::new(
-                                                            StatusTone::Info,
-                                                            t!("studio.lightbox.current")
-                                                                .to_string(),
-                                                        ))
+                                                    .tooltip(move |window, cx| {
+                                                        Tooltip::new(annotation_tooltip.clone())
+                                                            .build(window, cx)
                                                     })
-                                                    .child(StatusBadge::new(tone, status_label)),
+                                                    .child(typography(
+                                                        div().child(annotation_label),
+                                                        TypographyRole::Caption,
+                                                        ControlSize::Small,
+                                                        cx,
+                                                    )),
                                             ),
                                     )
                                     .child(
@@ -1417,33 +1510,55 @@ impl CreativeStudioPanel {
                                             .justify_between()
                                             .flex_wrap()
                                             .gap(space.control_gap)
-                                            .when(can_open_media, |row| {
-                                                row.child(
-                                                    action_button_sized(
-                                                        SharedString::from(format!(
-                                                            "lightbox-open-{}",
-                                                            take.take_id
-                                                        )),
-                                                        true,
-                                                        ControlSize::Small,
-                                                        cx,
-                                                    )
-                                                    .label(
-                                                        t!("studio.lightbox.open_preview")
-                                                            .to_string(),
-                                                    )
-                                                    .icon(concept(Concept::Expand))
-                                                    .ghost()
-                                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                                        cx.emit(
-                                                            CreativeStudioEvent::OpenTakeMedia {
-                                                                label: preview_label.clone(),
-                                                                path: preview_path.clone(),
-                                                            },
-                                                        );
-                                                    })),
-                                                )
-                                            })
+                                            .child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap(space.control_gap)
+                                                    .child(shortlist_button)
+                                                    .child(reject_button)
+                                                    .when(can_open_media, |row| {
+                                                        row.child(
+                                                            action_button_sized(
+                                                                SharedString::from(format!(
+                                                                    "lightbox-open-{}",
+                                                                    take.take_id
+                                                                )),
+                                                                true,
+                                                                ControlSize::Small,
+                                                                cx,
+                                                            )
+                                                            .label(
+                                                                t!("studio.lightbox.open_preview")
+                                                                    .to_string(),
+                                                            )
+                                                            .icon(concept(Concept::Expand))
+                                                            .ghost()
+                                                            .on_click(cx.listener(
+                                                                move |_, _, _, cx| {
+                                                                    cx.emit(
+                                                                        CreativeStudioEvent::OpenTakeMedia {
+                                                                            label: preview_label
+                                                                                .clone(),
+                                                                            path: preview_path
+                                                                                .clone(),
+                                                                        },
+                                                                    );
+                                                                },
+                                                            )),
+                                                        )
+                                                    })
+                                                    .when(!can_open_media, |row| {
+                                                        row.child(typography(
+                                                            div().child(
+                                                                t!("studio.lightbox.no_preview")
+                                                                    .to_string(),
+                                                            ),
+                                                            TypographyRole::Caption,
+                                                            ControlSize::Small,
+                                                            cx,
+                                                        ))
+                                                    }),
+                                            )
                                             .when(adopt_action != TakeAdoptAction::Hidden, |row| {
                                                 let button = action_button_sized(
                                                     SharedString::from(format!(
@@ -1471,17 +1586,6 @@ impl CreativeStudioPanel {
                                                         });
                                                     },
                                                 )))
-                                            })
-                                            .when(!can_open_media, |row| {
-                                                row.child(typography(
-                                                    div().child(
-                                                        t!("studio.lightbox.no_preview")
-                                                            .to_string(),
-                                                    ),
-                                                    TypographyRole::Caption,
-                                                    ControlSize::Small,
-                                                    cx,
-                                                ))
                                             }),
                                     ),
                             ),
@@ -1508,7 +1612,7 @@ impl CreativeStudioPanel {
                 .to_string();
                 let button = ToggleChip::new(
                     SharedString::from(format!("pin-zone-{col_idx}-{row_idx}")),
-                    format!("{},{}", col_idx + 1, row_idx + 1),
+                    region_label.clone(),
                 )
                 .selected(selected)
                 .accessibility_label(region_label.clone())
@@ -1684,7 +1788,6 @@ impl CreativeStudioPanel {
             .as_ref()
             .map(|timeline| timeline.fps)
             .unwrap_or(24);
-        let playing = session.synced_playing;
         let active_media = session.active_take().and_then(|take| {
             (!take.media_path.is_empty()).then(|| (take.label.clone(), take.media_path.clone()))
         });
@@ -1699,22 +1802,15 @@ impl CreativeStudioPanel {
             .gap(space.control_gap)
             .child(
                 action_button_sized("lightbox-toggle-play", true, ControlSize::Small, cx)
-                    .label(if playing {
-                        t!("studio.lightbox.pause").to_string()
-                    } else {
-                        t!("studio.lightbox.play").to_string()
+                    .label(t!("studio.lightbox.open_preview").to_string())
+                    .icon(concept(Concept::Expand))
+                    .when(active_media.is_none(), |button| {
+                        button.tooltip(t!("studio.lightbox.no_preview").to_string())
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let was_playing = this
-                            .state
-                            .lightbox
-                            .as_ref()
-                            .is_some_and(|session| session.synced_playing);
-                        this.state.handle_lightbox_key("space", fps);
-                        if !was_playing && let Some((label, path)) = active_media.clone() {
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        if let Some((label, path)) = active_media.clone() {
                             cx.emit(CreativeStudioEvent::OpenTakeMedia { label, path });
                         }
-                        cx.notify();
                     })),
             )
             .child(
@@ -1869,11 +1965,17 @@ impl CreativeStudioPanel {
         let blocked = budget_blocks_dispatch(&budget_status);
         let all_selected = total_cells > 0 && selected_count == total_cells;
         let partially_selected = selected_count > 0 && !all_selected;
-        let select_all_label = if all_selected {
-            t!("studio.matrix.select_none").to_string()
-        } else {
-            t!("studio.matrix.select_all").to_string()
-        };
+        let select_all_label = t!("studio.matrix.select_all").to_string();
+        let clear_selection_label = t!("studio.matrix.select_none").to_string();
+        let target_node = planned.plan.target_node.clone();
+        let target_display = self
+            .app_state
+            .read(cx)
+            .semantic_snapshot()
+            .and_then(|snapshot| snapshot.row(&target_node))
+            .map(|row| row.display_name().trim().to_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| target_node.clone());
 
         let header = v_flex()
             .id("matrix-header")
@@ -1894,12 +1996,29 @@ impl CreativeStudioPanel {
                         ControlSize::Small,
                         cx,
                     ))
-                    .child(typography(
-                        div().child(t!("studio.matrix.target", node = planned.plan.target_node)),
-                        TypographyRole::Caption,
-                        ControlSize::Small,
-                        cx,
-                    )),
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .items_end()
+                            .gap(space.field_detail_gap)
+                            .child(typography(
+                                div().truncate().child(t!(
+                                    "studio.matrix.target",
+                                    node = target_display
+                                )),
+                                TypographyRole::Caption,
+                                ControlSize::Small,
+                                cx,
+                            ))
+                            .when(target_display != target_node, |col| {
+                                col.child(typography(
+                                    div().truncate().child(target_node.clone()),
+                                    TypographyRole::Code,
+                                    ControlSize::Small,
+                                    cx,
+                                ))
+                            }),
+                    ),
             )
             .when_some(budget_alert, |el, alert| el.child(alert))
             .child(
@@ -1911,6 +2030,7 @@ impl CreativeStudioPanel {
                     .gap(space.control_gap)
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(space.control_gap)
                             .child(
@@ -1927,7 +2047,23 @@ impl CreativeStudioPanel {
                                 TypographyRole::Caption,
                                 ControlSize::Small,
                                 cx,
-                            )),
+                            ))
+                            .when(selected_count > 0, |row| {
+                                row.child(
+                                    action_button_sized(
+                                        "matrix-clear-selection",
+                                        true,
+                                        ControlSize::Small,
+                                        cx,
+                                    )
+                                    .ghost()
+                                    .label(clear_selection_label)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.state.set_all_matrix_cells(false);
+                                        cx.notify();
+                                    })),
+                                )
+                            }),
                     ),
             );
 
@@ -2117,7 +2253,7 @@ impl CreativeStudioPanel {
             return EmptyState::new(
                 "studio-contact-sheet-empty",
                 concept(Concept::Image),
-                t!("studio.contact_sheet.title").to_string(),
+                t!("studio.contact_sheet.no_entity").to_string(),
             )
             .variant(EmptyStateVariant::Inline)
             .into_any_element();
@@ -2195,7 +2331,6 @@ impl CreativeStudioPanel {
             );
         }
 
-        let entity_id = sheet.entity_id.clone();
         v_flex()
             .w_full()
             .gap(space.section_gap)
@@ -2216,13 +2351,26 @@ impl CreativeStudioPanel {
                         cx,
                     ))
                     .child(
-                        action_button_sized("contact-bind-voice", true, ControlSize::Small, cx)
-                            .label(t!("studio.contact_sheet.bind_voice").to_string())
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(CreativeStudioEvent::BindEntityDefaultVoice {
-                                    entity_id: entity_id.clone(),
-                                });
-                            })),
+                        v_flex()
+                            .min_w_0()
+                            .items_end()
+                            .gap(space.field_detail_gap)
+                            .child(
+                                action_button_sized(
+                                    "contact-bind-voice",
+                                    false,
+                                    ControlSize::Small,
+                                    cx,
+                                )
+                                .label(t!("studio.contact_sheet.bind_voice").to_string())
+                                .tooltip(t!("studio.voice.unavailable_tooltip").to_string()),
+                            )
+                            .child(typography(
+                                div().child(t!("studio.voice.unavailable_caption").to_string()),
+                                TypographyRole::Caption,
+                                ControlSize::Small,
+                                cx,
+                            )),
                     ),
             )
             .child(rows)
@@ -2236,7 +2384,7 @@ impl CreativeStudioPanel {
             return EmptyState::new(
                 "studio-audio-first-empty",
                 concept(Concept::Audio),
-                t!("studio.audio_first.title").to_string(),
+                t!("studio.audio_first.empty").to_string(),
             )
             .variant(EmptyStateVariant::Inline)
             .into_any_element();
@@ -2325,37 +2473,63 @@ impl CreativeStudioPanel {
                             cx,
                         ))
                         .child(
-                            h_flex()
+                            v_flex()
                                 .w_full()
-                                .flex_wrap()
                                 .gap(space.control_gap)
                                 .children(speakers.iter().map(|speaker| {
-                                    let entity_id = speaker.clone();
-                                    action_button_sized(
-                                        SharedString::from(format!(
-                                            "audio-first-bind-voice-{speaker}"
-                                        )),
-                                        true,
-                                        ControlSize::Small,
-                                        cx,
-                                    )
-                                    .label(
-                                        self.app_state
-                                            .read(cx)
-                                            .semantic_snapshot()
-                                            .and_then(|snapshot| snapshot.row(speaker.as_str()))
-                                            .map(|row| row.display_name().to_owned())
-                                            .filter(|name| !name.trim().is_empty())
-                                            .unwrap_or_else(|| humanize_identifier(speaker)),
-                                    )
-                                    .tooltip(t!("studio.contact_sheet.bind_voice").to_string())
-                                    .on_click(cx.listener(
-                                        move |_, _, _, cx| {
-                                            cx.emit(CreativeStudioEvent::BindEntityDefaultVoice {
-                                                entity_id: entity_id.clone(),
-                                            });
-                                        },
-                                    ))
+                                    let display_name = self
+                                        .app_state
+                                        .read(cx)
+                                        .semantic_snapshot()
+                                        .and_then(|snapshot| snapshot.row(speaker.as_str()))
+                                        .map(|row| row.display_name().to_owned())
+                                        .filter(|name| !name.trim().is_empty())
+                                        .unwrap_or_else(|| humanize_identifier(speaker));
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .justify_between()
+                                        .flex_wrap()
+                                        .gap(space.control_gap)
+                                        .child(typography(
+                                            div().child(display_name),
+                                            TypographyRole::Body,
+                                            ControlSize::Medium,
+                                            cx,
+                                        ))
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .flex_wrap()
+                                                .gap(space.control_gap)
+                                                .child(typography(
+                                                    div().child(
+                                                        t!("studio.voice.unavailable_caption")
+                                                            .to_string(),
+                                                    ),
+                                                    TypographyRole::Caption,
+                                                    ControlSize::Small,
+                                                    cx,
+                                                ))
+                                                .child(
+                                                    action_button_sized(
+                                                        SharedString::from(format!(
+                                                            "audio-first-bind-voice-{speaker}"
+                                                        )),
+                                                        false,
+                                                        ControlSize::Small,
+                                                        cx,
+                                                    )
+                                                    .label(
+                                                        t!("studio.contact_sheet.bind_voice")
+                                                            .to_string(),
+                                                    )
+                                                    .tooltip(
+                                                        t!("studio.voice.unavailable_tooltip")
+                                                            .to_string(),
+                                                    ),
+                                                ),
+                                        )
                                 })),
                         ),
                 )
@@ -2395,22 +2569,65 @@ impl CreativeStudioPanel {
             })
             .child(shots)
             .when(!plan.srt_preview.is_empty(), |el| {
+                let srt = plan.srt_preview.clone();
                 el.child(
-                    v_flex()
-                        .w_full()
-                        .gap(space.control_gap)
-                        .child(typography(
-                            div().child(t!("studio.audio_first.srt_preview").to_string()),
-                            TypographyRole::Eyebrow,
-                            ControlSize::Small,
-                            cx,
-                        ))
-                        .child(typography(
-                            div().child(plan.srt_preview.clone()),
-                            TypographyRole::Code,
-                            ControlSize::Small,
-                            cx,
-                        )),
+                    Surface::new()
+                        .variant(SurfaceVariant::Inset)
+                        .padding(space.control_gap)
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap(space.control_gap)
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(space.control_gap)
+                                        .child(typography(
+                                            div().child(
+                                                t!("studio.audio_first.srt_preview").to_string(),
+                                            ),
+                                            TypographyRole::Eyebrow,
+                                            ControlSize::Small,
+                                            cx,
+                                        ))
+                                        .child(
+                                            IconButton::new(
+                                                "audio-first-copy-srt",
+                                                concept(Concept::Copy),
+                                                t!("studio.audio_first.copy_srt").to_string(),
+                                            )
+                                            .with_size(ControlSize::Small)
+                                            .confirming(concept(Concept::Copied))
+                                            .on_click(move |_, _, cx| {
+                                                cx.write_to_clipboard(
+                                                    ClipboardItem::new_string(srt.clone()),
+                                                );
+                                            }),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("audio-first-srt-scroll")
+                                        .w_full()
+                                        .min_w_0()
+                                        .max_h(
+                                            cx.global::<AppTheme>()
+                                                .style
+                                                .layout
+                                                .developer_prompt_height,
+                                        )
+                                        .overflow_y_scroll()
+                                        .child(typography(
+                                            div().child(plan.srt_preview.clone()),
+                                            TypographyRole::Code,
+                                            ControlSize::Small,
+                                            cx,
+                                        )),
+                                ),
+                        ),
                 )
             })
             .into_any_element()
@@ -2437,52 +2654,103 @@ impl CreativeStudioPanel {
         let mut list = v_flex().w_full().gap(space.control_gap);
         for (node_id, explanation) in &stale_entries {
             let target = (*node_id).clone();
+            let display_name = explanation.display_name.trim();
+            let title = if display_name.is_empty() {
+                target.clone()
+            } else {
+                display_name.to_owned()
+            };
+            let causes = v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(space.field_detail_gap)
+                .children(explanation.causes.iter().map(|cause| {
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_start()
+                        .gap(space.control_gap)
+                        .child(StatusDot::new(StatusTone::Warning))
+                        .child(
+                            typography(
+                                div().min_w_0().child(staleness_cause_label(cause)),
+                                TypographyRole::Caption,
+                                ControlSize::Small,
+                                cx,
+                            )
+                            .text_color(cx.global::<AppTheme>().colors.text.secondary),
+                        )
+                        .into_any_element()
+                }));
             list = list.child(
                 Surface::new()
                     .variant(SurfaceVariant::Card)
                     .padding(space.control_gap)
                     .child(
-                        h_flex()
+                        v_flex()
                             .w_full()
-                            .items_center()
-                            .justify_between()
+                            .min_w_0()
                             .gap(space.control_gap)
                             .child(
-                                v_flex()
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .justify_between()
                                     .gap(space.control_gap)
-                                    .child(typography(
-                                        div().child(target.clone()),
-                                        TypographyRole::Body,
-                                        ControlSize::Medium,
-                                        cx,
-                                    ))
-                                    .child(typography(
-                                        div().child(t!(
-                                            "studio.staleness.reasons_count",
-                                            count = explanation.causes.len()
+                                    .child(
+                                        v_flex()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .gap(space.field_detail_gap)
+                                            .child(
+                                                h_flex()
+                                                    .min_w_0()
+                                                    .flex_wrap()
+                                                    .items_center()
+                                                    .gap(space.control_gap)
+                                                    .child(typography(
+                                                        div().truncate().child(title.clone()),
+                                                        TypographyRole::Body,
+                                                        ControlSize::Medium,
+                                                        cx,
+                                                    ))
+                                                    .when(explanation.locked, |row| {
+                                                        row.child(StatusBadge::new(
+                                                            StatusTone::Neutral,
+                                                            t!("studio.staleness.locked_protected")
+                                                                .to_string(),
+                                                        ))
+                                                    }),
+                                            )
+                                            .when(title != target, |col| {
+                                                col.child(typography(
+                                                    div().truncate().child(target.clone()),
+                                                    TypographyRole::Code,
+                                                    ControlSize::Small,
+                                                    cx,
+                                                ))
+                                            }),
+                                    )
+                                    .child(
+                                        action_button_sized(
+                                            SharedString::from(format!("stale-focus-{target}")),
+                                            true,
+                                            ControlSize::Small,
+                                            cx,
+                                        )
+                                        .label(t!("studio.contact_sheet.locate").to_string())
+                                        .ghost()
+                                        .on_click(cx.listener(
+                                            move |_, _, _, cx| {
+                                                cx.emit(CreativeStudioEvent::SelectCanvasNode(
+                                                    target.clone(),
+                                                ));
+                                            },
                                         )),
-                                        TypographyRole::Caption,
-                                        ControlSize::Small,
-                                        cx,
-                                    )),
+                                    ),
                             )
-                            .child(
-                                action_button_sized(
-                                    SharedString::from(format!("stale-focus-{target}")),
-                                    true,
-                                    ControlSize::Small,
-                                    cx,
-                                )
-                                .label(t!("studio.contact_sheet.locate").to_string())
-                                .ghost()
-                                .on_click(cx.listener(
-                                    move |_, _, _, cx| {
-                                        cx.emit(CreativeStudioEvent::SelectCanvasNode(
-                                            target.clone(),
-                                        ));
-                                    },
-                                )),
-                            ),
+                            .child(causes),
                     ),
             );
         }
@@ -2580,22 +2848,24 @@ impl CreativeStudioPanel {
                                             t!("studio.recipes.configured").to_string(),
                                         ))
                                     })
-                                    .child(
-                                        action_button_sized(
-                                            SharedString::from(format!(
-                                                "recipe-configure-{configure_id}"
+                                    .when(has_params, |row| {
+                                        row.child(
+                                            action_button_sized(
+                                                SharedString::from(format!(
+                                                    "recipe-configure-{configure_id}"
+                                                )),
+                                                true,
+                                                ControlSize::Small,
+                                                cx,
+                                            )
+                                            .label(t!("studio.recipes.configure").to_string())
+                                            .on_click(cx.listener(
+                                                move |this, _, window, cx| {
+                                                    this.configure_recipe(&configure_id, window, cx);
+                                                },
                                             )),
-                                            true,
-                                            ControlSize::Small,
-                                            cx,
                                         )
-                                        .label(t!("studio.recipes.configure").to_string())
-                                        .on_click(
-                                            cx.listener(move |this, _, window, cx| {
-                                                this.configure_recipe(&configure_id, window, cx);
-                                            }),
-                                        ),
-                                    )
+                                    })
                                     .child(
                                         action_button_sized(
                                             SharedString::from(format!("recipe-apply-{apply_id}")),
@@ -2648,6 +2918,33 @@ impl CreativeStudioPanel {
 
     fn render_recipe_params(&self, recipe: &SubgraphRecipe, cx: &mut Context<Self>) -> AnyElement {
         let space = cx.global::<AppTheme>().style.space.clone();
+        let entity_choices: Vec<(String, String)> = self
+            .app_state
+            .read(cx)
+            .semantic_snapshot()
+            .map(|snapshot| {
+                let mut choices = snapshot
+                    .symbols()
+                    .filter(|row| {
+                        row.root().as_str() == row.address()
+                            && row.category() == SymbolCategory::Entity
+                    })
+                    .map(|row| {
+                        let name = row.display_name().trim();
+                        (
+                            row.root().as_str().to_owned(),
+                            if name.is_empty() {
+                                row.root().as_str().to_owned()
+                            } else {
+                                name.to_owned()
+                            },
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                choices.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
+                choices
+            })
+            .unwrap_or_default();
         let mut form = v_flex().w_full().gap(space.control_gap).child(typography(
             div().child(t!("studio.recipes.params_title").to_string()),
             TypographyRole::Eyebrow,
@@ -2655,6 +2952,17 @@ impl CreativeStudioPanel {
             cx,
         ));
         for param in &recipe.params {
+            let current_value = self
+                .state
+                .recipe_param_values
+                .get(&param.key)
+                .cloned()
+                .unwrap_or_default();
+            let has_issue = self
+                .state
+                .recipe_issues
+                .iter()
+                .any(|issue| issue.param.as_deref() == Some(param.key.as_str()));
             let mut field = v_flex().w_full().gap(space.control_gap).child(
                 h_flex()
                     .items_center()
@@ -2672,17 +2980,124 @@ impl CreativeStudioPanel {
                         ))
                     }),
             );
-            if let Some(input) = self.recipe_inputs.get(&param.key) {
-                field = field.child(
-                    div()
-                        .id(ElementId::Name(
-                            format!("recipe-param-{}", param.key).into(),
-                        ))
-                        .w_full()
-                        .child(InputField::new(input)),
-                );
+            match param.kind {
+                RecipeParamKind::Choice => {
+                    let choices = param.choices.clone();
+                    let key = param.key.clone();
+                    let current = current_value.clone();
+                    let selected = (!current.is_empty()).then(|| current.clone());
+                    let panel = cx.entity().downgrade();
+                    let placeholder = SharedString::from(t!("studio.recipes.select_value").to_string());
+                    let trigger = SelectTrigger::new(SharedString::from(format!(
+                        "recipe-param-select-{}",
+                        param.key
+                    )))
+                    .invalid(has_issue)
+                    .when(current.is_empty(), |trigger| trigger.placeholder(placeholder))
+                    .when(!current.is_empty(), |trigger| trigger.label(current.clone()))
+                    .dropdown_menu(move |mut menu, _, cx| {
+                        for choice in &choices {
+                            let panel = panel.clone();
+                            let key = key.clone();
+                            let value = choice.clone();
+                            menu = menu.item(
+                                check_menu_item(
+                                    choice.to_owned(),
+                                    selected.as_deref() == Some(choice.as_str()),
+                                    None,
+                                    cx,
+                                )
+                                .on_click(move |_, window, cx| {
+                                    if let Some(panel) = panel.upgrade() {
+                                        panel.update(cx, |this, cx| {
+                                            this.set_recipe_param(&key, &value, window, cx);
+                                            this.state.recipe_issues.clear();
+                                            cx.notify();
+                                        });
+                                    }
+                                }),
+                            );
+                        }
+                        menu
+                    });
+                    field = field.child(
+                        div()
+                            .id(ElementId::Name(
+                                format!("recipe-param-{}", param.key).into(),
+                            ))
+                            .w_full()
+                            .child(trigger),
+                    );
+                }
+                RecipeParamKind::EntityRef => {
+                    let choices = entity_choices.clone();
+                    let key = param.key.clone();
+                    let current = current_value.clone();
+                    let selected = (!current.is_empty()).then(|| current.clone());
+                    let display = choices
+                        .iter()
+                        .find(|(id, _)| id == &current)
+                        .map(|(_, name)| name.clone())
+                        .or_else(|| (!current.is_empty()).then(|| humanize_identifier(&current)))
+                        .unwrap_or_default();
+                    let panel = cx.entity().downgrade();
+                    let placeholder =
+                        SharedString::from(t!("studio.recipes.select_entity").to_string());
+                    let trigger = SelectTrigger::new(SharedString::from(format!(
+                        "recipe-param-select-{}",
+                        param.key
+                    )))
+                    .invalid(has_issue)
+                    .when(display.is_empty(), |trigger| trigger.placeholder(placeholder))
+                    .when(!display.is_empty(), |trigger| trigger.label(display.clone()))
+                    .dropdown_menu(move |mut menu, _, cx| {
+                        for (entity_id, name) in &choices {
+                            let panel = panel.clone();
+                            let key = key.clone();
+                            let value = entity_id.clone();
+                            menu = menu.item(
+                                check_menu_item(
+                                    name.to_owned(),
+                                    selected.as_deref() == Some(entity_id.as_str()),
+                                    None,
+                                    cx,
+                                )
+                                .on_click(move |_, window, cx| {
+                                    if let Some(panel) = panel.upgrade() {
+                                        panel.update(cx, |this, cx| {
+                                            this.set_recipe_param(&key, &value, window, cx);
+                                            this.state.recipe_issues.clear();
+                                            cx.notify();
+                                        });
+                                    }
+                                }),
+                            );
+                        }
+                        menu
+                    });
+                    field = field.child(
+                        div()
+                            .id(ElementId::Name(
+                                format!("recipe-param-{}", param.key).into(),
+                            ))
+                            .w_full()
+                            .child(trigger),
+                    );
+                }
+                _ => {
+                    if let Some(input) = self.recipe_inputs.get(&param.key) {
+                        field = field.child(
+                            div()
+                                .id(ElementId::Name(
+                                    format!("recipe-param-{}", param.key).into(),
+                                ))
+                                .w_full()
+                                .child(InputField::new(input).invalid(has_issue)),
+                        );
+                    }
+                }
             }
-            if !param.choices.is_empty() {
+            if param.kind != RecipeParamKind::Choice && !param.choices.is_empty() {
                 field = field.child(typography(
                     div().child(param.choices.join(" · ")),
                     TypographyRole::Caption,
@@ -2724,16 +3139,57 @@ impl CreativeStudioPanel {
 
         let mut list = v_flex().w_full().gap(space.control_gap);
         for (idx, anchor) in anchors.iter().enumerate() {
-            let mut chips = h_flex().gap(space.control_gap);
+            let mut chips = h_flex()
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .gap(space.control_gap);
             for node_id in &anchor.linked_nodes {
                 let target = node_id.clone();
                 let highlighted = self.state.highlighted_canvas_nodes.contains(node_id);
+                let (display_name, is_generation_node) = self
+                    .app_state
+                    .read(cx)
+                    .semantic_snapshot()
+                    .and_then(|snapshot| snapshot.row(node_id))
+                    .map(|row| {
+                        let name = row.display_name().trim();
+                        (
+                            if name.is_empty() {
+                                humanize_identifier(node_id)
+                            } else {
+                                name.to_owned()
+                            },
+                            row.category() == SymbolCategory::GenerationNode,
+                        )
+                    })
+                    .unwrap_or_else(|| (humanize_identifier(node_id), false));
+                let label = if is_generation_node {
+                    t!(
+                        "studio.script_sync.focus_shot",
+                        name = display_name
+                    )
+                } else {
+                    t!(
+                        "studio.script_sync.focus_entity",
+                        name = display_name
+                    )
+                }
+                .to_string();
+                let tooltip = t!(
+                    "studio.script_sync.locate_tooltip",
+                    name = display_name,
+                    id = target
+                )
+                .to_string();
                 chips = chips.child(
                     ToggleChip::new(
                         SharedString::from(format!("sync-anchor-{idx}-{target}")),
-                        target.clone(),
+                        label,
                     )
+                    .icon(concept(Concept::Focus))
                     .selected(highlighted)
+                    .tooltip(tooltip)
                     .on_change(cx.processor(move |_, _: bool, _, cx| {
                         cx.emit(CreativeStudioEvent::SelectCanvasNode(target.clone()));
                     })),
@@ -2785,6 +3241,50 @@ fn studio_media_source(path: Option<&str>) -> MediaSource {
             (!path.as_str().is_empty()).then_some(MediaSource::ProjectFile(path))
         })
         .unwrap_or(MediaSource::Placeholder(MediaState::PosterUnavailable))
+}
+
+fn staleness_cause_label(cause: &StalenessCause) -> String {
+    match cause {
+        StalenessCause::UpstreamSymbolChanged {
+            symbol,
+            display_name,
+            ..
+        } => {
+            let name = display_name.trim();
+            if name.is_empty() || name == symbol {
+                t!("studio.staleness.cause.upstream_symbol_named", name = symbol).to_string()
+            } else {
+                t!(
+                    "studio.staleness.cause.upstream_symbol_detail",
+                    name = name,
+                    symbol = symbol
+                )
+                .to_string()
+            }
+        }
+        StalenessCause::UpstreamMediaChanged { media_path, .. } => t!(
+            "studio.staleness.cause.upstream_media",
+            path = media_path
+        )
+        .to_string(),
+        StalenessCause::PromptChanged { .. } => {
+            t!("studio.staleness.cause.prompt_changed").to_string()
+        }
+        StalenessCause::ParametersChanged { .. } => {
+            t!("studio.staleness.cause.params_changed").to_string()
+        }
+        StalenessCause::MissingOutput => {
+            t!("studio.staleness.cause.missing_output").to_string()
+        }
+        StalenessCause::UnverifiedOutput => {
+            t!("studio.staleness.cause.unverified_output").to_string()
+        }
+        StalenessCause::PendingMediaFacts => {
+            t!("studio.staleness.cause.pending_media_facts").to_string()
+        }
+        StalenessCause::InvalidNode => t!("studio.staleness.cause.invalid_node").to_string(),
+        _ => t!("studio.staleness.cause.other").to_string(),
+    }
 }
 
 fn shot_heading(shot: &RoughCutShot) -> String {
@@ -2908,44 +3408,56 @@ fn cut_side_block(
             AssetType::Other,
         ),
     };
-    v_flex()
+    h_flex()
         .flex_1()
         .min_w_0()
+        .items_start()
         .gap(space.control_gap)
-        .child(div().w_full().child(frames.frame(
-            SharedString::from(format!("{id_prefix}-{}", side.node_id)),
-            media_source,
-            asset_type,
-            MediaFit::Contain,
-            LIGHTBOX_CARD_MIN_WIDTH,
-            cx,
-        )))
-        .child(typography(
-            div().child(label),
-            TypographyRole::Eyebrow,
-            ControlSize::Small,
-            cx,
-        ))
-        .child(typography(
-            div().truncate().child(side.title.clone()),
-            TypographyRole::Body,
-            ControlSize::Small,
-            cx,
-        ))
-        .child(typography(
-            div().child(t!("studio.rough_cut.cut.frame", index = side.frame_index)),
-            TypographyRole::Code,
-            ControlSize::Small,
-            cx,
-        ))
-        .when(side.title != side.node_id, |el| {
-            el.child(typography(
-                div().truncate().child(side.node_id.clone()),
-                TypographyRole::Caption,
-                ControlSize::Small,
-                cx,
-            ))
-        })
+        .child(
+            div()
+                .w(ROUGH_CUT_CUT_FRAME_WIDTH)
+                .flex_shrink_0()
+                .child(frames.frame(
+                    SharedString::from(format!("{id_prefix}-{}", side.node_id)),
+                    media_source,
+                    asset_type,
+                    MediaFit::Contain,
+                    ROUGH_CUT_CUT_FRAME_WIDTH,
+                    cx,
+                )),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(space.field_detail_gap)
+                .child(typography(
+                    div().child(label),
+                    TypographyRole::Eyebrow,
+                    ControlSize::Small,
+                    cx,
+                ))
+                .child(typography(
+                    div().truncate().child(side.title.clone()),
+                    TypographyRole::Body,
+                    ControlSize::Small,
+                    cx,
+                ))
+                .child(typography(
+                    div().child(t!("studio.rough_cut.cut.frame", index = side.frame_index)),
+                    TypographyRole::Code,
+                    ControlSize::Small,
+                    cx,
+                ))
+                .when(side.title != side.node_id, |el| {
+                    el.child(typography(
+                        div().truncate().child(side.node_id.clone()),
+                        TypographyRole::Caption,
+                        ControlSize::Small,
+                        cx,
+                    ))
+                }),
+        )
         .into_any_element()
 }
 
@@ -3018,6 +3530,51 @@ fn lightbox_timecode(milliseconds: u64, fps: u32) -> String {
     let seconds = total_frames / fps;
     let frames = total_frames % fps;
     format!("{:02}:{:02}:{:02}", seconds / 60, seconds % 60, frames)
+}
+
+fn render_region_grid(selected: (u8, u8), cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let mut rows = v_flex()
+        .id("lightbox-region-grid")
+        .test_support()
+        .absolute()
+        .inset_0()
+        .size_full()
+        .overflow_hidden();
+    for row_idx in 0u8..3 {
+        let mut cells = h_flex().flex_1().min_h_0().w_full();
+        for col_idx in 0u8..3 {
+            let selected_cell = selected == (col_idx, row_idx);
+            cells = cells.child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .border(theme.style.border.width)
+                    .border_color(theme.colors.border.default.alpha(0.65))
+                    .when(selected_cell, |cell| {
+                        cell.bg(theme.colors.accent.default.alpha(0.32))
+                            .border_color(theme.colors.accent.default)
+                    })
+                    .child(
+                        typography(
+                            div(),
+                            TypographyRole::Caption,
+                            ControlSize::Small,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.primary)
+                        .child(format!("{}", row_idx * 3 + col_idx + 1)),
+                    ),
+            );
+        }
+        rows = rows.child(cells);
+    }
+    rows.into_any_element()
 }
 
 fn shortcut_hint(key: impl Into<SharedString>, label: String, cx: &App) -> AnyElement {
@@ -3116,17 +3673,23 @@ fn matrix_cost(cents: u64) -> String {
 fn matrix_budget_alert(status: &BudgetStatus) -> Option<InlineAlert> {
     match status {
         BudgetStatus::WithinBudget => None,
-        BudgetStatus::ApproachingCap { cap_cents, .. } => Some(
-            InlineAlert::new(
-                "studio-matrix-budget",
-                t!(
-                    "studio.matrix.budget.approaching",
-                    cap = matrix_cost(*cap_cents)
+        BudgetStatus::ApproachingCap {
+            projected_total_cents,
+            cap_cents,
+        } => {
+            let key = if projected_total_cents >= cap_cents {
+                "studio.matrix.budget.at_cap"
+            } else {
+                "studio.matrix.budget.approaching"
+            };
+            Some(
+                InlineAlert::new(
+                    "studio-matrix-budget",
+                    t!(key, cap = matrix_cost(*cap_cents)).to_string(),
                 )
-                .to_string(),
+                .tone(StatusTone::Warning),
             )
-            .tone(StatusTone::Warning),
-        ),
+        }
         BudgetStatus::ExceedsPerRunCap { cap_cents, .. } => Some(
             InlineAlert::new(
                 "studio-matrix-budget",
@@ -3255,6 +3818,14 @@ fn render_continuity_report(
             t!("studio.lightbox.continuity.passed").to_string(),
         )
     };
+    if report.issues.is_empty() && report.unchecked.is_empty() {
+        return h_flex()
+            .w_full()
+            .items_center()
+            .gap(space.control_gap)
+            .child(StatusBadge::new(tone, label))
+            .into_any_element();
+    }
     let mut body = v_flex()
         .w_full()
         .gap(space.control_gap)
@@ -3351,6 +3922,22 @@ impl CreativeStudioPanel {
                 cx.stop_propagation();
                 cx.notify();
             }
+            return;
+        }
+        if matches!(key, "space" | " ") {
+            if let Some((label, path)) = self
+                .state
+                .lightbox
+                .as_ref()
+                .and_then(|session| session.active_take())
+                .and_then(|take| {
+                    (!take.media_path.is_empty())
+                        .then(|| (take.label.clone(), take.media_path.clone()))
+                })
+            {
+                cx.emit(CreativeStudioEvent::OpenTakeMedia { label, path });
+            }
+            cx.stop_propagation();
             return;
         }
         self.state.handle_lightbox_key(key, fps);
@@ -3475,6 +4062,47 @@ mod tests {
     use crate::design::SurfaceVariant;
     use crate::design::media::frame::{MediaSource, MediaState};
     use crate::workspace::creative_studio::CreativeStudioDrawer;
+
+    #[test]
+    fn staleness_causes_render_distinct_localized_reasons() {
+        use super::staleness_cause_label;
+        use project_model::StalenessCause;
+        let causes = [
+            StalenessCause::UpstreamSymbolChanged {
+                symbol: "shot".into(),
+                display_name: "雨夜推门".into(),
+                previous_revision: None,
+                current_revision: "rev-2".into(),
+            },
+            StalenessCause::UpstreamMediaChanged {
+                media_path: "media/imports/a.png".into(),
+                previous_digest: None,
+                current_digest: "digest".into(),
+            },
+            StalenessCause::PromptChanged {
+                previous_digest: "old".into(),
+                current_digest: "new".into(),
+            },
+            StalenessCause::ParametersChanged {
+                previous_digest: "old".into(),
+                current_digest: "new".into(),
+            },
+            StalenessCause::MissingOutput,
+            StalenessCause::UnverifiedOutput,
+            StalenessCause::PendingMediaFacts,
+            StalenessCause::InvalidNode,
+        ];
+        let labels: Vec<String> = causes.iter().map(staleness_cause_label).collect();
+        assert!(labels.iter().all(|label| !label.trim().is_empty()));
+        assert!(labels
+            .iter()
+            .any(|label| label.contains("雨夜推门") && label.contains("shot")));
+        assert!(labels.iter().any(|label| label.contains("media/imports/a.png")));
+        assert_eq!(
+            labels.iter().collect::<std::collections::BTreeSet<_>>().len(),
+            labels.len()
+        );
+    }
 
     #[test]
     fn studio_thumbnails_only_load_valid_project_paths() {

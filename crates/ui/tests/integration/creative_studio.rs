@@ -323,6 +323,10 @@ fn creative_drawers_load_selected_node_candidates_and_script_context(cx: &mut Te
         assert_eq!(sheet.entity_id, "linxiao");
         assert!(sheet.entries.iter().any(|entry| entry.node_id == "poster"));
     });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert_eq!(window.find("contact-bind-voice").disabled(), Some(true));
+    });
 
     window.update(|window, cx| {
         shell.update(cx, |shell, cx| {
@@ -408,6 +412,8 @@ fn lightbox_waits_for_app_confirmation_before_marking_a_take_adopted(cx: &mut Te
     window.update(|window, cx| {
         window.draw(cx).clear(cx);
         window.draw(cx).clear(cx);
+        assert!(window.try_find("lightbox-region-grid").is_some());
+        assert!(window.try_find_by_label("Row 2 · Column 2").is_some());
     });
     let take_id = window.update(|_, cx| {
         shell
