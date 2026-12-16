@@ -4234,7 +4234,7 @@ impl SemanticInspector {
             let input_subscription = cx.subscribe_in(
                 &input,
                 window,
-                move |state, _, event, window, cx| match event {
+                move |state: &mut AddVariantState, _, event, window, cx| match event {
                     InputEvent::PressEnter { .. } => {
                         if state.submitting {
                             return;

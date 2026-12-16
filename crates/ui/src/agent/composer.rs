@@ -2091,6 +2091,18 @@ impl Composer {
             .compact()
             .with_size(Size::Small)
             .accessibility_label(trigger_accessibility_label)
+            .child(
+                ProgressCircle::new("agent-composer-context")
+                    .small()
+                    .value(percent_value as f32)
+                    .color(readout_color)
+                    .accessibility_label(progress_accessibility_label),
+            )
+            .child(
+                typography(div(), TypographyRole::Metadata, size, cx)
+                    .text_color(readout_color)
+                    .child(summary.percent.clone()),
+            )
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, window, cx| {
                 let composer = composer.clone();
                 let default_label = if model_window > 0 {
@@ -2182,19 +2194,7 @@ impl Composer {
                             }),
                     )
                     .build_in(menu, window, cx)
-            })
-            .child(
-                ProgressCircle::new("agent-composer-context")
-                    .small()
-                    .value(percent_value as f32)
-                    .color(readout_color)
-                    .accessibility_label(progress_accessibility_label),
-            )
-            .child(
-                typography(div(), TypographyRole::Metadata, size, cx)
-                    .text_color(readout_color)
-                    .child(summary.percent.clone()),
-            );
+            });
         Some(
             div()
                 .id("agent-context-usage-slot")
