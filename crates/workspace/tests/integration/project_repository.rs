@@ -71,7 +71,7 @@ async fn checkpoint(
 #[tokio::test]
 async fn initialization_commits_manifest_ignore_rules_and_canvas() {
     let (directory, workspace) = temporary_project().await;
-    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     write_disk(&directory, "canvases/main.json", b"{}\n");
     let entries = managed_entries(&["openflow.toml", "canvases/main.json"]);
     let summary = initialize(&workspace, &entries).await;
@@ -151,7 +151,7 @@ async fn initialization_commits_manifest_ignore_rules_and_canvas() {
 #[tokio::test]
 async fn checkpoint_commits_changes_and_updates_only_commit_paths() {
     let (directory, workspace) = temporary_project().await;
-    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     write_disk(&directory, "canvases/main.json", b"{}\n");
     write_disk(&directory, "docs/a.xml", b"one");
     write_disk(&directory, "docs/deleted.md", b"gone");
@@ -255,7 +255,7 @@ async fn checkpoint_commits_changes_and_updates_only_commit_paths() {
 #[tokio::test]
 async fn external_index_lock_blocks_the_checkpoint() {
     let (directory, workspace) = temporary_project().await;
-    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     let entries = managed_entries(&["openflow.toml"]);
     let initial = initialize(&workspace, &entries).await;
 
@@ -314,7 +314,7 @@ async fn external_index_lock_blocks_the_checkpoint() {
 #[tokio::test]
 async fn ignore_rules_and_size_limits_keep_binaries_out() {
     let (directory, workspace) = temporary_project().await;
-    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     write_disk(&directory, "docs/a.md", b"# text\n");
     write_disk(&directory, "docs/image.png", b"\x89PNG\r\n\x1a\n");
     write_disk(&directory, "media/imports/clip.mp4", b"binary");
@@ -359,7 +359,7 @@ async fn ignore_rules_and_size_limits_keep_binaries_out() {
 #[tokio::test]
 async fn history_pages_from_the_head_cursor() {
     let (directory, workspace) = temporary_project().await;
-    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     let entries = managed_entries(&["openflow.toml"]);
     let initial = initialize(&workspace, &entries).await;
     let mut head = initial.commit().clone();
@@ -417,7 +417,7 @@ async fn history_pages_from_the_head_cursor() {
 #[tokio::test]
 async fn conflict_states_are_reported_before_writing() {
     let (directory, workspace) = temporary_project().await;
-    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     let entries = managed_entries(&["openflow.toml"]);
     let initial = initialize(&workspace, &entries).await;
 
@@ -488,7 +488,7 @@ async fn conflict_states_are_reported_before_writing() {
 #[tokio::test]
 async fn commit_identity_comes_from_the_request() {
     let (directory, workspace) = temporary_project().await;
-    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     let entries = managed_entries(&["openflow.toml"]);
     let initial = initialize(&workspace, &entries).await;
     write_disk(&directory, "openflow.toml", b"schema_version = 4\n");
@@ -527,7 +527,7 @@ async fn commit_identity_comes_from_the_request() {
 #[tokio::test]
 async fn checkpoint_only_rewrites_listed_paths() {
     let (directory, workspace) = temporary_project().await;
-    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     write_disk(&directory, "docs/a.md", b"a one\n");
     write_disk(&directory, "docs/b.md", b"b one\n");
     let entries = managed_entries(&["openflow.toml", "docs/a.md", "docs/b.md"]);
@@ -603,7 +603,7 @@ async fn checkpoint_only_rewrites_listed_paths() {
 #[tokio::test]
 async fn initialization_rejects_an_existing_repository() {
     let (directory, workspace) = temporary_project().await;
-    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     let entries = managed_entries(&["openflow.toml"]);
     initialize(&workspace, &entries).await;
     let error = workspace
@@ -630,7 +630,7 @@ async fn initialization_rejects_missing_entries() {
 #[tokio::test]
 async fn concurrent_initialization_creates_one_repository() {
     let (directory, workspace) = temporary_project().await;
-    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     let entries = managed_entries(&["openflow.toml"]);
     let token = cancel();
     let (first, second) = tokio::join!(
@@ -657,7 +657,7 @@ async fn concurrent_initialization_creates_one_repository() {
 #[tokio::test]
 async fn cancelled_initialization_writes_nothing() {
     let (directory, workspace) = temporary_project().await;
-    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     let entries = managed_entries(&["openflow.toml"]);
     let token = cancel();
     token.cancel();
@@ -805,7 +805,7 @@ fn refresh_index_stat(directory: &tempfile::TempDir) {
 #[tokio::test]
 async fn staged_changes_block_the_checkpoint() {
     let (directory, workspace) = temporary_project().await;
-    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     let entries = managed_entries(&["openflow.toml"]);
     let initial = initialize(&workspace, &entries).await;
 
@@ -826,7 +826,7 @@ async fn staged_changes_block_the_checkpoint() {
 #[tokio::test]
 async fn interrupted_index_update_is_repaired() {
     let (directory, workspace) = temporary_project().await;
-    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     let entries = managed_entries(&["openflow.toml"]);
     let initial = initialize(&workspace, &entries).await;
     let index_before = std::fs::read(directory.path().join(".git/index")).expect("index");
@@ -875,7 +875,7 @@ async fn interrupted_index_update_is_repaired() {
 #[tokio::test]
 async fn a_stat_refresh_after_an_interrupted_checkpoint_is_repaired() {
     let (directory, workspace) = temporary_project().await;
-    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     let entries = managed_entries(&["openflow.toml"]);
     let initial = initialize(&workspace, &entries).await;
     let index_before = std::fs::read(directory.path().join(".git/index")).expect("index");
@@ -938,7 +938,7 @@ async fn a_stat_refresh_after_an_interrupted_checkpoint_is_repaired() {
 #[tokio::test]
 async fn staged_changes_after_an_interrupted_checkpoint_are_preserved() {
     let (directory, workspace) = temporary_project().await;
-    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     let entries = managed_entries(&["openflow.toml"]);
     let initial = initialize(&workspace, &entries).await;
     let index_before = std::fs::read(directory.path().join(".git/index")).expect("index");
@@ -989,7 +989,7 @@ async fn staged_changes_after_an_interrupted_checkpoint_are_preserved() {
 #[tokio::test]
 async fn detached_head_blocks_the_checkpoint() {
     let (directory, workspace) = temporary_project().await;
-    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     let entries = managed_entries(&["openflow.toml"]);
     let initial = initialize(&workspace, &entries).await;
 
@@ -1014,7 +1014,7 @@ async fn detached_head_blocks_the_checkpoint() {
 #[tokio::test]
 async fn cancelled_checkpoint_preserves_the_head() {
     let (directory, workspace) = temporary_project().await;
-    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     let entries = managed_entries(&["openflow.toml"]);
     let initial = initialize(&workspace, &entries).await;
 
@@ -1042,7 +1042,7 @@ async fn cancelled_checkpoint_preserves_the_head() {
 #[tokio::test]
 async fn nested_repository_files_are_not_committed() {
     let (directory, workspace) = temporary_project().await;
-    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     write_disk(&directory, "entities/sub/.git", b"gitdir: elsewhere\n");
     write_disk(&directory, "entities/sub/doc.xml", b"<doc/>\n");
     let entries = managed_entries(&["openflow.toml", "entities/sub/doc.xml"]);
@@ -1064,7 +1064,7 @@ async fn nested_repository_files_are_not_committed() {
 #[tokio::test]
 async fn history_pages_stay_on_the_pinned_head() {
     let (directory, workspace) = temporary_project().await;
-    write_disk(&directory, "openflow.toml", b"schema_version = 2\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     let entries = managed_entries(&["openflow.toml"]);
     let initial = initialize(&workspace, &entries).await;
     write_disk(&directory, "openflow.toml", b"schema_version = 3\n");

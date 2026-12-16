@@ -7,7 +7,7 @@ field = "endpoint"
 
 [[case]]
 id = "unsupported_version"
-before = 'schema_version = 2'
+before = 'schema_version = 3'
 after = 'schema_version = 999'
 diagnostic = "manifest.unsupported_version"
 field = "schema_version"

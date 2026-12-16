@@ -513,7 +513,7 @@ impl Display for NodeKey {
 }
 
 pub const MANIFEST_FILE_NAME: &str = "openflow.toml";
-pub const MANIFEST_SCHEMA_VERSION: u32 = 2;
+pub const MANIFEST_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]

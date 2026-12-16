@@ -654,6 +654,7 @@ fn analyze_manifest(
         diagnostics: Vec::new(),
     };
 
+    let expected_version = format!("schema_version = {MANIFEST_SCHEMA_VERSION}");
     match root.get("schema_version") {
         None => {
             let point = root_insertion_offset(root, body, offset);
@@ -661,7 +662,7 @@ fn analyze_manifest(
                 DiagnosticCode::REQUIRED_FIELD,
                 point..point,
                 Some("schema_version"),
-                Some("schema_version = 2"),
+                Some(&expected_version),
             );
         }
         Some(item) => match item.as_integer() {
@@ -671,7 +672,7 @@ fn analyze_manifest(
                     DiagnosticCode::UNSUPPORTED_VERSION,
                     item_value_range(item, offset),
                     Some("schema_version"),
-                    Some("schema_version = 2"),
+                    Some(&expected_version),
                 );
                 return Parsed::invalid(analysis.diagnostics);
             }
