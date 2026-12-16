@@ -838,7 +838,7 @@ impl RenderOnce for MediaGrid {
                         });
                         let extractor = state.extractor.clone();
                         extractor.update(cx, |extractor, cx| {
-                            extractor.set_active(active_ids, cx);
+                            extractor.set_active("media-grid", active_ids, cx);
                             extractor.request_items(&extraction_items, cx);
                         });
                     });

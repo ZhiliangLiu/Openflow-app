@@ -4241,7 +4241,7 @@ pub fn reference_effect(
     consumer: Consumer,
     model: &ModelSchema,
 ) -> ReferenceEffect {
-    reference_effect_with_mode(target, form, consumer, model, CompileMode::Execution)
+    reference_effect_with_mode(target, form, consumer, model, CompileMode::Execution, false)
 }
 
 fn reference_effect_with_mode(
@@ -4250,6 +4250,7 @@ fn reference_effect_with_mode(
     consumer: Consumer,
     model: &ModelSchema,
     mode: CompileMode,
+    suppress_implicit_visual: bool,
 ) -> ReferenceEffect {
     let selector = form.selector().or_else(|| target.target().selector());
     let mut effect = ReferenceEffect::default();
@@ -4411,6 +4412,14 @@ fn reference_effect_with_mode(
             }
             effect.push_text(entity_text(target));
             if !implicit_media_allowed(&consumer, model) {
+                return effect;
+            }
+            if suppress_implicit_visual
+                && selector.is_none()
+                && target
+                    .media()
+                    .is_some_and(|media| !media.media_type().is_audio())
+            {
                 return effect;
             }
             if let Some(media) = target.media() {
@@ -5617,6 +5626,40 @@ pub fn compile_prompt_for_preview(
     )
 }
 
+fn record_explicit_visual_media(
+    snapshot: &SemanticSnapshot,
+    resolved: &ResolvedTarget,
+    roots: &mut BTreeSet<SymbolId>,
+    variants: &mut BTreeSet<(SymbolId, SymbolId)>,
+) {
+    if resolved.category() != SymbolCategory::Media {
+        return;
+    }
+    let Some(media) = resolved.media() else {
+        return;
+    };
+    if media.media_type().is_audio() {
+        return;
+    }
+    let Some(root) = resolved.source_symbol() else {
+        return;
+    };
+    let Some(root_row) = snapshot.row(root.as_str()) else {
+        return;
+    };
+    if root_row.category() != SymbolCategory::Entity {
+        return;
+    }
+    roots.insert(root.clone());
+    if let Some(variant) = snapshot
+        .row(resolved.address())
+        .and_then(|row| row.members().first())
+        .cloned()
+    {
+        variants.insert((root.clone(), variant));
+    }
+}
+
 fn resolve_explicit_input(
     snapshot: &SemanticSnapshot,
     target: &Target,
@@ -5935,6 +5978,8 @@ fn compile_with_prompt(
         .cloned()
         .collect::<Vec<_>>();
     input_usages.sort_by_key(|usage| usage.range.start);
+    let mut explicit_visual_roots: BTreeSet<SymbolId> = BTreeSet::new();
+    let mut explicit_visual_variants: BTreeSet<(SymbolId, SymbolId)> = BTreeSet::new();
     for (index, usage) in input_usages.iter().enumerate() {
         let Some(role) = usage.role.as_deref().and_then(InputRole::parse) else {
             diagnostics.push(
@@ -5959,6 +6004,14 @@ fn compile_with_prompt(
         if role == InputRole::Sequence {
             continue;
         }
+        if role != InputRole::SystemContext {
+            record_explicit_visual_media(
+                snapshot,
+                &resolved,
+                &mut explicit_visual_roots,
+                &mut explicit_visual_variants,
+            );
+        }
         if let Some(media) = resolved.media() {
             validate_frame_media(
                 snapshot,
@@ -5980,6 +6033,7 @@ fn compile_with_prompt(
             Consumer::Input(role),
             schema,
             compile_mode,
+            false,
         );
         for diagnostic in &effect.diagnostics {
             diagnostics.push(diagnostic.clone().with_range(usage.range.clone()));
@@ -6002,11 +6056,25 @@ fn compile_with_prompt(
     }
     let mut prompt_usages = prompt_input.usages.clone();
     prompt_usages.sort_by_key(|usage| usage.range.start);
+    let prompt_resolved = prompt_usages
+        .iter()
+        .map(|usage| resolve_internal(snapshot, &usage.target))
+        .collect::<Vec<_>>();
+    for resolved in &prompt_resolved {
+        if let Ok(resolved) = resolved {
+            record_explicit_visual_media(
+                snapshot,
+                resolved,
+                &mut explicit_visual_roots,
+                &mut explicit_visual_variants,
+            );
+        }
+    }
     let prompt_ranges = prompt_input.literal_ranges.clone();
     let literal_text = prompt_input.text.as_str();
     let decode_xml = prompt_input.decode_xml;
     let mut literal_cursor = prompt_ranges.first().map(|range| range.start).unwrap_or(0);
-    for (index, usage) in prompt_usages.iter().enumerate() {
+    for (index, (usage, resolved)) in prompt_usages.iter().zip(prompt_resolved).enumerate() {
         if !prompt_ranges.is_empty() {
             push_literal_prompt_ranges(
                 literal_text,
@@ -6019,7 +6087,7 @@ fn compile_with_prompt(
             literal_cursor = literal_cursor.max(usage.range.end);
         }
         let sequence = 1000u32.saturating_add(u32::try_from(index).unwrap_or(u32::MAX));
-        let resolved = match resolve_internal(snapshot, &usage.target) {
+        let resolved = match resolved {
             Ok(resolved) => resolved,
             Err(failure) => {
                 diagnostics.push(failure.diagnostic(&revision, &usage.segments));
@@ -6071,12 +6139,33 @@ fn compile_with_prompt(
                 &revision,
             );
         }
+        let suppress_implicit_visual = selector.is_none()
+            && match resolved.category() {
+                SymbolCategory::Entity => resolved
+                    .source_symbol()
+                    .is_some_and(|root| explicit_visual_roots.contains(root)),
+                SymbolCategory::Variant => resolved.source_symbol().is_some_and(|root| {
+                    snapshot
+                        .row(resolved.address())
+                        .and_then(|row| row.members().first())
+                        .is_some_and(|variant| {
+                            explicit_visual_variants.contains(&(root.clone(), variant.clone()))
+                        })
+                }),
+                SymbolCategory::Document
+                | SymbolCategory::Section
+                | SymbolCategory::Media
+                | SymbolCategory::GenerationNode
+                | SymbolCategory::TimeMarker
+                | SymbolCategory::Project => false,
+            };
         let effect = reference_effect_with_mode(
             &resolved,
             &usage.target,
             consumer.clone(),
             schema,
             compile_mode,
+            suppress_implicit_visual,
         );
         for diagnostic in &effect.diagnostics {
             diagnostics.push(diagnostic.clone().with_range(usage.range.clone()));

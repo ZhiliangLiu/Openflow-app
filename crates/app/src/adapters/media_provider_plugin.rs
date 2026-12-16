@@ -19,6 +19,7 @@ use providers::{
     ParameterSpec, ParameterValueType, PriceReference, PriceRequest, PromptSlotSyntax,
     ProviderBalance, ProviderDescriptor, ProviderError, ProviderModel, ProviderModelType,
     ProviderPrice, ProviderRegistry, ProviderTaskData, RequestBudget, SlotNumbering, VideoMode,
+    json_number_from_f64,
 };
 use semver::Version;
 use serde::Deserialize;
@@ -3215,7 +3216,11 @@ fn generate_parameters(request: &MediaRequest) -> Result<(String, String), Provi
             String::new()
         }
         MediaRequest::Video(video) => {
-            insert_optional(&mut values, "duration", video.duration.map(Value::from));
+            insert_optional(
+                &mut values,
+                "duration",
+                video.duration.map(json_number_from_f64),
+            );
             insert_optional(
                 &mut values,
                 "resolution",
@@ -3226,7 +3231,11 @@ fn generate_parameters(request: &MediaRequest) -> Result<(String, String), Provi
                 "ratio",
                 video.ratio.as_deref().map(Value::from),
             );
-            insert_optional(&mut values, "fps", video.frame_rate.map(Value::from));
+            insert_optional(
+                &mut values,
+                "fps",
+                video.frame_rate.map(json_number_from_f64),
+            );
             insert_optional(
                 &mut values,
                 "generate_audio",
@@ -3269,9 +3278,21 @@ fn generate_parameters(request: &MediaRequest) -> Result<(String, String), Provi
                 "sample_rate",
                 audio.sample_rate.map(Value::from),
             );
-            insert_optional(&mut values, "speed", audio.speed.map(Value::from));
-            insert_optional(&mut values, "volume", audio.volume.map(Value::from));
-            insert_optional(&mut values, "pitch", audio.pitch.map(Value::from));
+            insert_optional(
+                &mut values,
+                "speed",
+                audio.speed.map(json_number_from_f64),
+            );
+            insert_optional(
+                &mut values,
+                "volume",
+                audio.volume.map(json_number_from_f64),
+            );
+            insert_optional(
+                &mut values,
+                "pitch",
+                audio.pitch.map(json_number_from_f64),
+            );
             insert_optional(
                 &mut values,
                 "emotion",
@@ -3580,13 +3601,16 @@ mod tests {
         CONNECTION_KEY_PATH, LEGACY_CONNECTION_KEY_PATH, LoopbackGrant, WasmLimits,
         canonical_auth_origin, classify_call_error,
         compress_image_to_fit, decode_base64, deferred_retry_delay, extract_provider_configs,
-        extract_secret, hmac_sha256_hex, infer_mime, load_or_create_connection_key,
-        load_template_bytes, media_type_from_url, parse_balance, parse_price,
-        parse_provider_catalog, parse_provider_rules, validate_provider_settings,
+        extract_secret, generate_parameters, hmac_sha256_hex, infer_mime,
+        load_or_create_connection_key, load_template_bytes, media_type_from_url, parse_balance,
+        parse_price, parse_provider_catalog, parse_provider_rules, validate_provider_settings,
         validate_staging_file, valid_auth_header,
     };
     use plugins::{PluginError, PluginErrorCode, PluginMediaType, ProviderCatalog, StagingFile};
-    use providers::{PromptSlotSyntax, ProviderError, RequestBudget, SlotNumbering};
+    use providers::{
+        AudioRequest, MediaRequest, MediaSelection, PromptSlotSyntax, ProviderError, RequestBudget,
+        SlotNumbering, VideoRequest,
+    };
     use semver::Version;
     use serde_json::{Map, Value, json};
     use std::collections::BTreeSet;
@@ -4377,6 +4401,35 @@ mod tests {
         let url = url::Url::parse("https://cdn.example.com/clip.weba").expect("url");
         assert_eq!(media_type_from_url(&url), Some(providers::MediaType::Audio));
         assert_eq!(infer_mime(&url, providers::MediaType::Audio), "audio/webm");
+    }
+
+    #[test]
+    fn generate_parameters_serializes_whole_numbers_as_integers() {
+        let selection = MediaSelection::new("google", "gemini-omni-1.2-flash");
+        let mut video = VideoRequest::new(selection.clone(), "waves at sunset");
+        video.duration = Some(8.0);
+        video.frame_rate = Some(24.0);
+        let (parameters, _) =
+            generate_parameters(&MediaRequest::Video(video)).expect("parameters");
+        assert_eq!(parameters, r#"{"duration":8,"fps":24}"#);
+
+        let mut video = VideoRequest::new(selection.clone(), "waves at sunset");
+        video.duration = Some(8.5);
+        let (parameters, _) =
+            generate_parameters(&MediaRequest::Video(video)).expect("parameters");
+        assert_eq!(parameters, r#"{"duration":8.5}"#);
+
+        let mut audio =
+            AudioRequest::new(selection, Some("hello".to_owned()), None).expect("audio request");
+        audio.speed = Some(1.0);
+        audio.volume = Some(2.0);
+        audio.pitch = Some(-3.0);
+        let (parameters, _) =
+            generate_parameters(&MediaRequest::Audio(audio)).expect("parameters");
+        let parameters: Value = serde_json::from_str(&parameters).expect("parameters json");
+        assert_eq!(parameters.get("speed"), Some(&Value::from(1)));
+        assert_eq!(parameters.get("volume"), Some(&Value::from(2)));
+        assert_eq!(parameters.get("pitch"), Some(&Value::from(-3)));
     }
 }
 

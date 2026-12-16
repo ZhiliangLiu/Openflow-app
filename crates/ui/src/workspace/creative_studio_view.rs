@@ -205,7 +205,11 @@ impl StudioPosters {
         let was_active = self.active.replace(!videos.is_empty());
         if was_active || !videos.is_empty() {
             self.service.update(cx, |service, cx| {
-                service.set_active(videos.iter().map(|item| item.id().clone()).collect(), cx);
+                service.set_active(
+                    "creative-studio",
+                    videos.iter().map(|item| item.id().clone()).collect(),
+                    cx,
+                );
                 service.request_items(videos, cx);
             });
         }

@@ -786,20 +786,23 @@ workspace.inspector.inputs.capability_limit:
   en: '%{role} ≤ %{max}'
   zh-CN: '%{role} ≤ %{max}'
 workspace.inspector.inputs.frame.last:
-  en: 'Last frame (#last)'
-  zh-CN: '尾帧 (#last)'
+  en: 'Last frame'
+  zh-CN: '尾帧'
 workspace.inspector.inputs.frame.first:
-  en: 'First frame (#first)'
-  zh-CN: '首帧 (#first)'
+  en: 'First frame'
+  zh-CN: '首帧'
 workspace.inspector.inputs.frame.time:
-  en: 'Specific time (#t=)'
-  zh-CN: '指定时间 (#t=)'
+  en: 'Specific time'
+  zh-CN: '指定时间'
 workspace.inspector.inputs.frame.frame:
-  en: 'Specific frame (#f=)'
-  zh-CN: '指定帧 (#f=)'
+  en: 'Specific frame'
+  zh-CN: '指定帧'
 workspace.inspector.inputs.frame.sequence:
   en: 'Sequence only (no frame)'
   zh-CN: '仅顺序（不传画面）'
+workspace.inspector.inputs.frame.mode_label:
+  en: 'Frame'
+  zh-CN: '画面'
 workspace.inspector.inputs.time_placeholder:
   en: '13.5s or 2500ms'
   zh-CN: '13.5s 或 2500ms'
@@ -863,6 +866,9 @@ workspace.inspector.inputs.picker_source_media:
 workspace.inspector.generation.compiled_prompt:
   en: 'Compiled prompt'
   zh-CN: '编译后的提示词'
+workspace.inspector.generation.copy_compiled_prompt:
+  en: 'Copy compiled prompt'
+  zh-CN: '复制编译后的提示词'
 workspace.inspector.generation.slots_title:
   en: 'Compiled slots'
   zh-CN: '编译槽位'
