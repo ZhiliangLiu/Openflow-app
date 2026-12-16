@@ -10,10 +10,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, ElementId, Entity, EventEmitter, Focusable as _,
+    AnyElement, App, Bounds, Context, ElementId, Entity, EventEmitter, Focusable as _, Font,
     InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    TestSupportExt as _, Window, deferred, div, rems,
+    TestSupportExt as _, TextRun, Window, deferred, div, font, rems,
 };
 use project_model::{SemanticSnapshot, SymbolId, completion_context};
 use rich_text::{EditorEvent, RichTextEditor, SourceHighlight, SourceHighlightTone};
@@ -27,7 +27,10 @@ use crate::agent::composer::{
     outgoing_text, parse_at_trigger, render_pending_mention_tray, scope_breadcrumb,
     unified_candidates,
 };
-use crate::agent::markdown_block::render_markdown_block;
+use crate::agent::markdown_block::{
+    CachedStyledText, ChatTextSelectionHandle, render_markdown_block, selectable_alert,
+    styled_plain_text,
+};
 use crate::design::icons::{Concept, concept};
 use crate::design::mention_picker::{
     MentionCandidateKind, MentionPicker, MentionState, canvas_image_candidates,
@@ -39,7 +42,8 @@ use crate::design::reference_details::AttachedOverlay;
 use crate::design::toast::Toast;
 use crate::design::{
     ActionState, IconButton, InlineAlert, MultiStateButton, ReferenceAnchor, StatusTone, Surface,
-    SurfaceVariant, action_button_sized, apply_mention, diagnostic_key, text_scale, typography,
+    SurfaceVariant, action_button_sized, apply_mention, diagnostic_key, scaled, text_scale,
+    typography,
 };
 use crate::i18n::localize_error;
 use crate::state::preferences::{AGENT_DEFAULT_MODEL_KEY, agent_model_key};
@@ -464,9 +468,22 @@ pub(crate) async fn resolve_agent_selection(
     }))
 }
 
-fn render_compact_diff(display: &ProposalDiffDisplay, max_lines: usize, cx: &App) -> AnyElement {
+fn render_compact_diff(
+    display: &ProposalDiffDisplay,
+    max_lines: usize,
+    id_prefix: &str,
+    selection: Option<&ChatTextSelectionHandle>,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
+    let metrics = theme.style.typography(TypographyRole::Code, size);
+    let font_size = scaled(metrics.size, cx);
+    let line_height = scaled(metrics.line_height, cx);
+    let code_font = Font {
+        weight: metrics.weight,
+        ..font(metrics.family)
+    };
     let source = display.source.as_str();
     let added_bg = theme.surface_tint(theme.colors.status.success);
     let removed_bg = theme.surface_tint(theme.colors.status.danger);
@@ -482,65 +499,105 @@ fn render_compact_diff(display: &ProposalDiffDisplay, max_lines: usize, cx: &App
     let truncated = lines.len() > max_lines;
     let visible = lines.into_iter().take(max_lines);
     let mut column = v_flex().w_full().min_w_0().gap_1();
-    for range in visible {
-        let mut line = h_flex().w_full().min_w_0().flex_wrap();
-        let mut cursor = range.start;
+    for (line_index, range) in visible.enumerate() {
+        let line_end = if range.end > range.start
+            && source.as_bytes().get(range.end - 1) == Some(&b'\n')
+        {
+            range.end - 1
+        } else {
+            range.end
+        };
+        let content_range = range.start..line_end.max(range.start);
+        let content = source.get(content_range.clone()).unwrap_or_default();
+        let mut runs: Vec<TextRun> = Vec::new();
+        let mut cursor = content_range.start;
         let mut highlights = display
             .highlights
             .iter()
             .filter(|highlight| {
-                highlight.range.start < range.end && highlight.range.end > range.start
+                highlight.range.start < content_range.end
+                    && highlight.range.end > content_range.start
             })
             .peekable();
-        while cursor < range.end {
+        while cursor < content_range.end {
             let Some(highlight) = highlights.peek() else {
-                let text = &source[cursor..range.end];
-                line = line.child(
-                    typography(div(), TypographyRole::Code, size, cx)
-                        .min_w_0()
-                        .whitespace_normal()
-                        .child(SharedString::from(text.to_owned())),
-                );
+                let len = content_range.end.saturating_sub(cursor);
+                if len > 0 {
+                    runs.push(TextRun {
+                        len,
+                        font: code_font.clone(),
+                        color: theme.colors.text.primary,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    });
+                }
+                cursor = content_range.end;
                 break;
             };
-            let highlight_start = highlight.range.start.max(range.start);
+            let highlight_start = highlight
+                .range
+                .start
+                .max(content_range.start)
+                .max(cursor);
             if cursor < highlight_start {
-                let text = &source[cursor..highlight_start];
-                line = line.child(
-                    typography(div(), TypographyRole::Code, size, cx)
-                        .min_w_0()
-                        .whitespace_normal()
-                        .child(SharedString::from(text.to_owned())),
-                );
+                let len = highlight_start.saturating_sub(cursor);
+                if len > 0 {
+                    runs.push(TextRun {
+                        len,
+                        font: code_font.clone(),
+                        color: theme.colors.text.primary,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    });
+                }
             }
-            let highlight_end = highlight.range.end.min(range.end);
+            let highlight_end = highlight.range.end.min(content_range.end).max(cursor);
             if highlight_start < highlight_end {
-                let text = &source[highlight_start..highlight_end];
-                let color = match highlight.tone {
+                let len = highlight_end.saturating_sub(highlight_start);
+                let background = match highlight.tone {
                     SourceHighlightTone::Added => added_bg,
                     SourceHighlightTone::Removed => removed_bg,
                     _ => added_bg,
                 };
-                line = line.child(
-                    typography(div(), TypographyRole::Code, size, cx)
-                        .min_w_0()
-                        .whitespace_normal()
-                        .rounded(theme.style.radius.sm)
-                        .bg(color)
-                        .child(SharedString::from(text.to_owned())),
-                );
+                runs.push(TextRun {
+                    len,
+                    font: code_font.clone(),
+                    color: theme.colors.text.primary,
+                    background_color: Some(background),
+                    underline: None,
+                    strikethrough: None,
+                });
             }
             cursor = highlight_end.max(cursor);
             highlights.next();
         }
-        column = column.child(div().w_full().min_w_0().child(line));
+        let element = CachedStyledText::new(
+            ElementId::Name(
+                format!("prompt-proposal-diff-{id_prefix}-{line_index}").into(),
+            ),
+            SharedString::from(content.to_owned()),
+            runs,
+            font_size,
+            line_height,
+        );
+        let element = match selection {
+            Some(selection) => element.with_selection(selection),
+            None => element,
+        };
+        column = column.child(div().w_full().min_w_0().child(element));
     }
     if truncated {
-        column = column.child(
-            typography(div(), TypographyRole::Caption, size, cx)
-                .text_color(theme.colors.text.muted)
-                .child(t!("prompt_help.diff.more_lines").into_owned()),
+        let more = styled_plain_text(
+            ElementId::Name(format!("prompt-proposal-diff-more-{id_prefix}").into()),
+            SharedString::from(t!("prompt_help.diff.more_lines").into_owned()),
+            TypographyRole::Caption,
+            theme.colors.text.muted,
+            selection,
+            cx,
         );
+        column = column.child(div().w_full().min_w_0().child(more));
     }
     column.into_any_element()
 }
@@ -3096,6 +3153,7 @@ pub(crate) fn render_prompt_proposal_card(
     running: bool,
     busy: bool,
     actions: PromptProposalCardActions,
+    selection: Option<&ChatTextSelectionHandle>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
@@ -3179,30 +3237,41 @@ pub(crate) fn render_prompt_proposal_card(
         );
     if let Some(summary) = summary {
         column = column.child(
-            typography(div(), TypographyRole::Body, size, cx)
-                .text_color(theme.colors.text.secondary)
-                .child(SharedString::from(summary)),
+            div().min_w_0().child(styled_plain_text(
+                ElementId::Name(format!("prompt-proposal-summary-{call_id}").into()),
+                SharedString::from(summary),
+                TypographyRole::Body,
+                theme.colors.text.secondary,
+                selection,
+                cx,
+            )),
         );
     }
     if matches!(status, app::PromptProposalStatus::Invalid) {
         for (index, message) in diagnostics.iter().enumerate() {
-            column = column.child(
-                InlineAlert::new(
-                    ElementId::Name(format!("prompt-proposal-diagnostic-{call_id}-{index}").into()),
-                    message.clone(),
-                )
-                .tone(StatusTone::Danger),
-            );
+            column = column.child(selectable_alert(
+                ElementId::Name(format!("prompt-proposal-diagnostic-{call_id}-{index}").into()),
+                message.clone(),
+                None,
+                StatusTone::Danger,
+                None,
+                None,
+                selection,
+                cx,
+            ));
         }
     }
     if stale {
-        column = column.child(
-            InlineAlert::new(
-                ElementId::Name(format!("prompt-proposal-stale-{call_id}").into()),
-                t!("prompt_help.stale").into_owned(),
-            )
-            .tone(StatusTone::Warning),
-        );
+        column = column.child(selectable_alert(
+            ElementId::Name(format!("prompt-proposal-stale-{call_id}").into()),
+            SharedString::from(t!("prompt_help.stale").into_owned()),
+            None,
+            StatusTone::Warning,
+            None,
+            None,
+            selection,
+            cx,
+        ));
     }
     let decided = matches!(
         status,
@@ -3214,6 +3283,8 @@ pub(crate) fn render_prompt_proposal_card(
         column = column.child(render_compact_diff(
             &display,
             if expanded { 12 } else { 6 },
+            call_id,
+            selection,
             cx,
         ));
     }

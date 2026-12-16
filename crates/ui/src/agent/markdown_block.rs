@@ -2,23 +2,26 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::{Sizable as _, Size};
+use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AvailableSpace, Bounds, ClipboardItem, Element, ElementId, Font, FontStyle,
-    FontWeight, GlobalElementId, Hsla, InspectorElementId, InteractiveElement as _, IntoElement,
-    LayoutId, ParentElement as _, Pixels, SharedString, StrikethroughStyle, Style, Styled as _,
-    TextAlign, TextRun, UnderlineStyle, Window, WrappedLine, div, font, point, px, size,
+    AnyElement, App, AvailableSpace, Bounds, ClickEvent, ClipboardItem, CursorStyle, Element,
+    ElementId, FocusHandle, Font, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior,
+    Hsla, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, SharedString,
+    StrikethroughStyle, Style, Styled as _, TextAlign, TextRun, UnderlineStyle, Window,
+    WrappedLine, div, fill, font, point, px, size,
 };
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::icons::{Concept, concept};
-use crate::design::{IconButton, scaled, typography};
+use crate::design::icons::{Concept, concept, status};
+use crate::design::{ActionButton, IconButton, StatusTone, scaled, typography};
 
 const PARSED_MARKDOWN_CACHE_CAPACITY: usize = 512;
 const SHAPED_STYLED_CACHE_CAPACITY: usize = 512;
@@ -622,6 +625,804 @@ fn hash_runs(runs: &[TextRun]) -> u64 {
     hasher.finish()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextSelectionPoint {
+    segment: SharedString,
+    offset: usize,
+}
+
+impl TextSelectionPoint {
+    pub fn new(segment: impl Into<SharedString>, offset: usize) -> Self {
+        Self {
+            segment: segment.into(),
+            offset,
+        }
+    }
+
+    pub fn segment(&self) -> &SharedString {
+        &self.segment
+    }
+
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+}
+
+#[derive(Clone)]
+pub struct ChatTextSegment {
+    key: SharedString,
+    bounds: Bounds<Pixels>,
+    text: SharedString,
+    lines: Arc<Vec<WrappedLine>>,
+    line_height: Pixels,
+    align: TextAlign,
+}
+
+impl ChatTextSegment {
+    pub fn new(
+        key: impl Into<SharedString>,
+        text: impl Into<SharedString>,
+        bounds: Bounds<Pixels>,
+        lines: Arc<Vec<WrappedLine>>,
+        line_height: Pixels,
+        align: TextAlign,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            bounds,
+            text: text.into(),
+            lines,
+            line_height,
+            align,
+        }
+    }
+
+    pub fn key(&self) -> &SharedString {
+        &self.key
+    }
+
+    pub fn text(&self) -> &SharedString {
+        &self.text
+    }
+
+    pub fn byte_offset_at(&self, position: Point<Pixels>) -> usize {
+        if self.text.is_empty() || self.lines.is_empty() {
+            return 0;
+        }
+        if position.y < self.bounds.top() {
+            return 0;
+        }
+        if position.y >= self.bounds.bottom() {
+            return self.text.len();
+        }
+        let line_height = self.line_height;
+        if f32::from(line_height) <= 0. {
+            return 0;
+        }
+        let mut cursor_y = self.bounds.top();
+        let mut line_start_ix = 0usize;
+        for wrapped_line in self.lines.iter() {
+            let line_block_height = wrapped_line.size(line_height).height;
+            let line_bottom = cursor_y + line_block_height;
+            if position.y < line_bottom {
+                let local_y = (position.y - cursor_y).max(Pixels::ZERO);
+                let visual_index = ((local_y / line_height) as usize)
+                    .min(wrapped_line.wrap_boundaries().len());
+                let visual_spans = wrapped_line_visual_spans(wrapped_line);
+                let (visual_start, visual_end) = visual_spans
+                    .get(visual_index)
+                    .copied()
+                    .unwrap_or((Pixels::ZERO, wrapped_line.width()));
+                let align_shift = aligned_subline_offset(
+                    self.align,
+                    self.bounds.size.width,
+                    visual_start,
+                    visual_end,
+                );
+                let local = point(
+                    position.x - self.bounds.left() - align_shift,
+                    local_y,
+                );
+                let index = match wrapped_line.closest_index_for_position(local, line_height) {
+                    Ok(index) | Err(index) => index,
+                };
+                let offset = line_start_ix.saturating_add(index);
+                return clamp_char_boundary(&self.text, offset);
+            }
+            cursor_y = line_bottom;
+            line_start_ix = line_start_ix
+                .saturating_add(wrapped_line.len())
+                .saturating_add(1);
+        }
+        self.text.len()
+    }
+
+    pub fn selection_rects(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+        selection_rects_for_lines(
+            self.bounds,
+            self.lines.as_slice(),
+            self.line_height,
+            self.align,
+            range,
+        )
+    }
+}
+
+struct SelectionSpan {
+    start_index: usize,
+    start_offset: usize,
+    end_index: usize,
+    end_offset: usize,
+}
+
+#[derive(Default)]
+pub struct ChatTextSelection {
+    segments: Vec<ChatTextSegment>,
+    anchor: Option<TextSelectionPoint>,
+    focus: Option<TextSelectionPoint>,
+    dragging: bool,
+}
+
+impl ChatTextSelection {
+    pub fn begin_frame(&mut self) {
+        self.segments.clear();
+    }
+
+    pub fn register_segment(&mut self, segment: ChatTextSegment) {
+        if let Some(existing) = self
+            .segments
+            .iter_mut()
+            .find(|item| item.key == segment.key)
+        {
+            *existing = segment;
+        } else {
+            self.segments.push(segment);
+        }
+    }
+
+    pub fn segments(&self) -> &[ChatTextSegment] {
+        &self.segments
+    }
+
+    pub fn clear(&mut self) {
+        self.anchor = None;
+        self.focus = None;
+        self.dragging = false;
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.dragging
+    }
+
+    pub fn stop_dragging(&mut self) {
+        self.dragging = false;
+    }
+
+    pub fn segment(&self, key: &str) -> Option<&ChatTextSegment> {
+        self.segments.iter().find(|segment| segment.key.as_ref() == key)
+    }
+
+    pub fn segment_index(&self, key: &str) -> Option<usize> {
+        self.segments
+            .iter()
+            .position(|segment| segment.key.as_ref() == key)
+    }
+
+    pub fn set_selection(
+        &mut self,
+        anchor: TextSelectionPoint,
+        focus: TextSelectionPoint,
+        dragging: bool,
+    ) {
+        self.anchor = Some(anchor);
+        self.focus = Some(focus);
+        self.dragging = dragging;
+    }
+
+    pub fn press(&mut self, key: &str, offset: usize, click_count: usize, extend: bool) {
+        let Some(segment) = self.segment(key) else {
+            return;
+        };
+        let offset = clamp_char_boundary(&segment.text, offset);
+        let point = TextSelectionPoint::new(segment.key.clone(), offset);
+        if extend && self.anchor.is_some() {
+            self.focus = Some(point);
+            self.dragging = true;
+            return;
+        }
+        match click_count {
+            0 | 1 => self.set_selection(point.clone(), point, true),
+            2 => self.select_word_at(key, offset),
+            _ => self.select_segment(key),
+        }
+    }
+
+    pub fn select_word_at(&mut self, key: &str, offset: usize) {
+        let Some(segment) = self.segment(key) else {
+            return;
+        };
+        let range = word_range_in_text(&segment.text, offset);
+        let segment_key = segment.key.clone();
+        self.set_selection(
+            TextSelectionPoint::new(segment_key.clone(), range.start),
+            TextSelectionPoint::new(segment_key, range.end),
+            false,
+        );
+    }
+
+    pub fn select_segment(&mut self, key: &str) {
+        let Some(segment) = self.segment(key) else {
+            return;
+        };
+        let len = segment.text.len();
+        let segment_key = segment.key.clone();
+        self.set_selection(
+            TextSelectionPoint::new(segment_key.clone(), 0),
+            TextSelectionPoint::new(segment_key, len),
+            false,
+        );
+    }
+
+    pub fn contains_point(&self, position: Point<Pixels>) -> bool {
+        self.segments
+            .iter()
+            .any(|segment| segment.bounds.contains(&position))
+    }
+
+    pub fn segment_offset(&self, key: &str, position: Point<Pixels>) -> Option<usize> {
+        self.segment(key).map(|segment| segment.byte_offset_at(position))
+    }
+
+    pub fn nearest_selection_point(&self, position: Point<Pixels>) -> Option<TextSelectionPoint> {
+        if self.segments.is_empty() {
+            return None;
+        }
+        if let Some(segment) = self
+            .segments
+            .iter()
+            .find(|segment| segment.bounds.contains(&position))
+        {
+            return Some(TextSelectionPoint::new(
+                segment.key.clone(),
+                segment.byte_offset_at(position),
+            ));
+        }
+        let mut band_candidate: Option<(&ChatTextSegment, Pixels)> = None;
+        for segment in &self.segments {
+            if position.y < segment.bounds.top() || position.y > segment.bounds.bottom() {
+                continue;
+            }
+            let horizontal_distance = if position.x < segment.bounds.left() {
+                segment.bounds.left() - position.x
+            } else if position.x > segment.bounds.right() {
+                position.x - segment.bounds.right()
+            } else {
+                Pixels::ZERO
+            };
+            if band_candidate.is_none_or(|(_, best)| horizontal_distance < best) {
+                band_candidate = Some((segment, horizontal_distance));
+            }
+        }
+        if let Some((segment, _)) = band_candidate {
+            return Some(TextSelectionPoint::new(
+                segment.key.clone(),
+                segment.byte_offset_at(position),
+            ));
+        }
+        let mut nearest: Option<(&ChatTextSegment, Pixels, bool)> = None;
+        for segment in &self.segments {
+            let (distance, before) = if position.y < segment.bounds.top() {
+                (segment.bounds.top() - position.y, true)
+            } else if position.y > segment.bounds.bottom() {
+                (position.y - segment.bounds.bottom(), false)
+            } else {
+                continue;
+            };
+            if nearest.is_none_or(|(_, best, _)| distance < best) {
+                nearest = Some((segment, distance, before));
+            }
+        }
+        match nearest {
+            Some((segment, _, true)) => {
+                Some(TextSelectionPoint::new(segment.key.clone(), 0))
+            }
+            Some((segment, _, false)) => Some(TextSelectionPoint::new(
+                segment.key.clone(),
+                segment.text.len(),
+            )),
+            None => self
+                .segments
+                .first()
+                .map(|segment| TextSelectionPoint::new(segment.key.clone(), 0)),
+        }
+    }
+
+    pub fn update_drag(&mut self, position: Point<Pixels>) -> bool {
+        if !self.dragging {
+            return false;
+        }
+        let Some(point) = self.nearest_selection_point(position) else {
+            return false;
+        };
+        if self.focus.as_ref() == Some(&point) {
+            return false;
+        }
+        self.focus = Some(point);
+        true
+    }
+
+    fn ordered_span(&self) -> Option<SelectionSpan> {
+        let anchor = self.anchor.as_ref()?;
+        let focus = self.focus.as_ref()?;
+        let anchor_index = self.segment_index(anchor.segment.as_ref())?;
+        let focus_index = self.segment_index(focus.segment.as_ref())?;
+        let anchor_segment = self.segments.get(anchor_index)?;
+        let focus_segment = self.segments.get(focus_index)?;
+        let anchor_offset = clamp_char_boundary(&anchor_segment.text, anchor.offset);
+        let focus_offset = clamp_char_boundary(&focus_segment.text, focus.offset);
+        let anchor_position = (anchor_index, anchor_offset);
+        let focus_position = (focus_index, focus_offset);
+        let (start, end) = if anchor_position <= focus_position {
+            (anchor_position, focus_position)
+        } else {
+            (focus_position, anchor_position)
+        };
+        Some(SelectionSpan {
+            start_index: start.0,
+            start_offset: start.1,
+            end_index: end.0,
+            end_offset: end.1,
+        })
+    }
+
+    pub fn selection_range_for(&self, key: &str) -> Option<Range<usize>> {
+        let span = self.ordered_span()?;
+        let index = self.segment_index(key)?;
+        let segment = self.segments.get(index)?;
+        let len = segment.text.len();
+        let (start, end) = if span.start_index == span.end_index {
+            if index != span.start_index {
+                return None;
+            }
+            (span.start_offset.min(len), span.end_offset.min(len))
+        } else if index == span.start_index {
+            (span.start_offset.min(len), len)
+        } else if index == span.end_index {
+            (0, span.end_offset.min(len))
+        } else if index > span.start_index && index < span.end_index {
+            (0, len)
+        } else {
+            return None;
+        };
+        let start = clamp_char_boundary(&segment.text, start);
+        let end = clamp_char_boundary(&segment.text, end);
+        if end <= start {
+            None
+        } else {
+            Some(start..end)
+        }
+    }
+
+    pub fn selected_text(&self) -> String {
+        let Some(span) = self.ordered_span() else {
+            return String::new();
+        };
+        let mut parts = Vec::new();
+        for (index, segment) in self.segments.iter().enumerate() {
+            if index < span.start_index || index > span.end_index {
+                continue;
+            }
+            let Some(range) = self.selection_range_for(segment.key.as_ref()) else {
+                continue;
+            };
+            let segment_text: &str = segment.text.as_ref();
+            let Some(text) = segment_text.get(range) else {
+                continue;
+            };
+            if !text.is_empty() {
+                parts.push(text);
+            }
+        }
+        parts.join("\n")
+    }
+
+    pub fn has_non_empty_selection(&self) -> bool {
+        !self.selected_text().is_empty()
+    }
+}
+
+#[derive(Clone)]
+pub struct ChatTextSelectionHandle {
+    state: Rc<RefCell<ChatTextSelection>>,
+    focus_handle: Option<FocusHandle>,
+}
+
+impl ChatTextSelectionHandle {
+    pub fn new(focus_handle: FocusHandle) -> Self {
+        Self {
+            state: Rc::new(RefCell::new(ChatTextSelection::default())),
+            focus_handle: Some(focus_handle),
+        }
+    }
+
+    pub fn detached() -> Self {
+        Self {
+            state: Rc::new(RefCell::new(ChatTextSelection::default())),
+            focus_handle: None,
+        }
+    }
+
+    pub fn begin_frame(&self) {
+        self.state.borrow_mut().begin_frame();
+    }
+
+    pub fn register_segment(&self, segment: ChatTextSegment) {
+        self.state.borrow_mut().register_segment(segment);
+    }
+
+    pub fn selection_range_for(&self, key: &str) -> Option<Range<usize>> {
+        self.state.borrow().selection_range_for(key)
+    }
+
+    pub fn selected_text(&self) -> String {
+        self.state.borrow().selected_text()
+    }
+
+    pub fn has_non_empty_selection(&self) -> bool {
+        self.state.borrow().has_non_empty_selection()
+    }
+
+    pub fn clear(&self) -> bool {
+        let mut state = self.state.borrow_mut();
+        let had_selection = state.anchor.is_some() || state.focus.is_some() || state.dragging;
+        state.clear();
+        had_selection
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.state.borrow().is_dragging()
+    }
+
+    pub fn stop_dragging(&self) -> bool {
+        let mut state = self.state.borrow_mut();
+        let was_dragging = state.is_dragging();
+        state.stop_dragging();
+        was_dragging
+    }
+
+    pub fn contains_point(&self, position: Point<Pixels>) -> bool {
+        self.state.borrow().contains_point(position)
+    }
+
+    pub fn segment_offset(&self, key: &str, position: Point<Pixels>) -> Option<usize> {
+        self.state.borrow().segment_offset(key, position)
+    }
+
+    pub fn press(&self, key: &str, offset: usize, click_count: usize, extend: bool) {
+        self.state
+            .borrow_mut()
+            .press(key, offset, click_count, extend);
+    }
+
+    pub fn update_drag(&self, position: Point<Pixels>) -> bool {
+        self.state.borrow_mut().update_drag(position)
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        if let Some(focus_handle) = &self.focus_handle {
+            window.focus(focus_handle, cx);
+        }
+    }
+}
+
+pub struct ChatSelectionEventLayer {
+    selection: ChatTextSelectionHandle,
+}
+
+impl ChatSelectionEventLayer {
+    pub fn new(selection: ChatTextSelectionHandle) -> Self {
+        Self { selection }
+    }
+}
+
+impl Element for ChatSelectionEventLayer {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (window.request_layout(Style::default(), None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Self::PrepaintState {
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        _cx: &mut App,
+    ) {
+        let selection = self.selection.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _cx| {
+            if !phase.bubble() || event.button != MouseButton::Left {
+                return;
+            }
+            if !selection.has_non_empty_selection() {
+                return;
+            }
+            if selection.contains_point(event.position) {
+                return;
+            }
+            if selection.clear() {
+                window.refresh();
+            }
+        });
+        let selection = self.selection.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _cx| {
+            if !phase.bubble() || !selection.is_dragging() {
+                return;
+            }
+            if event.pressed_button != Some(MouseButton::Left) {
+                selection.stop_dragging();
+                return;
+            }
+            if selection.update_drag(event.position) {
+                window.refresh();
+            }
+        });
+        let selection = self.selection.clone();
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, _cx| {
+            if phase.bubble() && event.button == MouseButton::Left {
+                selection.stop_dragging();
+            }
+        });
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WordClass {
+    Word,
+    Whitespace,
+    Other,
+}
+
+impl WordClass {
+    fn of(character: char) -> Self {
+        if character == '_' || character.is_alphanumeric() {
+            Self::Word
+        } else if character.is_whitespace() {
+            Self::Whitespace
+        } else {
+            Self::Other
+        }
+    }
+}
+
+pub fn word_range_in_text(text: &str, offset: usize) -> Range<usize> {
+    if text.is_empty() {
+        return 0..0;
+    }
+    let mut cursor = clamp_char_boundary(text, offset);
+    if cursor == text.len() {
+        cursor = text
+            .get(..cursor)
+            .and_then(|prefix| prefix.char_indices().next_back())
+            .map_or(0, |(index, _)| index);
+    }
+    let Some(character) = text.get(cursor..).and_then(|rest| rest.chars().next()) else {
+        return cursor..cursor;
+    };
+    let class = WordClass::of(character);
+    if class == WordClass::Other {
+        return cursor..cursor + character.len_utf8();
+    }
+    let start = text
+        .get(..cursor)
+        .unwrap_or_default()
+        .chars()
+        .rev()
+        .take_while(|previous| WordClass::of(*previous) == class)
+        .fold(cursor, |offset, previous| offset - previous.len_utf8());
+    let end = cursor + character.len_utf8();
+    let end = text
+        .get(end..)
+        .unwrap_or_default()
+        .chars()
+        .take_while(|next| WordClass::of(*next) == class)
+        .fold(end, |offset, next| offset + next.len_utf8());
+    start..end
+}
+
+fn clamp_char_boundary(text: &str, offset: usize) -> usize {
+    let mut offset = offset.min(text.len());
+    while offset > 0 && !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
+}
+
+fn wrapped_line_subline_starts(wrapped_line: &WrappedLine) -> Vec<usize> {
+    let layout = &wrapped_line.unwrapped_layout;
+    let mut starts = Vec::with_capacity(wrapped_line.wrap_boundaries().len() + 1);
+    starts.push(0);
+    for boundary in wrapped_line.wrap_boundaries() {
+        let index = layout
+            .runs
+            .get(boundary.run_ix)
+            .and_then(|run| run.glyphs.get(boundary.glyph_ix))
+            .map_or(wrapped_line.len(), |glyph| glyph.index);
+        starts.push(index.min(wrapped_line.len()));
+    }
+    starts
+}
+
+fn wrapped_line_subline_spans(wrapped_line: &WrappedLine) -> Vec<(usize, usize)> {
+    let starts = wrapped_line_subline_starts(wrapped_line);
+    let mut spans = Vec::with_capacity(starts.len());
+    for (index, &start) in starts.iter().enumerate() {
+        let end = starts
+            .get(index + 1)
+            .copied()
+            .unwrap_or_else(|| wrapped_line.len())
+            .max(start);
+        spans.push((start, end));
+    }
+    spans
+}
+
+fn wrapped_line_visual_spans(wrapped_line: &WrappedLine) -> Vec<(Pixels, Pixels)> {
+    let layout = &wrapped_line.unwrapped_layout;
+    let mut starts = Vec::with_capacity(wrapped_line.wrap_boundaries().len() + 1);
+    starts.push(Pixels::ZERO);
+    for boundary in wrapped_line.wrap_boundaries() {
+        let start = layout
+            .runs
+            .get(boundary.run_ix)
+            .and_then(|run| run.glyphs.get(boundary.glyph_ix))
+            .map_or(layout.width, |glyph| glyph.position.x);
+        starts.push(start);
+    }
+    let mut spans = Vec::with_capacity(starts.len());
+    for (index, &start) in starts.iter().enumerate() {
+        let end = starts
+            .get(index + 1)
+            .copied()
+            .unwrap_or(layout.width)
+            .max(start);
+        spans.push((start, end));
+    }
+    spans
+}
+
+fn aligned_subline_offset(
+    align: TextAlign,
+    available_width: Pixels,
+    subline_start: Pixels,
+    subline_end: Pixels,
+) -> Pixels {
+    let line_width = subline_end - subline_start;
+    match align {
+        TextAlign::Left => Pixels::ZERO,
+        TextAlign::Center => (available_width - line_width) / 2.,
+        TextAlign::Right => available_width - line_width,
+    }
+}
+
+fn selection_rects_for_lines(
+    bounds: Bounds<Pixels>,
+    lines: &[WrappedLine],
+    line_height: Pixels,
+    align: TextAlign,
+    range: Range<usize>,
+) -> Vec<Bounds<Pixels>> {
+    let mut rects = Vec::new();
+    if range.is_empty() || line_height <= Pixels::ZERO {
+        return rects;
+    }
+    let mut cursor_y = bounds.top();
+    let mut line_start_ix = 0usize;
+    for wrapped_line in lines {
+        let line_len = wrapped_line.len();
+        let line_end_ix = line_start_ix.saturating_add(line_len);
+        let line_block_height = wrapped_line.size(line_height).height;
+        if line_len > 0 && range.start < line_end_ix && range.end > line_start_ix {
+            let local_start = range.start.saturating_sub(line_start_ix).min(line_len);
+            let local_end = range.end.saturating_sub(line_start_ix).min(line_len);
+            if local_end > local_start {
+                let byte_spans = wrapped_line_subline_spans(wrapped_line);
+                let visual_spans = wrapped_line_visual_spans(wrapped_line);
+                let subline_count = byte_spans.len().max(visual_spans.len());
+                for subline_index in 0..subline_count {
+                    let Some((subline_start, subline_end)) =
+                        byte_spans.get(subline_index).copied()
+                    else {
+                        continue;
+                    };
+                    let Some((visual_start, visual_end)) =
+                        visual_spans.get(subline_index).copied()
+                    else {
+                        continue;
+                    };
+                    let full_subline = local_start <= subline_start
+                        && local_end >= subline_end
+                        && subline_end > subline_start;
+                    let selected_start = local_start.max(subline_start);
+                    let selected_end = local_end.min(subline_end);
+                    if !full_subline && selected_end <= selected_start {
+                        continue;
+                    }
+                    let subline_y = cursor_y + line_height * subline_index as f32;
+                    let rect = if full_subline {
+                        Bounds::from_corners(
+                            point(bounds.left(), subline_y),
+                            point(bounds.right(), subline_y + line_height),
+                        )
+                    } else {
+                        let start_x = if selected_start <= subline_start {
+                            Pixels::ZERO
+                        } else {
+                            wrapped_line
+                                .position_for_index(selected_start, line_height)
+                                .map_or(Pixels::ZERO, |position| position.x)
+                        };
+                        let end_x = if selected_end >= subline_end {
+                            visual_end - visual_start
+                        } else {
+                            wrapped_line
+                                .position_for_index(selected_end, line_height)
+                                .map_or(visual_end - visual_start, |position| position.x)
+                        };
+                        let align_shift = aligned_subline_offset(
+                            align,
+                            bounds.size.width,
+                            visual_start,
+                            visual_end,
+                        );
+                        let left = bounds.left() + align_shift + start_x;
+                        let right = bounds.left() + align_shift + end_x;
+                        Bounds::from_corners(
+                            point(left, subline_y),
+                            point(right.max(left), subline_y + line_height),
+                        )
+                    };
+                    if rect.size.width > Pixels::ZERO {
+                        rects.push(rect);
+                    }
+                }
+            }
+        }
+        cursor_y += line_block_height;
+        line_start_ix = line_end_ix.saturating_add(1);
+    }
+    rects
+}
+
 pub struct CachedStyledText {
     id: ElementId,
     align: TextAlign,
@@ -630,6 +1431,9 @@ pub struct CachedStyledText {
     runs_hash: u64,
     font_size: Pixels,
     line_height: Pixels,
+    fit_content: bool,
+    selection: Option<ChatTextSelectionHandle>,
+    segment_key: Option<SharedString>,
 }
 
 impl CachedStyledText {
@@ -649,7 +1453,27 @@ impl CachedStyledText {
             runs_hash,
             font_size,
             line_height,
+            fit_content: false,
+            selection: None,
+            segment_key: None,
         }
+    }
+
+    pub fn fit_content(mut self) -> Self {
+        self.fit_content = true;
+        self
+    }
+
+    pub fn with_selection(mut self, selection: &ChatTextSelectionHandle) -> Self {
+        self.segment_key = Some(SharedString::from(self.id.to_string()));
+        self.selection = Some(selection.clone());
+        self
+    }
+
+    fn segment_key(&self) -> SharedString {
+        self.segment_key
+            .clone()
+            .unwrap_or_else(|| SharedString::from(self.id.to_string()))
     }
 }
 
@@ -660,7 +1484,7 @@ pub struct CachedStyledLayoutState {
 
 impl Element for CachedStyledText {
     type RequestLayoutState = CachedStyledLayoutState;
-    type PrepaintState = ();
+    type PrepaintState = Option<Hitbox>;
 
     fn id(&self) -> Option<ElementId> {
         Some(self.id.clone())
@@ -686,6 +1510,7 @@ impl Element for CachedStyledText {
         let runs_hash = self.runs_hash;
         let font_size_bits = f32::from(font_size).to_bits();
         let line_height_bits = f32::from(line_height).to_bits();
+        let fit_content = self.fit_content;
 
         let shared_lines: Rc<RefCell<Arc<Vec<WrappedLine>>>> =
             Rc::new(RefCell::new(Arc::new(Vec::new())));
@@ -712,8 +1537,17 @@ impl Element for CachedStyledText {
                 if let Some((cached_lines, cached_height)) =
                     SHAPED_STYLED_CACHE.with(|cache| cache.borrow_mut().get(cache_key))
                 {
+                    let content_width = if fit_content {
+                        cached_lines
+                            .iter()
+                            .map(|line| line.size(line_height).width)
+                            .fold(Pixels::ZERO, |width, line_width| width.max(line_width))
+                            .min(wrap_width)
+                    } else {
+                        wrap_width
+                    };
                     *shared_lines.borrow_mut() = cached_lines;
-                    return size(wrap_width, cached_height);
+                    return size(content_width, cached_height);
                 }
 
                 let wrapped = match window.text_system().shape_text(
@@ -736,6 +1570,15 @@ impl Element for CachedStyledText {
                         height + line.size(line_height).height
                     })
                     .max(line_height);
+                let content_width = if fit_content {
+                    wrapped
+                        .iter()
+                        .map(|line| line.size(line_height).width)
+                        .fold(Pixels::ZERO, |width, line_width| width.max(line_width))
+                        .min(wrap_width)
+                } else {
+                    wrap_width
+                };
                 let lines_arc = Arc::new(wrapped.into_vec());
                 SHAPED_STYLED_CACHE.with(|cache| {
                     cache
@@ -743,7 +1586,7 @@ impl Element for CachedStyledText {
                         .insert(cache_key, lines_arc.clone(), final_height);
                 });
                 *shared_lines.borrow_mut() = lines_arc;
-                size(wrap_width, final_height)
+                size(content_width, final_height)
             }
         });
         (
@@ -759,11 +1602,23 @@ impl Element for CachedStyledText {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
         _cx: &mut App,
     ) -> Self::PrepaintState {
+        let selection = self.selection.as_ref().cloned()?;
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let lines = request_layout.lines.borrow().clone();
+        selection.register_segment(ChatTextSegment::new(
+            self.segment_key(),
+            self.text.clone(),
+            bounds,
+            lines,
+            request_layout.line_height,
+            self.align,
+        ));
+        Some(hitbox)
     }
 
     fn paint(
@@ -772,13 +1627,45 @@ impl Element for CachedStyledText {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         request_layout: &mut Self::RequestLayoutState,
-        _prepaint: &mut Self::PrepaintState,
+        prepaint: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
-        let mut cursor_y = bounds.origin.y;
         let line_height = request_layout.line_height;
         let lines = request_layout.lines.borrow().clone();
+        let segment_key = self.segment_key();
+        let selection_range = self
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.selection_range_for(segment_key.as_ref()));
+        if let (Some(selection), Some(hitbox)) = (self.selection.as_ref(), prepaint.as_ref()) {
+            window.set_cursor_style(CursorStyle::IBeam, hitbox);
+            let event_selection = selection.clone();
+            let event_hitbox = hitbox.clone();
+            let event_key = segment_key.clone();
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                if !phase.bubble()
+                    || event.button != MouseButton::Left
+                    || !event_hitbox.is_hovered(window)
+                {
+                    return;
+                }
+                let Some(offset) =
+                    event_selection.segment_offset(event_key.as_ref(), event.position)
+                else {
+                    return;
+                };
+                event_selection.focus(window, cx);
+                event_selection.press(
+                    event_key.as_ref(),
+                    offset,
+                    event.click_count,
+                    event.modifiers.shift,
+                );
+                window.refresh();
+            });
+        }
+        let mut cursor_y = bounds.origin.y;
         for wrapped_line in lines.iter() {
             let origin = point(bounds.origin.x, cursor_y);
             if let Err(error) = wrapped_line.paint_background(
@@ -791,6 +1678,19 @@ impl Element for CachedStyledText {
             ) {
                 logging::trace!(reason = ?error, "cached styled text background skipped");
             }
+            cursor_y += wrapped_line.size(line_height).height;
+        }
+        if let Some(range) = selection_range {
+            let color = cx.global::<AppTheme>().colors.accent.subtle;
+            for rect in
+                selection_rects_for_lines(bounds, lines.as_slice(), line_height, self.align, range)
+            {
+                window.paint_quad(fill(rect, color));
+            }
+        }
+        let mut cursor_y = bounds.origin.y;
+        for wrapped_line in lines.iter() {
+            let origin = point(bounds.origin.x, cursor_y);
             if let Err(error) = wrapped_line.paint(
                 origin,
                 line_height,
@@ -868,12 +1768,144 @@ fn build_spans_runs(
     (SharedString::from(combined), runs)
 }
 
+pub fn styled_plain_text(
+    id: ElementId,
+    text: impl Into<SharedString>,
+    role: TypographyRole,
+    color: Hsla,
+    selection: Option<&ChatTextSelectionHandle>,
+    cx: &App,
+) -> CachedStyledText {
+    let text = text.into();
+    let theme = cx.global::<AppTheme>();
+    let size_token = theme.style.default_size;
+    let metrics = theme.style.typography(role, size_token);
+    let run = TextRun {
+        len: text.len(),
+        font: Font {
+            weight: metrics.weight,
+            ..font(metrics.family)
+        },
+        color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let element = CachedStyledText::new(
+        id,
+        text,
+        vec![run],
+        scaled(metrics.size, cx),
+        scaled(metrics.line_height, cx),
+    );
+    match selection {
+        Some(selection) => element.with_selection(selection),
+        None => element,
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The alert keeps its message, detail, tone, action, close affordance and selection explicit."
+)]
+pub fn selectable_alert(
+    id: ElementId,
+    message: SharedString,
+    detail: Option<SharedString>,
+    tone: StatusTone,
+    action: Option<ActionButton>,
+    close: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    selection: Option<&ChatTextSelectionHandle>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    let metrics = theme.style.size_metrics(size);
+    let color = tone.color(theme);
+    let border_width = theme.style.border.width;
+    let parent_id = Arc::new(id.clone());
+    let single_line = detail.is_none();
+    let message_id = ElementId::NamedChild(parent_id.clone(), "message".into());
+    let message_text = styled_plain_text(
+        message_id,
+        message,
+        TypographyRole::Body,
+        theme.colors.text.primary,
+        selection,
+        cx,
+    );
+    let message_icon = Icon::new(status(tone))
+        .with_size(metrics.icon)
+        .text_color(color);
+    let message_row = h_flex()
+        .w_full()
+        .min_w_0()
+        .gap(theme.style.space.control_gap)
+        .when(single_line, |row| row.items_center())
+        .when(!single_line, |row| row.items_start())
+        .child(message_icon)
+        .child(div().flex_1().min_w_0().child(message_text));
+    let mut body = v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(theme.style.space.control_gap)
+        .child(message_row);
+    if let Some(detail) = detail {
+        let detail_id = ElementId::NamedChild(parent_id.clone(), "detail".into());
+        body = body.child(div().min_w_0().child(styled_plain_text(
+            detail_id,
+            detail,
+            TypographyRole::Body,
+            theme.colors.text.secondary,
+            selection,
+            cx,
+        )));
+    }
+    let close = close.map(|on_close| {
+        let close_id = ElementId::NamedChild(parent_id.clone(), "close".into());
+        div().flex_shrink_0().child(
+            IconButton::new(close_id, concept(Concept::Close), t!("shell.action.close"))
+                .with_size(Size::Small)
+                .on_click(move |event, window, cx| on_close(event, window, cx)),
+        )
+    });
+    let content = h_flex()
+        .flex_1()
+        .min_w_0()
+        .when(single_line, |row| row.items_center())
+        .when(!single_line, |row| row.items_start())
+        .gap(theme.style.space.control_gap)
+        .pt(theme.style.space.control_gap)
+        .pb(theme.style.space.control_gap)
+        .pr(theme.style.space.panel_padding)
+        .pl((theme.style.space.panel_padding - border_width * 2.).max(Pixels::ZERO))
+        .rounded(theme.style.radius.md)
+        .border_t(border_width)
+        .border_r(border_width)
+        .border_b(border_width)
+        .border_color(theme.colors.border.subtle)
+        .child(body)
+        .when_some(action, |row, action| row.child(action))
+        .when_some(close, |row, close| row.child(close));
+    h_flex()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .bg(theme.surface_tint(color))
+        .rounded(theme.style.radius.md)
+        .border_l(border_width * 3.)
+        .border_color(color)
+        .child(content)
+        .into_any_element()
+}
+
 fn styled_text_for_spans(
     id: ElementId,
     spans: &[InlineSpan],
     role: TypographyRole,
     base_color: Hsla,
     bold_override: bool,
+    selection: Option<&ChatTextSelectionHandle>,
     cx: &App,
 ) -> CachedStyledText {
     let theme = cx.global::<AppTheme>();
@@ -890,13 +1922,17 @@ fn styled_text_for_spans(
     };
     let (text, runs) =
         build_spans_runs(spans, &base_font, &mono_font, base_color, bold_override, cx);
-    CachedStyledText::new(
+    let element = CachedStyledText::new(
         id,
         text,
         runs,
         scaled(metrics.size, cx),
         scaled(metrics.line_height, cx),
-    )
+    );
+    match selection {
+        Some(selection) => element.with_selection(selection),
+        None => element,
+    }
 }
 
 pub fn render_markdown_block(
@@ -905,7 +1941,18 @@ pub fn render_markdown_block(
     muted: bool,
     cx: &App,
 ) -> AnyElement {
+    render_markdown_block_with_selection(id, source, muted, None, cx)
+}
+
+pub fn render_markdown_block_with_selection(
+    id: ElementId,
+    source: &Arc<str>,
+    muted: bool,
+    selection: Option<&ChatTextSelectionHandle>,
+    cx: &App,
+) -> AnyElement {
     let blocks = parse_markdown_blocks_cached(source);
+    let parent_key = id.to_string();
     let theme = cx.global::<AppTheme>();
     let size_token = theme.style.default_size;
     let gap = theme.style.space.control_gap;
@@ -926,12 +1973,11 @@ pub fn render_markdown_block(
     };
     let code_font_size = scaled(code_metrics.size, cx);
     let code_line_height = scaled(code_metrics.line_height, cx);
-    let source_hash = hash_str(source);
 
     let mut container = v_flex().id(id).w_full().min_w_0().gap(gap);
     for (block_index, block) in blocks.iter().enumerate() {
         let sub_id = ElementId::Name(SharedString::from(format!(
-            "md-{source_hash:x}-{block_index}"
+            "{parent_key}-md-{block_index}"
         )));
         match block {
             MarkdownBlock::Heading { level, spans } => {
@@ -941,7 +1987,13 @@ pub fn render_markdown_block(
                     _ => TypographyRole::Body,
                 };
                 container = container.child(div().w_full().min_w_0().child(styled_text_for_spans(
-                    sub_id, spans, role, base_color, true, cx,
+                    sub_id,
+                    spans,
+                    role,
+                    base_color,
+                    true,
+                    selection,
+                    cx,
                 )));
             }
             MarkdownBlock::Paragraph { spans } => {
@@ -951,6 +2003,7 @@ pub fn render_markdown_block(
                     TypographyRole::Body,
                     base_color,
                     false,
+                    selection,
                     cx,
                 )));
             }
@@ -974,6 +2027,7 @@ pub fn render_markdown_block(
                             TypographyRole::Body,
                             base_color,
                             false,
+                            selection,
                             cx,
                         ))),
                 );
@@ -1002,6 +2056,7 @@ pub fn render_markdown_block(
                             TypographyRole::Body,
                             base_color,
                             false,
+                            selection,
                             cx,
                         ))),
                 );
@@ -1020,6 +2075,7 @@ pub fn render_markdown_block(
                             TypographyRole::Body,
                             text_secondary,
                             false,
+                            selection,
                             cx,
                         )),
                 );
@@ -1036,7 +2092,7 @@ pub fn render_markdown_block(
             MarkdownBlock::CodeBlock { lang, code } => {
                 let copy_payload = code.clone();
                 let copy_id = ElementId::Name(SharedString::from(format!(
-                    "md-copy-{source_hash:x}-{block_index}"
+                    "{parent_key}-md-copy-{block_index}"
                 )));
                 let code_run = TextRun {
                     len: code.len(),
@@ -1053,6 +2109,10 @@ pub fn render_markdown_block(
                     code_font_size,
                     code_line_height,
                 );
+                let code_element = match selection {
+                    Some(selection) => code_element.with_selection(selection),
+                    None => code_element,
+                };
                 container = container.child(
                     v_flex()
                         .w_full()
@@ -1129,9 +2189,17 @@ pub fn render_markdown_block(
                         .gap(gap);
                     for (column_index, spans) in cells.iter().enumerate() {
                         let cell_id = ElementId::Name(SharedString::from(format!(
-                            "md-cell-{source_hash:x}-{block_index}-{row_index}-{column_index}"
+                            "{parent_key}-md-cell-{block_index}-{row_index}-{column_index}"
                         )));
-                        let mut text = styled_text_for_spans(cell_id, spans, role, color, header, cx);
+                        let mut text = styled_text_for_spans(
+                            cell_id,
+                            spans,
+                            role,
+                            color,
+                            header,
+                            selection,
+                            cx,
+                        );
                         text.align = alignments.get(column_index).copied().unwrap_or_default();
                         row = row.child(div().flex_1().min_w_0().overflow_hidden().child(text));
                     }
@@ -1149,9 +2217,85 @@ pub fn render_markdown_block(
 mod tests {
     use std::sync::Arc;
 
+    use gpui_kit::{Bounds, TextAlign, point, px, size};
+
     use super::{
-        MarkdownBlock, parse_inline_spans, parse_markdown_blocks, parse_markdown_blocks_cached,
+        ChatTextSegment, ChatTextSelection, MarkdownBlock, TextSelectionPoint,
+        parse_inline_spans, parse_markdown_blocks, parse_markdown_blocks_cached, word_range_in_text,
     };
+
+    fn selection_segment(key: &str, text: &str) -> ChatTextSegment {
+        ChatTextSegment::new(
+            key.to_owned(),
+            text.to_owned(),
+            Bounds::new(point(px(0.), px(0.)), size(px(200.), px(16.))),
+            Arc::new(Vec::new()),
+            px(16.),
+            TextAlign::Left,
+        )
+    }
+
+    #[test]
+    fn chat_selection_normalizes_ranges_across_segments_and_clears() {
+        let mut selection = ChatTextSelection::default();
+        selection.begin_frame();
+        selection.register_segment(selection_segment("a", "alpha"));
+        selection.register_segment(selection_segment("b", "beta gamma"));
+        assert_eq!(selection.selected_text(), "");
+        assert_eq!(selection.selection_range_for("a"), None);
+
+        selection.set_selection(
+            TextSelectionPoint::new("a", 1),
+            TextSelectionPoint::new("a", 4),
+            false,
+        );
+        assert_eq!(selection.selection_range_for("a"), Some(1..4));
+        assert_eq!(selection.selected_text(), "lph");
+
+        selection.set_selection(
+            TextSelectionPoint::new("b", 8),
+            TextSelectionPoint::new("a", 2),
+            true,
+        );
+        assert_eq!(selection.selection_range_for("a"), Some(2..5));
+        assert_eq!(selection.selection_range_for("b"), Some(0..8));
+        assert_eq!(selection.selected_text(), "pha\nbeta gam");
+
+        selection.clear();
+        assert_eq!(selection.selected_text(), "");
+        assert_eq!(selection.selection_range_for("a"), None);
+        assert!(!selection.has_non_empty_selection());
+    }
+
+    #[test]
+    fn chat_selection_clamps_offsets_to_character_boundaries() {
+        let mut selection = ChatTextSelection::default();
+        selection.begin_frame();
+        selection.register_segment(selection_segment("utf8", "aé中"));
+        selection.set_selection(
+            TextSelectionPoint::new("utf8", 0),
+            TextSelectionPoint::new("utf8", 2),
+            false,
+        );
+        assert_eq!(selection.selection_range_for("utf8"), Some(0..1));
+        assert_eq!(selection.selected_text(), "a");
+        selection.set_selection(
+            TextSelectionPoint::new("utf8", 1),
+            TextSelectionPoint::new("utf8", 3),
+            false,
+        );
+        assert_eq!(selection.selected_text(), "é");
+    }
+
+    #[test]
+    fn double_click_word_boundaries_cover_ascii_underscores_and_cjk() {
+        assert_eq!(word_range_in_text("hello_world again", 3), 0..11);
+        assert_eq!(word_range_in_text("hello_world again", 14), 12..17);
+        assert_eq!(word_range_in_text("你好，世界！", 1), 0..6);
+        assert_eq!(word_range_in_text("你好，世界！", 10), 9..15);
+        assert_eq!(word_range_in_text("你好，世界！", 7), 6..9);
+        assert_eq!(word_range_in_text("", 4), 0..0);
+    }
 
     #[test]
     fn parses_rich_markdown_blocks_accurately() {

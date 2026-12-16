@@ -2130,7 +2130,7 @@ impl TranscriptModel {
         self.active_text.push_str(text);
         let created = self.active_text_row.is_none();
         if created {
-            let text_view = cx.new(|cx| TextViewState::markdown("", cx));
+            let text_view = cx.new(|cx| TextViewState::markdown("", cx).selectable(true));
             let chunk_ix = self.stream_chunk_ix;
             self.stream_chunk_ix = self.stream_chunk_ix.saturating_add(1);
             self.note_new_row(cx);

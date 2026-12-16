@@ -179,6 +179,21 @@ agent.queue.edit:
 agent.queue.edit_blocked:
   en: 'Send or clear the composer before editing a queued message'
   zh-CN: '请先发送或清空输入框，再编辑排队消息'
+agent.queue.header:
+  en: 'Queued · %{count}'
+  zh-CN: '排队中 · %{count}'
+agent.queue.hint:
+  en: 'Runs in order after the current reply'
+  zh-CN: '当前回复完成后按序发送'
+agent.queue.clear:
+  en: 'Clear all'
+  zh-CN: '清空'
+agent.queue.collapse:
+  en: 'Collapse queue'
+  zh-CN: '收起队列'
+agent.queue.expand:
+  en: 'Expand queue'
+  zh-CN: '展开队列'
 agent.composer.jump_latest:
   en: 'Jump to latest'
   zh-CN: '回到最新消息'
