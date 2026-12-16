@@ -128,9 +128,9 @@ The example demonstrates usage only and is not a template; project content is wr
 Action timeline and physics of the shot where the rule peeks out (excerpt):
 
 ```text
-【动作时间轴】镜头 1 —（0.0–4.0 秒）机位与构图锁定，特写小禾的右手与铜锁。0.5 秒 她的指尖碰到锁面；1.0 秒 画外一个女人低声说："别开门。"；1.6 秒 她的手指停住，指节发白；2.8 秒 她把手缓缓收回半寸，铜锁仍在原位。4.0 秒硬切。
-【物理】铜锁表面有一层薄绿锈，指尖压过的地方留下一道亮痕；锁身沉，她收手时锁没有晃动。
-【台词】画外女声（1.0–1.6 秒）："别开门。"画面里没有人说话，小禾嘴唇闭合。
+【Action timeline】Shot 1 — (0.0–4.0 s) Camera position and composition locked, close-up of Xiao He's right hand and the brass lock. 0.5 s Her fingertip touches the lock face; 1.0 s A woman's voice off-screen says in a low voice: "Don't open the door."; 1.6 s Her fingers stop, knuckles turning white; 2.8 s She slowly withdraws her hand half an inch, and the brass lock stays where it was. 4.0 s Hard cut.
+【Physics】The brass lock has a thin layer of green rust; where the fingertip pressed, a bright streak remains; the lock body is heavy and does not move when she withdraws her hand.
+【Dialogue】Off-screen female voice (1.0–1.6 s): "Don't open the door." No one in the picture speaks; Xiao He's lips stay closed.
 ```
 
 The most common mistake: using subtitles to explain nouns such as "object-reading technique". Letting the audience see her touch the lock, hear the voice and stop her hand is clearer than any subtitle.

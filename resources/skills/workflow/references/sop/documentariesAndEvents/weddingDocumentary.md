@@ -67,7 +67,7 @@ A highlight reel is better short than long: rather drop a segment than add repea
 | Old photos and videos | Needed for the warm-up | No | Scan two weeks in advance |
 | Double backup | Required | — | Two copies on different devices, in a format the venue player can read |
 
-**Do not create evidential images**: marriage certificates, household registration books, engravings inside rings and guest lists use real material or are omitted. Generation only fills insert shots that were not filmed, marked as "reconstruction" (情景再现).
+**Do not create evidential images**: marriage certificates, household registration books, engravings inside rings and guest lists use real material or are omitted. Generation only fills insert shots that were not filmed, marked as "reconstruction".
 
 ## 6. Method references
 

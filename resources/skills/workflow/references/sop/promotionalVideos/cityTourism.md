@@ -112,7 +112,7 @@ This category does not use: story and dramaturgy, performance and action.
 
 The example only demonstrates usage; it is not a template, and project content is written according to reality; the place name is replaced with "a certain county".
 
-- Requirement: "我们县想在 11 月淡季拉一波周边城市的游客。" ("Our county wants to attract tourists from surrounding cities during the November off-season.")
+- Requirement: "Our county wants to attract tourists from surrounding cities during the November off-season."
 - Values: 3-minute main film + 4 vertical cutdowns; audience is the surrounding 3-hour high-speed rail circle; target action is "come and stay one night"; offline follow-through: a rice noodle shop on the old street gives a free breakfast bowl with a coupon.
 - One sentence: after watching, they know "if you're tired, come here for a bowl of rice noodles at 5 a.m.; 15 minutes by bus from the high-speed rail station".
 
@@ -120,10 +120,10 @@ Location table (S2 output):
 
 | Location | Name searchable on maps | Opening hours | How to shoot |
 |---|---|---|---|
-| 米粉店 (rice noodle shop) | 某县老街 × 记米粉 (× rice noodle shop, old street, a certain county) | 5:00–13:00 | Live action: from lighting the stove before dawn to the first bowl |
-| 晒腊肉的巷子 (alley for drying cured meat) | 某县 × 巷 (× alley, a certain county) | Around the winter solstice | Live action |
-| 竹编工坊 (bamboo weaving workshop) | 某县竹编非遗工坊 (bamboo weaving intangible heritage workshop, a certain county) | Reserve one day in advance | Live action of the complete weaving process |
-| 江边夜景 (riverside night view) | 某县滨江步道 (riverside promenade, a certain county) | All day | Live action; use one generated river-mist empty shot for the transition |
+| Rice noodle shop | X Ji Rice Noodles, Old Street, a certain county | 5:00–13:00 | Live action: from lighting the stove before dawn to the first bowl |
+| Alley for drying cured meat | X Alley, a certain county | Around the winter solstice | Live action |
+| Bamboo weaving workshop | Bamboo Weaving Intangible Heritage Workshop, a certain county | Reserve one day in advance | Live action of the complete weaving process |
+| Riverside night view | Riverside Promenade, a certain county | All day | Live action; use one generated river-mist empty shot for the transition |
 
 0:00–0:05 is the rice noodle shop's grandmother lifting the pot lid before dawn, steam rushing at the camera; 2:30–3:00 gives the bus route from the high-speed rail station to the old street and how to get the "rice noodle coupon".
 

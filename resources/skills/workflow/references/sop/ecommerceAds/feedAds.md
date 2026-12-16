@@ -111,7 +111,7 @@ This category does not use: story and dramaturgy, or the main track and group sc
 
 The example only demonstrates usage; it is not a template, and project content is written according to reality.
 
-- Requirement: "鞋子清洁泡沫，要投信息流，看下单。" ("Shoe cleaning foam, for feed ads, measured by orders.")
+- Requirement: "Shoe cleaning foam, for feed ads, measured by orders."
 - Values: sales measured by orders; 20-second body; immediate benefit "sale price + ends tonight at 24:00" (real); visual conflict "one dirty shoe wiped, one not"; 3 opening versions.
 - One sentence: the first 3 seconds promise "yellowed white shoes can be saved in 30 seconds", and the comparison shot later must deliver it.
 
@@ -119,9 +119,9 @@ Opening matrix (body 3–20 seconds shared by all three versions):
 
 | Version | Audience | Conflict | First frame | Large-text question |
 |---|---|---|---|---|
-| A | 学生 (students) | 体育课前发现鞋发黄 (shoes yellowed before PE class) | 泡沫"啪"地喷满一只脏鞋 (foam sprays over a dirty shoe) | "小白鞋发黄，30 秒能救吗？" ("White shoes yellowed — can they be saved in 30 seconds?") |
-| B | 通勤族 (commuters) | 周一早上鞋被踩脏 (shoes stepped on Monday morning) | 一只鞋擦过地铁台阶的泥水 (a shoe wipes through muddy water on subway steps) | "早上 7 点鞋脏了怎么办？" ("What do you do when your shoes get dirty at 7 a.m.?") |
-| C | 家长 (parents) | 孩子的鞋一天一脏 (children's shoes get dirty every day) | 小孩一脚踩进泥坑 (a child steps into a mud puddle) | "孩子的鞋还要天天刷？" ("Still scrubbing your child's shoes every day?") |
+| A | Students | Shoes yellowed before PE class | Foam sprays over a dirty shoe | "White shoes yellowed — can they be saved in 30 seconds?" |
+| B | Commuters | Shoes stepped on Monday morning | A shoe wipes through muddy water on subway steps | "What do you do when your shoes get dirty at 7 a.m.?" |
+| C | Parents | Children's shoes get dirty every day | A child steps into a mud puddle | "Still scrubbing your child's shoes every day?" |
 
 Body: 3–8 seconds water-free wash, one wipe; 8–15 seconds comparison of left and right shoes of the same pair (same camera position); 15–17.5 seconds "sale price × yuan, ends tonight at 24:00"; 17.5–20 seconds "tap the link below" with an arrow sticker.
 

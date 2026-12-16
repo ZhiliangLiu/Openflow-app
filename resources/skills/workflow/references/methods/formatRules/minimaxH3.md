@@ -4,7 +4,7 @@ Format and usage of MiniMax H3 video prompts. H3 reads the prompt as one timelin
 
 Inside Openflow `nodes/*.xml`, always write `@{...}` semantic references in `<prompt>`; Openflow compiles them to `<Picture N>` / `<Video N>` / `<Audio N>` automatically, so never hand-write those tags in XML. For shots over 15 seconds or multi-segment chaining, use a 20-step quality tier (`MiniMax-H3`, not Turbo/Lite) and follow [long-video-chaining](../../../../long-video-chaining/SKILL.md) for FL2V vs R2V mutual exclusion and handover wiring.
 
-**For the H3 model prompt:** key names, shot markers, tags, vocabulary and fixed sentences are the model's fixed syntax and must be used in English as-is — do not translate them, change case, or coin new words. The narration inside key values is written in Chinese.
+**For the H3 model prompt:** key names, shot markers, tags, vocabulary and fixed sentences are the model's fixed syntax and must be used in English as-is — do not translate them, change case, or coin new words. The narration inside key values follows the project content language; for a Chinese-language project, write it in Chinese.
 
 ## 1. When to choose H3
 
@@ -113,7 +113,7 @@ Missing or non-increasing timestamps will cut it into a slideshow. Express dista
 | Continued across shots | `<scenetrans>` |
 | Cut off mid-way | `<cutoff>` |
 | No dialogue | Explicitly write "no lines, lips closed throughout" |
-| On-screen text | Quote the verbatim text with English double quotes: `写着 "{verbatim}"` (literally "written: {verbatim}") |
+| On-screen text | Quote the verbatim text with English double quotes: `written "{verbatim}"` |
 
 Number speakers in speaking order `(S1)`, `(S2)`, and reuse the same number for the same person in later shots; write identity, tone and action outside the tag.
 
@@ -177,14 +177,14 @@ The subject from Image 1 performs the same movement as Video 1,
 in a plain studio with soft even lighting, full body in frame.
 ```
 
-When there is no image anchoring, there is no alignment line, and the body starts with `integrated_multimodal_description:`. Write the retention statement for action transfer into retention_analysis: `Video 1 的身体动作、节奏与走位被 attribute_transfer 到 <Subject 1>，保留表演时序但不复制画面。` (The body movement, rhythm and blocking of Video 1 are transferred with attribute_transfer to <Subject 1>, preserving the performance timing but not copying the picture.)
+When there is no image anchoring, there is no alignment line, and the body starts with `integrated_multimodal_description:`. Write the retention statement for action transfer into retention_analysis: `The body movement, rhythm and blocking of Video 1 are transferred with attribute_transfer to <Subject 1>, preserving the performance timing but not copying the picture.`
 
 ## 9. Negation and the capability boundary of references
 
 **There is no negative prompt; prose negation is the only negative control**, written at the end of detailed_description or on its own line. Three things must be locked:
 
-- **An object mentioned in a line is not a picture object**: when the line says "I remember that gun" (我记得那把枪), the picture should not show a gun.
-- **If you do not want a score, explicitly write "no score"** (无配乐); if you want a score, write instruments, rhythm and dynamics, and do not also write `N/A`.
+- **An object mentioned in a line is not a picture object**: when the line says "I remember that gun", the picture should not show a gun.
+- **If you do not want a score, explicitly write "no score"**; if you want a score, write instruments, rhythm and dynamics, and do not also write `N/A`.
 - **A character or group that should not appear gets its own line.**
 
 Ask yourself item by item: what is the model most likely to draw too much, draw too little, move which prop, change which piece of clothing. Writing the negation as "no strange things" leaves the model not knowing what to lock.

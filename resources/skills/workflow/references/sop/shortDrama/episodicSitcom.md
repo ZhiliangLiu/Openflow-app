@@ -114,22 +114,22 @@ This category does not use: script and narration.
 
 The example only demonstrates usage; it is not a template, and project content is written according to reality.
 
-- Requirement: "想做个暖一点的单元剧，每集一个小故事，在一个修车铺里。" ("Want to make a warmer unit drama, one small story per episode, set in a repair shop.")
+- Requirement: "Want to make a warmer unit drama, one small story per episode, set in a repair shop."
 - Values: 4 minutes per episode, 12 units per season; unit engine: fixed space (the repair shop at the residential compound entrance) + fixed people (owner Lao Zhou, apprentice A Jie, the bubble tea shop owner next door) + rule (each episode brings a "car with a story").
 - One sentence: what changes by one notch in this episode is "the relationship between the repair shop and the bubble tea shop loosens a little".
 
 | Time | Segment | Image and sound |
 |---|---|---|
-| 0:00–0:20 | Cold open | 一个穿西装的男人把一辆旧轿车推进铺子，后备箱一路弹开、合上、又弹开 (a man in a suit pushes an old sedan into the shop; the trunk pops open, closes, and pops open again) |
-| 0:20–0:50 | Unit problem established | 他要在下午三点前修好后备箱锁——婚礼要用这辆车去接新娘，车是他父亲留下的；老周说这锁的零件早停产了 (he needs the trunk lock fixed by 3 p.m. — the car is needed for a wedding to pick up the bride, and it was left by his father; Lao Zhou says the parts for this lock were discontinued long ago) |
-| 0:50–2:40 | Two rounds of trial and error | 阿杰网上买到"同款"锁，装上发现钥匙对不上，只剩一小时；老周想拆奶茶店冰柜的锁芯改装，店主不肯，两家第一次翻脸 (A Jie buys a "same model" lock online, installs it, and finds the key does not match; only an hour is left; Lao Zhou wants to take the lock cylinder from the bubble tea shop's freezer and adapt it; the owner refuses, and the two shops fall out for the first time) |
-| 2:40–3:40 | Settlement | 老周用一根鞋带把后备箱系死，打了个蝴蝶结；新郎看着结笑了，他父亲当年也这么系过 (Lao Zhou ties the trunk shut with a shoelace and makes a bow; the groom looks at the knot and smiles — his father used to tie it the same way) |
-| 3:40–4:00 | Return to steady state with a hook | 铺子恢复原样，半截鞋带挂在工具墙上；奶茶店店主隔着门问能不能借把钳子 (the shop returns to normal, half a shoelace hanging on the tool wall; the bubble tea shop owner asks through the door whether she can borrow a pair of pliers) |
+| 0:00–0:20 | Cold open | A man in a suit pushes an old sedan into the shop; the trunk pops open, closes, and pops open again |
+| 0:20–0:50 | Unit problem established | He needs the trunk lock fixed by 3 p.m. — the car is needed for a wedding to pick up the bride, and it was left by his father; Lao Zhou says the parts for this lock were discontinued long ago |
+| 0:50–2:40 | Two rounds of trial and error | A Jie buys a "same model" lock online, installs it, and finds the key does not match; only an hour is left; Lao Zhou wants to take the lock cylinder from the bubble tea shop's freezer and adapt it; the owner refuses, and the two shops fall out for the first time |
+| 2:40–3:40 | Settlement | Lao Zhou ties the trunk shut with a shoelace and makes a bow; the groom looks at the knot and smiles — his father used to tie it the same way |
+| 3:40–4:00 | Return to steady state with a hook | The shop returns to normal, half a shoelace hanging on the tool wall; the bubble tea shop owner asks through the door whether she can borrow a pair of pliers |
 
 Space constant (pasted verbatim into every clip of the season):
 
 ```text
-修车铺：卷帘门朝南，开在画面右侧；门内 3 米是举升机；左墙整面是工具墙，挂满扳手和一卷旧鞋带；后墙一扇小窗正对奶茶店的后门。午后阳光从卷帘门斜照进来，影子朝画面左后方。
+Repair shop: the roller shutter faces south and opens on the right side of the frame; three meters inside the door is the lift; the whole left wall is a tool wall covered with wrenches and a roll of old shoelace; a small window in the back wall faces the bubble tea shop's back door. Afternoon sunlight slants in through the roller shutter, throwing shadows toward the back left of the frame.
 ```
 
 The easiest mistake: writing the laugh as a witty line of dialogue. This episode's laugh and pang are both in the shoelace; it holds with the dialogue muted.
