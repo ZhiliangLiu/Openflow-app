@@ -11186,10 +11186,28 @@ mod tests {
             assert!(card_focus_visible(Some(&handle), window));
         });
         window.update(|window, cx| {
+            window.click("semantic-card-note-a", cx);
+        });
+        window.run_until_parked();
+        let focused_before = window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!window.last_input_was_keyboard());
             panel.update(cx, |panel, cx| panel.focus_canvas(window, cx));
             window.render_frame(cx);
             window.focus_next(cx);
             window.render_frame(cx);
+            let focused = panel
+                .read(cx)
+                .card_focus
+                .iter()
+                .find(|(_, handle)| handle.is_focused(window))
+                .map(|(node, _)| node.clone())
+                .expect("focus_next focuses a card");
+            assert!(!card_focus_visible(
+                panel.read(cx).card_focus.get(&focused),
+                window
+            ));
+            focused
         });
         window.simulate_keystrokes("tab");
         window.update(|window, cx| {
@@ -11197,12 +11215,16 @@ mod tests {
             let focused = panel
                 .read(cx)
                 .card_focus
-                .values()
-                .find(|handle| handle.is_focused(window))
-                .cloned()
+                .iter()
+                .find(|(_, handle)| handle.is_focused(window))
+                .map(|(node, _)| node.clone())
                 .expect("tab focuses a card");
+            assert_ne!(focused, focused_before);
             assert!(window.last_input_was_keyboard());
-            assert!(card_focus_visible(Some(&focused), window));
+            assert!(card_focus_visible(
+                panel.read(cx).card_focus.get(&focused),
+                window
+            ));
         });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
