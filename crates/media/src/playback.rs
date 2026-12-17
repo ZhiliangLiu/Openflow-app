@@ -305,6 +305,14 @@ pub trait PlaybackBackend: Send + Sync {
         request: ExtractionRequest,
     ) -> Result<(), PlaybackError>;
     fn cancel_extraction(&self, id: ExtractionId);
+
+    fn pulls_display_frames(&self) -> bool {
+        false
+    }
+
+    fn pull_display_frame(&self, _session: SessionId) -> Option<(Duration, VideoPixels)> {
+        None
+    }
 }
 
 pub enum PlaybackWork {
@@ -481,6 +489,8 @@ struct ExtractionQueue {
 struct FakeState {
     session: Option<FakeSession>,
     extraction: ExtractionQueue,
+    pulls_display_frames: bool,
+    display_frames: VecDeque<(SessionId, Duration)>,
 }
 
 impl FakeState {
@@ -615,6 +625,14 @@ impl FakePlaybackBackend {
             events.push(PlaybackEvent::Extracted(id, result));
         }
         self.emit(events);
+    }
+
+    pub fn set_pulls_display_frames(&self, pulls: bool) {
+        self.lock().pulls_display_frames = pulls;
+    }
+
+    pub fn queue_display_frame(&self, session: SessionId, pts: Duration) {
+        self.lock().display_frames.push_back((session, pts));
     }
 
     pub fn extraction_ids(&self) -> Vec<ExtractionId> {
@@ -875,6 +893,24 @@ impl PlaybackBackend for FakePlaybackBackend {
             }
         }
         self.emit(events);
+    }
+
+    fn pulls_display_frames(&self) -> bool {
+        self.lock().pulls_display_frames
+    }
+
+    fn pull_display_frame(&self, session: SessionId) -> Option<(Duration, VideoPixels)> {
+        let mut state = self.lock();
+        if !state.pulls_display_frames || !state.owns(session) {
+            return None;
+        }
+        let index = state
+            .display_frames
+            .iter()
+            .position(|(queued, _)| *queued == session)?;
+        let (_, pts) = state.display_frames.remove(index)?;
+        let pixels = blue_frame()?;
+        Some((pts, pixels))
     }
 }
 

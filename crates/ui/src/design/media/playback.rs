@@ -373,6 +373,7 @@ pub struct PlaybackSession {
     frame_revision: u64,
     frame_pts: Option<Duration>,
     still_frame: bool,
+    seek_pending: bool,
     seek: Option<SeekNote>,
     command_error: Option<PlaybackError>,
     return_action: Option<Rc<Handler>>,
@@ -397,6 +398,7 @@ impl PlaybackSession {
             frame_revision: 0,
             frame_pts: None,
             still_frame: false,
+            seek_pending: false,
             seek: None,
             command_error: None,
             return_action: None,
@@ -611,6 +613,7 @@ impl PlaybackRuntime {
                 other.snapshot.status = PlaybackStatus::Idle;
                 other.frame = None;
                 other.still_frame = false;
+                other.seek_pending = false;
             }
         }
         let work = self.arbiter.request(id, request);
@@ -716,6 +719,7 @@ impl PlaybackRuntime {
         let revision = {
             let entry = self.sessions.get_mut(&session)?;
             entry.revision = entry.revision.saturating_add(1);
+            entry.seek_pending = true;
             entry.still_frame = true;
             entry.frame_revision = entry.revision;
             entry.frame_pts = None;
@@ -738,6 +742,7 @@ impl PlaybackRuntime {
         let revision = {
             let entry = self.sessions.get_mut(&session)?;
             entry.revision = entry.revision.saturating_add(1);
+            entry.seek_pending = true;
             entry.still_frame = true;
             entry.frame_revision = entry.revision;
             entry.frame_pts = None;
@@ -753,6 +758,34 @@ impl PlaybackRuntime {
             .get(&session)
             .map(|entry| entry.frame_serial)
             .unwrap_or_default()
+    }
+
+    pub(crate) fn pulls_display_frames(&self) -> bool {
+        self.backend
+            .as_ref()
+            .is_some_and(|backend| backend.pulls_display_frames())
+    }
+
+    pub(crate) fn pull_display_frame(
+        &mut self,
+        session: SessionId,
+    ) -> Option<(u64, DisplayFrame)> {
+        let backend = self.backend.as_ref()?;
+        if !backend.pulls_display_frames() || !self.arbiter.accepts(session) {
+            return None;
+        }
+        let entry = self.sessions.get(&session)?;
+        if entry.snapshot.status != PlaybackStatus::Playing || entry.seek_pending {
+            return None;
+        }
+        let (pts, pixels) = backend.pull_display_frame(session)?;
+        let frame = display_frame(pixels)?;
+        let entry = self.sessions.get_mut(&session)?;
+        entry.frame = Some(frame.clone());
+        entry.frame_pts = Some(pts);
+        entry.still_frame = false;
+        entry.frame_serial = entry.frame_serial.saturating_add(1);
+        Some((entry.frame_serial, frame))
     }
 
     fn transport(
@@ -833,6 +866,9 @@ impl PlaybackRuntime {
                 if entry.snapshot.status == PlaybackStatus::Playing {
                     entry.still_frame = false;
                 }
+                if entry.snapshot.status == PlaybackStatus::Idle {
+                    entry.seek_pending = false;
+                }
             }
             PlaybackEvent::Frame {
                 session,
@@ -888,6 +924,7 @@ impl PlaybackRuntime {
                 if revision < entry.revision {
                     return;
                 }
+                entry.seek_pending = false;
                 entry.snapshot.position = position;
                 entry.snapshot.revision = revision;
                 entry.seek = Some(SeekNote {
@@ -910,6 +947,7 @@ impl PlaybackRuntime {
                 if revision < entry.revision {
                     return;
                 }
+                entry.seek_pending = false;
                 entry.seek = Some(SeekNote {
                     revision,
                     outcome: SeekOutcome::Failed(error),
@@ -1278,5 +1316,130 @@ mod tests {
         cx.run_until_parked();
         cx.update(stop_current);
         assert!(cx.update(|cx| runtime.read(cx).current().is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn pulled_display_frame_updates_frame_serial_while_playing(cx: &mut gpui::TestAppContext) {
+        let (runtime, fake) = cx.update(test_support::install);
+        fake.set_pulls_display_frames(true);
+        let session = cx.update(|cx| {
+            runtime.update(cx, |runtime, cx| {
+                runtime.open(
+                    PlaybackSource::new("/media/clip.webm"),
+                    PlaybackKind::Video,
+                    false,
+                    false,
+                    Some(PixelSize(640, 360)),
+                    cx,
+                )
+            })
+        });
+        fake.complete_open(session, Ok(test_support::metadata(Some(Duration::new(5, 0)))));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            runtime.update(cx, |runtime, cx| runtime.play(session, cx));
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|cx| runtime.read(cx).pulls_display_frames()));
+        let before = cx.update(|cx| runtime.read(cx).frame_serial(session));
+        fake.queue_display_frame(session, Duration::from_millis(80));
+        let pulled = cx.update(|cx| {
+            runtime.update(cx, |runtime, _| runtime.pull_display_frame(session))
+        });
+        let (serial, _frame) = pulled.expect("pulled frame");
+        assert_eq!(serial, before + 1);
+        assert_eq!(
+            cx.update(|cx| runtime.read(cx).frame_serial(session)),
+            serial
+        );
+    }
+
+    #[gpui_kit::test]
+    fn display_pull_returns_none_while_paused_or_seeking(cx: &mut gpui::TestAppContext) {
+        let (runtime, fake) = cx.update(test_support::install);
+        fake.set_pulls_display_frames(true);
+        let session = cx.update(|cx| {
+            runtime.update(cx, |runtime, cx| {
+                runtime.open(
+                    PlaybackSource::new("/media/clip.webm"),
+                    PlaybackKind::Video,
+                    false,
+                    false,
+                    Some(PixelSize(640, 360)),
+                    cx,
+                )
+            })
+        });
+        fake.complete_open(session, Ok(test_support::metadata(Some(Duration::new(5, 0)))));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            runtime.update(cx, |runtime, cx| runtime.play(session, cx));
+        });
+        cx.run_until_parked();
+        fake.queue_display_frame(session, Duration::from_millis(80));
+        cx.update(|cx| {
+            runtime.update(cx, |runtime, cx| runtime.pause(session, cx));
+        });
+        cx.run_until_parked();
+        let paused = cx.update(|cx| {
+            runtime.update(cx, |runtime, _| runtime.pull_display_frame(session))
+        });
+        assert!(paused.is_none());
+
+        cx.update(|cx| {
+            runtime.update(cx, |runtime, cx| runtime.play(session, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            runtime.update(cx, |runtime, cx| {
+                runtime.seek(session, Duration::from_millis(500), SeekMode::Accurate, cx);
+            });
+        });
+        let seeking = cx.update(|cx| {
+            runtime.update(cx, |runtime, _| runtime.pull_display_frame(session))
+        });
+        assert!(seeking.is_none());
+        cx.run_until_parked();
+        let resumed = cx.update(|cx| {
+            runtime.update(cx, |runtime, _| runtime.pull_display_frame(session))
+        });
+        assert!(resumed.is_some());
+    }
+
+    #[gpui_kit::test]
+    fn pulled_display_frame_accepts_lower_pts_after_loop_restart(cx: &mut gpui::TestAppContext) {
+        let (runtime, fake) = cx.update(test_support::install);
+        fake.set_pulls_display_frames(true);
+        let session = cx.update(|cx| {
+            runtime.update(cx, |runtime, cx| {
+                runtime.open(
+                    PlaybackSource::new("/media/clip.webm"),
+                    PlaybackKind::Video,
+                    false,
+                    false,
+                    Some(PixelSize(640, 360)),
+                    cx,
+                )
+            })
+        });
+        fake.complete_open(session, Ok(test_support::metadata(Some(Duration::new(5, 0)))));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            runtime.update(cx, |runtime, cx| runtime.play(session, cx));
+        });
+        cx.run_until_parked();
+        fake.queue_display_frame(session, Duration::from_millis(400));
+        let (first_serial, _first_frame) = cx
+            .update(|cx| runtime.update(cx, |runtime, _| runtime.pull_display_frame(session)))
+            .expect("first pulled frame");
+        fake.queue_display_frame(session, Duration::from_millis(40));
+        let (second_serial, _second_frame) = cx
+            .update(|cx| runtime.update(cx, |runtime, _| runtime.pull_display_frame(session)))
+            .expect("loop restart frame");
+        assert_eq!(second_serial, first_serial + 1);
+        assert_eq!(
+            cx.update(|cx| runtime.read(cx).frame_serial(session)),
+            second_serial
+        );
     }
 }

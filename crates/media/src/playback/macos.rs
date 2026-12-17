@@ -22,7 +22,10 @@ use objc2_core_graphics::{
     CGImageByteOrderInfo,
 };
 use objc2_core_media::{CMFormatDescription, CMTime};
-use objc2_core_video::{CVPixelBuffer, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange};
+use objc2_core_video::{
+    CVGetCurrentHostTime, CVGetHostClockFrequency, CVPixelBuffer,
+    kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+};
 use objc2_foundation::{NSDictionary, NSNumber, NSString, NSURL};
 
 use super::{
@@ -107,6 +110,7 @@ struct MainObjects {
     )]
     asset: Retained<AVURLAsset>,
     video_output: bool,
+    session: SessionId,
 }
 
 impl Drop for MainObjects {
@@ -238,43 +242,27 @@ impl Native {
         }
     }
 
-    fn item_status(&self) -> Option<ItemStatus> {
+    fn item_state(&self) -> Option<(ItemStatus, bool, Duration)> {
         with_main_objects(self.handle.id, |objects| {
-            match unsafe { objects.item.status() } {
+            let status = match unsafe { objects.item.status() } {
                 AVPlayerItemStatus::ReadyToPlay => ItemStatus::ReadyToPlay,
                 AVPlayerItemStatus::Failed => ItemStatus::Failed,
                 _ => ItemStatus::Unknown,
-            }
-        })
-        .ok()
-    }
-
-    fn playing_state(&self) -> Option<(bool, Duration)> {
-        with_main_objects(self.handle.id, |objects| {
+            };
             let time_control = unsafe { objects.player.timeControlStatus() };
             let waiting = time_control
                 == objc2_av_foundation::AVPlayerTimeControlStatus::WaitingToPlayAtSpecifiedRate;
             let position = duration_from_seconds(cm_seconds(unsafe { objects.item.currentTime() }))
                 .unwrap_or(Duration::ZERO);
-            (waiting, position)
+            (status, waiting, position)
         })
         .ok()
     }
 
     fn copy_frame(&self) -> Option<(Duration, MacVideoSurface)> {
         with_main_objects(self.handle.id, |objects| {
-            let output = &objects.output;
             let item_time = unsafe { objects.item.currentTime() };
-            if !unsafe { output.hasNewPixelBufferForItemTime(item_time) } {
-                return None;
-            }
-            let mut display_time = zero_time();
-            let buffer = unsafe {
-                output.copyPixelBufferForItemTime_itemTimeForDisplay(item_time, &mut display_time)
-            }?;
-            let pts = duration_from_seconds(cm_seconds(display_time))
-                .or_else(|| duration_from_seconds(cm_seconds(item_time)))?;
-            Some((pts, MacVideoSurface::new(buffer.into())))
+            copy_buffer_at(objects, item_time)
         })
         .ok()
         .flatten()
@@ -561,7 +549,9 @@ impl Live {
         if self.native.is_none() || self.status == PlaybackStatus::Error {
             return;
         }
-        let Some(item_status) = self.native.as_ref().and_then(Native::item_status) else {
+        let Some((item_status, waiting, position)) =
+            self.native.as_ref().and_then(Native::item_state)
+        else {
             return;
         };
         if item_status == ItemStatus::Failed {
@@ -570,7 +560,7 @@ impl Live {
         }
         match self.status {
             PlaybackStatus::Loading => self.tick_loading(item_status, events),
-            PlaybackStatus::Playing => self.tick_playing(events),
+            PlaybackStatus::Playing => self.tick_playing(waiting, position, events),
             PlaybackStatus::Idle
             | PlaybackStatus::Ready
             | PlaybackStatus::Paused
@@ -595,10 +585,12 @@ impl Live {
         }
     }
 
-    fn tick_playing(&mut self, events: &mut Vec<PlaybackEvent>) {
-        let Some((waiting, position)) = self.native.as_ref().and_then(Native::playing_state) else {
-            return;
-        };
+    fn tick_playing(
+        &mut self,
+        waiting: bool,
+        position: Duration,
+        events: &mut Vec<PlaybackEvent>,
+    ) {
         let near_end = self.duration().is_some_and(|duration| {
             !duration.is_zero() && position.saturating_add(Duration::from_millis(20)) >= duration
         });
@@ -611,9 +603,6 @@ impl Live {
         self.position = position;
         let buffering_changed = waiting != self.buffering;
         self.buffering = waiting;
-        if self.video_enabled {
-            self.pull_frame(events);
-        }
         if let Some(duration) = self.duration()
             && !duration.is_zero()
             && self.position.saturating_add(Duration::from_millis(20)) >= duration
@@ -744,7 +733,7 @@ impl Live {
         match probe {
             Ok(metadata) => {
                 let has_video = metadata.video.is_some();
-                match open_on_main(request, self.volume, self.muted, has_video) {
+                match open_on_main(self.session, request, self.volume, self.muted, has_video) {
                     Ok(handle) => {
                         self.metadata = Some(Arc::new(metadata));
                         self.native = Some(Native {
@@ -770,13 +759,14 @@ impl Live {
 }
 
 fn open_on_main(
+    session: SessionId,
     request: OpenRequest,
     volume: f32,
     muted: bool,
     has_video: bool,
 ) -> Result<MainHandle, PlaybackError> {
     run_on_main(Duration::from_secs(10), move |marker| {
-        let objects = create_on_main(marker, &request, volume, muted, has_video)?;
+        let objects = create_on_main(marker, session, &request, volume, muted, has_video)?;
         let id = NEXT_MAIN_HANDLE_ID.fetch_add(1, Ordering::Relaxed);
         MAIN_OBJECTS.with(|store| {
             store.borrow_mut().insert(id, objects);
@@ -790,6 +780,7 @@ fn open_on_main(
 
 fn create_on_main(
     marker: MainThreadMarker,
+    session: SessionId,
     request: &OpenRequest,
     volume: f32,
     muted: bool,
@@ -821,6 +812,7 @@ fn create_on_main(
         output,
         asset,
         video_output: has_video,
+        session,
     })
 }
 
@@ -865,6 +857,23 @@ where
             Ok(operation(objects))
         })
     })?
+}
+
+fn copy_buffer_at(
+    objects: &MainObjects,
+    item_time: CMTime,
+) -> Option<(Duration, MacVideoSurface)> {
+    let output = &objects.output;
+    if !unsafe { output.hasNewPixelBufferForItemTime(item_time) } {
+        return None;
+    }
+    let mut display_time = zero_time();
+    let buffer = unsafe {
+        output.copyPixelBufferForItemTime_itemTimeForDisplay(item_time, &mut display_time)
+    }?;
+    let pts = duration_from_seconds(cm_seconds(display_time))
+        .or_else(|| duration_from_seconds(cm_seconds(item_time)))?;
+    Some((pts, MacVideoSurface::new(buffer.into())))
 }
 
 fn schedule_on_main(block: &RcBlock<dyn Fn()>) -> Result<(), PlaybackError> {
@@ -1281,6 +1290,28 @@ impl PlaybackBackend for MacPlaybackBackend {
 
     fn cancel_extraction(&self, id: ExtractionId) {
         self.extraction.cancel(id);
+    }
+
+    fn pulls_display_frames(&self) -> bool {
+        true
+    }
+
+    fn pull_display_frame(&self, session: SessionId) -> Option<(Duration, VideoPixels)> {
+        if MainThreadMarker::new().is_none() {
+            return None;
+        }
+        objc2::rc::autoreleasepool(|_| {
+            MAIN_OBJECTS.with(|store| {
+                let store = store.borrow();
+                let objects = store
+                    .values()
+                    .find(|objects| objects.session == session && objects.video_output)?;
+                let host_seconds = CVGetCurrentHostTime() as f64 / CVGetHostClockFrequency();
+                let item_time = unsafe { objects.output.itemTimeForHostTime(host_seconds) };
+                copy_buffer_at(objects, item_time)
+                    .map(|(pts, surface)| (pts, VideoPixels::MacSurface(surface)))
+            })
+        })
     }
 }
 

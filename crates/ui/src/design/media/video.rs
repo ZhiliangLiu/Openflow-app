@@ -85,6 +85,7 @@ pub struct VideoPlayer {
     snapshot: PlaybackSnapshot,
     frame: Option<DisplayFrame>,
     frame_serial: u64,
+    display_pull_armed: bool,
     poster: Option<Arc<RenderImage>>,
     slider: Entity<SliderState>,
     focus: FocusHandle,
@@ -176,6 +177,7 @@ impl VideoPlayer {
             snapshot: PlaybackSnapshot::default(),
             frame: None,
             frame_serial: 0,
+            display_pull_armed: false,
             poster: None,
             slider,
             focus,
@@ -427,6 +429,45 @@ impl VideoPlayer {
         }
         self.arm_controls_timer(cx);
         cx.notify();
+    }
+
+    fn arm_display_pull(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.display_pull_armed {
+            return;
+        }
+        self.display_pull_armed = true;
+        let player = cx.entity().downgrade();
+        window.on_next_frame(move |window, cx| {
+            if let Err(error) = player.update(cx, |player, cx| {
+                player.on_display_frame(window, cx);
+            }) {
+                logging::debug!(reason = %error, "playback display frame callback dropped");
+            }
+        });
+    }
+
+    fn on_display_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.display_pull_armed = false;
+        let Some(session) = self.session else {
+            return;
+        };
+        if self.snapshot.status != PlaybackStatus::Playing {
+            return;
+        }
+        let pulled = self
+            .runtime
+            .update(cx, |runtime, _| runtime.pull_display_frame(session));
+        if let Some((serial, frame)) = pulled {
+            let previous = self.frame.replace(frame);
+            drop_display_frame(previous, cx);
+            self.frame_serial = serial;
+            self.show_spinner = false;
+            self.loading_task = None;
+            cx.notify();
+        }
+        if self.session.is_some() && self.snapshot.status == PlaybackStatus::Playing {
+            self.arm_display_pull(window, cx);
+        }
     }
 
     fn sync_slider(&mut self, cx: &mut Context<Self>) {
@@ -1146,6 +1187,14 @@ impl Render for VideoPlayer {
         let display_size = self.source.display_size_ref();
         let status = self.snapshot.status;
         let playing = status == PlaybackStatus::Playing;
+        let pulls_display_frames = self.runtime.read(cx).pulls_display_frames();
+        if self.session.is_some()
+            && playing
+            && !self.display_pull_armed
+            && pulls_display_frames
+        {
+            self.arm_display_pull(window, cx);
+        }
         let spinner =
             self.show_spinner && status == PlaybackStatus::Loading && self.frame.is_none();
         let controls_shown = self.controls_visible || !playing;
