@@ -25,7 +25,6 @@ const MAX_TURNS_PER_RUN: u32 = 64;
 const MAX_REPEATED_TOOL_FAILURES: u8 = 3;
 
 const DEFAULT_SYSTEM_PROMPT: &str = "Complete the current task according to the user's request, using the provided tools when needed.";
-const COMPACTION_INSTRUCTIONS: &str = "Compress the following conversation into a concise context summary, preserving facts, decisions, open items, and key paths. Output only the summary body.";
 
 type ToolResultSender = oneshot::Sender<ClientToolResult>;
 
@@ -767,12 +766,15 @@ fn build_request(
         ));
     }
     let budget = ContextBudget::new(selection.context_window, selection.max_output_tokens);
-    providers::TextRequest::new(selection.model_id.clone(), messages)
+    let request = providers::TextRequest::new(selection.model_id.clone(), messages)
         .with_system(sections.join("\n\n"))
         .with_tools(definitions)
         .with_thinking_level(selection.thinking_level)
-        .with_max_output_tokens(budget.max_output_tokens)
-        .with_session_id(session.handle.session_id().as_str())
+        .with_session_id(session.handle.session_id().as_str());
+    let estimated = crate::context::estimate_request_tokens(&request);
+    request.with_max_output_tokens(
+        budget.request_output_tokens(estimated, selection.context_window),
+    )
 }
 
 struct TemporaryTurn {
@@ -1372,73 +1374,129 @@ async fn maybe_compact(
             _ => return false,
         },
     };
-    // Compaction only replaces messages before the retained suffix. If that
-    // part is already a short summary, compacting again would only spend a
-    // request.
     let older =
         providers::TextRequest::new(input.selection.model_id.clone(), messages[..split].to_vec());
-    if crate::context::estimate_request_tokens(&older) < budget.min_reclaim_tokens() {
+    let older_tokens = crate::context::estimate_request_tokens(&older);
+    if older_tokens < budget.min_reclaim_tokens() {
         return false;
     }
-    let transcript = messages
-        .iter()
-        .take(split)
-        .map(message_transcript)
-        .collect::<Vec<_>>()
-        .join("\n");
-    if transcript.trim().is_empty() {
+    let (previous, older_messages) = split_previous_summary(messages[..split].to_vec());
+    let lines = crate::compaction::serialize_provider_messages(&older_messages);
+    if lines.is_empty() {
         return false;
     }
-    let request = providers::TextRequest::new(
+    let summary_out = budget.summary_output_tokens();
+    let input_cap = budget
+        .context_window
+        .saturating_sub(summary_out)
+        .saturating_sub(crate::compaction::prompt_tokens(previous.as_deref(), None))
+        .saturating_sub(budget.buffer);
+    let chunks = crate::compaction::pack_chunks(
+        &lines,
+        input_cap.saturating_sub(crate::compaction::text_tokens(
+            previous.as_deref().unwrap_or_default(),
+        )),
+    );
+    if chunks.is_empty() {
+        return false;
+    }
+    let mut summary = previous.unwrap_or_default();
+    for chunk in &chunks {
+        let request = providers::TextRequest::new(
+            input.selection.model_id.clone(),
+            vec![providers::Message::new(
+                providers::MessageRole::User,
+                vec![providers::MessageBlock::text(
+                    crate::compaction::summary_prompt(
+                        (!summary.is_empty()).then_some(summary.as_str()),
+                        chunk,
+                        None,
+                    ),
+                )],
+            )],
+        )
+        .with_system(crate::compaction::SYSTEM_PROMPT.to_owned())
+        .with_max_output_tokens(summary_out)
+        .with_session_id(input.session.handle.session_id().as_str());
+        let stream = tokio::select! {
+            _ = input.run.cancel.cancelled() => { return false; }
+            stream = inner
+                .dependencies
+                .model
+                .stream(input.selection.clone(), request, input.run.cancel.clone()) => stream,
+        };
+        let Ok(mut stream) = stream else {
+            logging::warn!("agent.temporary_compaction_request_failed");
+            return false;
+        };
+        let mut chunk_summary = String::new();
+        let mut finished = None;
+        loop {
+            let item = tokio::select! {
+                _ = input.run.cancel.cancelled() => { return false; }
+                item = stream.next() => item,
+            };
+            let Some(item) = item else {
+                break;
+            };
+            match item {
+                Ok(providers::TextEvent::TextDelta { text, .. }) => {
+                    chunk_summary.push_str(&text);
+                }
+                Ok(providers::TextEvent::Finished { reason }) => {
+                    finished = Some(reason);
+                    break;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    logging::warn!(
+                        error.code = error.code(),
+                        "agent.temporary_compaction_failed"
+                    );
+                    return false;
+                }
+            }
+        }
+        if input.run.cancel.is_cancelled() {
+            return false;
+        }
+        let failure = match finished {
+            Some(providers::FinishReason::Stop) => None,
+            Some(providers::FinishReason::Length) => Some("length"),
+            Some(providers::FinishReason::ContentFilter) => Some("content_filter"),
+            Some(_) => Some("other"),
+            None => Some("stream_ended"),
+        };
+        if let Some(reason) = failure {
+            logging::warn!(reason, "agent.temporary_compaction_failed");
+            return false;
+        }
+        if chunk_summary.trim().is_empty() {
+            logging::warn!(
+                reason = "empty_summary",
+                "agent.temporary_compaction_failed"
+            );
+            return false;
+        }
+        summary = chunk_summary.trim().to_owned();
+    }
+    let summary = summary.trim().to_owned();
+    if summary.is_empty() {
+        return false;
+    }
+    let summary_block = providers::MessageBlock::text(format!("## Context Summary\n{summary}"));
+    let replacement = providers::TextRequest::new(
         input.selection.model_id.clone(),
         vec![providers::Message::new(
             providers::MessageRole::User,
-            vec![providers::MessageBlock::text(format_compaction_prompt(
-                &transcript,
-                budget.context_window,
-            ))],
+            vec![summary_block.clone()],
         )],
-    )
-    .with_max_output_tokens(budget.max_output_tokens.min(8_000).max(1))
-    .with_session_id(input.session.handle.session_id().as_str());
-    let stream = tokio::select! {
-        _ = input.run.cancel.cancelled() => { return false; }
-        stream = inner
-            .dependencies
-            .model
-            .stream(input.selection.clone(), request, input.run.cancel.clone()) => stream,
-    };
-    let Ok(mut stream) = stream else {
-        logging::warn!("agent.temporary_compaction_request_failed");
-        return false;
-    };
-    let mut summary = String::new();
-    loop {
-        let item = tokio::select! {
-            _ = input.run.cancel.cancelled() => { return false; }
-            item = stream.next() => item,
-        };
-        let Some(item) = item else {
-            break;
-        };
-        match item {
-            Ok(providers::TextEvent::TextDelta { text, .. }) => summary.push_str(&text),
-            Ok(providers::TextEvent::Finished { .. }) => break,
-            Ok(_) => {}
-            Err(error) => {
-                logging::warn!(
-                    error.code = error.code(),
-                    "agent.temporary_compaction_failed"
-                );
-                return false;
-            }
-        }
-    }
-    if summary.trim().is_empty() || input.run.cancel.is_cancelled() {
+    );
+    let replacement_tokens = crate::context::estimate_request_tokens(&replacement);
+    if older_tokens.saturating_sub(replacement_tokens) < budget.min_reclaim_tokens() {
+        logging::warn!(reason = "no_savings", "agent.temporary_compaction_failed");
         return false;
     }
-    let summary_block =
-        providers::MessageBlock::text(format!("## Context Summary\n{}", summary.trim()));
     let mut tail: Vec<providers::Message> = messages.into_iter().skip(split).collect();
     let compacted = if tail
         .first()
@@ -1465,39 +1523,28 @@ async fn maybe_compact(
     true
 }
 
-fn message_transcript(message: &providers::Message) -> String {
-    let role = match message.role {
-        providers::MessageRole::User => "user",
-        providers::MessageRole::Assistant => "assistant",
-        providers::MessageRole::Tool => "tool",
-        _ => "message",
-    };
-    let text = message
-        .blocks
-        .iter()
-        .filter_map(|block| match block {
-            providers::MessageBlock::Text(text)
-            | providers::MessageBlock::Thinking { text, .. }
-            | providers::MessageBlock::ToolResult { text, .. } => Some(text.as_str()),
-            providers::MessageBlock::ToolCall {
-                name, arguments, ..
-            } => Some(if arguments.is_null() {
-                ""
-            } else {
-                name.as_str()
-            }),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    format!("{role}: {text}")
-}
-
-fn format_compaction_prompt(transcript: &str, context_window: u64) -> String {
-    format!(
-        "{COMPACTION_INSTRUCTIONS}\n\n{}",
-        crate::runtime::bounded_compaction_transcript(transcript, context_window)
-    )
+fn split_previous_summary(
+    mut messages: Vec<providers::Message>,
+) -> (Option<String>, Vec<providers::Message>) {
+    let summary = messages.first().and_then(|message| {
+        if message.role != providers::MessageRole::User {
+            return None;
+        }
+        let providers::MessageBlock::Text(text) = message.blocks.first()? else {
+            return None;
+        };
+        let summary = text.strip_prefix("## Context Summary\n")?.trim().to_owned();
+        (!summary.is_empty()).then_some(summary)
+    });
+    if summary.is_some()
+        && let Some(first) = messages.first_mut()
+    {
+        first.blocks.remove(0);
+        if first.blocks.is_empty() {
+            messages.remove(0);
+        }
+    }
+    (summary, messages)
 }
 
 #[cfg(test)]
@@ -1555,12 +1602,42 @@ mod tests {
     }
 
     #[test]
-    fn compaction_prompt_bounds_oversized_transcript() {
-        let oversized = format!("HEAD{}TAIL", "x".repeat(20_000));
-        let prompt = super::format_compaction_prompt(&oversized, 4_096);
-        assert!(prompt.starts_with(super::COMPACTION_INSTRUCTIONS));
-        assert!(prompt.contains("HEAD"));
-        assert!(prompt.ends_with("TAIL"));
-        assert!(prompt.chars().count() < oversized.chars().count());
+    fn previous_summary_is_extracted_once_for_recompaction() {
+        let messages = vec![
+            providers::Message::new(
+                providers::MessageRole::User,
+                vec![
+                    providers::MessageBlock::text("## Context Summary\nold summary"),
+                    providers::MessageBlock::text("original question"),
+                ],
+            ),
+            providers::Message::new(
+                providers::MessageRole::Assistant,
+                vec![providers::MessageBlock::text("answer")],
+            ),
+        ];
+        let (summary, remaining) = super::split_previous_summary(messages);
+        assert_eq!(summary.as_deref(), Some("old summary"));
+        assert_eq!(remaining.len(), 2);
+        assert_eq!(remaining[0].blocks.len(), 1);
+        assert_eq!(
+            remaining[0].blocks[0],
+            providers::MessageBlock::text("original question")
+        );
+        let lines = crate::compaction::serialize_provider_messages(&remaining);
+        assert!(!lines.iter().any(|line| line.contains("old summary")));
+        assert!(lines.iter().any(|line| line.contains("original question")));
+    }
+
+    #[test]
+    fn previous_summary_is_not_extracted_without_the_marker() {
+        let messages = vec![providers::Message::new(
+            providers::MessageRole::User,
+            vec![providers::MessageBlock::text("ordinary question")],
+        )];
+        let (summary, remaining) = super::split_previous_summary(messages);
+        assert!(summary.is_none());
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].blocks.len(), 1);
     }
 }

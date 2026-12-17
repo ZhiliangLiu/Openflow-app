@@ -18,6 +18,7 @@ use crate::builtin_tools::{
 use crate::codex_tools::{
     ApplyPatchTool, ExecCommandTool, ToolSearchTool, UpdatePlanTool, ViewImageTool, WriteStdinTool,
 };
+use crate::compaction;
 use crate::contracts::{
     AgentApprovalPolicy, AgentCommand, AgentDependencies, AgentError, AgentEvent, AgentQueue,
     AgentStats, AppError, ApprovalDecision, ApprovalRequest, Attachment, ClientToolResult,
@@ -43,7 +44,6 @@ use crate::session::{
 
 const MAX_TURNS_PER_RUN: usize = 64;
 const MAX_REPEATED_TOOL_FAILURES: u8 = 3;
-const MAX_COMPACTION_TRANSCRIPT_CHARS: usize = 120_000;
 const COMPACTION_COOLDOWN_TURNS: usize = 3;
 const MAX_CONSECUTIVE_LENGTH_COMPACTIONS: u8 = 1;
 const MAX_CONSECUTIVE_COMPACTION_FAILURES: u64 = 3;
@@ -59,8 +59,6 @@ pub(crate) const SESSION_TITLE_MAX_OUTPUT_TOKENS: u64 = 64;
 const SESSION_TITLE_INPUT_LIMIT_CHARS: usize = 1_000;
 const SESSION_TITLE_OUTPUT_LIMIT_CHARS: usize = 60;
 pub(crate) const SESSION_TITLE_SYSTEM_PROMPT: &str = "Generate a concise title for this conversation in the user's language. Use the same language and script as the conversation. Reply with plain text only: at most 20 characters for Chinese text or 8 words for English text, no quotes, no markdown, no trailing punctuation, and no prefix such as \"Title:\".";
-const COMPACTION_SYSTEM_PROMPT: &str = "You compress conversation context. Write the summary in the user's language, matching the conversation's language and script.";
-const DEFAULT_COMPACTION_INSTRUCTIONS: &str = "Summarize the conversation below into a concise context summary, preserving facts, decisions, open items, and key paths. Write the summary in the user's language, matching the language and script of the conversation. Output only the summary body.";
 
 const MAIN_BUILTIN_TOOLS: &[&str] = &[
     "exec_command",
@@ -4662,6 +4660,15 @@ impl RuntimeInner {
                 self.finish();
             }
         }
+        struct CompactionPlan {
+            lines: Vec<String>,
+            files: compaction::FileChanges,
+            recent_user_messages: String,
+            first_kept: String,
+            tokens_before: u64,
+            kept_tokens: u64,
+            previous_summary: Option<String>,
+        }
         if cancel.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
@@ -4670,43 +4677,107 @@ impl RuntimeInner {
             selection.max_output_tokens,
             session_context_limit(state),
         );
-        let (transcript, first_kept, first_kept_is_first, tokens_before) = {
+        let plan = {
             let loaded = state
                 .document
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let branch = loaded.document.branch();
-            let active = compaction_active_entries(&loaded.document, &branch, excluded_message_id);
+            let window = compaction_active_entries(&loaded.document, &branch, excluded_message_id);
             let pruned = pruned_entry_ids(&branch);
-            let transcript = active
+            let previous = branch
                 .iter()
-                .map(|entry| {
-                    let text = if entry.entry_type == "compaction" {
-                        entry
-                            .raw
-                            .get("summary")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned()
-                    } else if pruned.contains(&entry.id) {
-                        crate::context::pruned_tool_result_text(entry)
-                    } else {
-                        entry.text_content()
-                    };
-                    format!("{}: {}", entry.role().unwrap_or("custom"), text)
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            let tokens = estimate_active_tokens(&active, &pruned);
-            let first_kept =
-                select_first_kept_entry(&active, &pruned, &budget, tokens).unwrap_or_default();
-            let first_kept_is_first = active.first().is_some_and(|entry| entry.id == first_kept);
-            (transcript, first_kept, first_kept_is_first, tokens)
+                .rev()
+                .find(|entry| entry.entry_type == "compaction");
+            let previous_details = previous.and_then(|entry| entry.raw.get("details")).cloned();
+            let previous_summary = previous.and_then(|entry| {
+                entry
+                    .raw
+                    .get("details")
+                    .and_then(|details| details.get("modelSummary"))
+                    .and_then(Value::as_str)
+                    .or_else(|| entry.raw.get("summary").and_then(Value::as_str))
+                    .map(str::to_owned)
+            });
+            let window_tokens = window
+                .iter()
+                .map(|entry| estimate_entry_tokens_projected(entry, &pruned))
+                .sum::<u64>();
+            let tokens_before =
+                compaction::text_tokens(previous_summary.as_deref().unwrap_or_default())
+                    .saturating_add(window_tokens);
+            let Some(first_kept) =
+                select_first_kept_entry(&window, &pruned, &budget, window_tokens)
+            else {
+                logging::warn!(
+                    reason = "no_boundary",
+                    tokens = tokens_before,
+                    "agent.compaction_failed"
+                );
+                return Ok(false);
+            };
+            let Some(index) = window.iter().position(|entry| entry.id == first_kept) else {
+                logging::warn!(
+                    reason = "no_boundary",
+                    tokens = tokens_before,
+                    "agent.compaction_failed"
+                );
+                return Ok(false);
+            };
+            if index == 0 {
+                logging::warn!(
+                    reason = "no_boundary",
+                    tokens = tokens_before,
+                    "agent.compaction_failed"
+                );
+                return Ok(false);
+            }
+            let dropped = &window[..index];
+            let kept = &window[index..];
+            CompactionPlan {
+                lines: compaction::serialize_entries(dropped, &pruned),
+                files: compaction::file_changes(dropped, previous_details.as_ref()),
+                recent_user_messages: compaction::recent_user_messages(dropped),
+                first_kept,
+                tokens_before,
+                kept_tokens: kept
+                    .iter()
+                    .map(|entry| estimate_entry_tokens_projected(entry, &pruned))
+                    .sum(),
+                previous_summary,
+            }
         };
-        if transcript.trim().is_empty() || first_kept.is_empty() || first_kept_is_first {
+        if plan.lines.is_empty() {
             logging::warn!(
-                reason = "no_boundary",
-                tokens = tokens_before,
+                reason = "empty_transcript",
+                tokens = plan.tokens_before,
+                "agent.compaction_failed"
+            );
+            return Ok(false);
+        }
+        let summary_out = budget.summary_output_tokens();
+        let window_cap = if selection.context_window > 0 {
+            selection.context_window.min(budget.context_window)
+        } else {
+            budget.context_window
+        };
+        let input_cap = window_cap
+            .saturating_sub(summary_out)
+            .saturating_sub(compaction::prompt_tokens(
+                plan.previous_summary.as_deref(),
+                instructions,
+            ))
+            .saturating_sub(budget.buffer);
+        let chunks = compaction::pack_chunks(
+            &plan.lines,
+            input_cap.saturating_sub(compaction::text_tokens(
+                plan.previous_summary.as_deref().unwrap_or_default(),
+            )),
+        );
+        if chunks.is_empty() {
+            logging::warn!(
+                reason = "empty_transcript",
+                tokens = plan.tokens_before,
                 "agent.compaction_failed"
             );
             return Ok(false);
@@ -4716,92 +4787,138 @@ impl RuntimeInner {
             state,
             active: true,
         };
-        let prompt = instructions
-            .map(str::to_owned)
-            .unwrap_or_else(|| DEFAULT_COMPACTION_INSTRUCTIONS.to_owned());
-        let request = providers::TextRequest::new(
-            selection.model_id.clone(),
-            vec![providers::Message::new(
-                providers::MessageRole::User,
-                vec![providers::MessageBlock::text(format!(
-                    "{prompt}\n\n{}",
-                    bounded_compaction_transcript(&transcript, budget.context_window)
-                ))],
-            )],
-        )
-        .with_system(COMPACTION_SYSTEM_PROMPT.to_owned())
-        .with_max_output_tokens(budget.max_output_tokens.min(8_000).max(1))
-        .with_session_id(state.handle.session_id().as_str());
-        let mut stream = match self
-            .dependencies
-            .model
-            .stream(selection.clone(), request, cancel.clone())
-            .await
-        {
-            Ok(stream) => stream,
-            Err(error) => {
-                if cancel.is_cancelled() {
-                    return Err(AgentError::Cancelled);
-                }
-                logging::warn!(
-                    reason = "request",
-                    error.code = error.code(),
-                    "agent.compaction_failed"
-                );
-                return Ok(false);
-            }
-        };
-        let mut summary = String::new();
+        let mut summary = plan.previous_summary.clone().unwrap_or_default();
         let mut usage = providers::TokenUsage::default();
-        while let Some(item) = tokio::select! {
-            _ = cancel.cancelled() => return Err(AgentError::Cancelled),
-            item = stream.next() => item,
-        } {
-            if cancel.is_cancelled() {
-                return Err(AgentError::Cancelled);
-            }
-            match item {
-                Ok(providers::TextEvent::TextDelta { text, .. }) => summary.push_str(&text),
-                Ok(providers::TextEvent::Usage(value)) => {
-                    usage.input = usage.input.saturating_add(value.input);
-                    usage.output = usage.output.saturating_add(value.output);
-                }
-                Ok(providers::TextEvent::Finished { .. }) => break,
-                Ok(_) => {}
+        for chunk in &chunks {
+            let request = providers::TextRequest::new(
+                selection.model_id.clone(),
+                vec![providers::Message::new(
+                    providers::MessageRole::User,
+                    vec![providers::MessageBlock::text(compaction::summary_prompt(
+                        (!summary.is_empty()).then_some(summary.as_str()),
+                        chunk,
+                        instructions,
+                    ))],
+                )],
+            )
+            .with_system(compaction::SYSTEM_PROMPT.to_owned())
+            .with_max_output_tokens(summary_out)
+            .with_session_id(state.handle.session_id().as_str());
+            let mut stream = match self
+                .dependencies
+                .model
+                .stream(selection.clone(), request, cancel.clone())
+                .await
+            {
+                Ok(stream) => stream,
                 Err(error) => {
                     if cancel.is_cancelled() {
                         return Err(AgentError::Cancelled);
                     }
                     logging::warn!(
-                        reason = "stream",
+                        reason = "request",
                         error.code = error.code(),
                         "agent.compaction_failed"
                     );
                     return Ok(false);
                 }
+            };
+            let mut chunk_summary = String::new();
+            let mut finished = None;
+            while let Some(item) = tokio::select! {
+                _ = cancel.cancelled() => return Err(AgentError::Cancelled),
+                item = stream.next() => item,
+            } {
+                if cancel.is_cancelled() {
+                    return Err(AgentError::Cancelled);
+                }
+                match item {
+                    Ok(providers::TextEvent::TextDelta { text, .. }) => {
+                        chunk_summary.push_str(&text);
+                    }
+                    Ok(providers::TextEvent::Usage(value)) => {
+                        usage.input = usage.input.saturating_add(value.input);
+                        usage.output = usage.output.saturating_add(value.output);
+                        usage.cache_read = usage.cache_read.saturating_add(value.cache_read);
+                        usage.cache_write = usage.cache_write.saturating_add(value.cache_write);
+                    }
+                    Ok(providers::TextEvent::Finished { reason }) => {
+                        finished = Some(reason);
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        if cancel.is_cancelled() {
+                            return Err(AgentError::Cancelled);
+                        }
+                        logging::warn!(
+                            reason = "stream",
+                            error.code = error.code(),
+                            "agent.compaction_failed"
+                        );
+                        return Ok(false);
+                    }
+                }
             }
+            if cancel.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+            let failure = match finished {
+                Some(providers::FinishReason::Stop) => None,
+                Some(providers::FinishReason::Length) => Some("length"),
+                Some(providers::FinishReason::ContentFilter) => Some("content_filter"),
+                Some(_) => Some("other"),
+                None => Some("stream_ended"),
+            };
+            if let Some(reason) = failure {
+                logging::warn!(
+                    reason,
+                    tokens = plan.tokens_before,
+                    "agent.compaction_failed"
+                );
+                return Ok(false);
+            }
+            if chunk_summary.trim().is_empty() {
+                logging::warn!(
+                    reason = "empty_summary",
+                    tokens = plan.tokens_before,
+                    "agent.compaction_failed"
+                );
+                return Ok(false);
+            }
+            summary = chunk_summary.trim().to_owned();
         }
-        if cancel.is_cancelled() {
-            return Err(AgentError::Cancelled);
-        }
-        if summary.trim().is_empty() {
-            logging::warn!(reason = "empty_summary", "agent.compaction_failed");
+        let model_summary = summary.trim().to_owned();
+        let final_summary =
+            compaction::final_summary(&model_summary, &plan.files, &plan.recent_user_messages);
+        let projected = compaction::text_tokens(&final_summary).saturating_add(plan.kept_tokens);
+        if plan.tokens_before.saturating_sub(projected) < budget.min_reclaim_tokens() {
+            logging::warn!(
+                reason = "no_savings",
+                tokens = plan.tokens_before,
+                "agent.compaction_failed"
+            );
             return Ok(false);
         }
+        let details = serde_json::json!({
+            "readFiles": plan.files.read,
+            "modifiedFiles": plan.files.modified,
+            "modelSummary": model_summary,
+        });
         let timestamp = now_iso(self.dependencies.clock.as_ref());
         self.commit(state, |document| {
             document.append_compaction(
-                summary.trim(),
-                &first_kept,
-                tokens_before,
+                &final_summary,
+                &plan.first_kept,
+                plan.tokens_before,
                 Some(usage),
+                Some(details),
                 &timestamp,
             )?;
             Ok(())
         })
         .await?;
         compaction_guard.finish();
-        // The cached request size belongs to the pre-compaction transcript.
         state.store_context_tokens(0);
         self.publish_stats(state, selection);
         Ok(true)
@@ -5838,30 +5955,6 @@ fn compaction_active_entries<'a>(
         .collect()
 }
 
-pub(crate) fn bounded_compaction_transcript(transcript: &str, context_window: u64) -> String {
-    let window_chars = if context_window > 0 {
-        usize::try_from(context_window / 2)
-            .unwrap_or(MAX_COMPACTION_TRANSCRIPT_CHARS)
-            .clamp(512, MAX_COMPACTION_TRANSCRIPT_CHARS)
-    } else {
-        MAX_COMPACTION_TRANSCRIPT_CHARS
-    };
-    if transcript.chars().count() <= window_chars {
-        return transcript.to_owned();
-    }
-    let half = window_chars / 2;
-    let head: String = transcript.chars().take(half).collect();
-    let tail: String = transcript
-        .chars()
-        .rev()
-        .take(half)
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
-    format!("{head}\n\n[上下文已截断]\n\n{tail}")
-}
-
 #[cfg(test)]
 mod compaction_tests {
     use serde_json::json;
@@ -6172,7 +6265,7 @@ mod compaction_tests {
         assert!((usage.percent - 81.0).abs() < 1e-9);
 
         document
-            .append_compaction("summary", &anchor, 81_000, None, timestamp)
+            .append_compaction("summary", &anchor, 81_000, None, None, timestamp)
             .expect("compaction");
         let usage = compute_context(
             &document,
@@ -6339,29 +6432,6 @@ mod compaction_tests {
         assert!(!text.contains("second line"));
         assert!(text.contains("The call failed"));
         assert!(text.contains("session record"));
-    }
-
-    #[test]
-    fn compaction_transcript_keeps_head_and_tail_within_limit() {
-        let oversized = format!(
-            "HEAD{}TAIL",
-            "x".repeat(MAX_COMPACTION_TRANSCRIPT_CHARS * 2)
-        );
-        let bounded = bounded_compaction_transcript(&oversized, 0);
-        assert!(bounded.starts_with("HEAD"));
-        assert!(bounded.ends_with("TAIL"));
-        assert!(bounded.chars().count() <= MAX_COMPACTION_TRANSCRIPT_CHARS + 32);
-    }
-
-    #[test]
-    fn compaction_transcript_respects_small_context_windows() {
-        let oversized = format!("HEAD{}TAIL", "x".repeat(20_000));
-        let bounded = bounded_compaction_transcript(&oversized, 4_096);
-        assert!(bounded.starts_with("HEAD"));
-        assert!(bounded.ends_with("TAIL"));
-        assert!(bounded.chars().count() <= 2_048 + 32);
-        let tiny = bounded_compaction_transcript(&oversized, 2_048);
-        assert!(tiny.chars().count() <= 1_024 + 32);
     }
 
     #[test]
@@ -7117,6 +7187,72 @@ mod session_lifecycle_tests {
         }
     }
 
+    struct CompactionModel {
+        summary: String,
+        finish: providers::FinishReason,
+        requests: Mutex<Vec<providers::TextRequest>>,
+    }
+
+    impl CompactionModel {
+        fn new(summary: impl Into<String>, finish: providers::FinishReason) -> Self {
+            Self {
+                summary: summary.into(),
+                finish,
+                requests: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn requests(&self) -> Vec<providers::TextRequest> {
+            self.requests
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        }
+    }
+
+    impl ModelStream for CompactionModel {
+        fn stream(
+            &self,
+            _selection: ModelSelection,
+            request: providers::TextRequest,
+            cancel: types::CancellationToken,
+        ) -> BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+            if request.system.as_deref() == Some(crate::compaction::SYSTEM_PROMPT) {
+                self.requests
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .push(request);
+                let events = vec![
+                    Ok(providers::TextEvent::TextDelta {
+                        block_id: "summary".to_owned(),
+                        text: self.summary.clone(),
+                    }),
+                    Ok(providers::TextEvent::Finished {
+                        reason: self.finish.clone(),
+                    }),
+                ];
+                return Box::pin(async move {
+                    if cancel.is_cancelled() {
+                        return Err(providers::ProviderError::Cancelled);
+                    }
+                    Ok(Box::pin(stream::iter(events)) as ModelEvents)
+                });
+            }
+            Box::pin(async {
+                let events = vec![
+                    Ok(providers::TextEvent::TextDelta {
+                        block_id: "main".to_owned(),
+                        text: "reply".to_owned(),
+                    }),
+                    Ok(providers::TextEvent::Finished {
+                        reason: providers::FinishReason::Stop,
+                    }),
+                ];
+                Ok(Box::pin(stream::iter(events)) as ModelEvents)
+            })
+        }
+    }
+
     fn dependencies(model: Arc<dyn ModelStream>, sessions: Arc<TestSessions>) -> AgentDependencies {
         AgentDependencies::new(
             model,
@@ -7605,6 +7741,208 @@ mod session_lifecycle_tests {
         let bounded = bounded_session_title_input(&"x".repeat(2_000));
         assert_eq!(bounded.chars().count(), SESSION_TITLE_INPUT_LIMIT_CHARS);
     }
+
+    fn compaction_selection() -> ModelSelection {
+        ModelSelection::new(
+            "provider",
+            providers::Protocol::OpenAiCompletions,
+            "model",
+            10_000,
+            2_000,
+        )
+        .with_connection_revision("revision-1")
+    }
+
+    fn append_compaction_history(state: &SessionState, text: &str) {
+        let timestamp = "2026-01-01T00:00:00.000Z";
+        let mut loaded = state
+            .document
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loaded
+            .document
+            .append_message("user", Value::String(text.to_owned()), timestamp)
+            .expect("user");
+        loaded
+            .document
+            .append_message(
+                "assistant",
+                Value::String("acknowledged".to_owned()),
+                timestamp,
+            )
+            .expect("assistant");
+    }
+
+    fn append_previous_compaction(state: &SessionState, summary: &str) {
+        let timestamp = "2026-01-01T00:00:00.000Z";
+        let mut loaded = state
+            .document
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let first_kept = loaded
+            .document
+            .branch()
+            .first()
+            .map(|entry| entry.id.clone())
+            .expect("first entry");
+        loaded
+            .document
+            .append_compaction(summary, &first_kept, 1_000, None, None, timestamp)
+            .expect("compaction");
+    }
+
+    fn compaction_count(state: &SessionState) -> usize {
+        state
+            .document
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .document
+            .branch()
+            .iter()
+            .filter(|entry| entry.entry_type == "compaction")
+            .count()
+    }
+
+    fn request_text(request: &providers::TextRequest) -> String {
+        request
+            .messages
+            .iter()
+            .flat_map(|message| &message.blocks)
+            .filter_map(|block| match block {
+                providers::MessageBlock::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    async fn run_compaction(
+        runtime: &AgentRuntime,
+        session: &SessionHandle,
+        instructions: Option<&str>,
+    ) -> RunOutcome {
+        let CommandOutcome::Prepared(run) = runtime
+            .apply(
+                session,
+                AgentCommand::Compact {
+                    instructions: instructions.map(str::to_owned),
+                    options: RunOptions::new(compaction_selection()),
+                },
+            )
+            .await
+            .expect("prepare compaction")
+        else {
+            panic!("expected prepared compaction");
+        };
+        run.start().expect("start compaction");
+        run.completion().await
+    }
+
+    async fn compaction_session(
+        model: Arc<CompactionModel>,
+        large_users: usize,
+    ) -> (AgentRuntime, SessionHandle) {
+        let runtime =
+            AgentRuntime::new(dependencies(model, Arc::new(TestSessions::new()))).unwrap();
+        let session = runtime.create_session(test_workspace()).await.unwrap();
+        let state = runtime.inner.session_state(&session).unwrap();
+        append_compaction_history(&state, "early user message");
+        append_previous_compaction(&state, "PREVIOUS-SUMMARY-MARKER");
+        for index in 0..large_users {
+            append_compaction_history(
+                &state,
+                &format!("later user {index} {}", "x".repeat(12_000)),
+            );
+        }
+        (runtime, session)
+    }
+
+    #[tokio::test]
+    async fn compaction_passes_the_previous_summary_once() {
+        let model = Arc::new(CompactionModel::new(
+            "## Goal\ncontinue the task",
+            providers::FinishReason::Stop,
+        ));
+        let (runtime, session) = compaction_session(model.clone(), 2).await;
+        let outcome = run_compaction(&runtime, &session, None).await;
+        assert!(
+            matches!(&outcome, RunOutcome::Completed),
+            "{outcome:?}"
+        );
+        let requests = model.requests();
+        assert_eq!(requests.len(), 1);
+        let text = request_text(&requests[0]);
+        assert_eq!(text.matches("PREVIOUS-SUMMARY-MARKER").count(), 1, "{text}");
+        assert!(text.contains("<previous-summary>"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn compaction_with_a_length_finish_is_not_committed() {
+        let model = Arc::new(CompactionModel::new(
+            "## Goal\ntruncated",
+            providers::FinishReason::Length,
+        ));
+        let (runtime, session) = compaction_session(model, 2).await;
+        let state = runtime.inner.session_state(&session).unwrap();
+        let outcome = run_compaction(&runtime, &session, None).await;
+        assert!(
+            matches!(&outcome, RunOutcome::Failed(AgentError::CompactionFailed)),
+            "{outcome:?}"
+        );
+        assert_eq!(compaction_count(&state), 1);
+    }
+
+    #[tokio::test]
+    async fn compaction_without_net_savings_is_not_committed() {
+        let model = Arc::new(CompactionModel::new(
+            "x".repeat(40_000),
+            providers::FinishReason::Stop,
+        ));
+        let (runtime, session) = compaction_session(model, 2).await;
+        let state = runtime.inner.session_state(&session).unwrap();
+        let outcome = run_compaction(&runtime, &session, None).await;
+        assert!(
+            matches!(&outcome, RunOutcome::Failed(AgentError::CompactionFailed)),
+            "{outcome:?}"
+        );
+        assert_eq!(compaction_count(&state), 1);
+    }
+
+    #[tokio::test]
+    async fn compaction_summarizes_entries_from_the_middle_of_the_window() {
+        let model = Arc::new(CompactionModel::new(
+            "## Goal\ncontinue",
+            providers::FinishReason::Stop,
+        ));
+        let runtime =
+            AgentRuntime::new(dependencies(model.clone(), Arc::new(TestSessions::new()))).unwrap();
+        let session = runtime.create_session(test_workspace()).await.unwrap();
+        let state = runtime.inner.session_state(&session).unwrap();
+        append_compaction_history(&state, "early user message");
+        append_previous_compaction(&state, "PREVIOUS-SUMMARY-MARKER");
+        for index in 0..12 {
+            let text = if index == 4 {
+                format!("MIDDLE-MARKER {}", "x".repeat(10_000))
+            } else {
+                format!("later user {index} {}", "x".repeat(10_000))
+            };
+            append_compaction_history(&state, &text);
+        }
+        let outcome = run_compaction(&runtime, &session, None).await;
+        assert!(
+            matches!(&outcome, RunOutcome::Completed),
+            "{outcome:?}"
+        );
+        let requests = model.requests();
+        assert!(!requests.is_empty());
+        assert!(
+            requests
+                .iter()
+                .any(|request| request_text(request).contains("MIDDLE-MARKER")),
+            "middle marker missing from {} requests",
+            requests.len()
+        );
+    }
 }
 
 #[cfg(test)]
@@ -7820,10 +8158,10 @@ mod tool_execution_tests {
         );
         assert!(SESSION_TITLE_SYSTEM_PROMPT.contains("same language and script"));
         assert!(SESSION_TITLE_SYSTEM_PROMPT.is_ascii());
-        assert!(COMPACTION_SYSTEM_PROMPT.is_ascii());
-        assert!(COMPACTION_SYSTEM_PROMPT.contains("user's language"));
-        assert!(DEFAULT_COMPACTION_INSTRUCTIONS.is_ascii());
-        assert!(DEFAULT_COMPACTION_INSTRUCTIONS.contains("user's language"));
+        assert!(crate::compaction::SYSTEM_PROMPT.is_ascii());
+        assert!(crate::compaction::SYSTEM_PROMPT.contains("user's language"));
+        assert!(crate::compaction::DEFAULT_INSTRUCTIONS.is_ascii());
+        assert!(crate::compaction::DEFAULT_INSTRUCTIONS.contains("user's language"));
     }
 
     #[test]
