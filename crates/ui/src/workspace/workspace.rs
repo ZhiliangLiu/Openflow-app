@@ -35,6 +35,7 @@ use crate::design::icons::{Concept, concept};
 use crate::design::media::audio::MiniPlayer;
 use crate::design::media::frame::{MediaItem, MediaSource};
 use crate::design::media::viewer::ViewerOpenResult;
+use crate::design::split::{PanelFit, fit_panels};
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, AppSplit, ArtTone, EmptyState, EmptyStateVariant, GenerativeArt,
@@ -300,6 +301,7 @@ pub struct WorkspaceShell {
     mode: CenterMode,
     layout: WorkspaceLayoutState,
     columns_state: Entity<ResizableState>,
+    canvas_overlay: bool,
     split_state: Entity<ResizableState>,
     viewport_width: Pixels,
     semantic_canvas: Option<Entity<SemanticCanvasPanel>>,
@@ -410,6 +412,7 @@ impl WorkspaceShell {
             mode: CenterMode::Canvas,
             layout: WorkspaceLayoutState::default(),
             columns_state: cx.new(|_| ResizableState::default()),
+            canvas_overlay: false,
             split_state: cx.new(|_| ResizableState::default()),
             viewport_width: window.viewport_size().width,
             semantic_canvas: None,
@@ -811,7 +814,7 @@ impl WorkspaceShell {
             |this, _, event: &OpenSearchDocument, window, cx| {
                 this.open_target(WorkspaceTabTarget::Document(event.0.clone()), window, cx);
                 this.show_search = false;
-                this.sync_canvas_insets(cx);
+                this.sync_creative_drawer_left_collapse(cx);
                 cx.notify();
             },
         );
@@ -821,7 +824,7 @@ impl WorkspaceShell {
             window,
             |this, _, _: &CloseSearch, _, cx| {
                 this.show_search = false;
-                this.sync_canvas_insets(cx);
+                this.sync_creative_drawer_left_collapse(cx);
                 cx.notify();
             },
         );
@@ -1030,6 +1033,7 @@ impl WorkspaceShell {
             self.app_state
                 .update(cx, |state, _| state.set_active_canvas(None));
             self.sync_file_tree_tab(cx);
+            self.sync_creative_drawer_left_collapse(cx);
             return;
         }
         if let Some(path) = self.canvas_path.clone() {
@@ -1199,7 +1203,7 @@ impl WorkspaceShell {
         let canvas_observation =
             cx.observe(&panel, |this, _, cx| this.sync_inspector_canvas_media(cx));
         self.semantic_canvas = Some(panel);
-        self.sync_canvas_insets(cx);
+        self.sync_creative_drawer_left_collapse(cx);
         self.refresh_status_nodes_edges_cache(cx);
         self.canvas_observation = Some(observation);
         self.sync_inspector_run_bar(cx);
@@ -1249,7 +1253,7 @@ impl WorkspaceShell {
         if widths_changed {
             self.reset_columns(cx);
         }
-        self.sync_canvas_insets(cx);
+        self.sync_creative_drawer_left_collapse(cx);
     }
 
     fn apply_local_state(&mut self, cx: &mut Context<Self>) {
@@ -1288,7 +1292,7 @@ impl WorkspaceShell {
         }
     }
 
-    fn reset_columns(&self, cx: &mut Context<Self>) {
+    fn reset_columns(&mut self, cx: &mut Context<Self>) {
         self.columns_state.update(cx, |state, _| state.clear());
         self.sync_canvas_insets(cx);
         cx.notify();
@@ -1522,6 +1526,7 @@ impl WorkspaceShell {
     ) {
         self.local_state = Some(state);
         self.apply_local_state(cx);
+        self.sync_creative_drawer_left_collapse(cx);
         self.reset_columns(cx);
         cx.notify();
     }
@@ -1802,6 +1807,17 @@ impl WorkspaceShell {
     }
 
     pub fn snapshot_apply_fixture(
+        &mut self,
+        fixture: SnapshotFixture,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
+        let result = self.snapshot_apply_fixture_inner(fixture, window, cx);
+        self.sync_creative_drawer_left_collapse(cx);
+        result
+    }
+
+    fn snapshot_apply_fixture_inner(
         &mut self,
         fixture: SnapshotFixture,
         window: &mut Window,
@@ -2595,6 +2611,7 @@ impl WorkspaceShell {
         let available = self.viewport_width - theme.style.space.panel_inset * 2.;
         let compact = self.is_compact();
         let drawer_open = self.creative_studio.read(cx).is_drawer_open();
+        let canvas_overlay = canvas_overlay_active(self.mode, compact, self.show_search);
         let studio_forces_collapse = drawer_open && self.studio_drawer_left_collapse_needed(cx);
         let show_left = if compact {
             !self.compact_right_open
@@ -2620,21 +2637,50 @@ impl WorkspaceShell {
         };
         let left = if show_left { self.left_width(cx) } else { 0. };
         let right = if show_right { right_width } else { 0. };
+        let (drawer_left, drawer_right, drawer_right_panel) = if canvas_overlay {
+            let inspector = self.inspector_active(cx);
+            let (left_min, left_max) = if self.left_tab_key(cx) == "library" {
+                (LIBRARY_WIDTH_MIN, LIBRARY_WIDTH_MAX)
+            } else {
+                (LEFT_WIDTH_MIN, LEFT_WIDTH_MAX)
+            };
+            let panels = [
+                PanelFit {
+                    width: self.left_width(cx),
+                    min: left_min,
+                    max: left_max,
+                    priority: if inspector { 0 } else { 1 },
+                    collapsed: !show_left,
+                },
+                PanelFit {
+                    width: right_width,
+                    min: RIGHT_WIDTH_MIN,
+                    max: RIGHT_WIDTH_MAX,
+                    priority: if inspector { 1 } else { 0 },
+                    collapsed: !show_right,
+                },
+            ];
+            let widths = fit_panels(f32::from(available), CENTER_WIDTH_MIN, &panels);
+            let fitted_left = widths.first().copied().flatten().unwrap_or(0.);
+            let fitted_right = widths.get(1).copied().flatten();
+            (fitted_left, fitted_right.unwrap_or(0.), fitted_right.map(px))
+        } else {
+            (left, right, show_right.then_some(px(right_width)))
+        };
         let drawer_width = creative_studio_drawer_width(
             theme.style.layout.creative_studio_width,
             available,
-            px(left),
-            px(right),
+            px(drawer_left),
+            px(drawer_right),
         );
-        let drawer_inset = creative_drawer_inset(
-            drawer_open,
-            drawer_width,
-            show_right.then_some(px(right_width)),
-        );
-        let canvas_overlay = canvas_overlay_active(self.mode, compact, self.show_search);
-        let canvas_left_inset = if canvas_overlay { px(left) } else { px(0.) };
+        let drawer_inset = creative_drawer_inset(drawer_open, drawer_width, drawer_right_panel);
+        let canvas_left_inset = if canvas_overlay {
+            px(drawer_left)
+        } else {
+            px(0.)
+        };
         let canvas_right_inset = if canvas_overlay {
-            px(right) + drawer_inset
+            px(drawer_right) + drawer_inset
         } else {
             px(0.)
         };
@@ -2654,7 +2700,13 @@ impl WorkspaceShell {
         }
     }
 
-    fn sync_canvas_insets(&self, cx: &mut Context<Self>) {
+    fn sync_canvas_insets(&mut self, cx: &mut Context<Self>) {
+        let overlay = canvas_overlay_active(self.mode, self.is_compact(), self.show_search);
+        if self.canvas_overlay != overlay {
+            self.canvas_overlay = overlay;
+            self.columns_state.update(cx, |state, _| state.clear());
+            cx.notify();
+        }
         let Some(canvas) = self.semantic_canvas.clone() else {
             return;
         };
@@ -2678,6 +2730,7 @@ impl WorkspaceShell {
 
     fn left_tab_changed(&mut self, _key: &str, cx: &mut Context<Self>) {
         self.persist_local_state(cx);
+        self.sync_creative_drawer_left_collapse(cx);
         self.reset_columns(cx);
         cx.notify();
     }
@@ -2831,7 +2884,7 @@ impl WorkspaceShell {
         cx: &mut Context<Self>,
     ) {
         self.show_search = false;
-        self.sync_canvas_insets(cx);
+        self.sync_creative_drawer_left_collapse(cx);
         if is_canvas_path(path.as_str()) {
             self.open_target(WorkspaceTabTarget::Canvas(path), window, cx);
             return;
@@ -2878,7 +2931,7 @@ impl WorkspaceShell {
                 self.open_document(path.clone(), window, cx);
             }
         }
-        self.sync_canvas_insets(cx);
+        self.sync_creative_drawer_left_collapse(cx);
         cx.notify();
         self.arm_save_badge_settle(cx);
     }
@@ -3291,7 +3344,7 @@ impl WorkspaceShell {
             }
         }
         self.mode = mode;
-        self.sync_canvas_insets(cx);
+        self.sync_creative_drawer_left_collapse(cx);
         cx.notify();
     }
 
@@ -3299,7 +3352,7 @@ impl WorkspaceShell {
         self.sync_file_tree_tab(cx);
         let Some(target) = self.tabs.active_target().cloned() else {
             self.mode = CenterMode::Canvas;
-            self.sync_canvas_insets(cx);
+            self.sync_creative_drawer_left_collapse(cx);
             cx.notify();
             return;
         };
@@ -3313,7 +3366,7 @@ impl WorkspaceShell {
                 self.open_document(path.clone(), window, cx);
             }
         }
-        self.sync_canvas_insets(cx);
+        self.sync_creative_drawer_left_collapse(cx);
         cx.notify();
         self.arm_save_badge_settle(cx);
     }
@@ -3366,7 +3419,7 @@ impl WorkspaceShell {
 
     fn toggle_search(&mut self, cx: &mut Context<Self>) {
         self.show_search = !self.show_search;
-        self.sync_canvas_insets(cx);
+        self.sync_creative_drawer_left_collapse(cx);
         cx.notify();
     }
 
@@ -4029,7 +4082,6 @@ impl WorkspaceShell {
                     workspace.persist_local_state(cx);
                     workspace.persist_layout(cx);
                     workspace.sync_creative_drawer_left_collapse(cx);
-                    workspace.sync_canvas_insets(cx);
                 });
             })
             .on_overlay_resize(move |sizes, cx| {
@@ -4288,7 +4340,7 @@ impl WorkspaceShell {
                     return;
                 };
                 self.mode = CenterMode::Canvas;
-                self.sync_canvas_insets(cx);
+                self.sync_creative_drawer_left_collapse(cx);
                 if let Some(canvas) = &self.semantic_canvas {
                     canvas.update(cx, |panel, cx| panel.focus_node(&node, window, cx));
                 }
@@ -4872,6 +4924,9 @@ impl WorkspaceShell {
     }
 
     fn studio_drawer_left_collapse_needed(&self, cx: &App) -> bool {
+        if canvas_overlay_active(self.mode, self.is_compact(), self.show_search) {
+            return false;
+        }
         let theme = cx.global::<AppTheme>();
         let available = self.viewport_width - theme.style.space.panel_inset * 2.;
         let left = self.left_width(cx);
@@ -6637,7 +6692,7 @@ impl Render for WorkspaceShell {
                 }
                 if this.show_search {
                     this.show_search = false;
-                    this.sync_canvas_insets(cx);
+                    this.sync_creative_drawer_left_collapse(cx);
                     cx.notify();
                     cx.stop_propagation();
                     return;

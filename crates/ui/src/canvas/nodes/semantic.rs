@@ -6618,7 +6618,14 @@ impl SemanticCanvasPanel {
                         });
                 let local = node_graph::Point::new(menu.position.x - left, menu.position.y);
                 let clamped = menu_anchor(local, (visible_width, surface.1), margin, visible);
-                node_graph::Point::new(clamped.x + left, clamped.y)
+                let clamped_x = if self.inset_right > px(0.) {
+                    clamped
+                        .x
+                        .min((visible_width - margin - MENU_ESTIMATE_WIDTH).max(margin))
+                } else {
+                    clamped.x
+                };
+                node_graph::Point::new(clamped_x + left, clamped.y)
             });
             let position = point(px(origin_x + anchor.x), px(origin_y + anchor.y));
             overlays.push(
@@ -9074,8 +9081,8 @@ mod tests {
         card_size_signature, card_size_signature_with_aspect, card_title_lines,
         coalesce_move_patches, edge_highlight_color, generation_preview, locate_card,
         media_asset_type, media_format_label, media_preview_path, menu_anchor,
-        preview_prompt_drop, projection_edge_label, projection_graph_edge, selection_roots,
-        stepped_zoom,
+        preview_prompt_drop, projection_edge_label, projection_graph_edge, sanitize_canvas_inset,
+        selection_roots, stepped_zoom, visible_surface_range,
     };
     use crate::canvas::nodes::card_layout::AUDIO_MEDIA_ASPECT;
     use crate::design::icons::Concept;
@@ -9469,6 +9476,25 @@ mod tests {
         assert_eq!(cleared.y, 560.0);
         let position = node_graph::Point::new(350.0, 560.0);
         assert_eq!(menu_anchor(position, (400.0, 600.0), 16.0, false), position);
+    }
+
+    #[test]
+    fn canvas_visible_range_clamps_panel_insets_and_rejects_invalid_values() {
+        assert_eq!(
+            visible_surface_range(1000.0, px(200.0), px(300.0)),
+            (200.0, 500.0)
+        );
+        assert_eq!(
+            visible_surface_range(800.0, px(600.0), px(500.0)),
+            (600.0, 0.0)
+        );
+        assert_eq!(
+            visible_surface_range(f32::NAN, px(10.0), px(10.0)),
+            (0.0, 0.0)
+        );
+        assert_eq!(sanitize_canvas_inset(px(f32::NAN)), px(0.0));
+        assert_eq!(sanitize_canvas_inset(px(-20.0)), px(0.0));
+        assert_eq!(sanitize_canvas_inset(px(24.0)), px(24.0));
     }
 
     #[test]

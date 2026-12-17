@@ -656,6 +656,12 @@ mod tests {
         let screen = world_to_screen(fit, bounds.center());
         assert_close(screen.x, 450.0, 1e-3);
         assert_close(screen.y, 300.0, 1e-3);
+        let clamped = ViewportInsets::new(600.0, 400.0);
+        assert_eq!(clamped.visible_width(800.0), 0.0);
+        assert_eq!(clamped.visible_center(view), Point::new(600.0, 300.0));
+        let invalid = ViewportInsets::new(f32::NAN, f32::INFINITY);
+        assert_eq!(invalid.visible_width(800.0), 800.0);
+        assert_eq!(invalid.visible_center(view), Point::new(400.0, 300.0));
     }
 
     #[test]

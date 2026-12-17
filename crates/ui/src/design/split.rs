@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::ops::Range;
 use std::rc::Rc;
@@ -8,12 +7,13 @@ use gpui_kit::base::{
     InteractiveElementExt as _, ResizablePanel, ResizableState, Side, StyledExt as _, h_flex,
     h_resizable, resizable_panel, v_flex, v_resizable,
 };
-use gpui_kit::component::resizable::{HandleEdge, resize_handle};
+use gpui_kit::component::resizable::resize_handle;
 use gpui_kit::{
-    AnyElement, App, Axis, Bounds, Context, Div, Element, ElementId, Entity, GlobalElementId,
-    Hsla, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Position,
-    Render, RenderOnce, SharedString, Style, StyleRefinement, Styled, Window, div, px, relative,
+    AnyElement, App, AppContext as _, Axis, Bounds, Context, Div, Element, ElementId, Entity,
+    GlobalElementId, Hsla, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
+    Position, Render, RenderOnce, SharedString, Style, StyleRefinement, Styled, Window, div, px,
+    relative,
 };
 use theme::AppTheme;
 
@@ -101,12 +101,12 @@ impl Styled for SplitPanel {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct PanelFit {
-    width: f32,
-    min: f32,
-    max: f32,
-    priority: u8,
-    collapsed: bool,
+pub(crate) struct PanelFit {
+    pub(crate) width: f32,
+    pub(crate) min: f32,
+    pub(crate) max: f32,
+    pub(crate) priority: u8,
+    pub(crate) collapsed: bool,
 }
 
 #[derive(IntoElement)]
@@ -217,6 +217,12 @@ struct ActiveOverlayDrag {
     start_width: Pixels,
     min_width: Pixels,
     max_width: Pixels,
+}
+
+#[derive(Clone, Copy, Default)]
+struct OverlayDragMemory {
+    pressed: Option<Point<Pixels>>,
+    active: Option<ActiveOverlayDrag>,
 }
 
 #[derive(Clone)]
@@ -337,7 +343,7 @@ fn apply_overlay_drag(
 }
 
 struct OverlayResizeTracker {
-    active: Rc<RefCell<Option<ActiveOverlayDrag>>>,
+    active: Entity<OverlayDragMemory>,
     width_states: Vec<Entity<PanelWidth>>,
     visible: Vec<bool>,
     leading: Vec<usize>,
@@ -391,7 +397,7 @@ impl Element for OverlayResizeTracker {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if self.active.borrow().is_some() && !cx.has_active_drag() {
+        if self.active.read(cx).active.is_some() && !cx.has_active_drag() {
             let active = self.active.clone();
             let width_states = self.width_states.clone();
             let visible = self.visible.clone();
@@ -401,10 +407,10 @@ impl Element for OverlayResizeTracker {
             let persist = self.persist.clone();
             let delay = self.delay;
             window.defer(cx, move |_, cx| {
-                if active.borrow().is_none() || cx.has_active_drag() {
+                if active.read(cx).active.is_none() || cx.has_active_drag() {
                     return;
                 }
-                active.borrow_mut().take();
+                active.update(cx, |memory, _| memory.active = None);
                 if let Some(persist) = persist {
                     let remembered = overlay_remembered(&width_states, cx);
                     let sizes =
@@ -431,7 +437,7 @@ impl Element for OverlayResizeTracker {
             if !phase.bubble() || !cx.has_active_drag() {
                 return;
             }
-            let Some(drag) = *active.borrow() else {
+            let Some(drag) = active.read(cx).active else {
                 return;
             };
             let pointer = match drag.axis {
@@ -463,7 +469,7 @@ impl Element for OverlayResizeTracker {
             if !phase.bubble() {
                 return;
             }
-            let Some(drag) = active.borrow_mut().take() else {
+            let Some(drag) = active.update(cx, |memory, _| memory.active.take()) else {
                 return;
             };
             let pointer = match drag.axis {
@@ -541,12 +547,17 @@ fn panel_motion_spec(
     }
 }
 
-fn overlay_present(transition: PanelTransition, progress: f32) -> bool {
+fn panel_slot_present(transition: PanelTransition, progress: f32, include_settled: bool) -> bool {
     match transition {
-        PanelTransition::SettledHidden | PanelTransition::SettledVisible => false,
+        PanelTransition::SettledHidden => false,
+        PanelTransition::SettledVisible => include_settled,
         PanelTransition::Entering => true,
         PanelTransition::Exiting => progress > SETTLED_THRESHOLD,
     }
+}
+
+fn overlay_present(transition: PanelTransition, progress: f32) -> bool {
+    panel_slot_present(transition, progress, false)
 }
 
 fn slot_extent(extent: Pixels, progress: f32) -> Pixels {
@@ -598,8 +609,9 @@ fn transition_slot(
     motion: PanelMotion,
     panel_gap: Pixels,
     overlay_style: PanelOverlayStyle,
+    include_settled: bool,
 ) -> Option<Div> {
-    if !overlay_present(transition, motion.progress) {
+    if !panel_slot_present(transition, motion.progress, include_settled) {
         return None;
     }
     let content_extent = (motion.full_width - panel_gap).max(px(0.));
@@ -637,67 +649,6 @@ fn transition_slot(
         (Axis::Vertical, true) => outer.justify_end().pb(gap),
         (Axis::Vertical, false) => outer.justify_start().pt(gap),
     };
-    Some(
-        outer
-            .child(inner)
-            .child(overlay_hairline(axis, panel.side, overlay_style)),
-    )
-}
-
-fn overlay_slot_present(transition: PanelTransition, progress: f32) -> bool {
-    match transition {
-        PanelTransition::SettledHidden => false,
-        PanelTransition::SettledVisible | PanelTransition::Entering => true,
-        PanelTransition::Exiting => progress > SETTLED_THRESHOLD,
-    }
-}
-
-fn overlay_transition_slot(
-    axis: Axis,
-    panel: &mut SplitPanel,
-    transition: PanelTransition,
-    motion: PanelMotion,
-    panel_gap: Pixels,
-    overlay_style: PanelOverlayStyle,
-) -> Option<Div> {
-    if !overlay_slot_present(transition, motion.progress) {
-        return None;
-    }
-    let content_extent = (motion.full_width - panel_gap).max(px(0.));
-    let mut inner = div().flex_shrink_0().id(panel.key.clone());
-    inner = match axis {
-        Axis::Horizontal => inner.w(content_extent).h_full(),
-        Axis::Vertical => inner.h(content_extent).w_full(),
-    };
-    if let Some(child) = panel.child.take() {
-        inner = inner.child(child);
-    }
-    inner = inner.refine_style(&panel.style);
-    let gap = slot_extent(panel_gap, motion.progress);
-    let mut outer = match axis {
-        Axis::Horizontal => h_flex(),
-        Axis::Vertical => v_flex(),
-    }
-    .absolute()
-    .overflow_hidden()
-    .occlude()
-    .bg(overlay_style.surface);
-    outer = match (axis, panel.side.is_left()) {
-        (Axis::Horizontal, true) => outer.left_0().top_0().bottom_0(),
-        (Axis::Horizontal, false) => outer.right_0().top_0().bottom_0(),
-        (Axis::Vertical, true) => outer.top_0().left_0().right_0(),
-        (Axis::Vertical, false) => outer.bottom_0().left_0().right_0(),
-    };
-    outer = match axis {
-        Axis::Horizontal => outer.w(slot_extent(motion.full_width, motion.progress)),
-        Axis::Vertical => outer.h(slot_extent(motion.full_width, motion.progress)),
-    };
-    outer = match (axis, panel.side.is_left()) {
-        (Axis::Horizontal, true) => outer.justify_end().pr(gap),
-        (Axis::Horizontal, false) => outer.justify_start().pl(gap),
-        (Axis::Vertical, true) => outer.justify_end().pb(gap),
-        (Axis::Vertical, false) => outer.justify_start().pt(gap),
-    };
     if transition == PanelTransition::SettledVisible {
         Some(outer.child(inner))
     } else {
@@ -723,29 +674,36 @@ fn overlay_resize_handle(
     panel_index: usize,
     split_id: &SharedString,
     panel_key: &SharedString,
-    active_drag: &Rc<RefCell<Option<ActiveOverlayDrag>>>,
+    active_drag: &Entity<OverlayDragMemory>,
     reset: Rc<dyn Fn(&mut App)>,
 ) -> Div {
+    let press_state = active_drag.clone();
     let drag_state = active_drag.clone();
     let handle_id = ElementId::Name(
         format!("{}:{}:overlay-resize", split_id, panel_key).into(),
     );
     let handle = resize_handle::<OverlayResizeDrag, OverlayResizeGhost>(handle_id, axis)
+        .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+            press_state.update(cx, |memory, _| memory.pressed = Some(event.position));
+        })
         .on_drag(OverlayResizeDrag, move |_, _, window, cx| {
             cx.stop_propagation();
             let pointer = window.mouse_position();
-            let start_pointer = match axis {
-                Axis::Horizontal => pointer.x,
-                Axis::Vertical => pointer.y,
-            };
-            *drag_state.borrow_mut() = Some(ActiveOverlayDrag {
-                panel_index,
-                axis,
-                side,
-                start_pointer,
-                start_width,
-                min_width,
-                max_width,
+            drag_state.update(cx, |memory, _| {
+                let pressed = memory.pressed.take().unwrap_or(pointer);
+                let start_pointer = match axis {
+                    Axis::Horizontal => pressed.x,
+                    Axis::Vertical => pressed.y,
+                };
+                memory.active = Some(ActiveOverlayDrag {
+                    panel_index,
+                    axis,
+                    side,
+                    start_pointer,
+                    start_width,
+                    min_width,
+                    max_width,
+                });
             });
             cx.new(|_| OverlayResizeGhost)
         })
@@ -900,7 +858,13 @@ impl RenderOnce for AppSplit {
                 None
             };
             let full_width = match current {
-                PanelTransition::SettledVisible => target.or(live).unwrap_or(remembered),
+                PanelTransition::SettledVisible => {
+                    if overlay {
+                        target.or(live).unwrap_or(remembered)
+                    } else {
+                        live.or(target).unwrap_or(remembered)
+                    }
+                }
                 PanelTransition::Entering => target.unwrap_or(remembered),
                 PanelTransition::Exiting => live.unwrap_or(remembered),
                 PanelTransition::SettledHidden => remembered,
@@ -939,7 +903,11 @@ impl RenderOnce for AppSplit {
         let live_resize = self.live_resize.clone();
         let style = self.style;
         if overlay {
-            let active_drag: Rc<RefCell<Option<ActiveOverlayDrag>>> = Rc::new(RefCell::new(None));
+            let active_drag: Entity<OverlayDragMemory> = window.use_keyed_state(
+                format!("{}:overlay-resize-drag", self.id),
+                cx,
+                |_, _| OverlayDragMemory::default(),
+            );
             let visible: Vec<bool> = widths.iter().map(Option::is_some).collect();
             let mut max_widths = Vec::with_capacity(panels.len());
             for (index, panel) in panels.iter().enumerate() {
@@ -951,22 +919,25 @@ impl RenderOnce for AppSplit {
                     .sum();
                 let budget = (f32::from(available) - f32::from(center_min) - other_width)
                     .max(f32::from(panel.range.start));
-                max_widths.push(px(f32::from(panel.range.end)
-                    .min(budget)
-                    .max(f32::from(panel.range.start))));
+                max_widths.push(px(
+                    f32::from(panel.range.end)
+                        .min(budget)
+                        .max(f32::from(panel.range.start)),
+                ));
             }
             let mut container = div().relative().size_full().min_w_0().min_h_0();
             if let Some((_, content)) = main {
                 container = container.child(content);
             }
             for (index, panel) in panels.iter_mut().enumerate() {
-                if let Some(slot) = overlay_transition_slot(
+                if let Some(slot) = transition_slot(
                     axis,
                     panel,
                     transitions[index],
                     motions[index],
                     panel_gap,
                     overlay_style,
+                    true,
                 ) {
                     container = container.child(slot);
                 }
@@ -1120,6 +1091,7 @@ impl RenderOnce for AppSplit {
                 motions[index],
                 panel_gap,
                 overlay_style,
+                false,
             ) {
                 container = container.child(slot);
             }
@@ -1213,7 +1185,11 @@ fn reset_target(defaults: &[Option<f32>], left: usize, right: usize) -> Option<(
         .map(|width| (right, width))
 }
 
-fn fit_panels(available: f32, center_min: f32, panels: &[PanelFit]) -> Vec<Option<f32>> {
+pub(crate) fn fit_panels(
+    available: f32,
+    center_min: f32,
+    panels: &[PanelFit],
+) -> Vec<Option<f32>> {
     let budget = (available - center_min).max(0.);
     let mut order: Vec<usize> = panels
         .iter()
@@ -1556,6 +1532,7 @@ mod tests {
         state: Entity<ResizableState>,
         left_visible: bool,
         right_visible: bool,
+        overlay: bool,
     }
 
     impl Render for SplitHarness {
@@ -1566,6 +1543,7 @@ mod tests {
                 .child(
                     AppSplit::horizontal("split-render-test", &self.state)
                         .available(px(800.))
+                        .overlay(self.overlay)
                         .main(
                             px(200.),
                             div()
@@ -1642,6 +1620,7 @@ mod tests {
                 state,
                 left_visible: false,
                 right_visible: false,
+                overlay: false,
             }
         });
         window.update(|window, cx| {
@@ -1761,6 +1740,83 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn overlay_panels_keep_the_main_bounds_when_they_toggle(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+            cx.set_reduce_motion(true);
+        });
+        let state = cx.update(|cx| cx.new(|_| ResizableState::default()));
+        let (view, window) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| SplitHarness {
+                state,
+                left_visible: true,
+                right_visible: true,
+                overlay: true,
+            }
+        });
+        window.update(|window, cx| {
+            window.resize(size(px(800.), px(600.)));
+            window.bounds_changed(cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+        });
+        window.run_until_parked();
+        assert_eq!(
+            window
+                .debug_bounds("split-test-main")
+                .expect("main stays mounted")
+                .size
+                .width,
+            px(800.)
+        );
+        assert_eq!(
+            window
+                .debug_bounds("split-test-left-content")
+                .expect("left panel is drawn")
+                .size
+                .width,
+            px(200.)
+        );
+        assert_eq!(
+            window
+                .debug_bounds("split-test-right-content")
+                .expect("right panel is drawn")
+                .size
+                .width,
+            px(160.)
+        );
+
+        set_panel_open(window, &view, Some(false), None);
+        render_frame(window);
+        assert_eq!(
+            window
+                .debug_bounds("split-test-main")
+                .expect("main stays mounted")
+                .size
+                .width,
+            px(800.)
+        );
+        assert!(window.debug_bounds("split-test-left-content").is_none());
+
+        set_panel_open(window, &view, None, Some(false));
+        render_frame(window);
+        assert_eq!(
+            window
+                .debug_bounds("split-test-main")
+                .expect("main stays mounted")
+                .size
+                .width,
+            px(800.)
+        );
+        assert!(window.debug_bounds("split-test-right-content").is_none());
+    }
+
+    #[gpui_kit::test]
     fn remembered_dragged_width_survives_collapse_after_columns_reset(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -1777,6 +1833,7 @@ mod tests {
                 state,
                 left_visible: true,
                 right_visible: false,
+                overlay: false,
             }
         });
         window.update(|window, cx| {
