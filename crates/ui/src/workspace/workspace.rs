@@ -26,6 +26,7 @@ use theme::{AppTheme, SharedAppTheme, TypographyRole};
 
 use crate::agent::panel::{AgentPanel, LocateMention, LocateReference, OpenSkill};
 use crate::assets::{EmptyArtScene, empty_art_path};
+use crate::canvas::CanvasInsets;
 use crate::canvas::nodes::semantic::{
     ProjectionPurpose, SemanticCanvasEvent, SemanticCanvasPanel, SemanticInspectorTarget,
 };
@@ -2581,15 +2582,10 @@ impl WorkspaceShell {
             px(drawer_right),
         );
         let drawer_inset = creative_drawer_inset(drawer_open, drawer_width, drawer_right_panel);
-        let canvas_left_inset = if canvas_overlay {
-            px(drawer_left)
+        let canvas_insets = if canvas_overlay {
+            CanvasInsets::new(px(drawer_left), px(drawer_right) + drawer_inset)
         } else {
-            px(0.)
-        };
-        let canvas_right_inset = if canvas_overlay {
-            px(drawer_right) + drawer_inset
-        } else {
-            px(0.)
+            CanvasInsets::default()
         };
         WorkspacePanelGeometry {
             available,
@@ -2602,8 +2598,7 @@ impl WorkspaceShell {
             drawer_width,
             drawer_inset,
             canvas_overlay,
-            canvas_left_inset,
-            canvas_right_inset,
+            canvas_insets,
         }
     }
 
@@ -2619,11 +2614,7 @@ impl WorkspaceShell {
         };
         let geometry = self.panel_geometry(cx);
         canvas.update(cx, |canvas, cx| {
-            canvas.set_canvas_insets(
-                geometry.canvas_left_inset,
-                geometry.canvas_right_inset,
-                cx,
-            );
+            canvas.set_canvas_insets(geometry.canvas_insets, cx);
         });
     }
 
@@ -3901,8 +3892,7 @@ impl WorkspaceShell {
         let drawer_width = geometry.drawer_width;
         let drawer_inset = geometry.drawer_inset;
         let canvas_overlay = geometry.canvas_overlay;
-        let canvas_left_inset = geometry.canvas_left_inset;
-        let canvas_right_inset = geometry.canvas_right_inset;
+        let canvas_insets = geometry.canvas_insets;
         let center_width =
             workspace_center_width(canvas_overlay, available, left, right, drawer_inset);
         let left_range_min = if self.left_tab_key(cx) == "library" {
@@ -4023,8 +4013,8 @@ impl WorkspaceShell {
                 div()
                     .absolute()
                     .bottom(px(48.0))
-                    .left(canvas_left_inset)
-                    .right(canvas_right_inset)
+                    .left(canvas_insets.left())
+                    .right(canvas_insets.right())
                     .flex()
                     .justify_center()
                     .child(
@@ -5814,8 +5804,7 @@ struct WorkspacePanelGeometry {
     drawer_width: Pixels,
     drawer_inset: Pixels,
     canvas_overlay: bool,
-    canvas_left_inset: Pixels,
-    canvas_right_inset: Pixels,
+    canvas_insets: CanvasInsets,
 }
 
 fn canvas_overlay_active(mode: CenterMode, compact: bool, show_search: bool) -> bool {

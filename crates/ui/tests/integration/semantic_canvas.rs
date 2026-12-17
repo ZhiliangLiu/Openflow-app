@@ -16,10 +16,11 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, ExternalPaths, FileDropEvent, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
-    TestAppContext, TestSupportExt as _, Window, div, point, px,
+    TestAppContext, TestSupportExt as _, Window, div, point, px, size,
 };
 use node_graph::{PortId, PortRef};
-use theme::{ThemePreference, ThemeRegistry};
+use theme::{AppTheme, ThemePreference, ThemeRegistry};
+use ui::canvas::CanvasInsets;
 use ui::workspace::semantic_inspector::SemanticInspector;
 use ui::workspace::semantic_library::{
     LibraryEntryGroup, SemanticLibraryDrag, SemanticLibraryDragPreview,
@@ -1047,6 +1048,64 @@ fn the_semantic_panel_hosts_the_run_bar_and_candidate_strip(cx: &mut TestAppCont
         panel.focus_node_on_layout(&NodeId::parse("shot").expect("generation card"), cx);
         assert!(panel.candidate_strip().is_some());
         let _run_bar: Entity<ui::canvas::run_bar::RunBar> = panel.run_bar().clone();
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn candidate_strip_stays_inside_the_canvas_insets(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    ui::state::runtime::install(runtime.handle().clone());
+    install_test_theme(cx);
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    seed(&handle, &runtime);
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
+    replace_canvas(
+        &handle,
+        &runtime,
+        &path,
+        &canvas_with_layout(&[("shot", 400.0, 0.0)]),
+    );
+    let view = runtime
+        .block_on(handle.open_semantic_canvas(&path))
+        .expect("canvas view");
+    let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+    let panel = cx.update(|cx| cx.new(|cx| SemanticCanvasPanel::from_view(state, view, cx)));
+    panel.update(cx, |panel, cx| {
+        panel.set_canvas_insets(CanvasInsets::new(px(180.0), px(140.0)), cx);
+        panel.focus_node_on_layout(&NodeId::parse("shot").expect("generation card"), cx);
+    });
+    let (padding, margin) = cx.update(|cx| {
+        let style = &cx.global::<AppTheme>().style;
+        (
+            f32::from(style.space.panel_padding),
+            f32::from(style.layout.canvas_edge_margin),
+        )
+    });
+    let (_root, window) = cx.add_window_view(|window, cx| {
+        Root::new(panel.clone(), window, cx)
+    });
+    window.update(|window, cx| {
+        window.resize(size(px(1000.0), px(700.0)));
+        window.bounds_changed(cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+    });
+    window.update(|window, _| {
+        let surface = window.find("semantic-canvas-surface").bounds();
+        let strip = window.find("candidate-strip-shot").bounds();
+        let toolbar_add = window.find("semantic-canvas-add").bounds();
+        let surface_left = f32::from(surface.origin.x);
+        let surface_right = surface_left + f32::from(surface.size.width);
+        let strip_left = f32::from(strip.origin.x);
+        let strip_right = strip_left + f32::from(strip.size.width);
+        assert!((f32::from(surface.size.width) - 1000.0).abs() < 1.5);
+        assert!((strip_left - (surface_left + 180.0 + padding)).abs() < 1.5);
+        assert!((strip_right - (surface_right - 140.0 - padding)).abs() < 1.5);
+        assert!(f32::from(toolbar_add.origin.x) >= surface_left + 180.0 + margin - 1.5);
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

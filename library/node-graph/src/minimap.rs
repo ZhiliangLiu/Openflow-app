@@ -49,9 +49,9 @@ use crate::interaction::FrameInputs;
 use crate::perf::GraphPerfSink;
 use crate::perf::MinimapSample;
 use crate::perf::PhaseTimer;
+use crate::viewport::ViewportInsets;
 use crate::viewport::ZoomRange;
 use crate::viewport::center_viewport;
-use crate::viewport::screen_to_world;
 use crate::viewport::wheel_zoom_factor;
 
 type PixelPoint = gpui_kit::Point<Pixels>;
@@ -330,9 +330,12 @@ impl Element for MiniMapCanvas {
             None => Rc::new(RefCell::new(MiniMapState::default())),
         };
         let inputs = self.controller.inputs();
+        let insets = self.controller.viewport_insets();
         let graph = self.graph.read(cx);
         let content = graph.content_bounds(None);
-        let visible = inputs.as_ref().and_then(|inputs| visible_world(inputs));
+        let visible = inputs
+            .as_ref()
+            .and_then(|inputs| visible_world(inputs, insets));
         if self.hide_when_fitted
             && state.borrow().pressed.is_none()
             && content.is_none_or(|bounds| visible.is_some_and(|view| view.contains_rect(&bounds)))
@@ -636,16 +639,13 @@ fn center_now(
     controller.emit(GraphEvent::ViewportChanged(viewport), window, cx);
 }
 
-fn visible_world(inputs: &FrameInputs) -> Option<Rect> {
+fn visible_world(inputs: &FrameInputs, insets: ViewportInsets) -> Option<Rect> {
     let width = f32::from(inputs.bounds.size.width);
     let height = f32::from(inputs.bounds.size.height);
     if width <= 0.0 || height <= 0.0 {
         return None;
     }
-    Some(Rect::from_corners(
-        screen_to_world(inputs.viewport, Point::new(0.0, 0.0)),
-        screen_to_world(inputs.viewport, Point::new(width, height)),
-    ))
+    Some(insets.visible_world(inputs.viewport, Size::new(width, height)))
 }
 
 fn mapping_for(bounds: Bounds<Pixels>, world: Rect) -> MiniMapMapping {

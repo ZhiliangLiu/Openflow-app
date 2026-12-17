@@ -55,6 +55,24 @@ impl ViewportInsets {
         let (left, right) = self.clamped(width);
         Point::new(left + (width - left - right).max(0.0) / 2.0, height / 2.0)
     }
+
+    pub(crate) fn visible_world(self, viewport: Viewport, view: Size) -> Rect {
+        let width = if view.width.is_finite() {
+            view.width.max(0.0)
+        } else {
+            0.0
+        };
+        let height = if view.height.is_finite() {
+            view.height.max(0.0)
+        } else {
+            0.0
+        };
+        let (left, right) = self.clamped(width);
+        Rect::from_corners(
+            screen_to_world(viewport, Point::new(left, 0.0)),
+            screen_to_world(viewport, Point::new((width - right).max(left), height)),
+        )
+    }
 }
 
 fn sanitize_inset(value: f32) -> f32 {
@@ -662,6 +680,18 @@ mod tests {
         let invalid = ViewportInsets::new(f32::NAN, f32::INFINITY);
         assert_eq!(invalid.visible_width(800.0), 800.0);
         assert_eq!(invalid.visible_center(view), Point::new(400.0, 300.0));
+        let viewport = Viewport {
+            offset: Point::new(0.0, 0.0),
+            zoom: 1.0,
+        };
+        assert_eq!(
+            insets.visible_world(viewport, view),
+            Rect::new(Point::new(200.0, 0.0), Size::new(500.0, 600.0))
+        );
+        assert_eq!(
+            clamped.visible_world(viewport, view),
+            Rect::new(Point::new(600.0, 0.0), Size::new(0.0, 600.0))
+        );
     }
 
     #[test]

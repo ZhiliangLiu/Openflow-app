@@ -35,6 +35,7 @@ use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use theme::{AppTheme, Category, FocusRingPlacement, SharedAppTheme, TypographyRole};
 
+use crate::canvas::CanvasInsets;
 use crate::canvas::candidate_strip::CandidateStrip;
 use crate::canvas::nodes::card_layout::{
     AUDIO_MEDIA_ASPECT, CardContent, CardMetrics, CardPlan, CardRowKind, CardTier, detail_level,
@@ -87,28 +88,6 @@ const EMPTY_CANVAS_VARIANT: EmptyStateVariant = EmptyStateVariant::Page;
 const MEDIA_WAVEFORM_PATTERN: [f32; 15] = [
     0.30, 0.55, 0.85, 0.45, 0.95, 0.65, 0.40, 0.80, 0.60, 1.0, 0.70, 0.45, 0.75, 0.50, 0.35,
 ];
-
-fn sanitize_canvas_inset(value: Pixels) -> Pixels {
-    let value = f32::from(value);
-    if value.is_finite() {
-        px(value.max(0.0))
-    } else {
-        px(0.0)
-    }
-}
-
-fn visible_surface_range(width: f32, left_inset: Pixels, right_inset: Pixels) -> (f32, f32) {
-    let width = if width.is_finite() {
-        width.max(0.0)
-    } else {
-        0.0
-    };
-    let left = f32::from(left_inset).max(0.0).min(width);
-    let right = f32::from(right_inset)
-        .max(0.0)
-        .min((width - left).max(0.0));
-    (left, (width - left - right).max(0.0))
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProjectionPurpose {
@@ -2538,8 +2517,7 @@ pub struct SemanticCanvasPanel {
     graph_built: bool,
     surface_origin: Rc<Cell<Option<(f32, f32)>>>,
     surface_size: Rc<Cell<Option<(f32, f32)>>>,
-    inset_left: Pixels,
-    inset_right: Pixels,
+    insets: CanvasInsets,
     menu: Option<SemanticOverlayMenu>,
     pending_prompt: Option<PendingPromptDrop>,
     pending_role: Option<PendingRoleDrop>,
@@ -2705,8 +2683,7 @@ impl SemanticCanvasPanel {
             graph_built: false,
             surface_origin: Rc::new(Cell::new(None)),
             surface_size: Rc::new(Cell::new(None)),
-            inset_left: px(0.),
-            inset_right: px(0.),
+            insets: CanvasInsets::default(),
             menu: None,
             pending_prompt: None,
             pending_role: None,
@@ -3096,8 +3073,7 @@ impl SemanticCanvasPanel {
             graph_built: false,
             surface_origin: Rc::new(Cell::new(None)),
             surface_size: Rc::new(Cell::new(None)),
-            inset_left: px(0.),
-            inset_right: px(0.),
+            insets: CanvasInsets::default(),
             menu: None,
             pending_prompt: None,
             pending_role: None,
@@ -3135,16 +3111,13 @@ impl SemanticCanvasPanel {
         &self.path
     }
 
-    pub fn set_canvas_insets(&mut self, left: Pixels, right: Pixels, cx: &mut Context<Self>) {
-        let left = sanitize_canvas_inset(left);
-        let right = sanitize_canvas_inset(right);
-        if left == self.inset_left && right == self.inset_right {
+    pub fn set_canvas_insets(&mut self, insets: CanvasInsets, cx: &mut Context<Self>) {
+        if insets == self.insets {
             return;
         }
-        self.inset_left = left;
-        self.inset_right = right;
+        self.insets = insets;
         self.controller
-            .set_viewport_insets(f32::from(left), f32::from(right));
+            .set_viewport_insets(f32::from(insets.left()), f32::from(insets.right()));
         cx.notify();
     }
 
@@ -3951,8 +3924,7 @@ impl SemanticCanvasPanel {
 
     pub(crate) fn viewport_center(&self) -> Option<Point> {
         let (width, height) = self.surface_size.get()?;
-        let (left, visible_width) =
-            visible_surface_range(width, self.inset_left, self.inset_right);
+        let (left, visible_width) = self.insets.visible_range(width);
         let x = (left + visible_width / 2.0 - self.viewport.offset.x) / self.viewport.zoom;
         let y = (height / 2.0 - self.viewport.offset.y) / self.viewport.zoom;
         Point::new(f64::from(x), f64::from(y)).ok()
@@ -6173,10 +6145,14 @@ impl SemanticCanvasPanel {
 
     fn canvas(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if self.loading {
+            let insets = self.insets;
             return v_flex()
                 .flex_1()
+                .min_h_0()
                 .items_center()
                 .justify_center()
+                .pl(insets.left())
+                .pr(insets.right())
                 .child(Label::new(t!("canvas.semantic.loading")))
                 .into_any_element();
         }
@@ -6414,15 +6390,12 @@ impl SemanticCanvasPanel {
             }
         });
         let margin = theme.style.layout.canvas_edge_margin;
-        let inset_left = self.inset_left;
-        let inset_right = self.inset_right;
-        let left_margin = margin + inset_left;
-        let right_margin = margin + inset_right;
+        let insets = self.insets;
         let minimap_width = minimap_required_width(&theme);
-        let show_minimap = self.surface_size.get().is_some_and(|(width, _)| {
-            let (_, visible_width) = visible_surface_range(width, inset_left, inset_right);
-            visible_width >= minimap_width
-        });
+        let show_minimap = self
+            .surface_size
+            .get()
+            .is_some_and(|(width, _)| insets.visible_width(width) >= minimap_width);
         let in_motion = self.viewport_flush_active;
         let panel = cx.weak_entity();
         div()
@@ -6447,8 +6420,7 @@ impl SemanticCanvasPanel {
                     );
                     let width = f32::from(bounds.size.width);
                     surface_size.set(Some((width, f32::from(bounds.size.height))));
-                    let (_, visible_width) = visible_surface_range(width, inset_left, inset_right);
-                    if !empty && show_minimap != (visible_width >= minimap_width) {
+                    if !empty && show_minimap != (insets.visible_width(width) >= minimap_width) {
                         let panel = panel.clone();
                         window.defer(cx, move |_, cx| {
                             if let Some(panel) = panel.upgrade() {
@@ -6514,226 +6486,235 @@ impl SemanticCanvasPanel {
                 }),
             )
             .child(element)
-            .when(empty, |surface| {
-                let add = action_button("semantic-canvas-empty-add", can_add, cx)
-                    .label(t!("canvas.semantic.add_node"))
-                    .icon(Icon::new(concept(Concept::Add)))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_add_menu(None, window, cx);
-                    }));
-                surface.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(inset_left)
-                        .right(inset_right)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            EmptyState::new(
-                                "semantic-canvas-empty",
-                                Icon::new(concept(Concept::Canvas)),
-                                t!("canvas.semantic.empty.title"),
-                            )
-                            .variant(EMPTY_CANVAS_VARIANT)
-                            .description(t!("canvas.semantic.empty.description"))
-                            .action(add),
-                        ),
-                )
-            })
             .child(
-                div().absolute().top(margin).left(left_margin).occlude().child(
-                    FloatingToolbar::new("semantic-canvas-toolbar")
-                        .child(
-                            action_button("semantic-canvas-add", self.document.is_some(), cx)
-                                .ghost()
-                                .label(t!("canvas.semantic.add_node"))
-                                .icon(Icon::new(concept(Concept::Add)))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_add_menu(None, window, cx);
-                                })),
-                        )
-                        .child(
-                            action_button(
-                                "semantic-canvas-arrange",
-                                self.document.is_some() && !empty,
-                                cx,
-                            )
-                            .ghost()
-                            .label(t!("canvas.semantic.arrange"))
-                            .icon(Icon::new(concept(Concept::AutoArrange)))
-                            .on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.arrange_canvas(None, Some(window), cx);
-                                },
-                            )),
-                        ),
-                ),
-            )
-            .when(!empty, |surface| {
-                let fit = controller.clone();
-                let percent = (self.viewport.zoom * 100.0).round() as u32;
-                let label = crate::format::percentage(percent);
-                let bar_bottom = margin
-                    + theme.style.layout.floating_toolbar_height
-                    + theme.style.layout.canvas_edge_margin;
-                surface
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom(margin)
-                            .left(left_margin)
-                            .occlude()
-                            .child(
-                                FloatingToolbar::new("semantic-canvas-zoom")
-                                    .min_width(theme.style.layout.zoom_bar_min_width)
-                                    .child(
-                                        IconButton::new(
-                                            "semantic-canvas-zoom-out",
-                                            Icon::new(concept(Concept::ZoomOut)),
-                                            t!("canvas.semantic.zoom_out"),
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, window, _| {
-                                                this.zoom_by(-1, window);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .justify_center()
-                                            .min_w(
-                                                theme
-                                                    .style
-                                                    .size_metrics(theme.style.default_size)
-                                                    .button_height
-                                                    + theme.style.space.control_gap,
-                                            )
-                                            .px(theme.style.space.control_gap)
-                                            .child(
-                                                typography(
-                                                    Label::new(label.clone()),
-                                                    TypographyRole::Metadata,
-                                                    theme.style.default_size,
-                                                    cx,
-                                                )
-                                                .text_color(theme.colors.text.muted),
-                                            ),
-                                    )
-                                    .child(
-                                        IconButton::new(
-                                            "semantic-canvas-zoom-in",
-                                            Icon::new(concept(Concept::ZoomIn)),
-                                            t!("canvas.semantic.zoom_in"),
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, window, _| {
-                                                this.zoom_by(1, window);
-                                            }),
-                                        ),
-                                    )
-                                    .child(ToolbarSeparator::new())
-                                    .child(
-                                        IconButton::new(
-                                            "semantic-canvas-fit",
-                                            Icon::new(concept(Concept::Focus)),
-                                            t!("canvas.semantic.fit_view"),
-                                        )
-                                        .on_click(
-                                            move |_, window, _| {
-                                                fit.fit(None, 0.1, window);
-                                            },
-                                        ),
-                                    )
-                                    .child(
-                                        IconButton::new(
-                                            "semantic-canvas-reset",
-                                            Icon::new(concept(Concept::Retry)),
-                                            t!("canvas.semantic.reset_zoom"),
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, window, _| {
-                                                this.zoom_to(1.0, window);
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        IconButton::new(
-                                            "semantic-canvas-snap",
-                                            Icon::new(concept(Concept::SnapToGrid)),
-                                            t!("canvas.semantic.snap_to_grid"),
-                                        )
-                                        .selected(self.snap_to_grid)
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.snap_to_grid = !this.snap_to_grid;
-                                                cx.notify();
-                                            }),
-                                        ),
-                                    ),
-                            ),
-                    )
-                    .when(show_minimap, |surface| {
-                        surface.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(insets.left())
+                    .right(insets.right())
+                    .when(empty, |frame| {
+                        let add = action_button("semantic-canvas-empty-add", can_add, cx)
+                            .label(t!("canvas.semantic.add_node"))
+                            .icon(Icon::new(concept(Concept::Add)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_add_menu(None, window, cx);
+                            }));
+                        frame.child(
                             div()
                                 .absolute()
-                                .bottom(margin)
-                                .right(right_margin)
-                                .w(px(MINIMAP_WIDTH))
-                                .h(px(MINIMAP_HEIGHT))
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .child(
-                                    MiniMap::new(
-                                        "semantic-minimap",
-                                        self.graph.clone(),
-                                        &controller,
+                                    EmptyState::new(
+                                        "semantic-canvas-empty",
+                                        Icon::new(concept(Concept::Canvas)),
+                                        t!("canvas.semantic.empty.title"),
                                     )
-                                    .hide_when_fitted()
-                                    .perf_sink(perf.clone()),
+                                    .variant(EMPTY_CANVAS_VARIANT)
+                                    .description(t!("canvas.semantic.empty.description"))
+                                    .action(add),
                                 ),
                         )
                     })
-                    .when(
-                        self.run_bar.read(cx).phase() != RunBarPhase::Idle,
-                        |surface| {
-                            surface.child(
-                                v_flex()
+                    .child(
+                        div().absolute().top(margin).left(margin).occlude().child(
+                            FloatingToolbar::new("semantic-canvas-toolbar")
+                                .child(
+                                    action_button(
+                                        "semantic-canvas-add",
+                                        self.document.is_some(),
+                                        cx,
+                                    )
+                                    .ghost()
+                                    .label(t!("canvas.semantic.add_node"))
+                                    .icon(Icon::new(concept(Concept::Add)))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_add_menu(None, window, cx);
+                                    })),
+                                )
+                                .child(
+                                    action_button(
+                                        "semantic-canvas-arrange",
+                                        self.document.is_some() && !empty,
+                                        cx,
+                                    )
+                                    .ghost()
+                                    .label(t!("canvas.semantic.arrange"))
+                                    .icon(Icon::new(concept(Concept::AutoArrange)))
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| {
+                                            this.arrange_canvas(None, Some(window), cx);
+                                        },
+                                    )),
+                                ),
+                        ),
+                    )
+                    .when(!empty, |frame| {
+                        let fit = controller.clone();
+                        let percent = (self.viewport.zoom * 100.0).round() as u32;
+                        let label = crate::format::percentage(percent);
+                        let bar_bottom = margin
+                            + theme.style.layout.floating_toolbar_height
+                            + theme.style.layout.canvas_edge_margin;
+                        frame
+                            .child(
+                                div()
                                     .absolute()
-                                    .bottom(bar_bottom)
-                                    .left(left_margin)
-                                    .right(right_margin)
-                                    .items_start()
+                                    .bottom(margin)
+                                    .left(margin)
+                                    .occlude()
                                     .child(
-                                        div()
-                                            .max_w_full()
-                                            .min_w_0()
-                                            .occlude()
-                                            .child(self.run_bar.clone()),
+                                        FloatingToolbar::new("semantic-canvas-zoom")
+                                            .min_width(theme.style.layout.zoom_bar_min_width)
+                                            .child(
+                                                IconButton::new(
+                                                    "semantic-canvas-zoom-out",
+                                                    Icon::new(concept(Concept::ZoomOut)),
+                                                    t!("canvas.semantic.zoom_out"),
+                                                )
+                                                .on_click(
+                                                    cx.listener(|this, _, window, _| {
+                                                        this.zoom_by(-1, window);
+                                                    }),
+                                                ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .justify_center()
+                                                    .min_w(
+                                                        theme
+                                                            .style
+                                                            .size_metrics(theme.style.default_size)
+                                                            .button_height
+                                                            + theme.style.space.control_gap,
+                                                    )
+                                                    .px(theme.style.space.control_gap)
+                                                    .child(
+                                                        typography(
+                                                            Label::new(label.clone()),
+                                                            TypographyRole::Metadata,
+                                                            theme.style.default_size,
+                                                            cx,
+                                                        )
+                                                        .text_color(theme.colors.text.muted),
+                                                    ),
+                                            )
+                                            .child(
+                                                IconButton::new(
+                                                    "semantic-canvas-zoom-in",
+                                                    Icon::new(concept(Concept::ZoomIn)),
+                                                    t!("canvas.semantic.zoom_in"),
+                                                )
+                                                .on_click(
+                                                    cx.listener(|this, _, window, _| {
+                                                        this.zoom_by(1, window);
+                                                    }),
+                                                ),
+                                            )
+                                            .child(ToolbarSeparator::new())
+                                            .child(
+                                                IconButton::new(
+                                                    "semantic-canvas-fit",
+                                                    Icon::new(concept(Concept::Focus)),
+                                                    t!("canvas.semantic.fit_view"),
+                                                )
+                                                .on_click(
+                                                    move |_, window, _| {
+                                                        fit.fit(None, 0.1, window);
+                                                    },
+                                                ),
+                                            )
+                                            .child(
+                                                IconButton::new(
+                                                    "semantic-canvas-reset",
+                                                    Icon::new(concept(Concept::Retry)),
+                                                    t!("canvas.semantic.reset_zoom"),
+                                                )
+                                                .on_click(
+                                                    cx.listener(|this, _, window, _| {
+                                                        this.zoom_to(1.0, window);
+                                                    }),
+                                                ),
+                                            )
+                                            .child(
+                                                IconButton::new(
+                                                    "semantic-canvas-snap",
+                                                    Icon::new(concept(Concept::SnapToGrid)),
+                                                    t!("canvas.semantic.snap_to_grid"),
+                                                )
+                                                .selected(self.snap_to_grid)
+                                                .on_click(
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.snap_to_grid = !this.snap_to_grid;
+                                                        cx.notify();
+                                                    }),
+                                                ),
+                                            ),
                                     ),
                             )
-                        },
-                    )
-            })
-            .when_some(prompt_preview, |surface, preview| surface.child(preview))
-            .when_some(notice, |surface, notice| {
-                surface.child(
-                    div()
-                        .absolute()
-                        .top(margin)
-                        .right(right_margin)
-                        .occlude()
-                        .id("semantic-canvas-notice")
-                        .test_support()
-                        .child(
-                            Surface::new()
-                                .variant(SurfaceVariant::Floating)
-                                .padding(theme.style.space.panel_padding)
-                                .child(Label::new(notice)),
-                        ),
-                )
-            })
+                            .when(show_minimap, |frame| {
+                                frame.child(
+                                    div()
+                                        .absolute()
+                                        .bottom(margin)
+                                        .right(margin)
+                                        .w(px(MINIMAP_WIDTH))
+                                        .h(px(MINIMAP_HEIGHT))
+                                        .child(
+                                            MiniMap::new(
+                                                "semantic-minimap",
+                                                self.graph.clone(),
+                                                &controller,
+                                            )
+                                            .hide_when_fitted()
+                                            .perf_sink(perf.clone()),
+                                        ),
+                                )
+                            })
+                            .when(
+                                self.run_bar.read(cx).phase() != RunBarPhase::Idle,
+                                |frame| {
+                                    frame.child(
+                                        v_flex()
+                                            .absolute()
+                                            .bottom(bar_bottom)
+                                            .left(margin)
+                                            .right(margin)
+                                            .items_start()
+                                            .child(
+                                                div()
+                                                    .max_w_full()
+                                                    .min_w_0()
+                                                    .occlude()
+                                                    .child(self.run_bar.clone()),
+                                            ),
+                                    )
+                                },
+                            )
+                    })
+                    .when_some(prompt_preview, |frame, preview| frame.child(preview))
+                    .when_some(notice, |frame, notice| {
+                        frame.child(
+                            div()
+                                .absolute()
+                                .top(margin)
+                                .right(margin)
+                                .occlude()
+                                .id("semantic-canvas-notice")
+                                .test_support()
+                                .child(
+                                    Surface::new()
+                                        .variant(SurfaceVariant::Floating)
+                                        .padding(theme.style.space.panel_padding)
+                                        .child(Label::new(notice)),
+                                ),
+                        )
+                    }),
+            )
             .into_any_element()
     }
 
@@ -6744,8 +6725,7 @@ impl SemanticCanvasPanel {
             let (origin_x, origin_y) = self.surface_origin.get().unwrap_or((0.0, 0.0));
             let margin = f32::from(theme.style.layout.canvas_edge_margin);
             let anchor = self.surface_size.get().map_or(menu.position, |surface| {
-                let (left, visible_width) =
-                    visible_surface_range(surface.0, self.inset_left, self.inset_right);
+                let (left, visible_width) = self.insets.visible_range(surface.0);
                 let visible = visible_width >= minimap_required_width(&theme)
                     && self
                         .graph
@@ -6766,7 +6746,7 @@ impl SemanticCanvasPanel {
                         });
                 let local = node_graph::Point::new(menu.position.x - left, menu.position.y);
                 let clamped = menu_anchor(local, (visible_width, surface.1), margin, visible);
-                let clamped_x = if self.inset_right > px(0.) {
+                let clamped_x = if self.insets.right() > px(0.) {
                     clamped
                         .x
                         .min((visible_width - margin - MENU_ESTIMATE_WIDTH).max(margin))
@@ -6805,7 +6785,7 @@ impl SemanticCanvasPanel {
         div()
             .absolute()
             .top(theme.style.layout.canvas_edge_margin)
-            .right(theme.style.layout.canvas_edge_margin + self.inset_right)
+            .right(theme.style.layout.canvas_edge_margin)
             .occlude()
             .id("semantic-prompt-preview")
             .test_support()
@@ -6833,9 +6813,19 @@ impl SemanticCanvasPanel {
     }
 }
 
+fn canvas_chrome_column(insets: CanvasInsets, content: impl IntoElement) -> Div {
+    v_flex()
+        .w_full()
+        .flex_shrink_0()
+        .pl(insets.left())
+        .pr(insets.right())
+        .child(content)
+}
+
 impl Render for SemanticCanvasPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
+        let insets = self.insets;
         let capture_bars = self.plugin_capture_bars(cx);
         let canvas = self.canvas(cx);
         let overlays = self.overlays(cx);
@@ -6844,18 +6834,25 @@ impl Render for SemanticCanvasPanel {
             .size_full()
             .overflow_hidden()
             .bg(theme.colors.surface.canvas)
-            .children(capture_bars)
+            .when(!capture_bars.is_empty(), |layout| {
+                layout.child(canvas_chrome_column(
+                    insets,
+                    v_flex().w_full().min_w_0().children(capture_bars),
+                ))
+            })
             .child(canvas)
             .when_some(candidate, |layout, strip| {
-                layout.child(
+                layout.child(canvas_chrome_column(
+                    insets,
                     div()
+                        .w_full()
                         .flex_shrink_0()
                         .border_t(theme.style.border.width)
                         .border_color(theme.colors.border.subtle)
                         .bg(theme.colors.surface.panel)
                         .p(theme.style.space.panel_padding)
                         .child(strip),
-                )
+                ))
             })
             .children(overlays)
     }
@@ -9373,8 +9370,8 @@ mod tests {
         card_size_signature, card_size_signature_with_aspect, card_title_lines,
         coalesce_move_patches, edge_highlight_color, editing_context_focused, generation_preview,
         locate_card, media_asset_type, media_format_label, media_preview_path, menu_anchor,
-        preview_prompt_drop, projection_edge_label, projection_graph_edge, sanitize_canvas_inset,
-        selection_roots, stepped_zoom, visible_surface_range,
+        preview_prompt_drop, projection_edge_label, projection_graph_edge, selection_roots,
+        stepped_zoom,
     };
     use crate::canvas::nodes::card_layout::AUDIO_MEDIA_ASPECT;
     use crate::design::icons::Concept;
@@ -9770,25 +9767,6 @@ mod tests {
         assert_eq!(cleared.y, 560.0);
         let position = node_graph::Point::new(350.0, 560.0);
         assert_eq!(menu_anchor(position, (400.0, 600.0), 16.0, false), position);
-    }
-
-    #[test]
-    fn canvas_visible_range_clamps_panel_insets_and_rejects_invalid_values() {
-        assert_eq!(
-            visible_surface_range(1000.0, px(200.0), px(300.0)),
-            (200.0, 500.0)
-        );
-        assert_eq!(
-            visible_surface_range(800.0, px(600.0), px(500.0)),
-            (600.0, 0.0)
-        );
-        assert_eq!(
-            visible_surface_range(f32::NAN, px(10.0), px(10.0)),
-            (0.0, 0.0)
-        );
-        assert_eq!(sanitize_canvas_inset(px(f32::NAN)), px(0.0));
-        assert_eq!(sanitize_canvas_inset(px(-20.0)), px(0.0));
-        assert_eq!(sanitize_canvas_inset(px(24.0)), px(24.0));
     }
 
     #[test]
