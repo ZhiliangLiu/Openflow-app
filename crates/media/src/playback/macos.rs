@@ -634,6 +634,10 @@ impl Live {
     }
 
     fn tick_preroll(&mut self, events: &mut Vec<PlaybackEvent>) {
+        if self.status == PlaybackStatus::Playing {
+            self.preroll = None;
+            return;
+        }
         let Some(preroll) = self.preroll.take() else {
             return;
         };

@@ -189,37 +189,6 @@ mod macos {
         Ok(())
     }
 
-    fn frame_points(events: &[PlaybackEvent]) -> Vec<Duration> {
-        events
-            .iter()
-            .filter_map(|event| match event {
-                PlaybackEvent::Frame { pts, .. } => Some(*pts),
-                PlaybackEvent::State(..)
-                | PlaybackEvent::Seeked { .. }
-                | PlaybackEvent::SeekFailed { .. }
-                | PlaybackEvent::CommandFailed(..)
-                | PlaybackEvent::Closed(..)
-                | PlaybackEvent::Extracted(..) => None,
-            })
-            .collect()
-    }
-
-    fn take_first_surface(events: Vec<PlaybackEvent>) -> Option<CFRetained<CVPixelBuffer>> {
-        events.into_iter().find_map(|event| match event {
-            PlaybackEvent::Frame {
-                pixels: VideoPixels::MacSurface(surface),
-                ..
-            } => Some(surface.into_pixel_buffer()),
-            PlaybackEvent::State(..)
-            | PlaybackEvent::Frame { .. }
-            | PlaybackEvent::Seeked { .. }
-            | PlaybackEvent::SeekFailed { .. }
-            | PlaybackEvent::CommandFailed(..)
-            | PlaybackEvent::Closed(..)
-            | PlaybackEvent::Extracted(..) => None,
-        })
-    }
-
     fn collect_extracted(
         recorder: &Recorder,
         id: ExtractionId,
@@ -704,17 +673,31 @@ mod macos {
                     return Err(format!("unexpected audio format {audio:?}"));
                 }
             }
-            backend.play(id).map_err(|error| format!("{error:?}"))?;
-            if !recorder.wait_for(Duration::from_secs(10), |events| {
-                events.iter().any(
-                    |event| matches!(event, PlaybackEvent::Frame { pts, .. } if !pts.is_zero()),
-                )
-            }) {
-                return Err("playback frame missing".to_owned());
+            if !backend.pulls_display_frames() {
+                return Err("display frames are not pull-driven".to_owned());
             }
-            let events = recorder.take();
-            let points = frame_points(&events);
-            if points.is_empty() {
+            backend.play(id).map_err(|error| format!("{error:?}"))?;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut points = Vec::new();
+            let mut surface = None;
+            while Instant::now() < deadline {
+                pump(Duration::from_millis(5));
+                let Some((pts, pixels)) = backend.pull_display_frame(id) else {
+                    continue;
+                };
+                let frame = match pixels {
+                    VideoPixels::MacSurface(surface) => surface,
+                    VideoPixels::Bgra(_) => return Err("unexpected BGRA frame".to_owned()),
+                };
+                if surface.is_none() {
+                    surface = Some(frame.into_pixel_buffer());
+                }
+                points.push(pts);
+                if points.iter().filter(|point| !point.is_zero()).count() >= 2 {
+                    break;
+                }
+            }
+            if points.iter().all(|point| point.is_zero()) {
                 return Err("playback frame missing".to_owned());
             }
             if points.windows(2).any(|pair| pair[1] <= pair[0]) {
@@ -729,7 +712,7 @@ mod macos {
                     ));
                 }
             }
-            let buffer = take_first_surface(events).ok_or_else(|| "surface missing".to_owned())?;
+            let buffer = surface.ok_or_else(|| "surface missing".to_owned())?;
             if CVPixelBufferGetPixelFormatType(&buffer)
                 != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
             {

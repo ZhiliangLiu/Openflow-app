@@ -16,7 +16,7 @@ use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ObjectFit, ParentElement as _,
     Render, RenderImage, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Subscription, Task, Window, WindowVisibility, div, img, px,
+    StyledImage as _, Subscription, Task, WeakEntity, Window, WindowVisibility, div, img, px,
 };
 use rust_i18n::t;
 use theme::{AppTheme, MediaBackdrop, ResolvedMode, TypographyRole};
@@ -428,6 +428,11 @@ impl VideoPlayer {
             self.reveal_controls(cx);
         }
         self.arm_controls_timer(cx);
+        if self.snapshot.status == PlaybackStatus::Playing
+            && runtime.read(cx).pulls_display_frames()
+        {
+            self.arm_display_pull_from_window(cx);
+        }
         cx.notify();
     }
 
@@ -436,7 +441,26 @@ impl VideoPlayer {
             return;
         }
         self.display_pull_armed = true;
+        Self::schedule_display_pull(cx.entity().downgrade(), window);
+    }
+
+    fn arm_display_pull_from_window(&mut self, cx: &mut Context<Self>) {
+        if self.display_pull_armed {
+            return;
+        }
         let player = cx.entity().downgrade();
+        let armed = self
+            .window
+            .update(cx, move |_, window, _| Self::schedule_display_pull(player, window));
+        match armed {
+            Ok(()) => self.display_pull_armed = true,
+            Err(error) => {
+                logging::debug!(reason = %error, "playback display frame callback not armed");
+            }
+        }
+    }
+
+    fn schedule_display_pull(player: WeakEntity<Self>, window: &mut Window) {
         window.on_next_frame(move |window, cx| {
             if let Err(error) = player.update(cx, |player, cx| {
                 player.on_display_frame(window, cx);
@@ -1187,14 +1211,6 @@ impl Render for VideoPlayer {
         let display_size = self.source.display_size_ref();
         let status = self.snapshot.status;
         let playing = status == PlaybackStatus::Playing;
-        let pulls_display_frames = self.runtime.read(cx).pulls_display_frames();
-        if self.session.is_some()
-            && playing
-            && !self.display_pull_armed
-            && pulls_display_frames
-        {
-            self.arm_display_pull(window, cx);
-        }
         let spinner =
             self.show_spinner && status == PlaybackStatus::Loading && self.frame.is_none();
         let controls_shown = self.controls_visible || !playing;

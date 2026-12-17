@@ -727,9 +727,12 @@ impl PlaybackRuntime {
             entry.snapshot.position = position;
             entry.revision
         };
-        self.transport(session, cx, |backend| {
+        if !self.transport(session, cx, |backend| {
             backend.seek(session, revision, position, mode)
-        });
+        }) && let Some(entry) = self.sessions.get_mut(&session)
+        {
+            entry.seek_pending = false;
+        }
         Some(revision)
     }
 
@@ -749,7 +752,11 @@ impl PlaybackRuntime {
             entry.seek = None;
             entry.revision
         };
-        self.transport(session, cx, |backend| backend.step(session, revision, step));
+        if !self.transport(session, cx, |backend| backend.step(session, revision, step))
+            && let Some(entry) = self.sessions.get_mut(&session)
+        {
+            entry.seek_pending = false;
+        }
         Some(revision)
     }
 
@@ -793,7 +800,7 @@ impl PlaybackRuntime {
         session: SessionId,
         cx: &mut Context<Self>,
         command: impl FnOnce(&Arc<dyn PlaybackBackend>) -> Result<(), PlaybackError>,
-    ) {
+    ) -> bool {
         if let Some(entry) = self.sessions.get_mut(&session) {
             entry.command_error = None;
         }
@@ -802,10 +809,15 @@ impl PlaybackRuntime {
             (None, Some(error)) => Err(error),
             (None, None) => Err(PlaybackError::BackendUnavailable),
         };
-        if let Err(error) = result {
-            self.command_failed(session, error, cx);
-        }
+        let succeeded = match result {
+            Ok(()) => true,
+            Err(error) => {
+                self.command_failed(session, error, cx);
+                false
+            }
+        };
         cx.notify();
+        succeeded
     }
 
     fn command_failed(&mut self, session: SessionId, error: PlaybackError, cx: &mut Context<Self>) {
@@ -1342,6 +1354,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.update(|cx| runtime.read(cx).pulls_display_frames()));
         let before = cx.update(|cx| runtime.read(cx).frame_serial(session));
+        let notifications = cx.update(|cx| runtime.read(cx).notifications());
         fake.queue_display_frame(session, Duration::from_millis(80));
         let pulled = cx.update(|cx| {
             runtime.update(cx, |runtime, _| runtime.pull_display_frame(session))
@@ -1351,6 +1364,10 @@ mod tests {
         assert_eq!(
             cx.update(|cx| runtime.read(cx).frame_serial(session)),
             serial
+        );
+        assert_eq!(
+            cx.update(|cx| runtime.read(cx).notifications()),
+            notifications
         );
     }
 
@@ -1425,13 +1442,18 @@ mod tests {
         fake.complete_open(session, Ok(test_support::metadata(Some(Duration::new(5, 0)))));
         cx.run_until_parked();
         cx.update(|cx| {
-            runtime.update(cx, |runtime, cx| runtime.play(session, cx));
+            runtime.update(cx, |runtime, cx| {
+                runtime.set_looping(session, true, cx);
+                runtime.play(session, cx);
+            });
         });
         cx.run_until_parked();
         fake.queue_display_frame(session, Duration::from_millis(400));
         let (first_serial, _first_frame) = cx
             .update(|cx| runtime.update(cx, |runtime, _| runtime.pull_display_frame(session)))
             .expect("first pulled frame");
+        fake.advance(Duration::new(5, 0));
+        cx.run_until_parked();
         fake.queue_display_frame(session, Duration::from_millis(40));
         let (second_serial, _second_frame) = cx
             .update(|cx| runtime.update(cx, |runtime, _| runtime.pull_display_frame(session)))
