@@ -1,16 +1,24 @@
 extern crate gpui_kit as gpui;
 
 use gpui::{
-    Context, Entity, IntoElement, ParentElement as _, Pixels, Render, Size, Styled as _,
-    Subscription, Window, div, px,
+    App, AppContext as _, Context, ElementId, Entity, IntoElement, ParentElement as _, Pixels,
+    Render, SharedString, Size, Styled as _, Subscription, Window, div, px,
 };
+use rust_i18n::t;
 use theme::AppTheme;
 
+use super::audio::AudioPlayer;
 use super::cache::{ImageMetadata, ThumbnailCache, ThumbnailRequest};
 use super::frame::{MediaFit, MediaFrame};
-use crate::design::dialog::{dialog_body_max_height_within, dialog_chrome_size};
+use super::playback::{PlaybackKind, PlaybackSource, stop_current};
+use super::video::VideoPlayer;
+use crate::design::dialog::{
+    AppDialog, AppDialogWindowExt as _, DialogActions, DialogSize, DialogVariant,
+    dialog_body_max_height_within, dialog_chrome_size,
+};
 
 const PREVIEW_VIEWPORT_FRACTION: f32 = 0.85;
+const PREVIEW_CONTENT_HEIGHT_RATIO: f32 = 0.55;
 
 pub(crate) fn preview_display_size(
     natural: Size<Pixels>,
@@ -110,16 +118,189 @@ impl Render for MediaPreview {
     }
 }
 
+enum PreviewPlayer {
+    Video(Entity<VideoPlayer>),
+    Audio(Entity<AudioPlayer>),
+}
+
+pub(crate) struct PlaybackPreview {
+    player: PreviewPlayer,
+    closed: bool,
+    _release: Subscription,
+}
+
+impl PlaybackPreview {
+    fn new(
+        kind: PlaybackKind,
+        id: ElementId,
+        source: PlaybackSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let player = match kind {
+            PlaybackKind::Video => PreviewPlayer::Video(
+                cx.new(|cx| VideoPlayer::new(id, source, window, cx).play_on_ready()),
+            ),
+            PlaybackKind::Audio => PreviewPlayer::Audio(
+                cx.new(|cx| AudioPlayer::new(id, source, window, cx).play_on_ready()),
+            ),
+        };
+        let release = cx.on_release(|preview, cx| {
+            if preview.closed {
+                return;
+            }
+            preview.closed = true;
+            Self::close_player(&preview.player, cx);
+        });
+        Self {
+            player,
+            closed: false,
+            _release: release,
+        }
+    }
+
+    fn close_player(player: &PreviewPlayer, cx: &mut App) {
+        match player {
+            PreviewPlayer::Video(player) => player.update(cx, |player, cx| player.close(cx)),
+            PreviewPlayer::Audio(player) => player.update(cx, |player, cx| player.close(cx)),
+        }
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        Self::close_player(&self.player, cx);
+        cx.notify();
+    }
+}
+
+impl Render for PlaybackPreview {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        match &self.player {
+            PreviewPlayer::Video(player) => div()
+                .w_full()
+                .h_full()
+                .min_w_0()
+                .child(player.clone())
+                .into_any_element(),
+            PreviewPlayer::Audio(player) => div()
+                .w_full()
+                .min_w_0()
+                .child(player.clone())
+                .into_any_element(),
+        }
+    }
+}
+
+pub(crate) fn open_playback_preview_dialog(
+    dialog_id: String,
+    title: SharedString,
+    kind: PlaybackKind,
+    source: PlaybackSource,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    stop_current(cx);
+    let player_id = ElementId::Name(format!("{dialog_id}-player").into());
+    let preview = cx.new(|cx| PlaybackPreview::new(kind, player_id, source, window, cx));
+    let theme = cx.global::<AppTheme>().clone();
+    let height = window.viewport_size().height * PREVIEW_CONTENT_HEIGHT_RATIO;
+    window.open_app_dialog(cx, move |window, cx| {
+        let preview = preview.clone();
+        let close_preview = preview.clone();
+        AppDialog::new(dialog_id.clone())
+            .variant(DialogVariant::Form)
+            .size(DialogSize::Preview)
+            .title(title.clone())
+            .actions(DialogActions::new().cancel(t!("shell.action.close")))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .when(kind == PlaybackKind::Video, |body| body.h(height))
+                    .child(preview),
+            )
+            .max_h(
+                window.viewport_size().height - theme.style.layout.overlay_edge_margin * 2.0,
+            )
+            .on_close(move |_, _, cx| {
+                close_preview.update(cx, |preview, cx| preview.close(cx));
+            })
+    });
+}
+
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Pixels, Size, px};
+    use std::time::Duration;
+
+    use gpui_kit::component::{Root, WindowExt as _};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AppContext as _, Context, IntoElement, ParentElement as _, Render, SharedString,
+        Styled as _, TestAppContext, Window, div,
+    };
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
-    use super::{PREVIEW_VIEWPORT_FRACTION, preview_content_limit, preview_display_size};
+    use super::{
+        PREVIEW_VIEWPORT_FRACTION, PlaybackKind, PlaybackSource, open_playback_preview_dialog,
+        preview_content_limit, preview_display_size,
+    };
     use crate::design::dialog::dialog_chrome_size;
+    use crate::design::media::playback::test_support;
 
     fn theme() -> AppTheme {
         ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)
+    }
+
+    struct PreviewHost;
+
+    impl Render for PreviewHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    #[gpui_kit::test]
+    fn closing_playback_preview_dialog_closes_player_session(cx: &mut TestAppContext) {
+        cx.update(test_support::install_theme);
+        let (runtime, _fake) = cx.update(test_support::install);
+        let (_, window) = cx.add_window_view(|window, cx| {
+            Root::new(cx.new(|_| PreviewHost), window, cx)
+        });
+        window.update(|window, cx| {
+            open_playback_preview_dialog(
+                "preview-close-test".to_owned(),
+                SharedString::from("clip.mp4"),
+                PlaybackKind::Video,
+                PlaybackSource::new("/media/clip.mp4"),
+                window,
+                cx,
+            );
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.run_until_parked();
+        let session = window
+            .update(|_, cx| runtime.read(cx).current().map(|session| session.id()))
+            .expect("preview player session");
+        window.update(|window, cx| {
+            window.click("preview-close-test-cancel", cx);
+        });
+        window.run_until_parked();
+        window.cx.background_executor.advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            assert!(runtime.read(cx).session(session).is_none());
+            assert!(!window.has_active_dialog(cx));
+        });
     }
 
     fn viewport() -> Size<Pixels> {

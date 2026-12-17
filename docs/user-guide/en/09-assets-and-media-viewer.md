@@ -102,7 +102,7 @@ Click **Exit comparison** or press `Esc` to return to single-item viewing.
 
 ## Native Video and Audio Playback
 
-Openflow embeds a native **VideoPlayer** and **AudioPlayer** across the Asset library, Media viewer, canvas media nodes, and Inspector, backed by a persistent **MiniPlayer** when you navigate away while media is playing.
+Openflow embeds a native **VideoPlayer** and **AudioPlayer** across the Asset library, Media viewer, canvas preview dialogs, and Inspector, backed by a persistent **MiniPlayer** when you navigate away while media is playing. Closing a preview dialog (with its Close button, `Escape`, or the backdrop), closing the Media viewer, or switching or closing the project stops playback and releases the player session.
 
 ### VideoPlayer and AudioPlayer Controls
 
