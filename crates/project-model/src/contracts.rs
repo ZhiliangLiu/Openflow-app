@@ -1,6 +1,5 @@
 use crate::compiler::{HeadingCandidate, MediaFacts, ParsedSource, RawUsage};
-use crate::graph::DependencyGraph;
-use crate::graph::Freshness;
+use crate::graph::{DependencyGraph, NodeState};
 use crate::language::SearchForms;
 use crate::schema::{EntityKind, GenerationKind, MarkerTime, TextOutput};
 use crate::syntax::{self, SelectorValue};
@@ -37,7 +36,6 @@ impl DiagnosticCode {
     pub const INVALID_CREATIVE_DEFAULT: Self = Self::new("generation.invalid_creative_default");
     pub const DEPENDENCY_CYCLE: Self = Self::new("dependency_cycle");
     pub const MISSING_OUTPUT: Self = Self::new("missing_output");
-    pub const OUTPUT_UNVERIFIED: Self = Self::new("output_unverified");
     pub const MODEL_UNAVAILABLE: Self = Self::new("model_unavailable");
     pub const INVALID_PARAMETER: Self = Self::new("invalid_parameter");
     pub const REQUIRED_SLOT_UNAVAILABLE: Self = Self::new("required_slot_unavailable");
@@ -1753,162 +1751,12 @@ impl FileDelta {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum NodeCompileState {
-    Pending,
-    Invalid,
-    Ready {
-        fingerprint: String,
-        legacy_fingerprint: Option<String>,
-        content_bound: bool,
-    },
-}
-
-impl NodeCompileState {
-    pub fn ready(fingerprint: impl Into<String>) -> Self {
-        Self::Ready {
-            fingerprint: fingerprint.into(),
-            legacy_fingerprint: None,
-            content_bound: true,
-        }
-    }
-
-    pub fn unbound(fingerprint: impl Into<String>) -> Self {
-        Self::Ready {
-            fingerprint: fingerprint.into(),
-            legacy_fingerprint: None,
-            content_bound: false,
-        }
-    }
-
-    pub fn with_legacy_fingerprint(mut self, fingerprint: impl Into<String>) -> Self {
-        if let Self::Ready {
-            legacy_fingerprint, ..
-        } = &mut self
-        {
-            *legacy_fingerprint = Some(fingerprint.into());
-        }
-        self
-    }
-
-    pub fn fingerprint(&self) -> Option<&str> {
-        match self {
-            Self::Ready { fingerprint, .. } => Some(fingerprint),
-            Self::Pending | Self::Invalid => None,
-        }
-    }
-
-    pub fn matches_recorded(&self, recorded: &str) -> bool {
-        match self {
-            Self::Ready {
-                fingerprint,
-                legacy_fingerprint,
-                ..
-            } => {
-                fingerprint.as_str() == recorded
-                    || legacy_fingerprint.as_deref() == Some(recorded)
-            }
-            Self::Pending | Self::Invalid => false,
-        }
-    }
-
-    pub fn content_bound(&self) -> bool {
-        match self {
-            Self::Ready { content_bound, .. } => *content_bound,
-            Self::Pending | Self::Invalid => false,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum OutputVerification {
-    Missing,
-    Unverified,
-    Verified,
-    Mismatched,
-}
-
-impl OutputVerification {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Missing => "missing",
-            Self::Unverified => "unverified",
-            Self::Verified => "verified",
-            Self::Mismatched => "mismatched",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct FreshnessInput {
-    pub(crate) scope: SymbolScope,
-    pub(crate) node: SymbolId,
-    pub(crate) compile: NodeCompileState,
-    pub(crate) run_fingerprint: Option<String>,
-    pub(crate) output: OutputVerification,
-}
-
-impl FreshnessInput {
-    pub fn new(node: SymbolId, compile: NodeCompileState, output: OutputVerification) -> Self {
-        Self::new_in(SymbolScope::Global, node, compile, output)
-    }
-
-    pub fn new_in(
-        scope: SymbolScope,
-        node: SymbolId,
-        compile: NodeCompileState,
-        output: OutputVerification,
-    ) -> Self {
-        Self {
-            scope,
-            node,
-            compile,
-            run_fingerprint: None,
-            output,
-        }
-    }
-
-    pub fn with_run_fingerprint(mut self, fingerprint: impl Into<String>) -> Self {
-        self.run_fingerprint = Some(fingerprint.into());
-        self
-    }
-
-    pub fn node(&self) -> &SymbolId {
-        &self.node
-    }
-
-    pub fn scope(&self) -> &SymbolScope {
-        &self.scope
-    }
-
-    pub fn key(&self) -> NodeKey {
-        NodeKey::new(self.scope.clone(), self.node.clone())
-    }
-
-    pub fn compile(&self) -> &NodeCompileState {
-        &self.compile
-    }
-
-    pub fn run_fingerprint(&self) -> Option<&str> {
-        self.run_fingerprint.as_deref()
-    }
-
-    pub fn output(&self) -> OutputVerification {
-        self.output
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct SemanticUpdate {
     pub(crate) files: Vec<FileDelta>,
     pub(crate) directories: BTreeMap<String, String>,
     pub(crate) facts: Vec<crate::compiler::MediaFactResult>,
-    pub(crate) freshness_inputs: Vec<FreshnessInput>,
-    pub(crate) removed_freshness_inputs: Vec<NodeKey>,
     pub(crate) defaults: Option<CreativeDefaults>,
 }
 
@@ -1941,26 +1789,6 @@ impl SemanticUpdate {
         self
     }
 
-    pub fn with_freshness_input(mut self, input: FreshnessInput) -> Self {
-        self.freshness_inputs.push(input);
-        self
-    }
-
-    pub fn without_freshness_input(mut self, node: SymbolId) -> Self {
-        self.removed_freshness_inputs.push(NodeKey::global(node));
-        self
-    }
-
-    pub fn without_freshness_input_in(mut self, scope: SymbolScope, node: SymbolId) -> Self {
-        self.removed_freshness_inputs
-            .push(NodeKey::new(scope, node));
-        self
-    }
-
-    pub fn freshness_inputs(&self) -> &[FreshnessInput] {
-        &self.freshness_inputs
-    }
-
     pub fn with_defaults(mut self, defaults: CreativeDefaults) -> Self {
         self.defaults = Some(defaults);
         self
@@ -1968,10 +1796,6 @@ impl SemanticUpdate {
 
     pub fn files(&self) -> &[FileDelta] {
         &self.files
-    }
-
-    pub fn changes_sources(&self) -> bool {
-        !self.files.is_empty() || !self.directories.is_empty() || self.defaults.is_some()
     }
 
     pub fn directories(&self) -> &BTreeMap<String, String> {
@@ -2364,7 +2188,6 @@ pub struct SemanticSnapshot {
     pub(crate) graph_signature: Option<u64>,
     pub(crate) cyclic_nodes: ShardedMap<NodeKey, ()>,
     pub(crate) facts: Arc<MediaFacts>,
-    pub(crate) freshness_inputs: ShardedMap<NodeKey, FreshnessInput>,
     pub(crate) conflicted_outputs: ShardedMap<NodeKey, ()>,
 }
 
@@ -2404,7 +2227,6 @@ impl SemanticSnapshot {
             graph_signature: None,
             cyclic_nodes: ShardedMap::new(),
             facts: Arc::new(MediaFacts::default()),
-            freshness_inputs: ShardedMap::new(),
             conflicted_outputs: ShardedMap::new(),
         }
     }
@@ -2442,15 +2264,36 @@ impl SemanticSnapshot {
             .map(|usage| &usage.target)
     }
 
-    pub fn freshness(&self, node: &SymbolId) -> Option<Freshness> {
-        self.freshness_in(&NodeKey::global(node.clone()))
+    pub fn node_state(&self, node: &SymbolId) -> Option<NodeState> {
+        self.node_state_in(&NodeKey::global(node.clone()))
     }
 
-    pub fn freshness_in(&self, node: &NodeKey) -> Option<Freshness> {
+    pub fn node_state_in(&self, node: &NodeKey) -> Option<NodeState> {
         let row = self.row_by_key(node)?;
-        let mut visiting = std::collections::BTreeSet::new();
-        let mut cache = BTreeMap::new();
-        Some(self.compute_freshness_inner(row, &mut visiting, &mut cache))
+        if row.category != SymbolCategory::GenerationNode {
+            return None;
+        }
+        let key = row.node_key();
+        if self.cyclic_nodes.contains_key(&key)
+            || self.duplicate_roots.contains_key(&key)
+            || self.conflicted_outputs.contains_key(&key)
+            || self.has_error_in_file(&row.file)
+        {
+            return Some(NodeState::Invalid);
+        }
+        let has_output =
+            self.media_outputs.contains_key(&key) || self.text_outputs.contains_key(&key);
+        if !has_output {
+            return Some(NodeState::MissingOutput);
+        }
+        if self
+            .dependencies_in(&key)
+            .iter()
+            .any(|dependency| *dependency == &key)
+        {
+            return Some(NodeState::Invalid);
+        }
+        Some(NodeState::Ready)
     }
 
     pub fn symbols(&self) -> impl Iterator<Item = &SymbolRow> {
@@ -2563,112 +2406,6 @@ impl SemanticSnapshot {
         self.graph.dependents_in(node)
     }
 
-    fn compute_freshness_inner(
-        &self,
-        row: &SymbolRow,
-        visiting: &mut std::collections::BTreeSet<NodeKey>,
-        cache: &mut BTreeMap<NodeKey, Freshness>,
-    ) -> Freshness {
-        let key = row.node_key();
-        if let Some(&cached) = cache.get(&key) {
-            return cached;
-        }
-        if !visiting.insert(key.clone()) {
-            return Freshness::Invalid;
-        }
-        let result = self.compute_freshness_uncached(row, visiting, cache);
-        visiting.remove(&key);
-        cache.insert(key, result);
-        result
-    }
-
-    fn compute_freshness_uncached(
-        &self,
-        row: &SymbolRow,
-        visiting: &mut std::collections::BTreeSet<NodeKey>,
-        cache: &mut BTreeMap<NodeKey, Freshness>,
-    ) -> Freshness {
-        if row.category != SymbolCategory::GenerationNode {
-            return Freshness::Invalid;
-        }
-        let key = row.node_key();
-        if self.cyclic_nodes.contains_key(&key)
-            || self.duplicate_roots.contains_key(&key)
-            || self.conflicted_outputs.contains_key(&key)
-        {
-            return Freshness::Invalid;
-        }
-        if self.has_error_in_file(&row.file) {
-            return Freshness::Invalid;
-        }
-        let has_output =
-            self.media_outputs.contains_key(&key) || self.text_outputs.contains_key(&key);
-        if !has_output {
-            return Freshness::MissingOutput;
-        }
-        let dependencies = self.dependencies_in(&key);
-        if dependencies.iter().any(|dependency| *dependency == &key) {
-            return Freshness::Invalid;
-        }
-        let input = self.freshness_inputs.get(&key);
-        if let Some(input) = input {
-            match input.compile() {
-                NodeCompileState::Pending => return Freshness::PendingFacts,
-                NodeCompileState::Invalid => return Freshness::Invalid,
-                NodeCompileState::Ready { .. } => {}
-            }
-        }
-        let upstream_stale = dependencies
-            .into_iter()
-            .filter(|dependency| {
-                self.row_by_key(dependency)
-                    .is_some_and(|row| row.category == SymbolCategory::GenerationNode)
-            })
-            .any(|dependency| self.dependency_blocks_reuse_inner(dependency, visiting, cache));
-        if upstream_stale {
-            return Freshness::Stale;
-        }
-        let Some(input) = input else {
-            return Freshness::UnverifiedOutput;
-        };
-        let Some(recorded) = input.run_fingerprint() else {
-            return Freshness::UnverifiedOutput;
-        };
-        let NodeCompileState::Ready { content_bound, .. } = input.compile() else {
-            return Freshness::UnverifiedOutput;
-        };
-        if !input.compile().matches_recorded(recorded) {
-            return Freshness::Stale;
-        }
-        match input.output() {
-            OutputVerification::Mismatched => return Freshness::Stale,
-            OutputVerification::Missing => return Freshness::MissingOutput,
-            OutputVerification::Unverified => return Freshness::UnverifiedOutput,
-            OutputVerification::Verified => {}
-        }
-        if !*content_bound {
-            return Freshness::UnverifiedOutput;
-        }
-        Freshness::Fresh
-    }
-
-    fn dependency_blocks_reuse_inner(
-        &self,
-        dependency: &NodeKey,
-        visiting: &mut std::collections::BTreeSet<NodeKey>,
-        cache: &mut BTreeMap<NodeKey, Freshness>,
-    ) -> bool {
-        let locked = self
-            .row_by_key(dependency)
-            .is_some_and(|row| row.generation_locked());
-        if !locked {
-            return self.node_not_fresh_inner(dependency, visiting, cache);
-        }
-        self.freshness_inputs
-            .get(dependency)
-            .is_some_and(|input| input.output() == OutputVerification::Mismatched)
-    }
-
     pub(crate) fn rows_for_root(&self, key: &NodeKey) -> Vec<&SymbolRow> {
         let address = key.qualified_address();
         let mut rows: Vec<&SymbolRow> = Vec::new();
@@ -2741,17 +2478,6 @@ impl SemanticSnapshot {
         self.diagnostics(path)
             .iter()
             .any(|diagnostic| diagnostic.has_error())
-    }
-
-    fn node_not_fresh_inner(
-        &self,
-        node: &NodeKey,
-        visiting: &mut std::collections::BTreeSet<NodeKey>,
-        cache: &mut BTreeMap<NodeKey, Freshness>,
-    ) -> bool {
-        self.row_by_key(node)
-            .map(|row| self.compute_freshness_inner(row, visiting, cache) != Freshness::Fresh)
-            .unwrap_or(true)
     }
 }
 

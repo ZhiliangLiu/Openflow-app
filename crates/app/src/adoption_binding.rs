@@ -1,4 +1,4 @@
-use project_model::{AdoptedDigestRecord, NodeKey, ProjectId, SymbolId, SymbolScope};
+use project_model::{NodeKey, ProjectId, SymbolScope};
 use serde::{Deserialize, Serialize};
 use types::{AppError, CancellationToken};
 use workspace::{FileRevision, Workspace, WorkspaceError, WorkspacePath};
@@ -16,10 +16,6 @@ pub(crate) struct AdoptedNodeBinding {
     pub(crate) scope: String,
     pub(crate) task_id: String,
     pub(crate) output_index: u32,
-    pub(crate) run_fingerprint: String,
-    pub(crate) output_revision: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) consumed_summary: Option<AdoptedDigestRecord>,
 }
 
 impl AdoptedNodeBinding {
@@ -48,27 +44,7 @@ impl AdoptedNodeBinding {
             && self.project_id == project_id.as_str()
             && self.node_id == key.id().as_str()
             && self.scope() == *key.scope()
-            && !self.run_fingerprint.is_empty()
-            && !self.output_revision.is_empty()
-    }
-}
-
-pub(crate) fn key_from_path(path: &str) -> Option<NodeKey> {
-    let rest = path
-        .strip_prefix(ADOPTION_BINDING_DIRECTORY)?
-        .strip_prefix('/')?;
-    let stem = rest.strip_suffix(".json")?;
-    let parts = stem.split('/').collect::<Vec<_>>();
-    match parts.as_slice() {
-        ["canvas", canvas, id] => Some(NodeKey::new(
-            SymbolScope::Canvas(SymbolId::parse(canvas).ok()?),
-            SymbolId::parse(id).ok()?,
-        )),
-        ["scratch", session, id] => Some(NodeKey::new(
-            SymbolScope::scratch(*session).ok()?,
-            SymbolId::parse(id).ok()?,
-        )),
-        _ => None,
+            && !self.task_id.is_empty()
     }
 }
 

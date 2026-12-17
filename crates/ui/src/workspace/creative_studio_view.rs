@@ -17,8 +17,8 @@ use gpui_kit::*;
 use project_model::{
     AnnotationCategory, BudgetStatus, ContinuityCheck, ContinuityIssue, ContinuityIssueKind,
     ContinuityReport, CutPointPair, LightboxTake, MatrixCell, ProjectBudgetLedger, RecipeParamKind,
-    RoughCutShot, RoughCutTimeline, SemanticSnapshot, ShotSourceKind, StalenessCause,
-    SubgraphRecipe, SymbolCategory, TakeDecision, TriageCommand,
+    RoughCutShot, RoughCutTimeline, SemanticSnapshot, ShotSourceKind, SubgraphRecipe,
+    SymbolCategory, TakeDecision, TriageCommand,
 };
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
@@ -30,7 +30,7 @@ use crate::design::media::extract::ExtractionService;
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
 use crate::design::{
     CheckboxField, ColumnAlign, ColumnWidth, EmptyState, EmptyStateVariant, InlineAlert,
-    InputField, ScrollRegion, SimpleTable, StatusBadge, StatusDot, StatusTone, Surface,
+    InputField, ScrollRegion, SimpleTable, StatusBadge, StatusTone, Surface,
     SurfaceVariant, TableColumn, TableRow, TabItem, Tabs, TabsVariant, ToggleChip, IconButton,
     SelectTrigger, action_button, action_button_sized, check_menu_item, menu_item,
     reference_source_address, typography,
@@ -75,7 +75,7 @@ const PRODUCTION_DRAWERS: [DrawerNavEntry; 3] = [
     },
 ];
 
-const REVIEW_DRAWERS: [DrawerNavEntry; 4] = [
+const REVIEW_DRAWERS: [DrawerNavEntry; 3] = [
     DrawerNavEntry {
         drawer: CreativeStudioDrawer::EntityContactSheet,
         icon: Concept::AssetLibrary,
@@ -85,11 +85,6 @@ const REVIEW_DRAWERS: [DrawerNavEntry; 4] = [
         drawer: CreativeStudioDrawer::AudioFirstPlanner,
         icon: Concept::Audio,
         label: "studio.audio_first.title",
-    },
-    DrawerNavEntry {
-        drawer: CreativeStudioDrawer::StalenessInspector,
-        icon: Concept::Retry,
-        label: "studio.staleness.title",
     },
     DrawerNavEntry {
         drawer: CreativeStudioDrawer::RecipeLibrary,
@@ -166,7 +161,6 @@ pub enum CreativeStudioEvent {
     },
     SelectCanvasNode(String),
     DispatchMatrixShoot,
-    RerunStaleUnlockedNodes,
     InstantiateRecipe {
         recipe_id: String,
         params: BTreeMap<String, String>,
@@ -689,7 +683,7 @@ impl CreativeStudioPanel {
                             .when(locked_guard, |element| {
                                 element.child(StatusBadge::new(
                                     StatusTone::Neutral,
-                                    t!("studio.staleness.locked_protected").to_string(),
+                                    t!("studio.contact_sheet.locked").to_string(),
                                 ))
                             }),
                     )
@@ -796,7 +790,7 @@ impl CreativeStudioPanel {
                             .when(locked_guard, |el| {
                                 el.child(StatusBadge::new(
                                     StatusTone::Neutral,
-                                    t!("studio.staleness.locked_protected").to_string(),
+                                    t!("studio.contact_sheet.locked").to_string(),
                                 ))
                             }),
                     )
@@ -2638,150 +2632,6 @@ impl CreativeStudioPanel {
             .into_any_element()
     }
 
-    fn render_staleness_inspector(&self, cx: &mut Context<Self>) -> AnyElement {
-        let space = cx.global::<AppTheme>().style.space.clone();
-        let stale_entries: Vec<_> = self
-            .state
-            .staleness_by_node
-            .iter()
-            .filter(|(_, exp)| !exp.causes.is_empty())
-            .collect();
-        if stale_entries.is_empty() {
-            return EmptyState::new(
-                "studio-staleness-empty",
-                concept(Concept::Retry),
-                t!("studio.staleness.empty").to_string(),
-            )
-            .variant(EmptyStateVariant::Inline)
-            .into_any_element();
-        }
-
-        let mut list = v_flex().w_full().gap(space.control_gap);
-        for (node_id, explanation) in &stale_entries {
-            let target = (*node_id).clone();
-            let display_name = explanation.display_name.trim();
-            let title = if display_name.is_empty() {
-                target.clone()
-            } else {
-                display_name.to_owned()
-            };
-            let causes = v_flex()
-                .w_full()
-                .min_w_0()
-                .gap(space.field_detail_gap)
-                .children(explanation.causes.iter().map(|cause| {
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .items_start()
-                        .gap(space.control_gap)
-                        .child(StatusDot::new(StatusTone::Warning))
-                        .child(
-                            typography(
-                                div().min_w_0().child(staleness_cause_label(cause)),
-                                TypographyRole::Caption,
-                                ControlSize::Small,
-                                cx,
-                            )
-                            .text_color(cx.global::<AppTheme>().colors.text.secondary),
-                        )
-                        .into_any_element()
-                }));
-            list = list.child(
-                Surface::new()
-                    .variant(SurfaceVariant::Card)
-                    .padding(space.control_gap)
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap(space.control_gap)
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(space.control_gap)
-                                    .child(
-                                        v_flex()
-                                            .min_w_0()
-                                            .flex_1()
-                                            .gap(space.field_detail_gap)
-                                            .child(
-                                                h_flex()
-                                                    .min_w_0()
-                                                    .flex_wrap()
-                                                    .items_center()
-                                                    .gap(space.control_gap)
-                                                    .child(typography(
-                                                        div().truncate().child(title.clone()),
-                                                        TypographyRole::Body,
-                                                        ControlSize::Medium,
-                                                        cx,
-                                                    ))
-                                                    .when(explanation.locked, |row| {
-                                                        row.child(StatusBadge::new(
-                                                            StatusTone::Neutral,
-                                                            t!("studio.staleness.locked_protected")
-                                                                .to_string(),
-                                                        ))
-                                                    }),
-                                            )
-                                            .when(title != target, |col| {
-                                                col.child(typography(
-                                                    div().truncate().child(target.clone()),
-                                                    TypographyRole::Code,
-                                                    ControlSize::Small,
-                                                    cx,
-                                                ))
-                                            }),
-                                    )
-                                    .child(
-                                        action_button_sized(
-                                            SharedString::from(format!("stale-focus-{target}")),
-                                            true,
-                                            ControlSize::Small,
-                                            cx,
-                                        )
-                                        .label(t!("studio.contact_sheet.locate").to_string())
-                                        .ghost()
-                                        .on_click(cx.listener(
-                                            move |_, _, _, cx| {
-                                                cx.emit(CreativeStudioEvent::SelectCanvasNode(
-                                                    target.clone(),
-                                                ));
-                                            },
-                                        )),
-                                    ),
-                            )
-                            .child(causes),
-                    ),
-            );
-        }
-
-        v_flex()
-            .w_full()
-            .gap(space.section_gap)
-            .child(typography(
-                div().child(t!("studio.staleness.summary", count = stale_entries.len())),
-                TypographyRole::SectionTitle,
-                ControlSize::Small,
-                cx,
-            ))
-            .child(
-                action_button("staleness-rerun-unlocked", true, cx)
-                    .label(t!("studio.staleness.rerun_unlocked").to_string())
-                    .primary()
-                    .with_size(ControlSize::Small)
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(CreativeStudioEvent::RerunStaleUnlockedNodes);
-                    })),
-            )
-            .child(list)
-            .into_any_element()
-    }
-
     fn render_recipe_library(&self, cx: &mut Context<Self>) -> AnyElement {
         let space = cx.global::<AppTheme>().style.space.clone();
         if self.state.subgraph_recipes.is_empty() {
@@ -3138,50 +2988,6 @@ fn studio_media_source(path: Option<&str>) -> MediaSource {
         (!path.as_str().is_empty()).then_some(MediaSource::ProjectFile(path))
     })
     .unwrap_or(MediaSource::Placeholder(MediaState::PosterUnavailable))
-}
-
-fn staleness_cause_label(cause: &StalenessCause) -> String {
-    match cause {
-        StalenessCause::UpstreamSymbolChanged {
-            symbol,
-            display_name,
-            ..
-        } => {
-            let name = display_name.trim();
-            if name.is_empty() || name == symbol {
-                t!("studio.staleness.cause.upstream_symbol_named", name = symbol).to_string()
-            } else {
-                t!(
-                    "studio.staleness.cause.upstream_symbol_detail",
-                    name = name,
-                    symbol = symbol
-                )
-                .to_string()
-            }
-        }
-        StalenessCause::UpstreamMediaChanged { media_path, .. } => t!(
-            "studio.staleness.cause.upstream_media",
-            path = media_path
-        )
-        .to_string(),
-        StalenessCause::PromptChanged { .. } => {
-            t!("studio.staleness.cause.prompt_changed").to_string()
-        }
-        StalenessCause::ParametersChanged { .. } => {
-            t!("studio.staleness.cause.params_changed").to_string()
-        }
-        StalenessCause::MissingOutput => {
-            t!("studio.staleness.cause.missing_output").to_string()
-        }
-        StalenessCause::UnverifiedOutput => {
-            t!("studio.staleness.cause.unverified_output").to_string()
-        }
-        StalenessCause::PendingMediaFacts => {
-            t!("studio.staleness.cause.pending_media_facts").to_string()
-        }
-        StalenessCause::InvalidNode => t!("studio.staleness.cause.invalid_node").to_string(),
-        _ => t!("studio.staleness.cause.other").to_string(),
-    }
 }
 
 fn shot_heading(shot: &RoughCutShot) -> String {
@@ -3888,10 +3694,6 @@ impl Render for CreativeStudioPanel {
                 t!("studio.audio_first.title").to_string(),
                 self.render_audio_first(cx),
             ),
-            CreativeStudioDrawer::StalenessInspector => (
-                t!("studio.staleness.title").to_string(),
-                self.render_staleness_inspector(cx),
-            ),
             CreativeStudioDrawer::RecipeLibrary => (
                 t!("studio.recipes.title").to_string(),
                 self.render_recipe_library(cx),
@@ -3905,7 +3707,6 @@ impl Render for CreativeStudioPanel {
             CreativeStudioDrawer::Closed
             | CreativeStudioDrawer::EntityContactSheet
             | CreativeStudioDrawer::AudioFirstPlanner
-            | CreativeStudioDrawer::StalenessInspector
             | CreativeStudioDrawer::RecipeLibrary => ScrollRegion::new("creative-studio-scroll")
                 .child(body)
                 .into_any_element(),
@@ -3961,47 +3762,6 @@ mod tests {
     use crate::design::SurfaceVariant;
     use crate::design::media::frame::{MediaSource, MediaState};
     use crate::workspace::creative_studio::CreativeStudioDrawer;
-
-    #[test]
-    fn staleness_causes_render_distinct_localized_reasons() {
-        use super::staleness_cause_label;
-        use project_model::StalenessCause;
-        let causes = [
-            StalenessCause::UpstreamSymbolChanged {
-                symbol: "shot".into(),
-                display_name: "雨夜推门".into(),
-                previous_revision: None,
-                current_revision: "rev-2".into(),
-            },
-            StalenessCause::UpstreamMediaChanged {
-                media_path: "media/imports/a.png".into(),
-                previous_digest: None,
-                current_digest: "digest".into(),
-            },
-            StalenessCause::PromptChanged {
-                previous_digest: "old".into(),
-                current_digest: "new".into(),
-            },
-            StalenessCause::ParametersChanged {
-                previous_digest: "old".into(),
-                current_digest: "new".into(),
-            },
-            StalenessCause::MissingOutput,
-            StalenessCause::UnverifiedOutput,
-            StalenessCause::PendingMediaFacts,
-            StalenessCause::InvalidNode,
-        ];
-        let labels: Vec<String> = causes.iter().map(staleness_cause_label).collect();
-        assert!(labels.iter().all(|label| !label.trim().is_empty()));
-        assert!(labels
-            .iter()
-            .any(|label| label.contains("雨夜推门") && label.contains("shot")));
-        assert!(labels.iter().any(|label| label.contains("media/imports/a.png")));
-        assert_eq!(
-            labels.iter().collect::<std::collections::BTreeSet<_>>().len(),
-            labels.len()
-        );
-    }
 
     #[test]
     fn studio_thumbnails_only_load_valid_project_paths() {
@@ -4132,21 +3892,21 @@ mod tests {
     }
 
     #[test]
-    fn drawer_nav_groups_keep_seven_unique_drawers() {
+    fn drawer_nav_groups_keep_six_unique_drawers() {
         let groups = drawer_nav_groups();
         assert_eq!(groups.len(), 2);
         let drawers = groups
             .iter()
             .flat_map(|group| group.iter().map(|entry| entry.drawer))
             .collect::<Vec<_>>();
-        assert_eq!(drawers.len(), 7);
+        assert_eq!(drawers.len(), 6);
         assert_eq!(drawers.first().copied(), Some(CreativeStudioDrawer::RoughCutStrip));
         assert_eq!(drawers.last().copied(), Some(CreativeStudioDrawer::RecipeLibrary));
         let unique = drawers
             .iter()
             .filter(|drawer| drawers.iter().filter(|other| other == drawer).count() == 1)
             .count();
-        assert_eq!(unique, 7);
+        assert_eq!(unique, 6);
     }
 
     #[test]

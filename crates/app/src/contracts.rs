@@ -46,11 +46,10 @@ pub use plugins::{
     UiEventValue, UiId, UiNode, UiSnapshot, UiSpacing, UiTone, UiTree,
 };
 pub use project_model::{
-    AudioMode, CompileMode, CompilePlan, CompileResult, ConsumedFieldKind, ConsumedReferenceDigest,
-    CreativeDefaults, Diagnostic, EntityKind, EntityMediaPlacement, FileTextEdits, Freshness,
-    FreshnessInput, GenerationKind, InputBinding, ManifestEdit, ManifestField, ManifestValue,
-    MediaFactError, ModelDefaults, ModelSchema, ModelTask, NodeCompileState, NodeKey,
-    OutputVerification, ProjectId, ProjectManifest, RenamePlan, RenameSubject, ResolvedTarget,
+    AudioMode, CompileMode, CompilePlan, CompileResult, CreativeDefaults, Diagnostic, EntityKind,
+    EntityMediaPlacement, FileTextEdits, GenerationKind, InputBinding, ManifestEdit,
+    ManifestField, ManifestValue, MediaFactError, ModelDefaults, ModelSchema, ModelTask,
+    NodeKey, NodeState, ProjectId, ProjectManifest, RenamePlan, RenameSubject, ResolvedTarget,
     RunLayers, SkipReason, SkippedNode, SlotSource, SymbolCategory, SymbolId, SymbolRow,
     SymbolScope, Target, TextEdit, Usage,
     code_actions, complete, compile_prompt_for_preview, definition, escape_xml_attribute,
@@ -1990,29 +1989,11 @@ pub struct AdoptSemanticTake {
     epoch: ProjectEpoch,
     node: NodeKey,
     take: CandidateTakeId,
-    expected_snapshot_version: u64,
-    stale_confirmation: Option<u64>,
 }
 
 impl AdoptSemanticTake {
-    pub fn new(
-        epoch: ProjectEpoch,
-        node: NodeKey,
-        take: CandidateTakeId,
-        expected_snapshot_version: u64,
-    ) -> Self {
-        Self {
-            epoch,
-            node,
-            take,
-            expected_snapshot_version,
-            stale_confirmation: None,
-        }
-    }
-
-    pub fn with_stale_confirmation(mut self) -> Self {
-        self.stale_confirmation = Some(self.expected_snapshot_version);
-        self
+    pub fn new(epoch: ProjectEpoch, node: NodeKey, take: CandidateTakeId) -> Self {
+        Self { epoch, node, take }
     }
 
     pub fn epoch(&self) -> &ProjectEpoch {
@@ -2030,14 +2011,6 @@ impl AdoptSemanticTake {
     pub fn take(&self) -> &CandidateTakeId {
         &self.take
     }
-
-    pub fn expected_snapshot_version(&self) -> u64 {
-        self.expected_snapshot_version
-    }
-
-    pub fn stale_confirmation(&self) -> Option<u64> {
-        self.stale_confirmation
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2049,7 +2022,6 @@ pub struct EntityMediaTarget {
     placement: EntityMediaPlacement,
     media_name: Option<String>,
     new_variant_name: Option<String>,
-    primary_change_confirmed: bool,
 }
 
 impl EntityMediaTarget {
@@ -2066,7 +2038,6 @@ impl EntityMediaTarget {
             placement,
             media_name: None,
             new_variant_name: None,
-            primary_change_confirmed: false,
         }
     }
 
@@ -2077,11 +2048,6 @@ impl EntityMediaTarget {
 
     pub fn with_new_variant_name(mut self, name: impl Into<String>) -> Self {
         self.new_variant_name = Some(name.into());
-        self
-    }
-
-    pub fn with_primary_change_confirmed(mut self) -> Self {
-        self.primary_change_confirmed = true;
         self
     }
 
@@ -2107,10 +2073,6 @@ impl EntityMediaTarget {
 
     pub fn media_name(&self) -> Option<&str> {
         self.media_name.as_deref()
-    }
-
-    pub fn primary_change_confirmed(&self) -> bool {
-        self.primary_change_confirmed
     }
 }
 
@@ -2239,7 +2201,6 @@ impl EntityImageReceipt {
 #[non_exhaustive]
 pub enum RunQuoteReason {
     Scheduled { prerequisite: bool },
-    Reused { locked: bool },
     Skipped { reason: SkipReason },
 }
 
@@ -2374,7 +2335,6 @@ impl RunQuote {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RunDisposition {
-    Reused,
     Locked,
     Blocked,
     Ready,

@@ -62,9 +62,9 @@ semantic_diagnostics.project_model.dependency_cycle:
 semantic_diagnostics.project_model.missing_output:
   en: 'The generated output is missing'
   zh-CN: '缺少生成的输出'
-semantic_diagnostics.project_model.output_unverified:
-  en: 'The generated output has not been verified'
-  zh-CN: '生成的输出尚未校验'
+semantic_diagnostics.project_model.revision_conflict:
+  en: 'The file changed on disk. Reload it or create a checkpoint first.'
+  zh-CN: '文件已在磁盘上更改，请重新载入或先创建检查点。'
 semantic_diagnostics.project_model.model_unavailable:
   en: 'The selected model is unavailable'
   zh-CN: '所选模型不可用'

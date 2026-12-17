@@ -188,7 +188,6 @@ const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
     ("app.cancelled", ErrorClass::Program),
     ("app.entity_media_incompatible_target", ErrorClass::Program),
     ("app.entity_media_incompatible_primary", ErrorClass::Program),
-    ("app.entity_primary_self_read_confirmation_required", ErrorClass::Program),
     ("providers.loopback_confirmation_required", ErrorClass::Program),
     ("providers.loopback_invalid_origin", ErrorClass::Program),
     ("providers.audio_conversion_unavailable", ErrorClass::Program),

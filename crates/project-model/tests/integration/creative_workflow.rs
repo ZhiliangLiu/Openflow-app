@@ -2,11 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use project_model::{
-    AdoptedDigestRecord, CanvasSelectionPrompt, CreativeDefaults, FileDelta, FreshnessInput,
-    NodeCompileState, OutputVerification, RoughCutTimeline, SemanticSnapshot, SemanticUpdate,
-    ShotSourceKind, SourceFile, StalenessCause, SymbolId, SymbolScope, build_entity_contact_sheet,
-    content_digest_hex, explain_staleness, parse_entity, parse_source, parse_source_in_scope, plan_run,
-    summarize_cascade_impact, update_snapshot,
+    CanvasSelectionPrompt, CreativeDefaults, FileDelta, RoughCutTimeline, SemanticSnapshot,
+    SemanticUpdate, ShotSourceKind, SourceFile, SymbolId, SymbolScope, build_entity_contact_sheet,
+    parse_entity, parse_source_in_scope, plan_run, update_snapshot,
 };
 
 fn source(path: &str, text: &str) -> SourceFile {
@@ -154,7 +152,7 @@ fn rough_cut_classifies_node_media_by_media_type() {
 }
 
 #[test]
-fn staleness_cascade_and_contact_sheet_use_dependencies_and_locks() {
+fn lock_plan_and_contact_sheet_use_dependencies_and_locks() {
     let snapshot = project();
     let locked = symbol("shot_01");
     let middle = symbol("shot_02");
@@ -162,73 +160,6 @@ fn staleness_cascade_and_contact_sheet_use_dependencies_and_locks() {
 
     assert!(snapshot.diagnostics("entities/char_lin.xml").is_empty());
     assert!(snapshot.diagnostics("canvases/main/nodes/shot_03.xml").is_empty());
-
-    let snapshot = update_snapshot(
-        Some(&snapshot),
-        SemanticUpdate::new().with_freshness_input(
-            FreshnessInput::new(
-                middle.clone(),
-                NodeCompileState::unbound("stale-run"),
-                OutputVerification::Mismatched,
-            )
-            .with_run_fingerprint("stale-run"),
-        ),
-    );
-
-    let missing = explain_staleness(&snapshot, &final_shot, None).expect("explanation");
-    assert_eq!(missing.freshness, "missing_output");
-    assert_eq!(missing.affected_downstream_count, 0);
-
-    let previous = BTreeMap::from([(
-        "shot_02".to_string(),
-        AdoptedDigestRecord {
-            prompt_digest: Some(content_digest_hex("old prompt")),
-            params_digest: Some(content_digest_hex("old params")),
-            upstream_revisions: BTreeMap::from([("char_lin".to_string(), "rev-old".to_string())]),
-            media_digests: BTreeMap::new(),
-            consumed_references: Vec::new(),
-        },
-    )]);
-    let explanation =
-        explain_staleness(&snapshot, &middle, previous.get("shot_02")).expect("explanation");
-    assert_eq!(explanation.freshness, "stale");
-    assert!(!explanation.locked);
-    assert!(
-        explanation
-            .causes
-            .iter()
-            .any(|cause| matches!(cause, StalenessCause::PromptChanged { .. }))
-    );
-    assert!(explanation.causes.iter().any(|cause| matches!(
-        cause,
-        StalenessCause::UpstreamSymbolChanged { symbol, .. } if symbol == "char_lin"
-    )));
-
-    let costs = BTreeMap::from([
-        ("shot_01".to_string(), 30u64),
-        ("shot_02".to_string(), 40u64),
-        ("shot_03".to_string(), 50u64),
-    ]);
-    let (plan, summary) = summarize_cascade_impact(
-        &snapshot,
-        std::slice::from_ref(&final_shot),
-        &costs,
-        &previous,
-    )
-    .expect("cascade plan");
-    assert_eq!(summary.will_run.len(), 2);
-    assert!(summary.will_run.contains(&"shot_02".to_string()));
-    assert!(summary.will_run.contains(&"shot_03".to_string()));
-    assert_eq!(summary.protected_locked, vec!["shot_01".to_string()]);
-    assert_eq!(summary.estimated_run_cost_cents, 90);
-    assert_eq!(summary.estimated_saved_by_locks_cents, 30);
-    assert!(plan.node_count() >= 2);
-    assert!(
-        summary
-            .explanations
-            .iter()
-            .any(|entry| entry.node == "shot_01" && entry.locked)
-    );
 
     let sheet = build_entity_contact_sheet(
         &snapshot,
@@ -257,6 +188,15 @@ fn staleness_cascade_and_contact_sheet_use_dependencies_and_locks() {
     assert!(plan.skipped().iter().any(|skipped| {
         skipped.node() == &locked && skipped.reason() == project_model::SkipReason::Locked
     }));
+    let flattened = plan
+        .layers()
+        .iter()
+        .flatten()
+        .cloned()
+        .collect::<Vec<_>>();
+    assert!(flattened.contains(&middle));
+    assert!(flattened.contains(&final_shot));
+    assert!(!flattened.contains(&locked));
 
     let compiled = CanvasSelectionPrompt {
         selected_nodes: vec!["shot_01".into(), "shot_02".into()],

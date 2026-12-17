@@ -61,9 +61,7 @@ impl RunBarPhase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunBarReason {
     Scheduled { prerequisite: bool },
-    Reused,
     Locked,
-    FreshOutput,
     Skipped,
     Blocked,
     WaitingUpstream,
@@ -76,9 +74,7 @@ impl RunBarReason {
                 prerequisite: false,
             } => "node.run_bar.reason.scheduled",
             Self::Scheduled { prerequisite: true } => "node.run_bar.reason.prerequisite",
-            Self::Reused => "node.run_bar.reason.reused",
             Self::Locked => "node.run_bar.reason.locked",
-            Self::FreshOutput => "node.run_bar.reason.fresh",
             Self::Skipped => "node.run_bar.reason.skipped",
             Self::Blocked => "node.run_bar.reason.blocked",
             Self::WaitingUpstream => "node.run_bar.reason.waiting_upstream",
@@ -88,7 +84,6 @@ impl RunBarReason {
     pub fn tone(self) -> StatusTone {
         match self {
             Self::Scheduled { .. } | Self::WaitingUpstream => StatusTone::Info,
-            Self::Reused | Self::FreshOutput => StatusTone::Neutral,
             Self::Locked | Self::Skipped => StatusTone::Warning,
             Self::Blocked => StatusTone::Danger,
         }
@@ -155,7 +150,6 @@ impl OutcomeSummary {
             match outcome.disposition {
                 app::RunDisposition::Adopted
                 | app::RunDisposition::Ready
-                | app::RunDisposition::Reused
                 | app::RunDisposition::Locked => summary.succeeded += 1,
                 app::RunDisposition::Failed | app::RunDisposition::ResultUnknown => {
                     summary.failed += 1;
@@ -224,11 +218,8 @@ impl OutcomeSummary {
 pub fn reason_label(reason: app::RunQuoteReason) -> RunBarReason {
     match reason {
         app::RunQuoteReason::Scheduled { prerequisite } => RunBarReason::Scheduled { prerequisite },
-        app::RunQuoteReason::Reused { locked: true } => RunBarReason::Locked,
-        app::RunQuoteReason::Reused { locked: false } => RunBarReason::Reused,
         app::RunQuoteReason::Skipped { reason } => match reason {
             app::SkipReason::Locked => RunBarReason::Locked,
-            app::SkipReason::FreshOutput => RunBarReason::FreshOutput,
             _ => RunBarReason::Skipped,
         },
         _ => RunBarReason::Skipped,
@@ -284,10 +275,7 @@ pub fn plan_view(quote: &app::RunQuote, app_state: &AppState) -> RunBarPlan {
             | RunBarReason::WaitingUpstream => {
                 scheduled.insert(entry.node().clone(), row);
             }
-            RunBarReason::Locked
-            | RunBarReason::Reused
-            | RunBarReason::FreshOutput
-            | RunBarReason::Skipped => {
+            RunBarReason::Locked | RunBarReason::Skipped => {
                 if !entry.diagnostics().is_empty() {
                     plan.unavailable = plan.unavailable.saturating_add(1);
                 }
@@ -1567,7 +1555,6 @@ fn scrollable_body(
 
 fn disposition_label(disposition: app::RunDisposition) -> SharedString {
     let key = match disposition {
-        app::RunDisposition::Reused => "node.run_bar.outcome.reused",
         app::RunDisposition::Locked => "node.run_bar.outcome.locked",
         app::RunDisposition::Blocked => "node.run_bar.outcome.blocked",
         app::RunDisposition::Ready => "node.run_bar.outcome.ready",
@@ -1582,7 +1569,7 @@ fn disposition_label(disposition: app::RunDisposition) -> SharedString {
 
 fn disposition_tone(disposition: app::RunDisposition) -> StatusTone {
     match disposition {
-        app::RunDisposition::Reused | app::RunDisposition::Locked => StatusTone::Neutral,
+        app::RunDisposition::Locked => StatusTone::Neutral,
         app::RunDisposition::Blocked => StatusTone::Warning,
         app::RunDisposition::Ready => StatusTone::Info,
         app::RunDisposition::Adopted => StatusTone::Success,
@@ -1598,8 +1585,7 @@ fn disposition_reason_tone(disposition: app::RunDisposition) -> StatusTone {
         app::RunDisposition::Blocked
         | app::RunDisposition::Cancelled
         | app::RunDisposition::ResultUnknown => StatusTone::Warning,
-        app::RunDisposition::Reused
-        | app::RunDisposition::Locked
+        app::RunDisposition::Locked
         | app::RunDisposition::Ready
         | app::RunDisposition::Adopted => StatusTone::Neutral,
         _ => StatusTone::Neutral,
@@ -1616,7 +1602,6 @@ fn retryable_targets(outcomes: &[RunBarOutcome]) -> Vec<app::SymbolId> {
             | app::RunDisposition::Cancelled => true,
             app::RunDisposition::Adopted
             | app::RunDisposition::Ready
-            | app::RunDisposition::Reused
             | app::RunDisposition::Locked => false,
             _ => false,
         };
@@ -1653,8 +1638,7 @@ pub(crate) fn outcome_reason(
                 .into_owned()
                 .into(),
         ),
-        app::RunDisposition::Reused
-        | app::RunDisposition::Locked
+        app::RunDisposition::Locked
         | app::RunDisposition::Ready
         | app::RunDisposition::Adopted
         | app::RunDisposition::Failed
@@ -1753,7 +1737,6 @@ mod tests {
         let summary = OutcomeSummary::from_outcomes(&[
             outcome("adopted", RunDisposition::Adopted),
             outcome("ready", RunDisposition::Ready),
-            outcome("reused", RunDisposition::Reused),
             outcome("locked", RunDisposition::Locked),
             outcome("failed", RunDisposition::Failed),
             outcome("unknown", RunDisposition::ResultUnknown),
@@ -1763,7 +1746,7 @@ mod tests {
         assert_eq!(
             summary,
             OutcomeSummary {
-                succeeded: 4,
+                succeeded: 3,
                 failed: 2,
                 blocked: 1,
                 cancelled: 1,
@@ -1839,7 +1822,6 @@ mod tests {
             outcome("failed", RunDisposition::Failed),
             outcome("adopted", RunDisposition::Adopted),
             outcome("blocked", RunDisposition::Blocked),
-            outcome("reused", RunDisposition::Reused),
             outcome("unknown", RunDisposition::ResultUnknown),
             outcome("cancelled", RunDisposition::Cancelled),
             outcome("locked", RunDisposition::Locked),

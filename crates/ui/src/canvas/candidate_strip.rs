@@ -529,21 +529,6 @@ enum PendingCandidateAction {
     AdoptAndSave(CandidateEntityTarget),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CandidateConfirmationReason {
-    StaleTake,
-    PrimarySelfRead,
-}
-
-#[derive(Clone, Debug)]
-struct PendingCandidateConfirmation {
-    action: PendingCandidateAction,
-    take: app::CandidateTake,
-    stale_confirmed: bool,
-    primary_change_confirmed: bool,
-    reason: CandidateConfirmationReason,
-}
-
 pub struct CandidateStrip {
     app_state: Entity<AppState>,
     node: app::SymbolId,
@@ -554,8 +539,6 @@ pub struct CandidateStrip {
     refresh_generation: u64,
     loading: bool,
     adopting: bool,
-    stale_choice: Option<app::CandidateTakeId>,
-    pending_confirmation: Option<PendingCandidateConfirmation>,
     source_entity_hint: Option<(app::SymbolId, app::SymbolId)>,
     scratch_entity_target: Option<ScratchEntityTarget>,
     last_adopted: Option<app::CandidateTakeId>,
@@ -593,8 +576,6 @@ impl CandidateStrip {
             refresh_generation: 0,
             loading: false,
             adopting: false,
-            stale_choice: None,
-            pending_confirmation: None,
             source_entity_hint: None,
             scratch_entity_target: None,
             last_adopted: None,
@@ -630,10 +611,6 @@ impl CandidateStrip {
         self.candidates.get(self.selected)
     }
 
-    pub fn stale_choice(&self) -> Option<&app::CandidateTakeId> {
-        self.stale_choice.as_ref()
-    }
-
     pub fn last_adopted(&self) -> Option<&app::CandidateTakeId> {
         self.last_adopted.as_ref()
     }
@@ -660,8 +637,6 @@ impl CandidateStrip {
         let index = index.min(self.candidates.len() - 1);
         if self.selected != index {
             self.selected = index;
-            self.stale_choice = None;
-            self.pending_confirmation = None;
             cx.notify();
         }
     }
@@ -678,14 +653,6 @@ impl CandidateStrip {
         self.candidates = candidates;
         if self.selected >= self.candidates.len() {
             self.selected = self.candidates.len().saturating_sub(1);
-        }
-        if self
-            .stale_choice
-            .as_ref()
-            .is_some_and(|id| !self.candidates.iter().any(|take| take.id() == id))
-        {
-            self.stale_choice = None;
-            self.pending_confirmation = None;
         }
         if !self.candidates.is_empty() && self.phase == CandidateStripPhase::Idle {
             self.phase = CandidateStripPhase::AwaitingChoice;
@@ -765,7 +732,7 @@ impl CandidateStrip {
         let Some(take) = self.selected_candidate().cloned() else {
             return;
         };
-        self.adopt_take_confirmed(take, false, window, cx);
+        self.adopt_take_confirmed(take, window, cx);
     }
 
     pub fn adopt_take(
@@ -774,13 +741,12 @@ impl CandidateStrip {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.adopt_take_confirmed(take, false, window, cx);
+        self.adopt_take_confirmed(take, window, cx);
     }
 
     fn adopt_take_confirmed(
         &mut self,
         take: app::CandidateTake,
-        confirm_stale: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -793,23 +759,9 @@ impl CandidateStrip {
             cx.notify();
             return;
         };
-        let Ok(snapshot) = handle.semantic_snapshot() else {
-            self.error = Some(t!("node.candidate.project_unavailable").into_owned().into());
-            cx.notify();
-            return;
-        };
         let request_epoch = epoch.clone();
-        let request = app::AdoptSemanticTake::new(
-            epoch,
-            self.node_key.clone(),
-            take.id().clone(),
-            snapshot.version(),
-        );
-        let request = if confirm_stale {
-            request.with_stale_confirmation()
-        } else {
-            request
-        };
+        let request =
+            app::AdoptSemanticTake::new(epoch, self.node_key.clone(), take.id().clone());
         self.adopting = true;
         self.error = None;
         cx.notify();
@@ -823,7 +775,6 @@ impl CandidateStrip {
                 strip_state.adopting = false;
                 match result {
                     Ok(receipt) => {
-                        strip_state.stale_choice = None;
                         strip_state.last_adopted = Some(outcome.clone());
                         strip_state.push_adopted_toast(
                             &strip,
@@ -833,9 +784,6 @@ impl CandidateStrip {
                             cx,
                         );
                         strip_state.refresh(cx);
-                    }
-                    Err(error) if error.code().as_str() == "project_model.stale_plan" => {
-                        strip_state.stale_choice = Some(outcome.clone());
                     }
                     Err(error) => {
                         strip_state.error = Some(candidate_error_text(&error));
@@ -938,8 +886,6 @@ impl CandidateStrip {
         &mut self,
         action: PendingCandidateAction,
         take: app::CandidateTake,
-        stale_confirmed: bool,
-        primary_change_confirmed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -948,26 +894,10 @@ impl CandidateStrip {
         }
         match action {
             PendingCandidateAction::SaveToEntity(target_spec) => {
-                self.run_entity_save_action(
-                    false,
-                    target_spec,
-                    take,
-                    stale_confirmed,
-                    primary_change_confirmed,
-                    window,
-                    cx,
-                );
+                self.run_entity_save_action(false, target_spec, take, window, cx);
             }
             PendingCandidateAction::AdoptAndSave(target_spec) => {
-                self.run_entity_save_action(
-                    true,
-                    target_spec,
-                    take,
-                    stale_confirmed,
-                    primary_change_confirmed,
-                    window,
-                    cx,
-                );
+                self.run_entity_save_action(true, target_spec, take, window, cx);
             }
         }
     }
@@ -1009,28 +939,19 @@ impl CandidateStrip {
             }
         };
         self.selected = index;
-        self.pending_confirmation = None;
         self.execute_candidate_action(
             PendingCandidateAction::AdoptAndSave(spec),
             take,
-            false,
-            false,
             window,
             cx,
         );
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "explicit confirmation flags avoid hidden state"
-    )]
     fn run_entity_save_action(
         &mut self,
         adopt_and_save: bool,
         target_spec: CandidateEntityTarget,
         take: app::CandidateTake,
-        stale_confirmed: bool,
-        primary_change_confirmed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1051,15 +972,9 @@ impl CandidateStrip {
             return;
         };
         let entity_file = entity_row.file().to_owned();
-        let snapshot_version = snapshot.version();
         let request_epoch = epoch.clone();
         let node = self.node_key.clone();
         let outcome = take.id().clone();
-        let pending_action = if adopt_and_save {
-            PendingCandidateAction::AdoptAndSave(target_spec.clone())
-        } else {
-            PendingCandidateAction::SaveToEntity(target_spec.clone())
-        };
         self.adopting = true;
         self.error = None;
         cx.notify();
@@ -1078,19 +993,9 @@ impl CandidateStrip {
                 if let Some(name) = target_spec.new_variant_name.clone() {
                     target = target.with_new_variant_name(name);
                 }
-                if primary_change_confirmed {
-                    target = target.with_primary_change_confirmed();
-                }
                 if adopt_and_save {
-                    let mut adopt = app::AdoptSemanticTake::new(
-                        epoch,
-                        node,
-                        take.id().clone(),
-                        snapshot_version,
-                    );
-                    if stale_confirmed {
-                        adopt = adopt.with_stale_confirmation();
-                    }
+                    let adopt =
+                        app::AdoptSemanticTake::new(epoch, node, take.id().clone());
                     handle
                         .adopt_semantic_take_and_save(adopt, target, Default::default())
                         .await
@@ -1109,8 +1014,6 @@ impl CandidateStrip {
                 strip_state.adopting = false;
                 match result {
                     Ok(receipt) => {
-                        strip_state.stale_choice = None;
-                        strip_state.pending_confirmation = None;
                         if adopt_and_save {
                             strip_state.last_adopted = Some(outcome.clone());
                             strip_state.push_adopted_toast(
@@ -1126,28 +1029,6 @@ impl CandidateStrip {
                         }
                         strip_state.refresh(cx);
                     }
-                    Err(error) if error.code().as_str() == "project_model.stale_plan" => {
-                        strip_state.stale_choice = Some(outcome.clone());
-                        strip_state.pending_confirmation = Some(PendingCandidateConfirmation {
-                            action: pending_action,
-                            take,
-                            stale_confirmed,
-                            primary_change_confirmed,
-                            reason: CandidateConfirmationReason::StaleTake,
-                        });
-                    }
-                    Err(error)
-                        if error.code().as_str()
-                            == "app.entity_primary_self_read_confirmation_required" =>
-                    {
-                        strip_state.pending_confirmation = Some(PendingCandidateConfirmation {
-                            action: pending_action,
-                            take,
-                            stale_confirmed,
-                            primary_change_confirmed,
-                            reason: CandidateConfirmationReason::PrimarySelfRead,
-                        });
-                    }
                     Err(error) => {
                         strip_state.error = Some(candidate_error_text(&error));
                     }
@@ -1161,48 +1042,10 @@ impl CandidateStrip {
         .detach();
     }
 
-    pub fn confirm_stale_adoption(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(pending) = self.pending_confirmation.clone() {
-            match pending.reason {
-                CandidateConfirmationReason::StaleTake => {
-                    self.execute_candidate_action(
-                        pending.action,
-                        pending.take,
-                        true,
-                        pending.primary_change_confirmed,
-                        window,
-                        cx,
-                    );
-                }
-                CandidateConfirmationReason::PrimarySelfRead => {
-                    self.execute_candidate_action(
-                        pending.action,
-                        pending.take,
-                        pending.stale_confirmed,
-                        true,
-                        window,
-                        cx,
-                    );
-                }
-            }
-            return;
-        }
-        let Some(take) = self.stale_choice.clone().and_then(|id| {
-            self.candidates
-                .iter()
-                .find(|take| take.id() == &id)
-                .cloned()
-        }) else {
-            return;
-        };
-        self.adopt_take_confirmed(take, true, window, cx);
-    }
-
     fn adopt_clicked(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(take) = self.candidates.get(index).cloned() {
             self.selected = index;
-            self.pending_confirmation = None;
-            self.adopt_take_confirmed(take, false, window, cx);
+            self.adopt_take_confirmed(take, window, cx);
         }
     }
 
@@ -1217,12 +1060,9 @@ impl CandidateStrip {
             && !take.is_adopted()
         {
             self.selected = index;
-            self.pending_confirmation = None;
             self.execute_candidate_action(
                 PendingCandidateAction::AdoptAndSave(target.into()),
                 take,
-                false,
-                false,
                 window,
                 cx,
             );
@@ -1244,12 +1084,9 @@ impl CandidateStrip {
             .map(|(index, candidate)| (index, candidate.clone()))
         {
             self.selected = index;
-            self.pending_confirmation = None;
             self.execute_candidate_action(
                 PendingCandidateAction::SaveToEntity(target.into()),
                 take,
-                false,
-                false,
                 window,
                 cx,
             );
@@ -1796,15 +1633,6 @@ impl Render for CandidateStrip {
                     .into_any_element()
             })
             .collect::<Vec<_>>();
-        let confirmation_reason = self
-            .pending_confirmation
-            .as_ref()
-            .map(|pending| pending.reason)
-            .or_else(|| {
-                self.stale_choice
-                    .is_some()
-                    .then_some(CandidateConfirmationReason::StaleTake)
-            });
         v_flex()
             .on_children_prepainted(move |_, window, cx| {
                 if interest_cache
@@ -1915,69 +1743,6 @@ impl Render for CandidateStrip {
                     ))
                     .item_width(card_width)
                     .children(rows),
-                )
-            })
-            .when_some(confirmation_reason, |strip, reason| {
-                let (message, confirm_label) = match reason {
-                    CandidateConfirmationReason::StaleTake => {
-                        (t!("node.candidate.stale"), t!("node.candidate.adopt_stale"))
-                    }
-                    CandidateConfirmationReason::PrimarySelfRead => (
-                        t!("node.candidate.self_read_warning"),
-                        t!("node.candidate.confirm_primary_change"),
-                    ),
-                };
-                strip.child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap(theme.style.space.control_gap)
-                        .child(
-                            typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
-                                .text_color(theme.colors.status.warning)
-                                .child(message),
-                        )
-                        .child(
-                            h_flex()
-                                .gap(theme.style.space.control_gap)
-                                .child(
-                                    action_button_sized(
-                                        SharedString::from(format!(
-                                            "candidate-stale-confirm-{}",
-                                            self.node.as_str()
-                                        )),
-                                        !self.adopting,
-                                        ComponentSize::Small,
-                                        cx,
-                                    )
-                                    .label(confirm_label)
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            this.confirm_stale_adoption(window, cx);
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    action_button_sized(
-                                        SharedString::from(format!(
-                                            "candidate-stale-cancel-{}",
-                                            self.node.as_str()
-                                        )),
-                                        true,
-                                        ComponentSize::Small,
-                                        cx,
-                                    )
-                                    .label(t!("node.candidate.cancel"))
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.stale_choice = None;
-                                            this.pending_confirmation = None;
-                                            cx.notify();
-                                        },
-                                    )),
-                                ),
-                        ),
                 )
             })
             .when_some(self.error.clone(), |strip, error| {

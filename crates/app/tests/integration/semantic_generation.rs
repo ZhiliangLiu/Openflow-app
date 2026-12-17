@@ -8,7 +8,8 @@ use app::{
     App, AppConfig, AppEvent, AppEventDelivery, AppHandle, CascadeMode, CreativeDefaults,
     EntityImageSource, EntityMediaPlacement, EntityMediaTarget, FileRevision, NewSemanticProject,
     PlatformPorts, ProjectPatch, ProjectSummary, ProjectTransaction, RenameSubject, RunDisposition,
-    RunQuote, RunQuoteReason, RunQuoteState, SaveEntityImageRequest, SymbolId, Target,
+    RunQuote, RunQuoteReason, RunQuoteState, SaveEntityImageRequest, SkipReason, SymbolId,
+    Target,
 };
 use futures::future::BoxFuture;
 use media::contracts::{
@@ -180,7 +181,7 @@ async fn preview_rejects_unknown_and_non_generation_nodes() {
 }
 
 #[tokio::test]
-async fn locked_targets_quote_as_reused_and_run_reports_locked() {
+async fn locked_targets_quote_as_skipped_and_run_reports_locked() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
     let (_, _directory) = create_semantic_project(&handle, &temp, "locked").await;
@@ -192,7 +193,12 @@ async fn locked_targets_quote_as_reused_and_run_reports_locked() {
     assert_eq!(quote.entries().len(), 1);
     let entry = &quote.entries()[0];
     assert_eq!(entry.node(), &node_key("hero"));
-    assert_eq!(entry.reason(), RunQuoteReason::Reused { locked: true });
+    assert_eq!(
+        entry.reason(),
+        RunQuoteReason::Skipped {
+            reason: SkipReason::Locked
+        }
+    );
     assert!(matches!(entry.quote(), RunQuoteState::Unknown));
     let summary = handle
         .run_semantic_plan(quote.clone(), app::CascadeMode::Automatic)
@@ -229,13 +235,15 @@ async fn single_node_plan_skips_a_locked_producer() {
     assert_eq!(quote.entries().len(), 1);
     assert_eq!(
         quote.entries()[0].reason(),
-        RunQuoteReason::Reused { locked: true }
+        RunQuoteReason::Skipped {
+            reason: SkipReason::Locked
+        }
     );
     app.shutdown().await.expect("shutdown");
 }
 
 #[tokio::test]
-async fn single_node_plan_reschedules_a_fresh_target() {
+async fn existing_unlocked_output_is_scheduled_and_run() {
     let temp = tempfile::tempdir().expect("temp");
     let facts = Arc::new(TestFacts::new());
     let provider = Arc::new(TestProvider::new());
@@ -267,8 +275,8 @@ async fn single_node_plan_reschedules_a_fresh_target() {
         .expect("refresh snapshot");
     let snapshot = handle.semantic_snapshot().expect("snapshot");
     assert_eq!(
-        snapshot.core().freshness_in(&node_key("fresh")),
-        Some(app::Freshness::Fresh)
+        snapshot.core().node_state_in(&node_key("fresh")),
+        Some(app::NodeState::Ready)
     );
     let quote = handle
         .plan_semantic_node(node_key("fresh"))
@@ -283,6 +291,14 @@ async fn single_node_plan_reschedules_a_fresh_target() {
             prerequisite: false
         }
     );
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("second run summary");
+    assert_eq!(summary.outcomes()[0].disposition(), RunDisposition::Ready);
+    assert_eq!(provider.generate_calls(), 2);
     app.shutdown().await.expect("shutdown");
 }
 
@@ -926,13 +942,31 @@ async fn automatic_cascade_adopts_each_layer_before_compiling_next() {
         );
     }
     let replanned = plan(&handle, vec![node_key("c")]).await.expect("replan");
-    assert!(replanned.layers().is_empty());
+    assert_eq!(replanned.layers().len(), 3);
+    for node in ["a", "b"] {
+        let entry = replanned
+            .entries()
+            .iter()
+            .find(|entry| entry.node() == &node_key(node))
+            .expect("scheduled prerequisite entry");
+        assert_eq!(
+            entry.reason(),
+            RunQuoteReason::Scheduled {
+                prerequisite: true
+            }
+        );
+    }
     let entry = replanned
         .entries()
         .iter()
         .find(|entry| entry.node() == &node_key("c"))
-        .expect("reused target entry");
-    assert_eq!(entry.reason(), RunQuoteReason::Reused { locked: false });
+        .expect("scheduled target entry");
+    assert_eq!(
+        entry.reason(),
+        RunQuoteReason::Scheduled {
+            prerequisite: false
+        }
+    );
     app.shutdown().await.expect("shutdown");
 }
 
@@ -1317,56 +1351,14 @@ async fn adopt_candidate(
     node: app::NodeKey,
     take: app::CandidateTakeId,
 ) -> Result<app::TransactionReceipt, app::AppError> {
-    let mut attempts = 0;
-    loop {
-        let version = handle.semantic_snapshot().expect("snapshot").version();
-        let request = app::AdoptSemanticTake::new(
-            handle.project_epoch().expect("epoch"),
-            node.clone(),
-            take.clone(),
-            version,
-        );
-        match handle
-            .adopt_semantic_take(request, CancellationToken::new())
-            .await
-        {
-            Ok(receipt) => return Ok(receipt),
-            Err(error) if error.code().as_str() == "project_model.stale_plan" && attempts < 16 => {
-                attempts += 1;
-                tokio::task::yield_now().await;
-            }
-            Err(error) => return Err(error),
-        }
-    }
-}
-
-async fn adopt_candidate_stale_confirmed(
-    handle: &AppHandle,
-    node: app::NodeKey,
-    take: app::CandidateTakeId,
-) -> Result<app::TransactionReceipt, app::AppError> {
-    let mut attempts = 0;
-    loop {
-        let version = handle.semantic_snapshot().expect("snapshot").version();
-        let request = app::AdoptSemanticTake::new(
-            handle.project_epoch().expect("epoch"),
-            node.clone(),
-            take.clone(),
-            version,
-        )
-        .with_stale_confirmation();
-        match handle
-            .adopt_semantic_take(request, CancellationToken::new())
-            .await
-        {
-            Ok(receipt) => return Ok(receipt),
-            Err(error) if error.code().as_str() == "project_model.stale_plan" && attempts < 16 => {
-                attempts += 1;
-                tokio::task::yield_now().await;
-            }
-            Err(error) => return Err(error),
-        }
-    }
+    let request = app::AdoptSemanticTake::new(
+        handle.project_epoch().expect("epoch"),
+        node,
+        take,
+    );
+    handle
+        .adopt_semantic_take(request, CancellationToken::new())
+        .await
 }
 
 async fn wait_for_candidate_event(events: &mut app::AppEvents) -> Vec<app::CandidateTake> {
@@ -1584,6 +1576,20 @@ async fn renaming_a_generation_node_rekeys_task_records_and_candidate_takes() {
     let task_path = directory
         .join(".openflow/tasks")
         .join(format!("{}.json", take.task().as_str()));
+    let mut record: Value =
+        serde_json::from_str(&std::fs::read_to_string(&task_path).expect("task record"))
+            .expect("task record json");
+    record["dependencyFingerprint"] = serde_json::json!("legacy-dependency");
+    record["sources"] = serde_json::json!([{
+        "path": "canvases/main/nodes/solo.xml",
+        "revision": "legacy-source"
+    }]);
+    record["outputs"] = serde_json::json!([{
+        "path": "canvases/main/results/solo.json",
+        "revision": "legacy-output"
+    }]);
+    std::fs::write(&task_path, serde_json::to_vec_pretty(&record).expect("record json"))
+        .expect("write legacy record");
     handle
         .rename_symbol(
             RenameSubject::Reference(Target::symbol(symbol("solo"), Vec::new())),
@@ -1607,18 +1613,16 @@ async fn renaming_a_generation_node_rekeys_task_records_and_candidate_takes() {
         serde_json::from_str(&std::fs::read_to_string(&task_path).expect("task record"))
             .expect("task record json");
     assert_eq!(record["node"], "solo2");
-    let sources = record["sources"].as_array().expect("sources");
-    assert!(
-        sources
-            .iter()
-            .any(|baseline| { baseline["path"].as_str() == Some("canvases/main/nodes/solo2.xml") })
+    assert!(record.get("dependencyFingerprint").is_none());
+    assert_eq!(
+        record["sources"][0]["path"],
+        serde_json::json!("canvases/main/nodes/solo2.xml")
     );
-    assert!(
-        sources
-            .iter()
-            .all(|baseline| { baseline["path"].as_str() != Some("canvases/main/nodes/solo.xml") })
+    assert_eq!(
+        record["outputs"][0]["path"],
+        serde_json::json!("canvases/main/results/solo2.json")
     );
-    adopt_candidate_stale_confirmed(&handle, node_key("solo2"), take.clone())
+    adopt_candidate(&handle, node_key("solo2"), take.clone())
         .await
         .expect("adopt renamed candidate");
     assert!(directory.join("canvases/main/results/solo2.json").is_file());
@@ -1626,7 +1630,91 @@ async fn renaming_a_generation_node_rekeys_task_records_and_candidate_takes() {
 }
 
 #[tokio::test]
-async fn adoption_rejects_changed_baselines_and_confirms_stale_takes() {
+async fn obsolete_binding_fields_remain_readable_during_take_switch() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("legacy-binding");
+    create_node_project(&handle, &directory, "legacy-binding", "NODE_BINDING").await;
+    provider.set_project_directory(directory.clone());
+    provider.push_complete("NODE_BINDING", b"legacy-binding-first");
+    provider.push_complete("NODE_BINDING", b"legacy-binding-second");
+    let quote = handle
+        .plan_semantic_node(node_key("legacy-binding"))
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan node");
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary");
+    let first = summary.outcomes()[0].candidates()[0].clone();
+    adopt_candidate(&handle, node_key("legacy-binding"), first)
+        .await
+        .expect("adopt first candidate");
+    let binding_path = directory.join(".openflow/tasks/adoptions/canvas/main/legacy-binding.json");
+    let mut binding: Value =
+        serde_json::from_str(&std::fs::read_to_string(&binding_path).expect("binding"))
+            .expect("binding json");
+    binding["runFingerprint"] = serde_json::json!("legacy-run");
+    binding["outputRevision"] = serde_json::json!("legacy-output-revision");
+    binding["consumedSummary"] = serde_json::json!({ "prompt_digest": "legacy-prompt" });
+    std::fs::write(
+        &binding_path,
+        serde_json::to_vec_pretty(&binding).expect("binding json"),
+    )
+    .expect("write legacy binding");
+    let takes = handle
+        .semantic_candidate_takes(node_key("legacy-binding"))
+        .expect("candidate handle")
+        .result()
+        .await
+        .expect("candidate takes");
+    assert_eq!(takes.len(), 1);
+    assert!(takes[0].is_adopted());
+    let quote = handle
+        .plan_semantic_node(node_key("legacy-binding"))
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan second node");
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("second run summary");
+    let second = summary.outcomes()[0].candidates()[0].clone();
+    adopt_candidate(&handle, node_key("legacy-binding"), second.clone())
+        .await
+        .expect("switch to second candidate");
+    let rewritten: Value =
+        serde_json::from_str(&std::fs::read_to_string(&binding_path).expect("binding"))
+            .expect("binding json");
+    assert!(rewritten.get("runFingerprint").is_none());
+    assert!(rewritten.get("outputRevision").is_none());
+    assert!(rewritten.get("consumedSummary").is_none());
+    let takes = handle
+        .semantic_candidate_takes(node_key("legacy-binding"))
+        .expect("candidate handle")
+        .result()
+        .await
+        .expect("candidate takes");
+    assert_eq!(takes.len(), 2);
+    assert_eq!(
+        takes.iter().filter(|take| take.is_adopted()).count(),
+        1
+    );
+    assert!(takes.iter().any(|take| take.id() == &second && take.is_adopted()));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn adoption_succeeds_after_recipe_change() {
     let temp = tempfile::tempdir().expect("temp");
     let facts = Arc::new(TestFacts::new());
     let provider = Arc::new(TestProvider::new());
@@ -1653,7 +1741,6 @@ async fn adoption_rejects_changed_baselines_and_confirms_stale_takes() {
         .result()
         .await
         .expect("candidate takes");
-    let expected_version = handle.semantic_snapshot().expect("snapshot").version();
     edit_file(
         &handle,
         "canvases/main/nodes/stale.xml",
@@ -1664,43 +1751,24 @@ async fn adoption_rejects_changed_baselines_and_confirms_stale_takes() {
 "#,
     )
     .await;
-    let error = handle
+    handle
         .adopt_semantic_take(
             app::AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
                 node_key("stale"),
                 takes[0].id().clone(),
-                expected_version,
             ),
             CancellationToken::new(),
         )
         .await
-        .expect_err("edited recipe rejects adoption");
-    assert_eq!(error.code().as_str(), "project_model.stale_plan");
-    let current_version = handle.semantic_snapshot().expect("snapshot").version();
-    let error = handle
-        .adopt_semantic_take(
-            app::AdoptSemanticTake::new(
-                handle.project_epoch().expect("epoch"),
-                node_key("stale"),
-                takes[0].id().clone(),
-                current_version,
-            ),
-            CancellationToken::new(),
-        )
-        .await
-        .expect_err("launch baseline still rejects");
-    assert_eq!(error.code().as_str(), "project_model.stale_plan");
-    adopt_candidate_stale_confirmed(&handle, node_key("stale"), takes[0].id().clone())
-        .await
-        .expect("confirmed stale adoption");
+        .expect("edited recipe does not reject adoption");
     assert!(directory.join("canvases/main/results/stale.json").is_file());
     let quote = handle
         .plan_semantic_node(node_key("stale"))
         .expect("plan handle")
         .result()
         .await
-        .expect("plan after stale adoption");
+        .expect("plan after adoption");
     let entry = quote
         .entries()
         .iter()
@@ -1755,11 +1823,6 @@ async fn unrelated_snapshot_refresh_keeps_candidates_adoptable() {
             .iter()
             .any(|baseline| baseline["path"].as_str() == Some("canvases/main/results/unrelated.md"))
     );
-    assert!(
-        record["dependencyFingerprint"]
-            .as_str()
-            .is_some_and(|fingerprint| !fingerprint.is_empty())
-    );
     write_text(
         &handle,
         "entities/unrelated-prop.xml",
@@ -1775,8 +1838,7 @@ async fn unrelated_snapshot_refresh_keeps_candidates_adoptable() {
             app::AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
                 node_key("unrelated"),
-                take,
-                handle.semantic_snapshot().expect("snapshot").version(),
+                take
             ),
             CancellationToken::new(),
         )
@@ -1787,83 +1849,7 @@ async fn unrelated_snapshot_refresh_keeps_candidates_adoptable() {
 }
 
 #[tokio::test]
-async fn adoption_accepts_legacy_dependency_fingerprint() {
-    let temp = tempfile::tempdir().expect("temp");
-    let facts = Arc::new(TestFacts::new());
-    let provider = Arc::new(TestProvider::new());
-    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
-    let directory = temp.path().join("legacy-fingerprint");
-    create_node_project(&handle, &directory, "legacy", "legacy NODE_LEGACY").await;
-    provider.set_project_directory(directory.clone());
-    provider.push_complete("NODE_LEGACY", b"legacy take");
-    let node = node_key("legacy");
-    let quote = handle
-        .plan_semantic_node(node.clone())
-        .expect("plan handle")
-        .result()
-        .await
-        .expect("plan node");
-    let summary = handle
-        .run_semantic_plan(quote, CascadeMode::Single)
-        .expect("run handle")
-        .result()
-        .await
-        .expect("run summary");
-    let take = summary.outcomes()[0].candidates()[0].clone();
-    let scope = handle.capture_semantic_run_scope().expect("scope");
-    let legacy_fingerprint = match handle
-        .prepare_semantic_generation(&scope, &node, &CancellationToken::new())
-        .await
-        .expect("prepare")
-    {
-        app::PreparedSemanticGeneration::Ready(prepared) => {
-            prepared.legacy_fingerprint().to_owned()
-        }
-        _ => panic!("expected a ready generation plan"),
-    };
-    let record_path = directory
-        .join(".openflow/tasks")
-        .join(format!("{}.json", take.task().as_str()));
-    let mut record: Value =
-        serde_json::from_str(&std::fs::read_to_string(&record_path).expect("task record"))
-            .expect("task record json");
-    let current_fingerprint = record["fingerprint"]
-        .as_str()
-        .expect("task record fingerprint")
-        .to_owned();
-    assert_eq!(
-        record["dependencyFingerprint"].as_str(),
-        Some(current_fingerprint.as_str())
-    );
-    assert_ne!(current_fingerprint, legacy_fingerprint);
-    assert!(record.get("legacyFingerprint").is_none());
-    record["dependencyFingerprint"] = Value::String(legacy_fingerprint.clone());
-    std::fs::write(
-        &record_path,
-        serde_json::to_vec_pretty(&record).expect("task record json"),
-    )
-    .expect("write task record");
-    adopt_candidate(&handle, node, take)
-        .await
-        .expect("legacy dependency fingerprint matches the current compile");
-    assert!(directory.join("canvases/main/results/legacy.json").is_file());
-    let binding_path = directory.join(".openflow/tasks/adoptions/canvas/main/legacy.json");
-    let binding: Value =
-        serde_json::from_str(&std::fs::read_to_string(&binding_path).expect("adoption binding"))
-            .expect("adoption binding json");
-    assert_eq!(
-        binding["run_fingerprint"].as_str(),
-        Some(current_fingerprint.as_str())
-    );
-    assert_ne!(
-        binding["run_fingerprint"].as_str(),
-        Some(legacy_fingerprint.as_str())
-    );
-    app.shutdown().await.expect("shutdown");
-}
-
-#[tokio::test]
-async fn adoption_rejects_changed_compiled_dependencies() {
+async fn adoption_succeeds_after_upstream_changes() {
     let temp = tempfile::tempdir().expect("temp");
     let facts = Arc::new(TestFacts::new());
     let provider = Arc::new(TestProvider::new());
@@ -1917,32 +1903,25 @@ async fn adoption_rejects_changed_compiled_dependencies() {
         "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc>cowardly hero</desc></variant></entity>",
     )
     .await;
-    let error = handle
+    handle
         .adopt_semantic_take(
             app::AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
                 node_key("deps"),
                 take,
-                handle.semantic_snapshot().expect("snapshot").version(),
             ),
             CancellationToken::new(),
         )
         .await
-        .expect_err("a changed role description rejects the candidate");
-    assert_eq!(error.code().as_str(), "project_model.stale_plan");
-    edit_file(
-        &handle,
-        "entities/hero.xml",
-        "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc>brave hero</desc></variant></entity>",
-    )
-    .await;
+        .expect("a changed role description does not reject the candidate");
+    assert!(directory.join("canvases/main/results/deps.json").is_file());
     provider.push_complete("NODE_DEPS", b"second dependency take");
     let quote = handle
         .plan_semantic_node(node_key("deps"))
         .expect("plan handle")
         .result()
         .await
-        .expect("plan after revert");
+        .expect("plan after adoption");
     let summary = handle
         .run_semantic_plan(quote, CascadeMode::Single)
         .expect("run handle")
@@ -1956,32 +1935,17 @@ async fn adoption_rejects_changed_compiled_dependencies() {
         "---\nid: guide\nkind: lore\nname: Guide\n---\n# Guide\nchanged lore\n",
     )
     .await;
-    let error = handle
-        .adopt_semantic_take(
-            app::AdoptSemanticTake::new(
-                handle.project_epoch().expect("epoch"),
-                node_key("deps"),
-                take.clone(),
-                handle.semantic_snapshot().expect("snapshot").version(),
-            ),
-            CancellationToken::new(),
-        )
-        .await
-        .expect_err("a changed referenced document rejects the candidate");
-    assert_eq!(error.code().as_str(), "project_model.stale_plan");
     handle
         .adopt_semantic_take(
             app::AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
                 node_key("deps"),
                 take,
-                handle.semantic_snapshot().expect("snapshot").version(),
-            )
-            .with_stale_confirmation(),
+            ),
             CancellationToken::new(),
         )
         .await
-        .expect("confirmed stale adoption");
+        .expect("a changed referenced document does not reject the candidate");
     assert!(directory.join("canvases/main/results/deps.json").is_file());
     app.shutdown().await.expect("shutdown");
 }
@@ -2028,14 +1992,12 @@ async fn take_ownership_is_bound_to_project_node_and_candidate_index() {
         .result()
         .await
         .expect("candidate takes");
-    let expected_version = handle.semantic_snapshot().expect("snapshot").version();
     let error = handle
         .adopt_semantic_take(
             app::AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
                 node_key("other"),
                 takes[0].id().clone(),
-                expected_version,
             ),
             CancellationToken::new(),
         )
@@ -2049,7 +2011,6 @@ async fn take_ownership_is_bound_to_project_node_and_candidate_index() {
                 handle.project_epoch().expect("epoch"),
                 node_key("owner"),
                 forged,
-                expected_version,
             ),
             CancellationToken::new(),
         )

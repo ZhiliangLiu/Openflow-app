@@ -143,7 +143,7 @@ Result unknown (`ResultUnknown`) renders a consistent Warning state on semantic 
 | Action | Behavior |
 | --- | --- |
 | `"Check remote again" (node.run.check_remote)` | Calls `AppHandle::resume_semantic_generation` to query status and results only. Disabled with a reason if original grants or remote evidence are insufficient; shows progress while querying and retains unknown state and evidence on failure |
-| `"Use verified file" (node.run.use_verified_file)` | Shown only when hash-verified staged files match the current task. Previews and selects via `canvas/candidate_strip.rs::CandidateStrip` and commits through the existing semantic adoption transaction; retains the card and pending files with diagnostics on staleness or conflict |
+| `"Use verified file" (node.run.use_verified_file)` | Shown only when hash-verified staged files match the current task. Previews and selects via `canvas/candidate_strip.rs::CandidateStrip` and commits through the existing semantic adoption transaction; retains the card and pending files with diagnostics on a file conflict |
 | `"Mark as failed" (node.run.mark_failed)` | Placed in the task details danger zone with a confirmation dialog explaining that this updates local status only and the remote task may still run and incur a charge (`node.run.mark_failed_scope`). Records local disposition while preserving remote evidence, log-safe fields, and artifacts without overwriting other runs |
 
 Keep the same task ID throughout recovery. Never auto-resubmit from `ResultUnknown`; starting a fresh generation always goes through the run bar's explicit confirmation and cost prompt.

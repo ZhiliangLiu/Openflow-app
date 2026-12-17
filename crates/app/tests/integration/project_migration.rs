@@ -621,12 +621,12 @@ async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching
         app::SymbolId::parse("scene-01").expect("text node"),
     );
     assert_eq!(
-        snapshot.core().freshness_in(&media_node),
-        Some(app::Freshness::UnverifiedOutput)
+        snapshot.core().node_state_in(&media_node),
+        Some(app::NodeState::Ready)
     );
     assert_eq!(
-        snapshot.core().freshness_in(&text_node),
-        Some(app::Freshness::UnverifiedOutput)
+        snapshot.core().node_state_in(&text_node),
+        Some(app::NodeState::Ready)
     );
     let task_records = target.join(".openflow/tasks");
     if let Ok(entries) = std::fs::read_dir(task_records) {

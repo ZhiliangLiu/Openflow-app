@@ -4,7 +4,6 @@ use crate::contracts::{
     SymbolCategory, SymbolId, SymbolRow, SymbolScope, Target, TextEdit, Usage, parse_id,
     selector_text,
 };
-use crate::graph::Freshness;
 use crate::schema::normalize_search_text;
 use crate::syntax::SelectorValue;
 use nucleo_matcher::{Config, Matcher, Utf32Str};
@@ -1008,7 +1007,6 @@ pub struct HoverData {
     pub(crate) description: Option<String>,
     pub(crate) media_path: Option<String>,
     pub(crate) media_type: Option<MediaType>,
-    pub(crate) freshness: Option<Freshness>,
     pub(crate) definition: SourceLocation,
 }
 
@@ -1043,10 +1041,6 @@ impl HoverData {
 
     pub fn media_type(&self) -> Option<MediaType> {
         self.media_type
-    }
-
-    pub fn freshness(&self) -> Option<Freshness> {
-        self.freshness
     }
 
     pub fn definition(&self) -> &SourceLocation {
@@ -1506,13 +1500,6 @@ fn completion_item(
 
 pub fn hover(snapshot: &SemanticSnapshot, target: &Target) -> Result<HoverData, Diagnostic> {
     let resolved = resolve(snapshot, target)?;
-    let freshness = if resolved.category() == SymbolCategory::GenerationNode {
-        resolved
-            .source_symbol()
-            .and_then(|node| snapshot.freshness(node))
-    } else {
-        None
-    };
     Ok(HoverData {
         display_path: resolved.display_path().to_owned(),
         address: resolved.target().as_str().to_owned(),
@@ -1522,7 +1509,6 @@ pub fn hover(snapshot: &SemanticSnapshot, target: &Target) -> Result<HoverData, 
         description: resolved.description().map(str::to_owned),
         media_path: resolved.media().map(|media| media.path().to_owned()),
         media_type: resolved.media().map(|media| media.media_type()),
-        freshness,
         definition: resolved.definition().clone(),
     })
 }

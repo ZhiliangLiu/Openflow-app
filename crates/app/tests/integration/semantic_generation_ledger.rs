@@ -392,7 +392,6 @@ async fn adopt_candidate(
                 handle.project_epoch().expect("epoch"),
                 node,
                 take,
-                handle.semantic_snapshot().expect("snapshot").version(),
             ),
             CancellationToken::new(),
         )
@@ -443,7 +442,6 @@ async fn take_ownership_is_bound_to_project_node_and_content() {
         .expect("execute");
     assert_eq!(takes.len(), 1);
     let epoch = handle.project_epoch().expect("epoch");
-    let version = handle.semantic_snapshot().expect("snapshot").version();
     let take_id = takes[0].id().clone();
 
     let wrong_node = handle
@@ -451,8 +449,7 @@ async fn take_ownership_is_bound_to_project_node_and_content() {
             AdoptSemanticTake::new(
                 epoch.clone(),
                 node_key("hero-copy"),
-                take_id.clone(),
-                version,
+                take_id.clone()
             ),
             CancellationToken::new(),
         )
@@ -463,14 +460,12 @@ async fn take_ownership_is_bound_to_project_node_and_content() {
     let record = record_value(&handle, &task).await;
     let staged = candidate_path(&record);
     std::fs::write(directory.join(&staged), b"tampered bytes").expect("tamper candidate");
-    let version = handle.semantic_snapshot().expect("snapshot").version();
     let changed_content = handle
         .adopt_semantic_take(
             AdoptSemanticTake::new(
                 epoch.clone(),
                 node_key(NODE),
-                take_id.clone(),
-                version,
+                take_id.clone()
             ),
             CancellationToken::new(),
         )
@@ -522,8 +517,7 @@ async fn take_ownership_is_bound_to_project_node_and_content() {
             AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
                 node_key(NODE),
-                take_id.clone(),
-                handle.semantic_snapshot().expect("snapshot").version(),
+                take_id.clone()
             ),
             CancellationToken::new(),
         )
@@ -561,8 +555,7 @@ async fn take_ownership_is_bound_to_project_node_and_content() {
             AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
                 node_key(NODE),
-                take_id,
-                handle.semantic_snapshot().expect("snapshot").version(),
+                take_id
             ),
             CancellationToken::new(),
         )
@@ -626,7 +619,6 @@ async fn candidate_arrival_is_durable_and_never_changes_results() {
             .as_str()
             .is_some_and(|value| !value.is_empty())
     );
-    assert!(ready["sourceDigest"].is_string());
     assert!(
         ready["candidates"][0]["path"]
             .as_str()
@@ -665,8 +657,7 @@ async fn candidate_arrival_is_durable_and_never_changes_results() {
             AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
                 node.clone(),
-                takes[0].id().clone(),
-                handle.semantic_snapshot().expect("snapshot").version(),
+                takes[0].id().clone()
             ),
             CancellationToken::new(),
         )
@@ -680,8 +671,7 @@ async fn candidate_arrival_is_durable_and_never_changes_results() {
             AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
                 node.clone(),
-                takes[0].id().clone(),
-                handle.semantic_snapshot().expect("snapshot").version(),
+                takes[0].id().clone()
             ),
             CancellationToken::new(),
         )
@@ -1012,7 +1002,7 @@ async fn a_changed_provider_identity_refuses_delivery_without_resubmitting() {
 }
 
 #[tokio::test]
-async fn adoption_rejects_changed_baseline_and_external_output_owner_conflict() {
+async fn adoption_rejects_external_output_owner_conflict_and_switches_takes() {
     let temp = tempfile::tempdir().expect("temp");
     let provider = Arc::new(ScriptedLedgerProvider::new());
     provider.push_generate(GenerateAction::Complete(b"baseline image".to_vec()));
@@ -1021,44 +1011,12 @@ async fn adoption_rejects_changed_baseline_and_external_output_owner_conflict() 
     write_node(&handle, NODE, "baseline prompt").await;
     let node = node_key(NODE);
     let task = TaskId::new();
-    let launch_version = handle.semantic_snapshot().expect("snapshot").version();
     let takes = handle
         .semantic_generation_execute_media_for_test(node.clone(), task.clone(), image_request())
         .await
         .expect("execute");
     let take = takes[0].id().clone();
     let epoch = handle.project_epoch().expect("epoch");
-
-    let changed_version = {
-        write_node(&handle, NODE, "baseline prompt changed").await;
-        handle.semantic_snapshot().expect("snapshot").version()
-    };
-    assert_ne!(launch_version, changed_version);
-    let stale = handle
-        .adopt_semantic_take(
-            AdoptSemanticTake::new(epoch.clone(), node.clone(), take.clone(), launch_version),
-            CancellationToken::new(),
-        )
-        .await
-        .expect_err("a changed snapshot rejects checked adoption");
-    assert_eq!(stale.code().as_str(), "project_model.stale_plan");
-    let changed_baseline = handle
-        .adopt_semantic_take(
-            AdoptSemanticTake::new(epoch.clone(), node.clone(), take.clone(), changed_version),
-            CancellationToken::new(),
-        )
-        .await
-        .expect_err("the launch baseline and recipe are rechecked");
-    assert_eq!(changed_baseline.code().as_str(), "project_model.stale_plan");
-    let unbound = handle
-        .adopt_semantic_take(
-            AdoptSemanticTake::new(epoch.clone(), node.clone(), take.clone(), launch_version)
-                .with_stale_confirmation(),
-            CancellationToken::new(),
-        )
-        .await
-        .expect_err("stale confirmation is bound to the displayed version");
-    assert_eq!(unbound.code().as_str(), "project_model.stale_plan");
 
     let record = record_value(&handle, &task).await;
     let hash = candidate_hash(&record);
@@ -1078,11 +1036,9 @@ async fn adoption_rejects_changed_baseline_and_external_output_owner_conflict() 
         )
         .await
         .expect("external output record");
-    let conflict_version = handle.semantic_snapshot().expect("snapshot").version();
     let conflict = handle
         .adopt_semantic_take(
-            AdoptSemanticTake::new(epoch.clone(), node.clone(), take.clone(), conflict_version)
-                .with_stale_confirmation(),
+            AdoptSemanticTake::new(epoch.clone(), node.clone(), take.clone()),
             CancellationToken::new(),
         )
         .await
@@ -1105,15 +1061,13 @@ async fn adoption_rejects_changed_baseline_and_external_output_owner_conflict() 
         .await
         .expect("remove external output record");
 
-    let confirmed_version = handle.semantic_snapshot().expect("snapshot").version();
     let confirmed = handle
         .adopt_semantic_take(
-            AdoptSemanticTake::new(epoch.clone(), node.clone(), take.clone(), confirmed_version)
-                .with_stale_confirmation(),
+            AdoptSemanticTake::new(epoch.clone(), node.clone(), take.clone()),
             CancellationToken::new(),
         )
         .await
-        .expect("confirmed stale adoption is revision-bound");
+        .expect("adoption succeeds after removing the conflict");
     assert!(
         confirmed
             .paths()
@@ -1144,19 +1098,17 @@ async fn adoption_rejects_changed_baseline_and_external_output_owner_conflict() 
         .await
         .expect("second execute");
     assert_ne!(second_takes[0].id(), &take);
-    let second_version = handle.semantic_snapshot().expect("snapshot").version();
     let second = handle
         .adopt_semantic_take(
             AdoptSemanticTake::new(
                 epoch.clone(),
                 node.clone(),
                 second_takes[0].id().clone(),
-                second_version,
             ),
             CancellationToken::new(),
         )
         .await
-        .expect("second checked adoption");
+        .expect("second adoption");
     assert!(
         second
             .paths()
@@ -1222,8 +1174,7 @@ async fn uncommitted_superseded_output_enters_trash_and_undo_restores_it() {
             AdoptSemanticTake::new(
                 epoch.clone(),
                 node.clone(),
-                first_takes[0].id().clone(),
-                handle.semantic_snapshot().expect("snapshot").version(),
+                first_takes[0].id().clone()
             ),
             CancellationToken::new(),
         )
@@ -1244,8 +1195,7 @@ async fn uncommitted_superseded_output_enters_trash_and_undo_restores_it() {
             AdoptSemanticTake::new(
                 epoch.clone(),
                 node.clone(),
-                second_takes[0].id().clone(),
-                handle.semantic_snapshot().expect("snapshot").version(),
+                second_takes[0].id().clone()
             ),
             CancellationToken::new(),
         )
@@ -1346,7 +1296,6 @@ async fn adopting_another_take_demotes_the_previous_media_take_and_can_switch_ba
         .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
         .await
         .expect("second take");
-    let second_task = second_takes[0].id().task().clone();
     let before_second_adoption = now_milliseconds();
     adopt_candidate(&handle, node.clone(), second_takes[0].id().clone()).await;
 
@@ -1446,13 +1395,12 @@ async fn switching_takes_rejects_a_tampered_active_adopted_output() {
                 handle.project_epoch().expect("epoch"),
                 node,
                 third_takes[0].id().clone(),
-                handle.semantic_snapshot().expect("snapshot").version(),
             ),
             CancellationToken::new(),
         )
         .await
-        .expect_err("unverified adopted output does not waive the stale baseline");
-    assert_eq!(stale.code().as_str(), "project_model.stale_plan");
+        .expect_err("a tampered adopted output rejects the switch");
+    assert_eq!(stale.code().as_str(), "project_model.revision_conflict");
     app.shutdown().await.expect("shutdown");
 }
 
@@ -1825,8 +1773,7 @@ async fn adoption_of_a_locked_node_is_refused() {
             AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
                 node,
-                takes[0].id().clone(),
-                handle.semantic_snapshot().expect("snapshot").version(),
+                takes[0].id().clone()
             ),
             CancellationToken::new(),
         )
@@ -1901,8 +1848,7 @@ async fn text_generation_is_delivered_and_adopted_through_the_model_stream() {
             AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
                 node,
-                takes[0].id().clone(),
-                handle.semantic_snapshot().expect("snapshot").version(),
+                takes[0].id().clone()
             ),
             CancellationToken::new(),
         )
@@ -1940,7 +1886,7 @@ async fn text_generation_is_delivered_and_adopted_through_the_model_stream() {
 }
 
 #[tokio::test]
-async fn checked_adoption_tolerates_an_unrelated_snapshot_refresh() {
+async fn adoption_tolerates_an_unrelated_snapshot_refresh() {
     let harness = TestAppHarness::start().await.expect("start harness");
     let handle = harness.handle();
     let scripted = Arc::new(ScriptedTextProvider::new());
@@ -1969,7 +1915,6 @@ async fn checked_adoption_tolerates_an_unrelated_snapshot_refresh() {
         .await
         .expect("text generation");
     assert_eq!(takes.len(), 1);
-    let launched_version = handle.semantic_snapshot().expect("snapshot").version();
     handle
         .commit_project_edit(
             ProjectTransaction::new(handle.project_epoch().expect("epoch")).with_patch(
@@ -1983,17 +1928,12 @@ async fn checked_adoption_tolerates_an_unrelated_snapshot_refresh() {
         )
         .await
         .expect("unrelated edit");
-    assert_ne!(
-        launched_version,
-        handle.semantic_snapshot().expect("snapshot").version()
-    );
     handle
         .adopt_semantic_take(
             AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
                 node,
-                takes[0].id().clone(),
-                launched_version,
+                takes[0].id().clone()
             ),
             CancellationToken::new(),
         )
@@ -2007,7 +1947,7 @@ async fn checked_adoption_tolerates_an_unrelated_snapshot_refresh() {
 }
 
 #[tokio::test]
-async fn checked_adoption_rejects_a_changed_output_baseline() {
+async fn adoption_rejects_a_changed_output_baseline() {
     let harness = TestAppHarness::start().await.expect("start harness");
     let handle = harness.handle();
     let scripted = Arc::new(ScriptedTextProvider::new());
@@ -2050,8 +1990,7 @@ async fn checked_adoption_rejects_a_changed_output_baseline() {
             AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
                 node.clone(),
-                first_takes[0].id().clone(),
-                handle.semantic_snapshot().expect("snapshot").version(),
+                first_takes[0].id().clone()
             ),
             CancellationToken::new(),
         )
@@ -2075,22 +2014,20 @@ async fn checked_adoption_rejects_a_changed_output_baseline() {
             AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
                 node.clone(),
-                second_takes[0].id().clone(),
-                handle.semantic_snapshot().expect("snapshot").version(),
+                second_takes[0].id().clone()
             ),
             CancellationToken::new(),
         )
         .await
-        .expect_err("a changed output baseline rejects checked adoption");
-    assert_eq!(stale.code().as_str(), "project_model.stale_plan");
+        .expect_err("a changed output baseline rejects adoption");
+    assert_eq!(stale.code().as_str(), "project_model.revision_conflict");
     std::fs::write(directory.join("canvases/main/results/line.md"), &first_result).expect("restore output");
     handle
         .adopt_semantic_take(
             AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
                 node,
-                second_takes[0].id().clone(),
-                handle.semantic_snapshot().expect("snapshot").version(),
+                second_takes[0].id().clone()
             ),
             CancellationToken::new(),
         )
@@ -2104,7 +2041,7 @@ async fn checked_adoption_rejects_a_changed_output_baseline() {
 }
 
 #[tokio::test]
-async fn stale_adoption_keeps_an_unbaselined_other_result_file() {
+async fn adoption_keeps_an_unbaselined_other_result_file() {
     let temp = tempfile::tempdir().expect("temp");
     let provider = Arc::new(ScriptedLedgerProvider::new());
     provider.push_generate(GenerateAction::Complete(b"adopted image".to_vec()));
@@ -2121,20 +2058,17 @@ async fn stale_adoption_keeps_an_unbaselined_other_result_file() {
         .refresh_semantic_snapshot()
         .await
         .expect("refresh other result");
-    let version = handle.semantic_snapshot().expect("snapshot").version();
     handle
         .adopt_semantic_take(
             AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
                 node,
-                takes[0].id().clone(),
-                version,
-            )
-            .with_stale_confirmation(),
+                takes[0].id().clone()
+            ),
             CancellationToken::new(),
         )
         .await
-        .expect("stale adoption succeeds");
+        .expect("adoption succeeds");
     assert!(directory.join("canvases/main/results/hero.json").is_file());
     assert_eq!(
         std::fs::read(directory.join("canvases/main/results/hero.md")).expect("other result kept"),
@@ -2144,7 +2078,7 @@ async fn stale_adoption_keeps_an_unbaselined_other_result_file() {
 }
 
 #[tokio::test]
-async fn stale_adoption_cannot_overwrite_a_result_changed_since_the_baseline() {
+async fn adoption_cannot_overwrite_a_result_changed_since_the_baseline() {
     let temp = tempfile::tempdir().expect("temp");
     let provider = Arc::new(ScriptedLedgerProvider::new());
     provider.push_generate(GenerateAction::Complete(b"adopted image".to_vec()));
@@ -2163,15 +2097,13 @@ async fn stale_adoption_cannot_overwrite_a_result_changed_since_the_baseline() {
             AdoptSemanticTake::new(
                 handle.project_epoch().expect("epoch"),
                 node,
-                takes[0].id().clone(),
-                handle.semantic_snapshot().expect("snapshot").version(),
-            )
-            .with_stale_confirmation(),
+                takes[0].id().clone()
+            ),
             CancellationToken::new(),
         )
         .await
         .expect_err("a changed result baseline rejects the write");
-    assert_eq!(error.code().as_str(), "project_model.stale_plan");
+    assert_eq!(error.code().as_str(), "project_model.revision_conflict");
     assert_eq!(
         std::fs::read_to_string(directory.join("canvases/main/results/hero.json")).expect("external result"),
         external

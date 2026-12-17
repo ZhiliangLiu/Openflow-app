@@ -241,6 +241,36 @@ async fn saving_an_adopted_output_imports_a_copy_into_the_entity_and_undo_revert
 }
 
 #[tokio::test]
+async fn saving_an_adopted_output_rejects_a_changed_result_record() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = common::create_semantic_project(&handle, &temp, "entity-save-conflict").await;
+    let entity = create_entity(&handle, "林霄", "character").await;
+    write_adopted_image_node(
+        &handle,
+        &directory,
+        "<image-gen id=\"look1\" name=\"定妆\">\n  <params />\n  <prompt>test</prompt>\n</image-gen>\n",
+    )
+    .await;
+    let source = adopted_output_source(&directory);
+    std::fs::write(
+        directory.join("canvases/main/results/look1.json"),
+        "{\n  \"version\": 2,\n  \"node\": \"look1\",\n  \"src\": \"media/outputs/look1.png\"\n}\n\n",
+    )
+    .expect("change result without refreshing the snapshot");
+    let (target, _) = entity_target(&handle, &entity, EntityMediaPlacement::Append).await;
+    let error = handle
+        .save_entity_image(
+            SaveEntityImageRequest::new(handle.project_epoch().expect("epoch"), source, target),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("changed result record rejects entity save");
+    assert_eq!(error.code().as_str(), "project_model.revision_conflict");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn saving_an_adopted_image_into_a_new_variant_creates_it_in_one_step() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
@@ -317,7 +347,7 @@ async fn saving_an_image_into_a_voice_entity_is_rejected() {
 }
 
 #[tokio::test]
-async fn replacing_a_primary_image_the_node_reads_requires_confirmation() {
+async fn replacing_a_primary_image_the_node_reads_succeeds() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
     let (_, directory) = common::create_semantic_project(&handle, &temp, "self-read").await;
@@ -335,33 +365,17 @@ async fn replacing_a_primary_image_the_node_reads_requires_confirmation() {
 
     let source = adopted_output_source(&directory);
     let (target, _) = entity_target(&handle, &entity, EntityMediaPlacement::SetPrimary).await;
-    let error = handle
-        .save_entity_image(
-            SaveEntityImageRequest::new(
-                handle.project_epoch().expect("epoch"),
-                source.clone(),
-                target.clone(),
-            ),
-            CancellationToken::new(),
-        )
-        .await
-        .expect_err("self-read primary save must require confirmation");
-    assert_eq!(
-        error.code().as_str(),
-        "app.entity_primary_self_read_confirmation_required"
-    );
-
     let receipt = handle
         .save_entity_image(
             SaveEntityImageRequest::new(
                 handle.project_epoch().expect("epoch"),
                 source,
-                target.with_primary_change_confirmed(),
+                target,
             ),
             CancellationToken::new(),
         )
         .await
-        .expect("confirmed self-read save");
+        .expect("self-read primary save succeeds");
     assert!(receipt.became_primary());
 
     app.shutdown().await.expect("shutdown");

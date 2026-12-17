@@ -11,9 +11,9 @@ use app::{
 };
 use futures::future::BoxFuture;
 use project_model::{
-    AdoptedDigestRecord, BudgetPolicy, DialogueLine, InstantiatedSubgraph, MatrixAxis,
-    MatrixShootSpec, ProjectBudgetLedger, RecipeEdgeTemplate, RecipeNodeTemplate, RoughCutTimeline,
-    SpendCategory, SpendEntry, SubgraphRecipe, SymbolId, VoiceBinding,
+    DialogueLine, InstantiatedSubgraph, MatrixAxis, MatrixShootSpec, RecipeEdgeTemplate,
+    RecipeNodeTemplate, RoughCutTimeline, SpendCategory, SpendEntry, SubgraphRecipe, SymbolId,
+    VoiceBinding,
 };
 use providers::{
     KeyBalance, MediaCancel, MediaPoll, MediaProviderPlugin, MediaRequest, MediaSubmission,
@@ -47,19 +47,6 @@ async fn creative_studio_state_persists_to_the_project_local_state_file() {
         .await
         .expect("budget spend");
     handle
-        .save_adopted_digest(
-            node_key("shot_01"),
-            AdoptedDigestRecord {
-                prompt_digest: Some("prompt".into()),
-                params_digest: Some("params".into()),
-                upstream_revisions: BTreeMap::from([("char_lin".into(), "rev-3".into())]),
-                media_digests: BTreeMap::new(),
-                consumed_references: Vec::new(),
-            },
-        )
-        .await
-        .expect("adopted digest");
-    handle
         .save_subgraph_recipe(recipe())
         .await
         .expect("recipe saved");
@@ -72,23 +59,12 @@ async fn creative_studio_state_persists_to_the_project_local_state_file() {
         serde_json::json!(240)
     );
     assert_eq!(
-        state["creative_studio"]["adopted_digests"][&node_key("shot_01").to_string()]["prompt_digest"],
-        serde_json::json!("prompt")
-    );
-    assert_eq!(
         state["creative_studio"]["recipes"][0]["id"],
         serde_json::json!("cine_still")
     );
 
     let local = handle.local_project_state().expect("local state");
     assert_eq!(local.budget_ledger().total_spend_cents(), 240);
-    assert_eq!(
-        local
-            .adopted_digests()
-            .get(&node_key("shot_01"))
-            .and_then(|record| record.prompt_digest.as_deref()),
-        Some("prompt")
-    );
     assert_eq!(local.subgraph_recipes(), vec![recipe()]);
 
     handle
@@ -97,13 +73,6 @@ async fn creative_studio_state_persists_to_the_project_local_state_file() {
         .expect("reopen project");
     let reopened = handle.local_project_state().expect("reopened state");
     assert_eq!(reopened.budget_ledger().total_spend_cents(), 240);
-    assert_eq!(
-        reopened
-            .adopted_digests()
-            .get(&node_key("shot_01"))
-            .and_then(|record| record.params_digest.as_deref()),
-        Some("params")
-    );
 
     app.shutdown().await.expect("shutdown");
 }
@@ -379,25 +348,6 @@ async fn start_app_with_provider(
     let app = App::start(config, ports).await.expect("start app");
     let handle = app.handle();
     (app, handle)
-}
-
-async fn write_image_node(handle: &AppHandle, node_id: &str) {
-    let xml = format!(
-        "<image-gen id=\"{node_id}\" name=\"{node_id}\"><params provider=\"{CREATIVE_PROVIDER}\" model=\"{CREATIVE_MODEL}\" /><prompt>{node_id} prompt</prompt></image-gen>"
-    );
-    let path = WorkspacePath::parse(&format!("canvases/main/nodes/{node_id}.xml")).expect("node path");
-    let epoch = handle.project_epoch().expect("epoch");
-    handle
-        .commit_project_edit(
-            app::ProjectTransaction::new(epoch).with_patch(app::ProjectPatch::write(
-                path,
-                xml.into_bytes(),
-                None,
-            )),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("write image node");
 }
 
 #[tokio::test]
@@ -705,18 +655,6 @@ async fn concurrent_creative_state_writes_keep_every_update() {
                     adopted: false,
                 })
                 .await?;
-            handle
-                .save_adopted_digest(
-                    node_key(&format!("shot_{index}")),
-                    AdoptedDigestRecord {
-                        prompt_digest: Some(format!("prompt-{index}")),
-                        params_digest: None,
-                        upstream_revisions: BTreeMap::new(),
-                        media_digests: BTreeMap::new(),
-                        consumed_references: Vec::new(),
-                    },
-                )
-                .await?;
             let mut saved = recipe();
             saved.id = format!("recipe_{index}");
             saved.name = format!("Recipe {index}");
@@ -730,7 +668,6 @@ async fn concurrent_creative_state_writes_keep_every_update() {
 
     let local = handle.local_project_state().expect("local state");
     assert_eq!(local.budget_ledger().total_spend_cents(), 60);
-    assert_eq!(local.adopted_digests().len(), 6);
     assert_eq!(local.subgraph_recipes().len(), 6);
 
     app.shutdown().await.expect("shutdown");
@@ -784,79 +721,6 @@ async fn budget_reservation_survives_a_concurrent_canvas_viewport_write() {
             .viewport("canvases/main/canvas.json")
             .map(|viewport| viewport.zoom()),
         Some(1.5)
-    );
-
-    app.shutdown().await.expect("shutdown");
-}
-
-#[tokio::test]
-async fn cascade_rerun_reserves_real_quotes_and_serializes_concurrent_runs() {
-    let temp = tempfile::tempdir().expect("temp");
-    let provider = Arc::new(ScriptedCreativeProvider::new());
-    provider.set_price_cents(200);
-    provider.push_image();
-    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
-    let directory = temp.path().join("cascade-budget");
-    std::fs::create_dir_all(&directory).expect("project directory");
-    handle
-        .create_semantic_project(app::NewSemanticProject::new(directory, "Cascade Budget"))
-        .await
-        .expect("create semantic project");
-    write_image_node(&handle, "shot_a").await;
-    write_image_node(&handle, "shot_b").await;
-
-    let policy = ProjectBudgetLedger::new(BudgetPolicy {
-        per_run_soft_cap_cents: Some(300),
-        project_soft_cap_cents: Some(300),
-        warn_threshold_percent: 80,
-    });
-    handle
-        .update_local_project_state(move |local| {
-            local.set_budget_ledger(&policy);
-            Ok(())
-        })
-        .await
-        .expect("save budget policy");
-
-    let both = handle
-        .rerun_stale_unlocked_nodes(
-            vec![node_key("shot_a"), node_key("shot_b")],
-            true,
-        )
-        .await
-        .expect_err("two quoted nodes exceed the per-run cap");
-    assert_eq!(both.code().as_str(), "creative.budget_exceeded");
-    assert_eq!(provider.generate_calls(), 0);
-
-    let left = tokio::spawn({
-        let handle = handle.clone();
-        async move {
-            handle
-                .rerun_stale_unlocked_nodes(vec![node_key("shot_a")], true)
-                .await
-        }
-    });
-    let right = tokio::spawn({
-        let handle = handle.clone();
-        async move {
-            handle
-                .rerun_stale_unlocked_nodes(vec![node_key("shot_b")], true)
-                .await
-        }
-    });
-    let left = left.await.expect("left join");
-    let right = right.await.expect("right join");
-    assert!(left.is_ok() ^ right.is_ok());
-    let success = left.or(right).expect("one concurrent rerun succeeds");
-    assert_eq!(success.estimated_cost_cents, 200);
-    assert_eq!(success.launched_nodes.len(), 1);
-    assert_eq!(provider.generate_calls(), 1);
-    assert_eq!(
-        handle
-            .load_budget_ledger()
-            .expect("ledger")
-            .total_spend_cents(),
-        200
     );
 
     app.shutdown().await.expect("shutdown");

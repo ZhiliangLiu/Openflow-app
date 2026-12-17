@@ -1,20 +1,20 @@
 # Creative Studio Workflows
 
-This chapter explains how to open the Creative Studio drawer dock inside a project workspace and run end-to-end production workflows across its seven specialized drawers, from rough-cut assembly and multi-take triage to matrix parameter shoots, entity visual bibles, audio-first timing, staleness cascades, and reusable subgraph recipes.
+This chapter explains how to open the Creative Studio drawer dock inside a project workspace and run end-to-end production workflows across its six specialized drawers, from rough-cut assembly and multi-take triage to matrix parameter shoots, entity visual bibles, audio-first timing, and reusable subgraph recipes.
 
 ## Opening Creative Studio
 
 Choose `More` → `Creative Studio` in the workspace. The same panel stays open as you switch workflows, and the header names the active drawer. When the window is compact, opening the drawer collapses the left panel so the canvas keeps at least 420 px; the left panel returns when you close the drawer or widen the window again.
 
 - Press `Cmd+Shift+S` on macOS or `Ctrl+Shift+S` on Windows and Linux to toggle the Creative Studio dock.
-- Select any of the seven drawer tabs along the top of the dock to switch workflows.
+- Select any of the six drawer tabs along the top of the dock to switch workflows.
 - Press `Esc` to close the inline prompt overlay or dismiss active drawer focus.
 
 ### Inline Canvas Prompt
 
 When one or more unlocked nodes are selected on the canvas, press `Cmd+K` (macOS) or `Ctrl+K` (Windows/Linux) inside the workspace to open the inline AI edit bar (`Edit selected nodes with AI (Cmd/Ctrl+K)…`).
 
-- The bar displays the count of selected nodes (for example, `3 nodes`) and respects locked nodes (`Protected by lock — skipped in cascade run`).
+- The bar displays the count of selected nodes (for example, `3 nodes`) and respects locked nodes.
 - If every selected node is locked, Openflow reports that all selected nodes are locked and protected from edits.
 - If no nodes are selected, select at least one unlocked canvas node before issuing an edit instruction.
 
@@ -27,7 +27,6 @@ When one or more unlocked nodes are selected on the canvas, press `Cmd+K` (macOS
 | **Matrix Shoot** | Sweep up to 24 combinations across model, prompt suffix, seed, and parameter axes under budget guardrails | Parallel batch generation runs |
 | **Entity Visual Bible** | Audit every entity and variant across all shots in a unified contact sheet, check continuity, and access the voice binding entry (no voice source configured yet) | Continuity reports, entity voice bindings |
 | **Audio-First Timing & SRT** | Extract script dialogue, compute shot target durations, write placeholder WAVs, and export subtitles | Scratch `.wav` tracks, `.srt` subtitle files |
-| **Staleness & Cascade** | Diagnose why downstream nodes are stale and rerun unlocked stale nodes in dependency order | Updated downstream takes while preserving locked nodes |
 | **Subgraph Recipes** | Save and instantiate reusable parameterized node subgraphs onto the canvas | Atomic multi-node subgraphs with preserved wiring |
 
 ---
@@ -182,33 +181,7 @@ The **Audio-First Timing & SRT** drawer drives shot durations from spoken dialog
 
 ---
 
-## 6. Staleness & Cascade
-
-When you edit an entity, upstream asset, prompt, or parameter, downstream generation nodes can fall out of sync. The **Staleness & Cascade** drawer surfaces every affected node and explains why it is stale.
-
-![Staleness and Cascade diagnostics drawer in Creative Studio](../assets/screenshots/en/creative-studio-staleness.png)
-
-### Root-Cause Diagnostics
-
-If all nodes are current, the drawer displays `All generation nodes are up to date`. When stale nodes exist, the summary shows `{count} stale nodes detected`. Each node card uses a readable name with the raw ID as secondary monospace text and expands every localized change cause:
-
-| Staleness Cause | Description |
-| --- | --- |
-| **Upstream symbol changed** | A referenced entity, variant, or upstream node was modified after this node's last adopted take. |
-| **Prompt text changed since last adoption** | The node's prompt text was edited after its active take was adopted. |
-| **Generation parameters changed** | Model, seed, aspect ratio, or other generation parameters changed since the last adoption. |
-
-Referenced media changes, missing outputs, unverified outputs, and pending media facts are also listed as individual causes.
-
-### Cascade Rerun and Lock Protection
-
-- Click **Locate** on any stale node to inspect it on the canvas.
-- Nodes marked as locked display `Protected by lock — skipped in cascade run` and remain untouched during batch reruns.
-- Click **Rerun Unlocked Stale Nodes** to regenerate all unlocked stale nodes in topological dependency order.
-
----
-
-## 7. Subgraph Recipes
+## 6. Subgraph Recipes
 
 The **Subgraph Recipes** drawer lets you capture proven multi-node patterns—such as a character turnaround pipeline, multi-angle coverage rig, or style-transfer chain—and reuse them across scenes.
 

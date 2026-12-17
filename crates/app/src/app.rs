@@ -45,8 +45,8 @@ pub use crate::adapters::plugin_http::PluginHttpCall;
 pub use contracts::*;
 pub use text_search::is_binary_extension;
 pub use creative_workflow::{
-    AudioFirstPlan, BudgetedMatrixPlan, CascadeRerunDispatch, CreativeWorkflowService,
-    MatrixShootDispatchResult, NleExportFormat, ScratchAudioTrack,
+    AudioFirstPlan, BudgetedMatrixPlan, CreativeWorkflowService, MatrixShootDispatchResult,
+    NleExportFormat, ScratchAudioTrack,
 };
 pub use project_history::{
     CheckpointOrigin, HistoryEntry, HistoryPage, HistoryQuery, IDLE_CHECKPOINT_DELAY,
@@ -86,7 +86,6 @@ pub(crate) use workspace::{
 };
 
 pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
-    "app.adopted_digest_persistence_failed",
     "app.agent_run_stop_on_close_skipped",
     "app.agent_run_stop_on_shutdown_skipped",
     "app.agent_run_stop_skipped",
@@ -246,7 +245,6 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "app.semantic_candidate_trash_update_failed",
     "app.semantic_clip_materializer_unavailable",
     "app.semantic_clip_staging_root_unavailable",
-    "app.semantic_freshness_update_failed",
     "app.semantic_media_checkpoint_identity_differs_resuming_saved_state_without_resubmitting",
     "app.semantic_media_digest_failed",
     "app.semantic_media_mark_terminal_failed",

@@ -1,40 +1,4 @@
 _version: 2
-studio.staleness.locked_protected:
-  en: 'Protected by lock — skipped in cascade run'
-  zh-CN: '已锁定保护 — 级联运行时跳过'
-studio.staleness.cause.upstream_symbol:
-  en: 'Upstream symbol changed'
-  zh-CN: '上游实体或节点已变更'
-studio.staleness.cause.prompt_changed:
-  en: 'Prompt text changed since last adoption'
-  zh-CN: '提示词自上次采纳后已修改'
-studio.staleness.cause.params_changed:
-  en: 'Generation parameters changed'
-  zh-CN: '生成参数已修改'
-studio.staleness.cause.upstream_symbol_detail:
-  en: 'Upstream %{name} changed (%{symbol})'
-  zh-CN: '上游“%{name}”已变更（%{symbol}）'
-studio.staleness.cause.upstream_symbol_named:
-  en: 'Upstream %{name} changed'
-  zh-CN: '上游“%{name}”已变更'
-studio.staleness.cause.upstream_media:
-  en: 'Referenced media changed: %{path}'
-  zh-CN: '引用的媒体已变更：%{path}'
-studio.staleness.cause.missing_output:
-  en: 'No output has been generated yet'
-  zh-CN: '尚未生成输出'
-studio.staleness.cause.unverified_output:
-  en: 'Output has not been verified'
-  zh-CN: '输出尚未校验'
-studio.staleness.cause.pending_media_facts:
-  en: 'Waiting for media facts to finish loading'
-  zh-CN: '正在等待媒体信息载入'
-studio.staleness.cause.invalid_node:
-  en: 'Node definition is invalid'
-  zh-CN: '节点定义无效'
-studio.staleness.cause.other:
-  en: 'Needs an update'
-  zh-CN: '需要更新'
 studio.matrix.title:
   en: 'Matrix Shoot'
   zh-CN: '矩阵试拍'
@@ -392,21 +356,6 @@ studio.audio_first.export_srt:
 studio.audio_first.tracks_ready:
   en: '%{count} placeholder WAV tracks ready'
   zh-CN: '已写入 %{count} 条占位音轨'
-studio.staleness.title:
-  en: 'Staleness & Cascade'
-  zh-CN: '过时检查与级联重跑'
-studio.staleness.empty:
-  en: 'All generation nodes are up to date'
-  zh-CN: '所有生成节点均为最新状态'
-studio.staleness.rerun_unlocked:
-  en: 'Rerun Unlocked Stale Nodes'
-  zh-CN: '一键重跑未锁定过时节点'
-studio.staleness.summary:
-  en: '%{count} stale nodes detected'
-  zh-CN: '检测到 %{count} 个过时节点'
-studio.staleness.reasons_count:
-  en: '%{count} change reasons'
-  zh-CN: '%{count} 项变更原因'
 studio.recipes.title:
   en: 'Subgraph Recipes'
   zh-CN: '子图配方库'

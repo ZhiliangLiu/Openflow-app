@@ -280,12 +280,10 @@ async fn run_and_adopt(
     let epoch = handle.project_epoch().expect("project epoch");
     let mut attempts = 0;
     loop {
-        let version = handle.semantic_snapshot().expect("snapshot").version();
         let request = AdoptSemanticTake::new(
             epoch.clone(),
             node.clone(),
             takes[0].id().clone(),
-            version,
         );
         match handle
             .adopt_semantic_take(request, CancellationToken::new())
@@ -788,12 +786,10 @@ async fn scratch_generation_saves_into_the_entity_without_touching_the_canvas() 
         app::FileRevision::from_bytes(&entity_bytes),
         EntityMediaPlacement::Append,
     );
-    let version = handle.semantic_snapshot().expect("snapshot").version();
     let adoption = AdoptSemanticTake::new(
         epoch,
         node.key().clone(),
         takes[0].id().clone(),
-        version,
     );
     let receipt = handle
         .adopt_semantic_take_and_save(adoption, target, CancellationToken::new())

@@ -274,13 +274,6 @@ struct GenerationRunStatus {
     cancelling: bool,
 }
 
-#[derive(Clone, Debug)]
-struct GenerationConfirmation {
-    node: app::SymbolId,
-    quote: app::RunQuote,
-    warnings: Vec<SharedString>,
-}
-
 struct PendingGenerationRecipeSave {
     node_key: app::NodeKey,
     edit: Option<app::SemanticGenerationRecipeEdit>,
@@ -404,46 +397,6 @@ fn select_options_changed(
     current: &str,
 ) -> bool {
     cached != options || selected != (!current.is_empty()).then_some(current)
-}
-
-fn upstream_generation_warnings(
-    snapshot: &app::SemanticSnapshot,
-    node: &app::NodeKey,
-) -> Vec<SharedString> {
-    let core = snapshot.core();
-    let mut warnings = Vec::new();
-    for dependency in core.dependencies_in(node) {
-        let Some(row) = core.row_in_scope(dependency.scope(), dependency.id().as_str()) else {
-            continue;
-        };
-        if row.category() != app::SymbolCategory::GenerationNode {
-            continue;
-        }
-        let name = row.display_name().to_owned();
-        match core.freshness_in(dependency) {
-            Some(app::Freshness::Stale | app::Freshness::UnverifiedOutput) => {
-                warnings.push(
-                    t!("workspace.inspector.generation.upstream_stale", name = name)
-                        .into_owned()
-                        .into(),
-                );
-            }
-            Some(
-                app::Freshness::MissingOutput
-                | app::Freshness::PendingFacts
-                | app::Freshness::Invalid,
-            ) => {
-                warnings.push(
-                    t!("workspace.inspector.generation.upstream_missing", name = name)
-                        .into_owned()
-                        .into(),
-                );
-            }
-            Some(app::Freshness::Fresh) | None => {}
-            _ => {}
-        }
-    }
-    warnings
 }
 
 struct ConflictState {
@@ -678,7 +631,6 @@ pub struct SemanticInspector {
     generation_schema_error: Option<SharedString>,
     generation_busy: bool,
     generation_error: Option<SharedString>,
-    generation_confirmation: Option<GenerationConfirmation>,
     generation_tokens: HashMap<app::SymbolId, u64>,
     queue_save_tokens: HashMap<app::SymbolId, u64>,
     next_generation_token: u64,
@@ -1044,7 +996,6 @@ impl SemanticInspector {
             generation_schema_error: None,
             generation_busy: false,
             generation_error: None,
-            generation_confirmation: None,
             generation_tokens: HashMap::new(),
             queue_save_tokens: HashMap::new(),
             next_generation_token: 0,
@@ -1922,7 +1873,6 @@ impl SemanticInspector {
         self.generation_schema_error = None;
         self.generation_busy = false;
         self.generation_error = None;
-        self.generation_confirmation = None;
         self.generation_kind = None;
         self.generation_params_expanded = true;
         self.incompatible_params.clear();
@@ -2868,7 +2818,6 @@ impl SemanticInspector {
         entity_id: SymbolId,
         variant_id: SymbolId,
         placement: app::EntityMediaPlacement,
-        confirm_primary_change: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2908,15 +2857,12 @@ impl SemanticInspector {
                 let entity_path = app::WorkspacePath::parse(&entity_file)?;
                 let entity_bytes = handle.read_project_file(&entity_path).await?;
                 let entity_revision = app::FileRevision::from_bytes(&entity_bytes);
-                let mut target = app::EntityMediaTarget::new(
+                let target = app::EntityMediaTarget::new(
                     entity_id.clone(),
                     variant_id.clone(),
                     entity_revision,
                     placement,
                 );
-                if confirm_primary_change {
-                    target = target.with_primary_change_confirmed();
-                }
                 let source = app::EntityImageSource::adopted_output(node_key, result_revision);
                 let request = app::SaveEntityImageRequest::new(epoch, source, target);
                 handle.save_entity_image(request, Default::default()).await
@@ -5686,14 +5632,18 @@ fn entity_kind_label(row: &app::SymbolRow) -> SharedString {
 fn generation_status_label(
     row: &app::SymbolRow,
     snapshot: &app::SemanticSnapshot,
-) -> (StatusTone, &'static str) {
+) -> Option<(StatusTone, &'static str)> {
     if row.generation_locked() {
-        return (StatusTone::Warning, "canvas.semantic.status.locked");
+        return Some((StatusTone::Warning, "canvas.semantic.status.locked"));
     }
     let key = app::NodeKey::new(row.scope().clone(), row.root().clone());
-    let status =
-        SemanticCardStatus::from_freshness(snapshot.core().freshness_in(&key));
-    (status.tone(), status.label_key())
+    let status = SemanticCardStatus::from_node_state(snapshot.core().node_state_in(&key));
+    match status {
+        SemanticCardStatus::Missing | SemanticCardStatus::Invalid => {
+            status.label_key().map(|key| (status.tone(), key))
+        }
+        SemanticCardStatus::Neutral | SemanticCardStatus::Ready => None,
+    }
 }
 
 fn generation_action_key(row: &app::SymbolRow) -> &'static str {
@@ -8700,8 +8650,9 @@ impl Render for SemanticInspector {
         {
             Some((StatusTone::Running, active.label()))
         } else if is_generation {
-            let (tone, key) = generation_status_label(&row, &snapshot);
-            Some((tone, t!(key).into_owned().into()))
+            generation_status_label(&row, &snapshot).map(|(tone, key)| {
+                (tone, SharedString::from(t!(key).into_owned()))
+            })
         } else {
             None
         };
@@ -9318,14 +9269,6 @@ impl Render for SemanticInspector {
         body = body.child(identity);
         let footer = is_generation
             .then(|| self.generation_footer(&row, &snapshot, generation_output, window, cx));
-        let current_generation_node = self.generation_node.clone();
-        let confirmation_panel = self
-            .generation_confirmation
-            .clone()
-            .filter(|confirmation| {
-                Some(confirmation.node.as_str()) == current_generation_node.as_deref()
-            })
-            .map(|confirmation| self.generation_confirmation_panel(&confirmation, cx));
         let width_probe = inspector_width_probe(cx.weak_entity(), self.inspector_width);
         v_flex()
             .relative()
@@ -9350,9 +9293,6 @@ impl Render for SemanticInspector {
                         ),
                 ),
             )
-            .when_some(confirmation_panel, |panel, confirmation| {
-                panel.child(confirmation)
-            })
             .when_some(footer, |panel, footer| panel.child(footer))
             .child(self.reference_details.clone())
             .into_any_element()
@@ -9384,17 +9324,12 @@ impl SemanticInspector {
         let direct_generation = active_generation.is_some()
             && self.generation_task_active(cx)
             && !self.run_bar_active(cx);
-        let confirming = self.generation_confirmation.as_ref().is_some_and(|confirmation| {
-            Some(confirmation.node.as_str()) == self.generation_node.as_deref()
-        });
-        let can_generate =
-            !self.saving && !self.generation_busy && !running && configured && !confirming;
+        let can_generate = !self.saving && !self.generation_busy && !running && configured;
         let can_queue_again = direct_generation
             && !self.saving
             && !self.generation_busy
             && !cancelling
             && configured
-            && !confirming
             && queued_count < MAX_QUEUED_GENERATIONS;
         let has_image_output = has_output && row.generation_kind() == Some(GenerationKind::Image);
         let preview = action_button(
@@ -9430,7 +9365,6 @@ impl SemanticInspector {
                                                 target.entity.clone(),
                                                 target.variant.clone(),
                                                 app::EntityMediaPlacement::Append,
-                                                false,
                                                 window,
                                                 cx,
                                             );
@@ -9457,9 +9391,7 @@ impl SemanticInspector {
             .on_click(cx.listener(|inspector, _, window, cx| {
                 inspector.queue_again_selected(window, cx);
             }));
-        let trailing = if confirming {
-            div().into_any_element()
-        } else if running {
+        let trailing = if running {
             h_flex()
                 .items_center()
                 .gap(theme.style.space.control_gap)
@@ -10018,7 +9950,6 @@ impl SemanticInspector {
             self.generation_preview_expanded = false;
             self.incompatible_params.clear();
             self.generation_error = None;
-            self.generation_confirmation = None;
             self.inputs_frame_editor = None;
             self.inputs_error = None;
             self.generation_params_expanded = true;
@@ -10042,9 +9973,6 @@ impl SemanticInspector {
                         let text = editor.read(cx).source_text().to_owned();
                         let programmatic = inspector.programmatic_prompt.as_deref()
                             == Some(text.as_str());
-                        if !programmatic {
-                            inspector.generation_confirmation = None;
-                        }
                         if !programmatic
                             && inspector.generation_preview.is_some()
                             && inspector.generation_preview_expanded
@@ -10735,9 +10663,6 @@ impl SemanticInspector {
                 self.app_state.update(cx, |state, cx| {
                     state.clear_queued_generations(node, cx);
                 });
-                if self.selected_generation_node_matches(node) {
-                    self.generation_confirmation = None;
-                }
             }
             let handle = self.app_state.read(cx).handle().clone();
             if let Err(error) = handle.cancel(&task) {
@@ -10757,7 +10682,6 @@ impl SemanticInspector {
             if self.selected_generation_node_matches(&node) {
                 self.generation_busy = false;
                 self.saving = false;
-                self.generation_confirmation = None;
             }
         }
         if self.run_bar_active(cx)
@@ -10858,7 +10782,6 @@ impl SemanticInspector {
         self.generation_busy = true;
         self.saving = true;
         self.generation_error = None;
-        self.generation_confirmation = None;
         self.app_state.update(cx, |state, cx| {
             state.begin_generation_start(node.clone(), cx);
         });
@@ -10884,7 +10807,7 @@ impl SemanticInspector {
                 if !inspector.generation_token_current(&node, token) {
                     return;
                 }
-                inspector.plan_single_node_generation(node.clone(), true, token, window, cx);
+                inspector.plan_single_node_generation(node.clone(), false, token, window, cx);
                 cx.notify();
             }) {
                 logging::warn!(reason = ?report, "generation plan start update failed");
@@ -10978,7 +10901,7 @@ impl SemanticInspector {
     fn plan_single_node_generation(
         &mut self,
         node: app::SymbolId,
-        confirm_warnings: bool,
+        queued: bool,
         token: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -11034,49 +10957,24 @@ impl SemanticInspector {
                 }
                 return;
             }
-            if confirm_warnings {
-                if let Err(report) = this.update_in(cx, |inspector, window, cx| {
-                    if !inspector.generation_token_current(&node, token) {
-                        return;
-                    }
-                    if inspector.selected_generation_node_matches(&node) {
-                        let warnings = inspector
-                            .app_state
-                            .read(cx)
-                            .semantic_snapshot()
-                            .cloned()
-                            .map(|snapshot| upstream_generation_warnings(&snapshot, &node_key))
-                            .unwrap_or_default();
-                        if !warnings.is_empty() {
-                            inspector.generation_tokens.remove(&node);
-                            inspector.app_state.update(cx, |state, cx| {
-                                state.end_generation_start(&node, cx);
-                            });
-                            inspector.generation_busy = false;
-                            inspector.saving = false;
-                            inspector.generation_confirmation = Some(GenerationConfirmation {
-                                node: node.clone(),
-                                quote,
-                                warnings,
-                            });
-                            window.refresh();
-                            cx.notify();
-                            return;
-                        }
-                    }
-                    inspector.start_single_generation(node.clone(), quote, token, window, cx);
-                    cx.notify();
-                }) {
-                    logging::warn!(reason = ?report, "generation confirmation update failed");
-                }
-            } else if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+            if let Err(report) = this.update_in(cx, |inspector, window, cx| {
                 if !inspector.generation_token_current(&node, token) {
                     return;
                 }
-                inspector.start_queued_single_generation(node.clone(), quote, token, window, cx);
+                if queued {
+                    inspector.start_queued_single_generation(
+                        node.clone(),
+                        quote,
+                        token,
+                        window,
+                        cx,
+                    );
+                } else {
+                    inspector.start_single_generation(node.clone(), quote, token, window, cx);
+                }
                 cx.notify();
             }) {
-                logging::warn!(reason = ?report, "queued generation start update failed");
+                logging::warn!(reason = ?report, "generation start update failed");
             }
         })
         .detach();
@@ -11094,7 +10992,6 @@ impl SemanticInspector {
             self.generation_busy = true;
             self.saving = false;
             self.generation_error = None;
-            self.generation_confirmation = None;
         }
         self.app_state.update(cx, |state, cx| {
             state.begin_generation_start(node.clone(), cx);
@@ -11113,7 +11010,6 @@ impl SemanticInspector {
     ) {
         if self.selected_generation_node_matches(&node) {
             self.generation_error = None;
-            self.generation_confirmation = None;
         }
         self.app_state.update(cx, |state, cx| {
             state.begin_generation_start(node.clone(), cx);
@@ -11268,7 +11164,6 @@ impl SemanticInspector {
             if sync_snapshot {
                 self.sync_from_snapshot(window, cx);
             }
-            self.generation_confirmation = None;
             self.generation_error = Some(message.clone());
         }
         Toast::error(message).push(window, cx);
@@ -11297,94 +11192,7 @@ impl SemanticInspector {
         self.app_state.update(cx, |state, cx| {
             state.begin_generation_start(node.clone(), cx);
         });
-        self.plan_single_node_generation(node, false, token, window, cx);
-    }
-
-    fn confirm_single_generation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving || self.generation_busy || self.generation_run_active(cx) {
-            return;
-        }
-        let Some(confirmation) = self.generation_confirmation.take() else {
-            return;
-        };
-        let token = self.begin_generation_token(&confirmation.node);
-        self.start_single_generation(
-            confirmation.node,
-            confirmation.quote,
-            token,
-            window,
-            cx,
-        );
-    }
-
-    fn cancel_single_generation(&mut self, cx: &mut Context<Self>) {
-        self.generation_confirmation = None;
-        cx.notify();
-    }
-
-    fn generation_confirmation_panel(
-        &self,
-        confirmation: &GenerationConfirmation,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.global::<AppTheme>().clone();
-        let warnings = confirmation
-            .warnings
-            .iter()
-            .map(SharedString::to_string)
-            .collect::<Vec<_>>()
-            .join(" ");
-        v_flex()
-            .id("generation-confirmation")
-            .test_support()
-            .w_full()
-            .flex_shrink_0()
-            .gap(theme.style.space.control_gap)
-            .px(theme.style.layout.inspector_padding)
-            .py(theme.style.space.control_gap)
-            .border_t(theme.style.border.divider_width)
-            .border_color(theme.border_hairline())
-            .bg(theme.colors.surface.panel)
-            .child(
-                InlineAlert::new(
-                    "generation-confirmation-alert",
-                    t!("workspace.inspector.generation.confirm_title"),
-                )
-                .tone(StatusTone::Warning)
-                .detail(warnings),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .justify_end()
-                    .gap(theme.style.space.control_gap)
-                    .child(
-                        action_button_sized(
-                            "generation-confirm-cancel",
-                            true,
-                            ComponentSize::Small,
-                            cx,
-                        )
-                        .label(t!("shell.action.cancel"))
-                        .on_click(cx.listener(|inspector, _, _, cx| {
-                            inspector.cancel_single_generation(cx);
-                        })),
-                    )
-                    .child(
-                        action_button_sized(
-                            "generation-confirm-generate",
-                            true,
-                            ComponentSize::Small,
-                            cx,
-                        )
-                        .primary()
-                        .label(t!("workspace.inspector.generation.confirm_generate"))
-                        .on_click(cx.listener(|inspector, _, window, cx| {
-                            inspector.confirm_single_generation(window, cx);
-                        })),
-                    ),
-            )
-            .into_any_element()
+        self.plan_single_node_generation(node, true, token, window, cx);
     }
 
     fn refresh_generation_references(&mut self, cx: &mut Context<Self>) {
@@ -11505,7 +11313,6 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.generation_confirmation = None;
         let Some(node) = self.generation_node_id() else {
             return;
         };
@@ -12176,7 +11983,6 @@ fn generation_summary_error(
                     outcome.disposition(),
                     app::RunDisposition::Ready
                         | app::RunDisposition::Adopted
-                        | app::RunDisposition::Reused
                         | app::RunDisposition::Locked
                 )
             })
@@ -12203,7 +12009,6 @@ fn generation_outcome_error(
         ),
         app::RunDisposition::Ready
         | app::RunDisposition::Adopted
-        | app::RunDisposition::Reused
         | app::RunDisposition::Locked
         | app::RunDisposition::Cancelled => None,
         _ => None,
@@ -13839,9 +13644,6 @@ impl SemanticInspector {
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
-        let key = app::NodeKey::new(row.scope().clone(), row.root().clone());
-        let status = SemanticCardStatus::from_freshness(snapshot.core().freshness_in(&key));
-        let state_stale = matches!(status, SemanticCardStatus::Stale);
         let running_banner = self
             .active_generation_status(cx)
             .map(|status| self.generation_running_banner(&status, cx));
@@ -15031,13 +14833,6 @@ impl SemanticInspector {
                     }))
                     .child(params_body),
             )
-            .when(state_stale, |panel| {
-                panel.child(
-                    typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
-                        .text_color(theme.colors.status.warning)
-                        .child(t!("node.generation.stale_hint")),
-                )
-            })
             .when(self.generation_busy, |panel| {
                 panel.child(
                     typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
@@ -17947,7 +17742,6 @@ mod tests {
         for disposition in [
             RunDisposition::Ready,
             RunDisposition::Adopted,
-            RunDisposition::Reused,
             RunDisposition::Locked,
             RunDisposition::Cancelled,
         ] {

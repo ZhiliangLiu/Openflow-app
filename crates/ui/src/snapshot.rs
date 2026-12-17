@@ -70,7 +70,6 @@ pub enum SnapshotFixture {
     CreativeStudioMatrixShoot,
     CreativeStudioAudioFirst,
     CreativeStudioContactSheet,
-    CreativeStudioStaleness,
     CreativeStudioRecipes,
 }
 
@@ -93,7 +92,6 @@ impl SnapshotFixture {
             SnapshotFixture::CreativeStudioMatrixShoot => "creative-studio-matrix-shoot",
             SnapshotFixture::CreativeStudioAudioFirst => "creative-studio-audio-first",
             SnapshotFixture::CreativeStudioContactSheet => "creative-studio-contact-sheet",
-            SnapshotFixture::CreativeStudioStaleness => "creative-studio-staleness",
             SnapshotFixture::CreativeStudioRecipes => "creative-studio-recipes",
         }
     }

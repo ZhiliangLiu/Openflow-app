@@ -375,7 +375,6 @@ enum FixtureState {
     CreativeStudioMatrixShoot,
     CreativeStudioAudioFirst,
     CreativeStudioContactSheet,
-    CreativeStudioStaleness,
     CreativeStudioRecipes,
     PluginsInstalled,
     MediaAddProvider,
@@ -437,7 +436,6 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
         FixtureState::CreativeStudioContactSheet => {
             Some(SnapshotFixture::CreativeStudioContactSheet)
         }
-        FixtureState::CreativeStudioStaleness => Some(SnapshotFixture::CreativeStudioStaleness),
         FixtureState::CreativeStudioRecipes => Some(SnapshotFixture::CreativeStudioRecipes),
         FixtureState::Plain
         | FixtureState::DeveloperUnlocked
@@ -831,13 +829,6 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
         slug: "creative-studio-contact-sheet",
         aliases: &[],
         fixture: FixtureState::CreativeStudioContactSheet,
-        window_height: None,
-    },
-    RouteSpec {
-        route: Route::Workspace,
-        slug: "creative-studio-staleness",
-        aliases: &[],
-        fixture: FixtureState::CreativeStudioStaleness,
         window_height: None,
     },
     RouteSpec {
@@ -2376,7 +2367,6 @@ fn capture_route_inner(
                     | FixtureState::CreativeStudioMatrixShoot
                     | FixtureState::CreativeStudioAudioFirst
                     | FixtureState::CreativeStudioContactSheet
-                    | FixtureState::CreativeStudioStaleness
                     | FixtureState::CreativeStudioRecipes
                     | FixtureState::MediaAddProvider => {}
                 }

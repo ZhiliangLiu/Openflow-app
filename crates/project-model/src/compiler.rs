@@ -1565,8 +1565,6 @@ pub fn update_snapshot(
         files,
         directories: _,
         facts,
-        freshness_inputs,
-        removed_freshness_inputs,
         defaults,
     } = update;
     let mut snapshot = previous.cloned().unwrap_or_default();
@@ -1590,12 +1588,6 @@ pub fn update_snapshot(
         for result in facts {
             entries.insert(result.path.clone(), result.entry.clone());
         }
-    }
-    for input in freshness_inputs {
-        snapshot.freshness_inputs.insert(input.key(), input);
-    }
-    for node in removed_freshness_inputs {
-        snapshot.freshness_inputs.remove(&node);
     }
     let mut affected: BTreeSet<String> = changed_paths.into_iter().collect();
     for key in &impacted {
@@ -5169,7 +5161,6 @@ pub struct CompilePlan {
     pub(crate) slots: Vec<BoundSlot>,
     pub(crate) params: TypedParams,
     pub(crate) diagnostics: Vec<Diagnostic>,
-    pub(crate) consumed_references: Vec<crate::staleness::ConsumedReferenceDigest>,
 }
 
 impl CompilePlan {
@@ -5221,10 +5212,6 @@ impl CompilePlan {
     pub fn with_diagnostics(mut self, diagnostics: impl IntoIterator<Item = Diagnostic>) -> Self {
         self.diagnostics.extend(diagnostics);
         self
-    }
-
-    pub fn consumed_references(&self) -> &[crate::staleness::ConsumedReferenceDigest] {
-        &self.consumed_references
     }
 }
 
@@ -6802,7 +6789,6 @@ fn compile_with_prompt(
     });
     let (fingerprint, legacy_fingerprint) =
         compile_fingerprints(snapshot, node, schema, mode, &params, &parts, &slots);
-    let consumed_references = collect_consumed_references(snapshot, node, &slots);
     CompileResult::Ready(CompilePlan {
         node: node.clone(),
         fingerprint,
@@ -6813,7 +6799,6 @@ fn compile_with_prompt(
         slots,
         params,
         diagnostics,
-        consumed_references,
     })
 }
 
@@ -6829,150 +6814,6 @@ fn consumer_is_doc_glossary(consumer: &Consumer) -> bool {
         | Consumer::Chat
         | Consumer::Display => false,
     }
-}
-
-fn collect_consumed_references(
-    snapshot: &SemanticSnapshot,
-    node: &SymbolId,
-    slots: &[BoundSlot],
-) -> Vec<crate::staleness::ConsumedReferenceDigest> {
-    let mut consumed = Vec::new();
-    let mut seen_keys: BTreeSet<(String, String, crate::staleness::ConsumedFieldKind)> =
-        BTreeSet::new();
-    if let Some(row) = snapshot.row(node.as_str())
-        && let Some(usages) = snapshot.file_usages.get(row.file())
-    {
-        for usage in usages {
-            if let Ok(resolved) = resolve(snapshot, &usage.target)
-                && let Some(description) = resolved.description.as_deref()
-            {
-                let root_symbol = resolved
-                    .source_symbol
-                    .as_ref()
-                    .map(|symbol| symbol.as_str().to_owned())
-                    .unwrap_or_else(|| {
-                        resolved
-                            .address
-                            .split('/')
-                            .next()
-                            .unwrap_or(resolved.address.as_str())
-                            .to_owned()
-                    });
-                let canonical = resolved.address.clone();
-                let key = (
-                    root_symbol.clone(),
-                    canonical.clone(),
-                    crate::staleness::ConsumedFieldKind::Description,
-                );
-                if seen_keys.insert(key) {
-                    consumed.push(crate::staleness::ConsumedReferenceDigest {
-                        root_symbol,
-                        canonical_address: canonical,
-                        field_kind: crate::staleness::ConsumedFieldKind::Description,
-                        media_path: None,
-                        content_digest: crate::staleness::content_digest_hex(description),
-                    });
-                }
-            }
-        }
-    }
-    for slot in slots {
-        match slot.source() {
-            SlotSource::Media { path, .. } => {
-                let owner_row = snapshot
-                    .symbols()
-                    .find(|row| row.media_source() == Some(path.as_str()));
-                let (root_symbol, canonical_address, field_kind) = match owner_row {
-                    Some(row) => (
-                        row.root().as_str().to_owned(),
-                        row.address().to_owned(),
-                        if slot.required() {
-                            crate::staleness::ConsumedFieldKind::ExplicitMedia
-                        } else {
-                            crate::staleness::ConsumedFieldKind::ImplicitMediaSlot
-                        },
-                    ),
-                    None => (
-                        path.clone(),
-                        path.clone(),
-                        crate::staleness::ConsumedFieldKind::ExplicitMedia,
-                    ),
-                };
-                if let Some(digest) = slot.digest().map(str::to_owned) {
-                    let key = (root_symbol.clone(), canonical_address.clone(), field_kind);
-                    if seen_keys.insert(key) {
-                        consumed.push(crate::staleness::ConsumedReferenceDigest {
-                            root_symbol,
-                            canonical_address,
-                            field_kind,
-                            media_path: Some(path.clone()),
-                            content_digest: digest,
-                        });
-                    }
-                }
-            }
-            SlotSource::TextOutput { node: upstream } => {
-                let root_symbol = upstream.as_str().to_owned();
-                let content_digest = snapshot
-                    .text_outputs
-                    .get(&NodeKey::global(upstream.clone()))
-                    .map(|output| crate::staleness::content_digest_hex(output.body()))
-                    .unwrap_or_default();
-                let key = (
-                    root_symbol.clone(),
-                    root_symbol.clone(),
-                    crate::staleness::ConsumedFieldKind::NodeOutput,
-                );
-                if seen_keys.insert(key) {
-                    consumed.push(crate::staleness::ConsumedReferenceDigest {
-                        root_symbol: root_symbol.clone(),
-                        canonical_address: root_symbol,
-                        field_kind: crate::staleness::ConsumedFieldKind::NodeOutput,
-                        media_path: None,
-                        content_digest,
-                    });
-                }
-            }
-            SlotSource::Marker { address } => {
-                if let Some(digest) = slot.digest().map(str::to_owned) {
-                    let root_symbol = address.split('/').next().unwrap_or(address).to_owned();
-                    let media_path = slot_media_path(snapshot, slot.source());
-                    let key = (
-                        root_symbol.clone(),
-                        address.clone(),
-                        crate::staleness::ConsumedFieldKind::ExplicitMedia,
-                    );
-                    if seen_keys.insert(key) {
-                        consumed.push(crate::staleness::ConsumedReferenceDigest {
-                            root_symbol,
-                            canonical_address: address.clone(),
-                            field_kind: crate::staleness::ConsumedFieldKind::ExplicitMedia,
-                            media_path,
-                            content_digest: digest,
-                        });
-                    }
-                }
-            }
-            SlotSource::PendingUpstream { node: upstream, .. } => {
-                let root_symbol = upstream.as_str().to_owned();
-                let key = (
-                    root_symbol.clone(),
-                    root_symbol.clone(),
-                    crate::staleness::ConsumedFieldKind::NodeOutput,
-                );
-                if seen_keys.insert(key) {
-                    consumed.push(crate::staleness::ConsumedReferenceDigest {
-                        root_symbol: root_symbol.clone(),
-                        canonical_address: root_symbol,
-                        field_kind: crate::staleness::ConsumedFieldKind::NodeOutput,
-                        media_path: None,
-                        content_digest: String::new(),
-                    });
-                }
-            }
-        }
-    }
-    consumed
 }
 
 #[cfg(test)]

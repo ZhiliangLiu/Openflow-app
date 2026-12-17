@@ -58,7 +58,7 @@ Examples: `@{linxiao}` (default variant), `@{linxiao/elder#desc}`, `@{shot01#las
 
 ## Selector choice
 
-- `@{<entity>#desc}` or `@{<entity>/<variant>#desc}` expands only the description and binds no media; use it for a reference image of that same entity so changing its media list does not make the node stale.
+- `@{<entity>#desc}` or `@{<entity>/<variant>#desc}` expands only the description and binds no media; use it when the prompt should reference the entity by description without attaching its media.
 - Bare `@{<entity>}` or `@{<entity>/<variant>}` expands the name and description and binds the primary media; use it in shots and scenes that should consume both.
 - `<ref role="reference-image" target="<entity>/default#image" />` in `<inputs>` binds only the primary image; see [protocol/gen-node](../gen-node/SKILL.md) for `<inputs>` and [protocol/canvas](../canvas/SKILL.md) for derived cards and the reference rail.
 

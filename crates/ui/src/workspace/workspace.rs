@@ -17,9 +17,9 @@ use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use project_model::{
-    AdoptedDigestRecord, BudgetPolicy, ContinuityReport, LightboxTake, MatrixAxis, MatrixModelOption,
-    MatrixShootSpec, ProjectBudgetLedger, RecipeEdgeTemplate, RecipeNodeTemplate, RecipeParamKind,
-    RecipeParamSpec, ShotMediaOverlay, SubgraphRecipe, SymbolId, TakeDecision,
+    BudgetPolicy, ContinuityReport, LightboxTake, MatrixAxis, MatrixModelOption, MatrixShootSpec,
+    ProjectBudgetLedger, RecipeEdgeTemplate, RecipeNodeTemplate, RecipeParamKind, RecipeParamSpec,
+    ShotMediaOverlay, SubgraphRecipe, SymbolId, TakeDecision,
 };
 use rust_i18n::t;
 use theme::{AppTheme, SharedAppTheme, TypographyRole};
@@ -360,7 +360,6 @@ pub struct WorkspaceShell {
     lightbox_load_generation: u64,
     rough_cut_preview_in_flight: bool,
     matrix_shoot_in_flight: bool,
-    rerun_stale_in_flight: bool,
     scratch_audio_in_flight: bool,
     continuity_checks_in_flight: BTreeSet<String>,
     recipe_instantiate_in_flight: bool,
@@ -468,7 +467,6 @@ impl WorkspaceShell {
             lightbox_load_generation: 0,
             rough_cut_preview_in_flight: false,
             matrix_shoot_in_flight: false,
-            rerun_stale_in_flight: false,
             scratch_audio_in_flight: false,
             continuity_checks_in_flight: BTreeSet::new(),
             recipe_instantiate_in_flight: false,
@@ -923,7 +921,6 @@ impl WorkspaceShell {
             self.lightbox_load_generation = self.lightbox_load_generation.wrapping_add(1);
             self.rough_cut_preview_in_flight = false;
             self.matrix_shoot_in_flight = false;
-            self.rerun_stale_in_flight = false;
             self.scratch_audio_in_flight = false;
             self.continuity_checks_in_flight.clear();
             self.recipe_instantiate_in_flight = false;
@@ -946,15 +943,8 @@ impl WorkspaceShell {
                     Vec::new()
                 }
             };
-            let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
-            let digests = local.adopted_digests();
             self.creative_studio.update(cx, |panel, cx| {
                 panel.set_project_studio_state(local.budget_ledger(), recipes, cx);
-                if let Some(snapshot) = snapshot.as_ref() {
-                    panel
-                        .state_mut()
-                        .refresh_staleness_from_snapshot(snapshot.core(), &digests);
-                }
             });
         }
         let active_drawer = self.creative_studio.read(cx).state().active_drawer;
@@ -2101,31 +2091,6 @@ impl WorkspaceShell {
                 cx.notify();
                 Ok(true)
             }
-            SnapshotFixture::CreativeStudioStaleness => {
-                let snapshot = self.snapshot_semantic_source(cx)?;
-                let adopted_digests = BTreeMap::from([(
-                    app::NodeKey::global(app::SymbolId::parse("shot").expect("shot")),
-                    AdoptedDigestRecord {
-                        prompt_digest: Some("snapshot-previous-prompt-digest".to_owned()),
-                        params_digest: Some("snapshot-previous-params-digest".to_owned()),
-                        upstream_revisions: BTreeMap::from([(
-                            "linxiao".to_owned(),
-                            "snapshot-rev-001".to_owned(),
-                        )]),
-                        media_digests: BTreeMap::new(),
-                        consumed_references: Vec::new(),
-                    },
-                )]);
-                self.creative_studio.update(cx, |panel, cx| {
-                    panel
-                        .state_mut()
-                        .refresh_staleness_from_snapshot(snapshot.core(), &adopted_digests);
-                    panel.state_mut().active_drawer = CreativeStudioDrawer::StalenessInspector;
-                    cx.notify();
-                });
-                cx.notify();
-                Ok(true)
-            }
             SnapshotFixture::CreativeStudioRecipes => {
                 let zh = rust_i18n::locale().starts_with("zh");
                 let dialogue_recipe = SubgraphRecipe {
@@ -2294,7 +2259,6 @@ impl WorkspaceShell {
             | SnapshotFixture::CreativeStudioMatrixShoot
             | SnapshotFixture::CreativeStudioAudioFirst
             | SnapshotFixture::CreativeStudioContactSheet
-            | SnapshotFixture::CreativeStudioStaleness
             | SnapshotFixture::CreativeStudioRecipes => {
                 self.creative_studio.read(cx).is_drawer_open()
             }
@@ -4494,73 +4458,6 @@ impl WorkspaceShell {
                 })
                 .detach();
             }
-            CreativeStudioEvent::RerunStaleUnlockedNodes => {
-                if self.rerun_stale_in_flight {
-                    return;
-                }
-                let stale_ids = self.creative_studio.read(cx).state().stale_node_ids();
-                let targets: Vec<app::NodeKey> = stale_ids
-                    .iter()
-                    .filter_map(|id| project_model::SymbolId::parse(id).ok())
-                    .map(|symbol| self.app_state.read(cx).node_key(&symbol))
-                    .collect();
-                if targets.is_empty() {
-                    return;
-                }
-                self.rerun_stale_in_flight = true;
-                let generation = self.creative_studio_generation;
-                let expected_project = self.active_project_key.clone();
-                let handle = self.app_state.read(cx).handle().clone();
-                cx.spawn(async move |this, cx| {
-                    match handle.rerun_stale_unlocked_nodes(targets, true).await {
-                        Ok(dispatch) => {
-                            let ledger = handle.load_budget_ledger().ok();
-                            if let Err(error) = this.update(cx, |workspace, cx| {
-                                if workspace.creative_studio_generation != generation
-                                    || workspace.active_project_key != expected_project
-                                {
-                                    return;
-                                }
-                                workspace.rerun_stale_in_flight = false;
-                                workspace.creative_studio.update(cx, |panel, cx| {
-                                    if let Some(ledger) = ledger {
-                                        panel.state_mut().budget_ledger = ledger;
-                                    }
-                                    panel.state_mut().status_message =
-                                        if dispatch.launched_nodes.is_empty() {
-                                            None
-                                        } else {
-                                            Some(dispatch.launched_nodes.join(", "))
-                                        };
-                                    cx.notify();
-                                });
-                            }) {
-                                logging::warn!(
-                                    reason = ?error,
-                                    "workspace released before cascade rerun update"
-                                );
-                            }
-                        }
-                        Err(error) => {
-                            if let Err(update_err) = this.update(cx, |workspace, cx| {
-                                if workspace.creative_studio_generation != generation
-                                    || workspace.active_project_key != expected_project
-                                {
-                                    return;
-                                }
-                                workspace.rerun_stale_in_flight = false;
-                                ErrorCenter::report("creative_studio.rerun_stale", error, cx);
-                            }) {
-                                logging::warn!(
-                                    reason = ?update_err,
-                                    "workspace released before cascade error report"
-                                );
-                            }
-                        }
-                    }
-                })
-                .detach();
-            }
             CreativeStudioEvent::InstantiateRecipe { recipe_id, params } => {
                 self.instantiate_recipe_with_params(recipe_id, params.clone(), cx);
             }
@@ -5218,19 +5115,6 @@ impl WorkspaceShell {
                         crate::workspace::creative_studio::AUDIO_FIRST_MIN_SHOT_MS,
                         crate::workspace::creative_studio::AUDIO_FIRST_MAX_SHOT_MS,
                     );
-                    cx.notify();
-                });
-            }
-            CreativeStudioDrawer::StalenessInspector => {
-                let digests = self
-                    .local_state
-                    .as_ref()
-                    .map(|state| state.adopted_digests())
-                    .unwrap_or_default();
-                self.creative_studio.update(cx, |panel, cx| {
-                    panel
-                        .state_mut()
-                        .refresh_staleness_from_snapshot(snapshot.core(), &digests);
                     cx.notify();
                 });
             }

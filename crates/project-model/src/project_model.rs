@@ -9,7 +9,6 @@ mod manifest;
 pub mod recipe;
 pub mod rough_cut;
 pub mod schema;
-pub mod staleness;
 pub mod syntax;
 pub mod triage;
 
@@ -33,7 +32,7 @@ pub use creative_ops::{
     ContinuityThresholds, EntityContactSheet, ProjectBudgetLedger, SpendCategory, SpendEntry,
     build_entity_contact_sheet, evaluate_continuity,
 };
-pub use graph::{DependencyGraph, Freshness, RunLayers, SkipReason, SkippedNode, plan_run, plan_run_in};
+pub use graph::{DependencyGraph, NodeState, RunLayers, SkipReason, SkippedNode, plan_run, plan_run_in};
 pub use language::{
     CompletionContext, CompletionItem, CompletionMatch, CompletionQuery, FileTextEdits,
     HoverData, RenamePlan, RenameSubject, Repair, RepairAction, SearchForms, SearchMatch,
@@ -67,11 +66,6 @@ pub use entity_media_edit::{
     EntityMediaInsertResult, EntityMediaPlacement, insert_entity_variant_media,
     remove_entity_variant_media, rename_entity_variant_media, reorder_entity_variant_media,
     reorder_entity_variant_media_span,
-};
-pub use staleness::{
-    AdoptedDigestRecord, CascadeImpactSummary, ConsumedFieldKind, ConsumedReferenceDigest,
-    StalenessCause, StalenessExplanation, content_digest_hex, explain_staleness,
-    summarize_cascade_impact,
 };
 pub use syntax::{
     Address, ExpectedToken, FrameIndex, Identifier, IdentifierRole, MAX_IDENTIFIER_BYTES,

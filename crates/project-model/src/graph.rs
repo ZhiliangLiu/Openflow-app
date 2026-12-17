@@ -5,24 +5,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
-pub enum Freshness {
+pub enum NodeState {
     MissingOutput,
-    PendingFacts,
     Invalid,
-    UnverifiedOutput,
-    Fresh,
-    Stale,
+    Ready,
 }
 
-impl Freshness {
+impl NodeState {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::MissingOutput => "missing_output",
-            Self::PendingFacts => "pending_facts",
             Self::Invalid => "invalid",
-            Self::UnverifiedOutput => "unverified_output",
-            Self::Fresh => "fresh",
-            Self::Stale => "stale",
+            Self::Ready => "ready",
         }
     }
 }
@@ -342,7 +336,6 @@ impl TarjanState {
 #[non_exhaustive]
 pub enum SkipReason {
     Locked,
-    FreshOutput,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -370,17 +363,12 @@ impl SkippedNode {
 #[non_exhaustive]
 pub struct RunLayers {
     pub(crate) layers: Vec<Vec<SymbolId>>,
-    pub(crate) reused: Vec<SymbolId>,
     pub(crate) skipped: Vec<SkippedNode>,
 }
 
 impl RunLayers {
     pub fn layers(&self) -> &[Vec<SymbolId>] {
         &self.layers
-    }
-
-    pub fn reused(&self) -> &[SymbolId] {
-        &self.reused
     }
 
     pub fn skipped(&self) -> &[SkippedNode] {
@@ -417,7 +405,6 @@ pub fn plan_run_in(
         }
     }
     let mut skipped = Vec::new();
-    let mut reused = Vec::new();
     let mut eligible = BTreeSet::new();
     let mut queue = targets
         .iter()
@@ -442,10 +429,6 @@ pub fn plan_run_in(
             skipped.push(SkippedNode::new(node.id().clone(), SkipReason::Locked));
             continue;
         }
-        if snapshot.freshness_in(&node) == Some(Freshness::Fresh) {
-            reused.push(node.id().clone());
-            continue;
-        }
         eligible.insert(node.clone());
         for dependency in snapshot.dependencies_in(&node) {
             queue.push(dependency.clone());
@@ -462,13 +445,7 @@ pub fn plan_run_in(
         .into_iter()
         .map(|layer| layer.into_iter().map(|node| node.id().clone()).collect())
         .collect();
-    reused.sort();
-    reused.dedup();
-    Ok(RunLayers {
-        layers,
-        reused,
-        skipped,
-    })
+    Ok(RunLayers { layers, skipped })
 }
 
 fn dependency_cycle_diagnostic(

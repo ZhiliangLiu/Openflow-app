@@ -264,33 +264,21 @@ fn write_text_node(handle: &AppHandle, runtime: &tokio::runtime::Runtime) {
 }
 
 #[test]
-fn semantic_card_status_covers_freshness_states() {
+fn semantic_card_status_covers_node_states() {
     assert_eq!(
-        SemanticCardStatus::from_freshness(None),
+        SemanticCardStatus::from_node_state(None),
         SemanticCardStatus::Neutral
     );
     assert_eq!(
-        SemanticCardStatus::from_freshness(Some(app::Freshness::MissingOutput)),
+        SemanticCardStatus::from_node_state(Some(app::NodeState::MissingOutput)),
         SemanticCardStatus::Missing
     );
     assert_eq!(
-        SemanticCardStatus::from_freshness(Some(app::Freshness::Fresh)),
-        SemanticCardStatus::Fresh
+        SemanticCardStatus::from_node_state(Some(app::NodeState::Ready)),
+        SemanticCardStatus::Ready
     );
     assert_eq!(
-        SemanticCardStatus::from_freshness(Some(app::Freshness::Stale)),
-        SemanticCardStatus::Stale
-    );
-    assert_eq!(
-        SemanticCardStatus::from_freshness(Some(app::Freshness::UnverifiedOutput)),
-        SemanticCardStatus::Unverified
-    );
-    assert_eq!(
-        SemanticCardStatus::from_freshness(Some(app::Freshness::PendingFacts)),
-        SemanticCardStatus::PendingFacts
-    );
-    assert_eq!(
-        SemanticCardStatus::from_freshness(Some(app::Freshness::Invalid)),
+        SemanticCardStatus::from_node_state(Some(app::NodeState::Invalid)),
         SemanticCardStatus::Invalid
     );
 }
@@ -324,7 +312,7 @@ fn a_mounted_generation_node_reports_its_card_state_from_the_snapshot(cx: &mut T
     let missing = canvas_node("shot01");
     let locked = canvas_node("shot02");
     assert_eq!(
-        SemanticCardStatus::from_freshness(snapshot.core().freshness_in(&missing)),
+        SemanticCardStatus::from_node_state(snapshot.core().node_state_in(&missing)),
         SemanticCardStatus::Missing
     );
     assert!(
@@ -342,8 +330,8 @@ fn a_mounted_generation_node_reports_its_card_state_from_the_snapshot(cx: &mut T
     assert!(
         !snapshot
             .core()
-            .freshness_in(&locked)
-            .is_some_and(|freshness| { matches!(freshness, app::Freshness::Invalid) })
+            .node_state_in(&locked)
+            .is_some_and(|state| matches!(state, app::NodeState::Invalid))
     );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
@@ -605,10 +593,6 @@ fn candidate_strip_shows_preview_trash_days_and_adopts_then_undoes(cx: &mut Test
         window.update(|_, cx| {
             let strip = strip.read(cx);
             assert!(
-                strip.stale_choice().is_none(),
-                "adoption required a stale confirmation"
-            );
-            assert!(
                 strip.last_error().is_none(),
                 "adoption failed: {:?}",
                 strip.last_error()
@@ -707,15 +691,23 @@ fn run_bar_plans_and_runs_an_automatic_cascade_with_a_fake_provider(cx: &mut Tes
     window.update(|_, cx| {
         bar.update(cx, |bar, _| {
             let plan = bar.plan_view().expect("replanned view");
-            assert_eq!(plan.scheduled_count(), 0);
+            assert_eq!(plan.scheduled_count(), 1);
+            assert_eq!(plan.quoted, 0);
+            assert_eq!(plan.unknown, 1);
             assert!(
-                plan.skipped
+                plan.layers
+                    .iter()
+                    .flatten()
+                    .any(|entry| entry.name.as_ref() == "Line"),
+                "the target node is scheduled again"
+            );
+            assert!(
+                !plan
+                    .skipped
                     .iter()
                     .any(|entry| entry.name.as_ref() == "Line"),
-                "a reusable node is listed as skipped"
+                "a ready unlocked node is not skipped"
             );
-            assert_eq!(plan.quoted, 0);
-            assert_eq!(plan.unknown, 0);
         })
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");

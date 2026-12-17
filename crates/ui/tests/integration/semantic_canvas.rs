@@ -5,10 +5,9 @@ use std::time::Duration;
 
 use app::test_support::TestAppHarness;
 use app::{
-    AppHandle, CanvasDocument, CanvasNode, CanvasNodeData, CreativeDefaults, Freshness,
-    GenerationKind, MediaContent, NewSemanticProject, NodeId, NodeLayout, Point,
-    SemanticGenerationModel, SemanticGenerationNodeRequest, SemanticSnapshot, SymbolId, Target,
-    ViewPatch, WorkspacePath,
+    AppHandle, CanvasDocument, CanvasNode, CanvasNodeData, CreativeDefaults, GenerationKind,
+    MediaContent, NewSemanticProject, NodeId, NodeLayout, NodeState, Point, SemanticGenerationModel,
+    SemanticGenerationNodeRequest, SemanticSnapshot, SymbolId, Target, ViewPatch, WorkspacePath,
 };
 use gpui_kit::base::h_flex;
 use gpui_kit::component::{Root, WindowExt as _};
@@ -779,33 +778,21 @@ fn connection_ports_select_the_role_or_prompt_drop() {
 }
 
 #[test]
-fn status_badges_follow_semantic_freshness() {
+fn status_badges_follow_semantic_node_state() {
     assert_eq!(
-        SemanticCardStatus::from_freshness(Some(Freshness::Fresh)),
-        SemanticCardStatus::Fresh
+        SemanticCardStatus::from_node_state(Some(NodeState::Ready)),
+        SemanticCardStatus::Ready
     );
     assert_eq!(
-        SemanticCardStatus::from_freshness(Some(Freshness::Stale)),
-        SemanticCardStatus::Stale
-    );
-    assert_eq!(
-        SemanticCardStatus::from_freshness(Some(Freshness::UnverifiedOutput)),
-        SemanticCardStatus::Unverified
-    );
-    assert_eq!(
-        SemanticCardStatus::from_freshness(Some(Freshness::MissingOutput)),
+        SemanticCardStatus::from_node_state(Some(NodeState::MissingOutput)),
         SemanticCardStatus::Missing
     );
     assert_eq!(
-        SemanticCardStatus::from_freshness(Some(Freshness::PendingFacts)),
-        SemanticCardStatus::PendingFacts
-    );
-    assert_eq!(
-        SemanticCardStatus::from_freshness(Some(Freshness::Invalid)),
+        SemanticCardStatus::from_node_state(Some(NodeState::Invalid)),
         SemanticCardStatus::Invalid
     );
     assert_eq!(
-        SemanticCardStatus::from_freshness(None),
+        SemanticCardStatus::from_node_state(None),
         SemanticCardStatus::Neutral
     );
 }

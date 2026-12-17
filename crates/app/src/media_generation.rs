@@ -32,8 +32,8 @@ use crate::project_trash::{stored_trash_entries, trash_entry_path};
 #[cfg(feature = "test-support")]
 use crate::semantic_run::RunQuoteBinding;
 use crate::semantic_run::{
-    PreparedSemanticGeneration, SemanticAttempt, SemanticFileBaseline, SemanticProviderIdentity,
-    SemanticProviderRequest, SemanticReadToken, SemanticRunScope,
+    SemanticAttempt, SemanticFileBaseline, SemanticProviderIdentity, SemanticProviderRequest,
+    SemanticReadToken, SemanticRunScope,
 };
 use crate::{
     AdoptSemanticTake, CandidateCost, CandidateTake, CandidateTakeId, CandidateTakePreview,
@@ -822,10 +822,6 @@ struct SemanticTaskRecord {
     model: String,
     engine: StoredSemanticEngine,
     request: StoredSemanticRequest,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    source_digest: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    dependency_fingerprint: Option<String>,
     state: SemanticTaskState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     error_code: Option<String>,
@@ -1401,6 +1397,11 @@ pub(crate) async fn rekey_generation_ownership(
         let target_path = crate::adoption_binding::AdoptedNodeBinding::path_for_key(to)?;
         let target_revision =
             crate::adoption_binding::read_adoption_binding_revision(workspace, to, cancel).await?;
+        if let Some(parent) = target_path.as_str().rsplit_once('/').map(|(parent, _)| parent)
+            && !parent.is_empty()
+        {
+            create_semantic_directory(workspace, &WorkspacePath::parse(parent)?).await?;
+        }
         let encoded = crate::adoption_binding::encode_adoption_binding(&binding)?;
         let write_mode = match target_revision {
             Some(revision) => WriteMode::Overwrite {
@@ -2490,14 +2491,6 @@ fn semantic_record(
         model,
         engine,
         request: stored_semantic_request(request),
-        source_digest: attempt.source_baselines().first().and_then(|baseline| {
-            baseline.digest().map(str::to_owned).or_else(|| {
-                baseline
-                    .revision()
-                    .map(|revision| revision.as_str().to_owned())
-            })
-        }),
-        dependency_fingerprint: attempt.dependency_fingerprint().map(str::to_owned),
         state: SemanticTaskState::Pending,
         error_code: None,
         created_at_milliseconds: now,
@@ -2518,37 +2511,6 @@ fn semantic_record(
             .collect(),
         candidates: Vec::new(),
     }
-}
-
-async fn compare_baselines(
-    workspace: &Workspace,
-    baselines: &[StoredSemanticBaseline],
-    tolerated_mismatches: &[WorkspacePath],
-    cancel: &CancellationToken,
-) -> Result<bool, AppError> {
-    for baseline in baselines {
-        let path = WorkspacePath::parse(&baseline.path)?;
-        let actual = match workspace.digest_file_checked(&path, None, cancel).await {
-            Ok(digest) => Some(digest),
-            Err(WorkspaceError::NotFound) => None,
-            Err(WorkspaceError::Cancelled) => return Err(app_error("app.cancelled")),
-            Err(error) => return Err(error.into()),
-        };
-        let matches = match (&baseline.revision, &baseline.digest) {
-            (Some(expected), _) => actual
-                .as_ref()
-                .and_then(|digest| digest.revision())
-                .is_some_and(|revision| revision.as_str() == expected.as_str()),
-            (None, Some(expected)) => actual
-                .as_ref()
-                .is_some_and(|digest| digest.blake3() == expected.as_str()),
-            (None, None) => actual.is_none(),
-        };
-        if !matches && !tolerated_mismatches.contains(&path) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
 fn stored_output_baseline<'record>(
@@ -2577,7 +2539,7 @@ async fn expected_output_revision(
                 .cloned()
                 .ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
             if baseline.revision.as_deref() != Some(revision.as_str()) {
-                return Err(app_error("project_model.stale_plan"));
+                return Err(app_error("project_model.revision_conflict"));
             }
             Ok(Some(revision))
         }
@@ -2597,7 +2559,7 @@ async fn expected_output_revision_for_adoption(
     match expected_output_revision(workspace, record, path, cancel).await {
         Ok(revision) => Ok(revision),
         Err(error)
-            if error.code().as_str() == "project_model.stale_plan"
+            if error.code().as_str() == "project_model.revision_conflict"
                 && managed_revision.is_some() =>
         {
             Ok(managed_revision.cloned())
@@ -3860,58 +3822,7 @@ impl AppHandle {
             &cancel,
         )
         .await?;
-        let mut managed_output_paths = Vec::new();
-        if managed_result_json_revision.is_some() {
-            managed_output_paths.push(result_json.clone());
-        }
-        if managed_result_markdown_revision.is_some() {
-            managed_output_paths.push(result_markdown.clone());
-        }
         let snapshot = semantic.snapshot();
-        let stale_confirmed = match request.stale_confirmation() {
-            Some(confirmed) => {
-                if confirmed != request.expected_snapshot_version()
-                    || !snapshot.content_matches_version(request.expected_snapshot_version())
-                {
-                    return Err(app_error("project_model.stale_plan"));
-                }
-                true
-            }
-            None => false,
-        };
-        let mut updated_run_fingerprint: Option<String> = None;
-        if !stale_confirmed {
-            if !compare_baselines(&workspace, &loaded.record.sources, &[], &cancel).await? {
-                return Err(app_error("project_model.stale_plan"));
-            }
-            if !compare_baselines(
-                &workspace,
-                &loaded.record.outputs,
-                &managed_output_paths,
-                &cancel,
-            )
-            .await?
-            {
-                return Err(app_error("project_model.stale_plan"));
-            }
-            if let Some(expected) = loaded.record.dependency_fingerprint.as_deref() {
-                let scope = self.capture_semantic_scope()?;
-                match self
-                    .prepare_semantic_generation(&scope, request.node(), &cancel)
-                    .await?
-                {
-                    PreparedSemanticGeneration::Ready(prepared)
-                        if prepared.matches_recorded(expected) =>
-                    {
-                        updated_run_fingerprint = Some(prepared.fingerprint().to_owned());
-                    }
-                    PreparedSemanticGeneration::Ready(_)
-                    | PreparedSemanticGeneration::Invalid(_) => {
-                        return Err(app_error("project_model.stale_plan"));
-                    }
-                }
-            }
-        }
         let row = snapshot
             .core()
             .row_in_scope(request.node().scope(), request.node().id().as_str())
@@ -3943,7 +3854,6 @@ impl AppHandle {
                 }
                 Err(error) => return Err(error),
             };
-        let output_revision = candidate_revision.as_str().to_owned();
         let prepared_entity_save = match save_target.as_ref() {
             Some(target) => {
                 if candidate.text_path.is_some() {
@@ -3960,7 +3870,6 @@ impl AppHandle {
                     build_entity_image_patches(
                         &workspace,
                         snapshot.core(),
-                        request.node(),
                         &validated,
                         target,
                         &cancel,
@@ -4270,11 +4179,6 @@ impl AppHandle {
             )
             .await?;
         }
-        let consumed_summary =
-            crate::creative_workflow::CreativeWorkflowService::adopted_digest_record(
-                snapshot.core(),
-                request.node(),
-            );
         let binding = crate::adoption_binding::AdoptedNodeBinding {
             version: crate::adoption_binding::ADOPTION_BINDING_VERSION,
             project_id: project.as_str().to_owned(),
@@ -4282,10 +4186,6 @@ impl AppHandle {
             scope: request.node().scope().to_string(),
             task_id: task_id.as_str().to_owned(),
             output_index: index,
-            run_fingerprint: updated_run_fingerprint
-                .unwrap_or_else(|| loaded.record.fingerprint.clone()),
-            output_revision,
-            consumed_summary,
         };
         let binding_bytes = crate::adoption_binding::encode_adoption_binding(&binding)?;
         patches.push(ProjectPatch::write(
@@ -4299,7 +4199,6 @@ impl AppHandle {
         } else {
             None
         };
-        let previous_snapshot = snapshot.core().clone();
         let mut transaction =
             ProjectTransaction::new(request.epoch().clone()).with_patches(patches);
         if save_target.is_none()
@@ -4394,31 +4293,6 @@ impl AppHandle {
                 candidates,
             });
         }
-        if let Ok(updated_snapshot) = self.semantic_snapshot() {
-            let mut affected = crate::semantic::collect_affected_nodes(
-                Some(&previous_snapshot),
-                updated_snapshot.core(),
-                receipt.paths(),
-                &[],
-                false,
-            );
-            affected.insert(request.node().clone());
-            if let Err(error) = self
-                .recompute_freshness_for_nodes(request.epoch(), affected, &cancel)
-                .await
-            {
-                logging::warn!(
-                    error.code = error.code().as_str(),
-                    "app.semantic_freshness_update_failed"
-                );
-            }
-        }
-        if let Err(error) = self.save_adopted_digest_for_node(request.node()).await {
-            logging::warn!(
-                error.code = error.code().as_str(),
-                "app.adopted_digest_persistence_failed"
-            );
-        }
         Ok((receipt, saved_meta))
     }
 
@@ -4508,7 +4382,7 @@ impl AppHandle {
                     return Err(app_error("project_model.output_owner_conflict"));
                 }
                 if &result_revision != expected_result_revision {
-                    return Err(app_error("project_model.stale_plan"));
+                    return Err(app_error("project_model.revision_conflict"));
                 }
                 let media_path = WorkspacePath::parse(&media_source)?;
                 let (bytes, _) = workspace
@@ -4532,36 +4406,16 @@ impl AppHandle {
         let prepared = build_entity_image_patches(
             &workspace,
             snapshot.core(),
-            &source_node,
             &validated,
             request.target(),
             &cancel,
         )
         .await?;
-        let previous_snapshot = snapshot.core().clone();
         let transaction =
             ProjectTransaction::new(request.epoch().clone()).with_patches(prepared.patches);
         let receipt = self
             .commit_project_edit(transaction, cancel.clone())
             .await?;
-        if let Ok(updated_snapshot) = self.semantic_snapshot() {
-            let affected = crate::semantic::collect_affected_nodes(
-                Some(&previous_snapshot),
-                updated_snapshot.core(),
-                receipt.paths(),
-                &[],
-                false,
-            );
-            if let Err(error) = self
-                .recompute_freshness_for_nodes(request.epoch(), affected, &cancel)
-                .await
-            {
-                logging::warn!(
-                    error.code = error.code().as_str(),
-                    "app.semantic_freshness_update_failed"
-                );
-            }
-        }
         Ok(crate::contracts::EntityImageReceipt::new(
             receipt,
             prepared.meta.entity,
@@ -4766,13 +4620,6 @@ impl AppHandle {
                 return Err(error);
             }
         };
-        if let Err(error) = self.save_adopted_digest_for_node(&node).await
-        {
-            logging::warn!(
-                error.code = error.code().as_str(),
-                "app.adopted_digest_persistence_failed"
-            );
-        }
         Ok(receipt)
     }
 
@@ -5259,7 +5106,6 @@ impl AppHandle {
         let binding = RunQuoteBinding::new(
             vec![node.clone()],
             vec![node.clone()],
-            BTreeMap::new(),
             BTreeMap::new(),
             BTreeMap::new(),
             BTreeMap::new(),
@@ -5768,32 +5614,6 @@ fn is_image_media_path(path: &str) -> bool {
         || lower.ends_with(".webp")
 }
 
-fn node_reads_variant_primary_image(
-    snapshot: &project_model::SemanticSnapshot,
-    source_node: &NodeKey,
-    entity: &SymbolId,
-    variant: &SymbolId,
-) -> bool {
-    let Some(node_row) = snapshot.row_in_scope(source_node.scope(), source_node.id().as_str())
-    else {
-        return false;
-    };
-    snapshot
-        .file_reference_targets(node_row.file())
-        .any(|target| {
-            target.root() == Some(entity)
-                && match target.members() {
-                    [] => variant.is_base_variant(),
-                    [member] => member == variant,
-                    _ => false,
-                }
-                && matches!(
-                    target.selector(),
-                    None | Some(project_model::SelectorValue::Image)
-                )
-        })
-}
-
 async fn allocate_unique_entity_media_slot(
     workspace: &Workspace,
     entity: &SymbolId,
@@ -5880,7 +5700,6 @@ fn insert_entity_variant_xml(
 async fn build_entity_image_patches(
     workspace: &Workspace,
     snapshot: &project_model::SemanticSnapshot,
-    source_node: &NodeKey,
     image: &ValidatedImageBytes,
     target: &crate::contracts::EntityMediaTarget,
     cancel: &CancellationToken,
@@ -5927,23 +5746,6 @@ async fn build_entity_image_patches(
         && !is_image_media_path(primary_src)
     {
         return Err(app_error("app.entity_media_incompatible_primary"));
-    }
-
-    let will_change_primary = first_media_source.is_none()
-        || target.placement() == project_model::EntityMediaPlacement::SetPrimary;
-    if will_change_primary
-        && !target.primary_change_confirmed()
-        && variant_row.is_some()
-        && node_reads_variant_primary_image(
-            snapshot,
-            source_node,
-            target.entity(),
-            target.variant(),
-        )
-    {
-        return Err(app_error(
-            "app.entity_primary_self_read_confirmation_required",
-        ));
     }
 
     let entity_path = WorkspacePath::parse(entity_row.file())?;

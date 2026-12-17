@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use app::{
-    ApprovalRequest, Freshness, SemanticSnapshot, TaskProgress, TaskSnapshot, TaskState, TaskType,
+    ApprovalRequest, SemanticSnapshot, TaskProgress, TaskSnapshot, TaskState, TaskType,
 };
 use chrono::Timelike;
 use gpui_kit::Size as GeometrySize;
@@ -2832,17 +2832,13 @@ pub(crate) fn persist_generation_milestone(
     }
 }
 
-fn generation_freshness_has_output(freshness: Option<Freshness>) -> bool {
-    matches!(
-        freshness,
-        Some(Freshness::Fresh | Freshness::Stale | Freshness::UnverifiedOutput)
-    )
-}
-
 fn snapshot_has_generation_output(snapshot: &SemanticSnapshot) -> bool {
     snapshot.core().generation_nodes().any(|row| {
         let key = app::NodeKey::new(row.scope().clone(), row.root().clone());
-        generation_freshness_has_output(snapshot.core().freshness_in(&key))
+        snapshot
+            .core()
+            .node_state_in(&key)
+            .is_some_and(|state| matches!(state, app::NodeState::Ready))
     })
 }
 
@@ -3077,9 +3073,9 @@ mod tests {
         ACTIVITY_LIMIT, ATTACHMENT_LIMIT_CODE, ActivityEmpty, ActivityEntry, ActivityFilter,
         HomeView, MAX_ATTACHMENTS, PrevizHomeView, RevealStart, StartBlock, StartInput,
         activity_title, approval_activity_detail, attachment_rejection, checklist_visible,
-        compact_recent_item_width, filter_activity, generation_freshness_has_output,
-        generation_milestone, greeting_key, preview_size, quick_start_columns, reveal_cancelled,
-        reveal_start, start_block_reason, task_marks_generation_milestone, task_needs_attention,
+        compact_recent_item_width, filter_activity, generation_milestone, greeting_key,
+        preview_size, quick_start_columns, reveal_cancelled, reveal_start, start_block_reason,
+        task_marks_generation_milestone, task_needs_attention,
     };
     use crate::design::StatusTone;
     use crate::layout::WindowClass;
@@ -3337,15 +3333,6 @@ mod tests {
         assert!(generation_milestone(true, false, false));
         assert!(generation_milestone(false, true, false));
         assert!(generation_milestone(false, false, true));
-        assert!(generation_freshness_has_output(Some(app::Freshness::Fresh)));
-        assert!(generation_freshness_has_output(Some(app::Freshness::Stale)));
-        assert!(generation_freshness_has_output(Some(
-            app::Freshness::UnverifiedOutput
-        )));
-        assert!(!generation_freshness_has_output(Some(
-            app::Freshness::MissingOutput
-        )));
-        assert!(!generation_freshness_has_output(None));
         assert!(task_marks_generation_milestone(
             app::TaskType::ImageGeneration,
             &app::TaskState::Succeeded

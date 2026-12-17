@@ -107,7 +107,6 @@ Review the matches grouped by file. Enter the replacement text or leave it empty
 Image, video, and audio generation prompts are written from the script by the author or AI and never reference script or storyboard documents or document sections; write the needed dialogue, action, and setting content directly into the prompt. Document references belong in text generation nodes only: a text generation node prompt can use `@{ep01-script}` for a whole document or `@{ep01-script/s01}` for an anchored section, and the referenced body is expanded into the text prompt.
 
 - Headings are addressable only when they end with an explicit `{#anchor}`; keep referenced anchors stable.
-- When the text of a referenced document or section changes, a text generation node whose compiled prompt includes that body is marked stale by ordinary input freshness.
 - Dragging a document or section from the `Library` onto empty canvas opens `New text node with this` and creates a text generation node with the prompt reference `@{<address>}`. Clicking the document in the `Library` or a reference chip's `Jump to definition` opens the document in the Inspector. Document roots and sections do not appear as reference-rail cards.
 
 ---

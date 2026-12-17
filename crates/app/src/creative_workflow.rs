@@ -6,18 +6,15 @@ use media::probe::{
     ConcatAudio, ConcatSegment, FfmpegQualityProber, MediaProbeError, encode_silence_wav,
 };
 use project_model::{
-    AdoptedDigestRecord, BudgetStatus, CanvasSelectionPrompt, CascadeImpactSummary,
-    ContinuityProbeMetrics, ContinuityReport, ContinuityThresholds, Diagnostic, DialogueLine,
-    EntityContactSheet, GenerationKind, InstantiatedSubgraph, MatrixCell, MatrixShootPlan,
-    MatrixShootSpec, ProjectBudgetLedger, RoughCutTimeline, RunLayers, SemanticSnapshot,
-    ShotDurationEstimate, ShotMediaOverlay, ShotSourceKind, SpendCategory, SpendEntry,
-    StalenessExplanation, SubgraphRecipe,
-    SymbolCategory, SymbolId, TakeAnnotation, TimedCaption, VoiceBinding,
-    build_entity_contact_sheet, build_patch_prompt_hint, content_digest_hex, escape_xml_attribute,
-    escape_xml_text, estimate_line_speech_ms, estimate_shot_durations, evaluate_continuity,
-    explain_staleness, export_capcut_draft_json, export_fcpxml, export_otio_json,
+    BudgetStatus, CanvasSelectionPrompt, ContinuityProbeMetrics, ContinuityReport,
+    ContinuityThresholds, Diagnostic, DialogueLine, EntityContactSheet, GenerationKind,
+    InstantiatedSubgraph, MatrixCell, MatrixShootPlan, MatrixShootSpec, ProjectBudgetLedger,
+    RoughCutTimeline, SemanticSnapshot, ShotDurationEstimate, ShotMediaOverlay, ShotSourceKind,
+    SpendCategory, SpendEntry, SubgraphRecipe, SymbolCategory, SymbolId, TakeAnnotation,
+    TimedCaption, VoiceBinding, build_entity_contact_sheet, build_patch_prompt_hint,
+    escape_xml_attribute, escape_xml_text, estimate_line_speech_ms, estimate_shot_durations,
+    evaluate_continuity, export_capcut_draft_json, export_fcpxml, export_otio_json,
     extract_dialogue_lines, format_srt, is_generation_parameter_name, parse_entity,
-    summarize_cascade_impact,
 };
 use serde::{Deserialize, Serialize};
 use types::CancellationToken;
@@ -27,7 +24,7 @@ use workspace::{Workspace, WorkspacePath, WriteMode, WriteOptions};
 use crate::project_transaction::{ProjectPatch, ProjectTransaction, TransactionReceipt};
 use crate::{
     AdoptSemanticTake, AppError, AppHandle, CascadeMode, ProjectLocalState, ProviderPrice,
-    RunDisposition, RunQuoteReason, SaveTarget, SkipReason, app_error,
+    RunDisposition, RunQuoteReason, SaveTarget, app_error,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,14 +56,6 @@ pub struct AudioFirstPlan {
     pub dialogue_lines: Vec<DialogueLine>,
     pub shot_estimates: Vec<ShotDurationEstimate>,
     pub srt_preview: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CascadeRerunDispatch {
-    pub launched_nodes: Vec<String>,
-    pub skipped_locked_nodes: Vec<String>,
-    pub estimated_cost_cents: u64,
-    pub budget_status: BudgetStatus,
 }
 
 #[derive(Clone, Debug)]
@@ -109,27 +98,6 @@ fn current_runtime_nonce() -> &'static str {
 pub struct CreativeWorkflowService;
 
 impl CreativeWorkflowService {
-    pub fn explain_node_staleness(
-        snapshot: &SemanticSnapshot,
-        node: &SymbolId,
-        previous: Option<&AdoptedDigestRecord>,
-    ) -> Option<StalenessExplanation> {
-        explain_staleness(snapshot, node, previous)
-    }
-
-    pub fn plan_cascade_with_budget(
-        snapshot: &SemanticSnapshot,
-        targets: &[SymbolId],
-        per_node_cost_cents: &BTreeMap<String, u64>,
-        previous_records: &BTreeMap<String, AdoptedDigestRecord>,
-        ledger: &ProjectBudgetLedger,
-    ) -> Result<(RunLayers, CascadeImpactSummary, BudgetStatus), Diagnostic> {
-        let (layers, summary) =
-            summarize_cascade_impact(snapshot, targets, per_node_cost_cents, previous_records)?;
-        let budget = ledger.evaluate_planned_run(summary.estimated_run_cost_cents);
-        Ok((layers, summary, budget))
-    }
-
     pub fn plan_matrix_shoot(
         spec: &MatrixShootSpec,
         ledger: &ProjectBudgetLedger,
@@ -284,46 +252,6 @@ impl CreativeWorkflowService {
     ) -> Result<String, Diagnostic> {
         prompt.compile_agent_prompt(snapshot)
     }
-
-    pub fn adopted_digest_record(
-        snapshot: &SemanticSnapshot,
-        node: &project_model::NodeKey,
-    ) -> Option<AdoptedDigestRecord> {
-        let row = snapshot.row_in_scope(node.scope(), node.id().as_str())?;
-        if row.category() != SymbolCategory::GenerationNode {
-            return None;
-        }
-        let prompt_digest = row.generation_prompt().map(content_digest_hex);
-        let params_digest = row
-            .generation_params()
-            .map(|params| content_digest_hex(&format!("{params:?}")));
-        let mut upstream_revisions = BTreeMap::new();
-        let mut media_digests = BTreeMap::new();
-        for dependency in snapshot.dependencies_in(node) {
-            if let Some(dependency_row) = snapshot.row_in_scope(dependency.scope(), dependency.id().as_str()) {
-                upstream_revisions.insert(
-                    dependency.to_string(),
-                    dependency_row.revision().to_owned(),
-                );
-                if let Some(media_path) = dependency_row.media_source() {
-                    let digest = snapshot
-                        .facts()
-                        .get(media_path)
-                        .and_then(|entry| entry.source_digest())
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| content_digest_hex(dependency_row.revision()));
-                    media_digests.insert(media_path.to_owned(), digest);
-                }
-            }
-        }
-        Some(AdoptedDigestRecord {
-            prompt_digest,
-            params_digest,
-            upstream_revisions,
-            media_digests,
-            consumed_references: Vec::new(),
-        })
-    }
 }
 
 impl AppHandle {
@@ -410,51 +338,6 @@ impl AppHandle {
         .await
     }
 
-    pub fn load_adopted_digests(
-        &self,
-    ) -> Result<BTreeMap<project_model::NodeKey, AdoptedDigestRecord>, AppError> {
-        Ok(self.local_project_state()?.adopted_digests())
-    }
-
-    pub async fn save_adopted_digest(
-        &self,
-        node_id: project_model::NodeKey,
-        record: AdoptedDigestRecord,
-    ) -> Result<(), AppError> {
-        self.update_local_project_state(move |local| {
-            let mut digests = local.adopted_digests();
-            digests.insert(node_id, record);
-            local.set_adopted_digests(&digests);
-            Ok(())
-        })
-        .await
-    }
-
-    pub async fn save_adopted_digest_for_node(
-        &self,
-        node: &project_model::NodeKey,
-    ) -> Result<(), AppError> {
-        let (workspace, semantic) = self.semantic_workspace()?;
-        let project_id = semantic.manifest().id().clone();
-        let binding = crate::adoption_binding::read_adoption_binding(
-            &workspace,
-            &project_id,
-            node,
-            &CancellationToken::new(),
-        )
-        .await?;
-        let record = match binding.and_then(|(active, _)| active.consumed_summary) {
-            Some(summary) => summary,
-            None => {
-                let snapshot = self.semantic_snapshot()?;
-                CreativeWorkflowService::adopted_digest_record(snapshot.core(), node)
-                    .ok_or_else(|| app_error("project_model.ref.root_missing"))?
-            }
-        };
-        self.save_adopted_digest(node.clone(), record)
-            .await
-    }
-
     pub async fn adopt_semantic_take_by_id(
         &self,
         node_id: &str,
@@ -471,9 +354,7 @@ impl AppHandle {
             .into_iter()
             .find(|take| take.id().to_string() == take_id)
             .ok_or_else(|| app_error("app.task_not_resumable"))?;
-        let snapshot = self.semantic_snapshot()?;
-        let request =
-            AdoptSemanticTake::new(epoch, node, candidate.id().clone(), snapshot.version());
+        let request = AdoptSemanticTake::new(epoch, node, candidate.id().clone());
         self.adopt_semantic_take(request, CancellationToken::new())
             .await
     }
@@ -697,119 +578,6 @@ impl AppHandle {
             return Err(error.into());
         }
         Ok(final_path)
-    }
-
-    pub async fn rerun_stale_unlocked_nodes(
-        &self,
-        targets: Vec<project_model::NodeKey>,
-        enforce_budget_cap: bool,
-    ) -> Result<CascadeRerunDispatch, AppError> {
-        let snapshot = self.semantic_snapshot()?;
-        let quote = self.plan_semantic_run(targets)?.result().await?;
-        let batch_id = new_batch_id();
-        let mut reservations = Vec::new();
-        let mut skipped_locked_nodes = Vec::new();
-        for entry in quote.entries() {
-            let node_id = crate::semantic::node_key_text(entry.node());
-            match entry.reason() {
-                RunQuoteReason::Scheduled { .. } => {
-                    let category = snapshot
-                        .core()
-                        .row_in_scope(entry.node().scope(), entry.node().id().as_str())
-                        .and_then(|row| row.generation_kind())
-                        .map(spend_category)
-                        .unwrap_or(SpendCategory::Image);
-                    let cost_cents = entry
-                        .quote()
-                        .price()
-                        .and_then(provider_price_cents)
-                        .unwrap_or(0);
-                    let take_id = format!("{batch_id}:{node_id}");
-                    reservations.push(BudgetReservation {
-                        batch_id: batch_id.clone(),
-                        node_id,
-                        take_id,
-                        category,
-                        cost_cents,
-                        runtime_nonce: Some(current_runtime_nonce().to_owned()),
-                    });
-                }
-                RunQuoteReason::Reused { locked: true } => skipped_locked_nodes.push(node_id),
-                RunQuoteReason::Reused { locked: false } => {}
-                RunQuoteReason::Skipped { reason } => {
-                    if matches!(reason, SkipReason::Locked) {
-                        skipped_locked_nodes.push(node_id);
-                    }
-                }
-            }
-        }
-        if reservations.is_empty() {
-            return Ok(CascadeRerunDispatch {
-                launched_nodes: Vec::new(),
-                skipped_locked_nodes,
-                estimated_cost_cents: 0,
-                budget_status: self.load_budget_ledger()?.evaluate_planned_run(0),
-            });
-        }
-        self.reserve_budget_batch(reservations.clone(), enforce_budget_cap)
-            .await?;
-        let run_result = match self.run_semantic_plan(quote, CascadeMode::Automatic) {
-            Ok(task) => task.result().await,
-            Err(error) => Err(error),
-        };
-        let run_summary = match run_result {
-            Ok(summary) => summary,
-            Err(error) => {
-                if let Err(release_error) = self.release_budget_batch(batch_id).await {
-                    logging::warn!(
-                        state = "degraded",
-                        reason = ?release_error,
-                        "app.cascade_rerun_budget_reservation_release_failed"
-                    );
-                }
-                return Err(error);
-            }
-        };
-        let mut launched_nodes = Vec::new();
-        let mut settled = Vec::new();
-        let mut actual_cost_cents = 0u64;
-        for outcome in run_summary.outcomes() {
-            let node_id = crate::semantic::node_key_text(outcome.node());
-            let Some(reservation) = reservations
-                .iter()
-                .find(|reservation| reservation.node_id == node_id)
-            else {
-                continue;
-            };
-            let disposition = outcome.disposition();
-            if !attempted_generation(disposition) {
-                continue;
-            }
-            launched_nodes.push(node_id.clone());
-            if !charges_provider(disposition) {
-                continue;
-            }
-            let take_id = outcome
-                .adopted()
-                .or_else(|| outcome.candidates().first())
-                .map(ToString::to_string)
-                .unwrap_or_else(|| reservation.take_id.clone());
-            settled.push(SpendEntry {
-                node_id,
-                take_id,
-                category: reservation.category,
-                cost_cents: reservation.cost_cents,
-                adopted: disposition == RunDisposition::Adopted,
-            });
-            actual_cost_cents = actual_cost_cents.saturating_add(reservation.cost_cents);
-        }
-        let (_, budget_status) = self.settle_budget_batch(batch_id, settled).await?;
-        Ok(CascadeRerunDispatch {
-            launched_nodes,
-            skipped_locked_nodes,
-            estimated_cost_cents: actual_cost_cents,
-            budget_status,
-        })
     }
 
     pub async fn dispatch_matrix_shoot(
@@ -1220,16 +988,6 @@ fn charges_provider(disposition: RunDisposition) -> bool {
     matches!(
         disposition,
         RunDisposition::Adopted | RunDisposition::Ready | RunDisposition::ResultUnknown
-    )
-}
-
-fn attempted_generation(disposition: RunDisposition) -> bool {
-    matches!(
-        disposition,
-        RunDisposition::Adopted
-            | RunDisposition::Ready
-            | RunDisposition::Failed
-            | RunDisposition::ResultUnknown
     )
 }
 

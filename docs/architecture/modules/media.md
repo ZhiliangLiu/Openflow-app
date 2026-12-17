@@ -69,7 +69,7 @@ Long operations use one `TaskId`, a `types::TaskEvent` event stream and a cancel
 
 ### Playback
 
-Extends the `PlaybackBackend::extract` data contract for [semantic references](project-model.md#media-facts-and-freshness): it provides the backend timetable, first/last/time/index extraction by displayed frame and materialization of audio and video ranges. Probing, extraction and cancellation all run on restricted worker threads; return a verifiable actual presentation time or a typed error. `app` owns the cache, the source digest and project writes.
+Extends the `PlaybackBackend::extract` data contract for [semantic references](project-model.md#media-facts): it provides the backend timetable, first/last/time/index extraction by displayed frame and materialization of audio and video ranges. Probing, extraction and cancellation all run on restricted worker threads; return a verifiable actual presentation time or a typed error. `app` owns the cache, the source digest and project writes.
 
 `MediaConfig` accepts a private staging root created by `app`. Tool runs use only authorized system FFmpeg / ffprobe, with a configurable absolute path; when not configured, they are resolved on the system search path, and a missing binary returns `media.ffmpeg_missing`. Compatible previews and byte inputs use an exclusive subdirectory in the private staging root; user projects provided by the host are owned by `workspace`, and FFmpeg does not use their original paths.
 

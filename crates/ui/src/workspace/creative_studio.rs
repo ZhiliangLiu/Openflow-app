@@ -5,11 +5,10 @@ use app::{
     CreativeWorkflowService, MediaType, NleExportFormat, ScratchAudioTrack,
 };
 use project_model::{
-    AdoptedDigestRecord, AnnotationCategory, BudgetStatus, CanvasSelectionPrompt, ContinuityReport,
-    EntityContactSheet, LightboxTake, MatrixAxis, MatrixModelOption, MatrixShootSpec, NodeKey,
-    NormalizedRect, ProjectBudgetLedger, RoughCutTimeline, SemanticSnapshot, ShotMediaOverlay,
-    StalenessExplanation, SubgraphRecipe, SymbolCategory, SymbolId, TakeAnnotation, TakeDecision,
-    TakeLightboxSession, TriageCommand,
+    AnnotationCategory, BudgetStatus, CanvasSelectionPrompt, ContinuityReport, EntityContactSheet,
+    LightboxTake, MatrixAxis, MatrixModelOption, MatrixShootSpec, NodeKey, NormalizedRect,
+    ProjectBudgetLedger, RoughCutTimeline, SemanticSnapshot, ShotMediaOverlay, SubgraphRecipe,
+    SymbolCategory, SymbolId, TakeAnnotation, TakeDecision, TakeLightboxSession, TriageCommand,
 };
 use rust_i18n::t;
 
@@ -28,7 +27,6 @@ pub enum CreativeStudioDrawer {
     MatrixShoot,
     EntityContactSheet,
     AudioFirstPlanner,
-    StalenessInspector,
     RecipeLibrary,
 }
 
@@ -103,7 +101,6 @@ pub struct CreativeStudioState {
     pub pin_to_fix_category: Option<AnnotationCategory>,
     pub contact_sheet: Option<EntityContactSheet>,
     pub audio_first: Option<AudioFirstPlan>,
-    pub staleness_by_node: BTreeMap<String, StalenessExplanation>,
     pub continuity_by_take: BTreeMap<String, ContinuityReport>,
     pub continuity_context: ContinuityContext,
     pub adoption_in_flight: Option<String>,
@@ -469,37 +466,6 @@ impl CreativeStudioState {
 {}",
             session.node_id, take.take_id, hint
         ))
-    }
-
-    pub fn stale_node_ids(&self) -> Vec<String> {
-        self.staleness_by_node
-            .iter()
-            .filter(|(_, explanation)| !explanation.causes.is_empty())
-            .map(|(node_id, _)| node_id.clone())
-            .collect()
-    }
-
-    pub fn refresh_staleness_from_snapshot(
-        &mut self,
-        snapshot: &SemanticSnapshot,
-        adopted_digests: &BTreeMap<app::NodeKey, AdoptedDigestRecord>,
-    ) {
-        self.staleness_by_node.clear();
-        for row in snapshot.symbols() {
-            if row.category() != SymbolCategory::GenerationNode {
-                continue;
-            }
-            let node_id = row.root();
-            let node_key = app::NodeKey::new(row.scope().clone(), node_id.clone());
-            let previous = adopted_digests.get(&node_key);
-            if let Some(explanation) =
-                CreativeWorkflowService::explain_node_staleness(snapshot, node_id, previous)
-                && !explanation.causes.is_empty()
-            {
-                self.staleness_by_node
-                    .insert(node_id.as_str().to_owned(), explanation);
-            }
-        }
     }
 }
 

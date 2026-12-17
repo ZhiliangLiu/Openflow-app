@@ -59,21 +59,9 @@ canvas.semantic.generation.audio:
 canvas.semantic.status.neutral:
   en: 'Reference'
   zh-CN: '引用'
-canvas.semantic.status.fresh:
-  en: 'Up to date'
-  zh-CN: '最新'
-canvas.semantic.status.stale:
-  en: 'Stale'
-  zh-CN: '过时'
-canvas.semantic.status.unverified:
-  en: 'Unverified result'
-  zh-CN: '结果未验证'
 canvas.semantic.status.missing:
   en: 'No result yet'
   zh-CN: '尚无结果'
-canvas.semantic.status.pending:
-  en: 'Waiting for media facts'
-  zh-CN: '等待媒体信息'
 canvas.semantic.status.invalid:
   en: 'Needs a fix'
   zh-CN: '需要修复'

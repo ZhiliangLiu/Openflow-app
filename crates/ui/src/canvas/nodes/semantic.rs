@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use app::{
     AppError, AppHandle, ArrangeScope, CanvasDocument, CanvasNode, CanvasNodeData, CanvasPatch,
-    CanvasSessionV2, ErrorCode, Freshness, GenerationKind, MediaNodeKind, NodeId, NodeKey,
-    NodeLayoutHint, Point, ProjectPatch, ProjectTransaction, SemanticNodeRole, SemanticSnapshot,
+    CanvasSessionV2, ErrorCode, GenerationKind, MediaNodeKind, NodeId, NodeKey, NodeLayoutHint,
+    NodeState, Point, ProjectPatch, ProjectTransaction, SemanticNodeRole, SemanticSnapshot,
     SymbolCategory, SymbolId, SymbolRow, SymbolScope, Target, ViewPatch, WorkspacePath,
 };
 use gpui_kit::base::{h_flex, v_flex};
@@ -405,47 +405,35 @@ impl ActiveGeneration {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SemanticCardStatus {
     Neutral,
-    Fresh,
-    Stale,
-    Unverified,
+    Ready,
     Missing,
-    PendingFacts,
     Invalid,
 }
 
 impl SemanticCardStatus {
-    pub fn from_freshness(freshness: Option<Freshness>) -> Self {
-        match freshness {
-            None => Self::Neutral,
-            Some(Freshness::Fresh) => Self::Fresh,
-            Some(Freshness::Stale) => Self::Stale,
-            Some(Freshness::UnverifiedOutput) => Self::Unverified,
-            Some(Freshness::MissingOutput) => Self::Missing,
-            Some(Freshness::PendingFacts) => Self::PendingFacts,
-            Some(Freshness::Invalid) => Self::Invalid,
-            Some(_) => Self::Neutral,
+    pub fn from_node_state(state: Option<NodeState>) -> Self {
+        match state {
+            Some(NodeState::MissingOutput) => Self::Missing,
+            Some(NodeState::Invalid) => Self::Invalid,
+            Some(NodeState::Ready) => Self::Ready,
+            _ => Self::Neutral,
         }
     }
 
-    pub fn label_key(self) -> &'static str {
+    pub fn label_key(self) -> Option<&'static str> {
         match self {
-            Self::Neutral => "canvas.semantic.status.neutral",
-            Self::Fresh => "canvas.semantic.status.fresh",
-            Self::Stale => "canvas.semantic.status.stale",
-            Self::Unverified => "canvas.semantic.status.unverified",
-            Self::Missing => "canvas.semantic.status.missing",
-            Self::PendingFacts => "canvas.semantic.status.pending",
-            Self::Invalid => "canvas.semantic.status.invalid",
+            Self::Neutral => Some("canvas.semantic.status.neutral"),
+            Self::Ready => None,
+            Self::Missing => Some("canvas.semantic.status.missing"),
+            Self::Invalid => Some("canvas.semantic.status.invalid"),
         }
     }
 
     pub fn tone(self) -> StatusTone {
         match self {
             Self::Neutral => StatusTone::Neutral,
-            Self::Fresh => StatusTone::Success,
-            Self::Stale => StatusTone::Warning,
+            Self::Ready => StatusTone::Success,
             Self::Missing => StatusTone::Neutral,
-            Self::Unverified | Self::PendingFacts => StatusTone::Info,
             Self::Invalid => StatusTone::Danger,
         }
     }
@@ -686,12 +674,7 @@ fn generation_card(
     let key = NodeKey::new(row.scope().clone(), row.root().clone());
     let generation = generation_category(snapshot, row);
     let status = if generation.is_some() {
-        snapshot
-            .core()
-            .freshness_in(&key)
-            .map_or(SemanticCardStatus::Neutral, |freshness| {
-                SemanticCardStatus::from_freshness(Some(freshness))
-            })
+        SemanticCardStatus::from_node_state(snapshot.core().node_state_in(&key))
     } else {
         SemanticCardStatus::Neutral
     };
@@ -7562,7 +7545,8 @@ fn card_content(
                 })
         },
         address: !plain_media && card.address().is_some(),
-        status: card.generation().is_some(),
+        status: card.generation().is_some()
+            && (generating || card.status() != SemanticCardStatus::Ready || card.locked()),
         tag_widths,
         thumbnail_aspect,
         compact_strip: audio_media,
@@ -8275,6 +8259,29 @@ fn semantic_card_element(
                                         }),
                                 )
                             }
+                        } else if card.status() == SemanticCardStatus::Ready {
+                            if card.locked() {
+                                body.child(
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .gap(px(metrics.gap))
+                                        .child(StatusDot::new(StatusTone::Neutral))
+                                        .child(
+                                            card_typography(
+                                                div(),
+                                                TypographyRole::Caption,
+                                                metrics,
+                                                cx,
+                                            )
+                                            .text_color(theme.colors.text.muted)
+                                            .child(t!("canvas.semantic.status.locked")),
+                                        ),
+                                )
+                            } else {
+                                body
+                            }
                         } else {
                             body.child(
                                 h_flex()
@@ -8283,18 +8290,20 @@ fn semantic_card_element(
                                     .items_center()
                                     .gap(px(metrics.gap))
                                     .child(StatusDot::new(card.status().tone()))
-                                    .child(
-                                        card_typography(
-                                            div().truncate(),
-                                            TypographyRole::Caption,
-                                            metrics,
-                                            cx,
+                                    .when_some(card.status().label_key(), |row, key| {
+                                        row.child(
+                                            card_typography(
+                                                div().truncate(),
+                                                TypographyRole::Caption,
+                                                metrics,
+                                                cx,
+                                            )
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_color(theme.colors.text.muted)
+                                            .child(t!(key)),
                                         )
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_color(theme.colors.text.muted)
-                                        .child(t!(card.status().label_key())),
-                                    )
+                                    })
                                     .when(card.locked(), |row| {
                                         row.child(
                                             card_typography(

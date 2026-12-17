@@ -292,12 +292,6 @@ chapter = "07-creative-studio-workflows.md"
 shows = "Creative Studio 实体视觉圣经（Entity Contact Sheet）抽屉：汇总单个实体在全项目各镜头中的采用帧、声线绑定入口与一键定位节点。"
 
 [[screenshot]]
-id = "creative-studio-staleness"
-route = "creative-studio-staleness"
-chapter = "07-creative-studio-workflows.md"
-shows = "Creative Studio 过时检查与级联重跑（Staleness Inspector）抽屉：列出过期生成节点、上游变更原因计数、定位节点与一键重跑未锁定过时节点动作。"
-
-[[screenshot]]
 id = "creative-studio-recipes"
 route = "creative-studio-recipes"
 chapter = "07-creative-studio-workflows.md"

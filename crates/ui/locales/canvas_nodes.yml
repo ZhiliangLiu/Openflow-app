@@ -1,7 +1,4 @@
 _version: 2
-node.generation.stale_hint:
-  en: 'The recipe changed; the old result can still be previewed'
-  zh-CN: '配方已更改，旧结果仍可预览'
 node.candidate.state.idle:
   en: 'No candidate takes'
   zh-CN: '暂无候选结果'
@@ -74,15 +71,6 @@ node.candidate.adopted:
 node.candidate.undo:
   en: 'Undo'
   zh-CN: '撤销'
-node.candidate.stale:
-  en: 'The recipe or upstream output changed after this take was generated. Adopting marks the result stale.'
-  zh-CN: '生成此候选后配方或上游输出已更改，采纳后结果会标记为过时。'
-node.candidate.adopt_stale:
-  en: 'Adopt anyway'
-  zh-CN: '仍然采纳'
-node.candidate.cancel:
-  en: 'Cancel'
-  zh-CN: '取消'
 node.candidate.project_unavailable:
   en: 'The project is not available'
   zh-CN: '项目当前不可用'
@@ -128,15 +116,9 @@ node.run_bar.reason.scheduled:
 node.run_bar.reason.prerequisite:
   en: 'Will run; upstream of the target'
   zh-CN: '将运行；目标的必需上游'
-node.run_bar.reason.reused:
-  en: 'Skipped: reuse the current output'
-  zh-CN: '已跳过：复用当前结果'
 node.run_bar.reason.locked:
   en: 'Skipped: locked'
   zh-CN: '已跳过：已锁定'
-node.run_bar.reason.fresh:
-  en: 'Skipped: output is up to date'
-  zh-CN: '已跳过：结果已是最新'
 node.run_bar.reason.skipped:
   en: 'Skipped'
   zh-CN: '已跳过'
@@ -218,9 +200,6 @@ node.run_bar.gate:
 node.run_bar.continue:
   en: 'Continue'
   zh-CN: '继续'
-node.run_bar.outcome.reused:
-  en: 'Reused'
-  zh-CN: '已复用'
 node.run_bar.outcome.locked:
   en: 'Locked'
   zh-CN: '已锁定'
@@ -455,18 +434,6 @@ workspace.inspector.generation.params_reset_removed:
 workspace.inspector.generation.locked:
   en: 'This node is locked; unlock it before generating'
   zh-CN: '此节点已锁定，请先解锁再生成'
-workspace.inspector.generation.confirm_title:
-  en: 'Confirm before generating'
-  zh-CN: '生成前请确认'
-workspace.inspector.generation.confirm_generate:
-  en: 'Generate anyway'
-  zh-CN: '仍要生成'
-workspace.inspector.generation.upstream_stale:
-  en: 'Upstream “%{name}” is out of date; generation will continue with its current output.'
-  zh-CN: '上游「%{name}」结果已过时，将使用现有结果继续生成。'
-workspace.inspector.generation.upstream_missing:
-  en: 'Upstream “%{name}” has no result yet; generation may fail.'
-  zh-CN: '上游「%{name}」尚无结果，生成可能失败。'
 workspace.inspector.scratch_generation.title:
   en: 'Generate image'
   zh-CN: '生成图片'
@@ -525,15 +492,9 @@ node.candidate.placement.append:
 node.candidate.placement.set_primary:
   en: 'Set as primary image'
   zh-CN: '设为主图'
-node.candidate.self_read_warning:
-  en: 'Saving may make the current result stale because this node reads the target primary image.'
-  zh-CN: '当前节点会读取该变体主图，保存后当前结果可能过时。'
 node.candidate.saved_to_entity:
   en: 'Saved image to entity'
   zh-CN: '已保存图片到实体'
-node.candidate.confirm_primary_change:
-  en: 'Save anyway'
-  zh-CN: '仍要保存'
 node.candidate.save_only:
   en: 'Save to entity only'
   zh-CN: '仅保存到实体'

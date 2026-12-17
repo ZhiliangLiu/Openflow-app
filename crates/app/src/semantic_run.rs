@@ -7,9 +7,9 @@ use crate::tasks::TaskDescriptor;
 use crate::*;
 use agent::ModelSelection;
 use project_model::{
-    CompilePlan, CompileResult, Diagnostic, DiagnosticCode, DiagnosticError, Freshness,
-    GenerationKind, NodeKey, PromptPart, SelectorValue, Severity, SkipReason, SkippedNode,
-    SymbolCategory, SymbolId, SymbolScope, plan_run_in,
+    CompilePlan, CompileResult, Diagnostic, DiagnosticCode, DiagnosticError, GenerationKind,
+    NodeKey, PromptPart, SelectorValue, Severity, SkipReason, SkippedNode, SymbolCategory,
+    SymbolId, SymbolScope, plan_run_in,
 };
 use providers::{
     MediaCheckpoint, MediaClient, MediaRequest, MediaType, PriceRequest, ProviderPrice,
@@ -473,10 +473,6 @@ impl PreparedSemanticRequest {
         self.plan.legacy_fingerprint()
     }
 
-    pub(crate) fn matches_recorded(&self, recorded: &str) -> bool {
-        self.fingerprint.as_str() == recorded || recorded == self.legacy_fingerprint()
-    }
-
     pub(crate) fn provider(&self) -> &SemanticProviderIdentity {
         &self.provider
     }
@@ -536,7 +532,6 @@ pub(crate) struct RunQuoteBinding {
     targets: Vec<NodeKey>,
     closure: Vec<NodeKey>,
     edges: BTreeMap<NodeKey, Vec<NodeKey>>,
-    source_revisions: BTreeMap<WorkspacePath, FileRevision>,
     output_baselines: BTreeMap<NodeKey, Vec<SemanticFileBaseline>>,
     schema_revisions: BTreeMap<NodeKey, String>,
     connection_revisions: BTreeMap<String, String>,
@@ -544,15 +539,10 @@ pub(crate) struct RunQuoteBinding {
 }
 
 impl RunQuoteBinding {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the quote binding records each independent frozen input of the run plan"
-    )]
     pub(crate) fn new(
         targets: Vec<NodeKey>,
         closure: Vec<NodeKey>,
         edges: BTreeMap<NodeKey, Vec<NodeKey>>,
-        source_revisions: BTreeMap<WorkspacePath, FileRevision>,
         output_baselines: BTreeMap<NodeKey, Vec<SemanticFileBaseline>>,
         schema_revisions: BTreeMap<NodeKey, String>,
         connection_revisions: BTreeMap<String, String>,
@@ -562,7 +552,6 @@ impl RunQuoteBinding {
             targets,
             closure,
             edges,
-            source_revisions,
             output_baselines,
             schema_revisions,
             connection_revisions,
@@ -580,10 +569,6 @@ impl RunQuoteBinding {
 
     pub(crate) fn edges(&self) -> &BTreeMap<NodeKey, Vec<NodeKey>> {
         &self.edges
-    }
-
-    pub(crate) fn source_revisions(&self) -> &BTreeMap<WorkspacePath, FileRevision> {
-        &self.source_revisions
     }
 
     pub(crate) fn output_baselines(&self) -> &BTreeMap<NodeKey, Vec<SemanticFileBaseline>> {
@@ -610,7 +595,6 @@ pub(crate) struct SemanticAttempt {
     node: NodeKey,
     fingerprint: String,
     legacy_fingerprint: Option<String>,
-    dependency_fingerprint: Option<String>,
     approved_quote: RunQuote,
     source_baselines: Vec<SemanticFileBaseline>,
     output_baselines: Vec<SemanticFileBaseline>,
@@ -632,16 +616,10 @@ impl SemanticAttempt {
             node,
             fingerprint: fingerprint.into(),
             legacy_fingerprint: None,
-            dependency_fingerprint: None,
             approved_quote,
             source_baselines,
             output_baselines,
         }
-    }
-
-    pub(crate) fn with_dependency_fingerprint(mut self, fingerprint: impl Into<String>) -> Self {
-        self.dependency_fingerprint = Some(fingerprint.into());
-        self
     }
 
     pub(crate) fn with_legacy_fingerprint(mut self, fingerprint: impl Into<String>) -> Self {
@@ -663,10 +641,6 @@ impl SemanticAttempt {
 
     pub(crate) fn fingerprint(&self) -> &str {
         &self.fingerprint
-    }
-
-    pub(crate) fn dependency_fingerprint(&self) -> Option<&str> {
-        self.dependency_fingerprint.as_deref()
     }
 
     pub(crate) fn legacy_fingerprint(&self) -> Option<&str> {
@@ -706,7 +680,6 @@ impl TaskCheckpointSink for SemanticCheckpointSink {
 struct SemanticLayers {
     scope: SymbolScope,
     layers: Vec<Vec<NodeKey>>,
-    reused: Vec<NodeKey>,
     skipped: Vec<SkippedNode>,
 }
 
@@ -722,9 +695,6 @@ impl SemanticLayers {
     fn closure(&self) -> Vec<NodeKey> {
         let mut nodes = BTreeSet::new();
         for node in self.layers.iter().flatten() {
-            nodes.insert(node.clone());
-        }
-        for node in &self.reused {
             nodes.insert(node.clone());
         }
         for skipped in &self.skipped {
@@ -795,7 +765,6 @@ fn plan_diagnostic_code(code: &'static str) -> &'static str {
         "upstream_source_invalid" => "project_model.upstream_source_invalid",
         "generation.invalid_creative_default" => "project_model.generation.invalid_creative_default",
         "missing_output" => "project_model.missing_output",
-        "output_unverified" => "project_model.output_unverified",
         "model_unavailable" => "project_model.model_unavailable",
         "invalid_parameter" => "project_model.invalid_parameter",
         "required_slot_unavailable" => "project_model.required_slot_unavailable",
@@ -852,7 +821,6 @@ fn diagnostic_from_error(error: &AppError) -> Diagnostic {
     } else {
         match bare {
             "stale_plan" => DiagnosticCode::STALE_PLAN,
-            "output_unverified" => DiagnosticCode::OUTPUT_UNVERIFIED,
             "model_unavailable" => DiagnosticCode::MODEL_UNAVAILABLE,
             "required_slot_unavailable" => DiagnosticCode::REQUIRED_SLOT_UNAVAILABLE,
             "providers.mutually_exclusive_roles" | "mutually_exclusive_roles" => {
@@ -942,8 +910,6 @@ fn is_pending_upstream(diagnostics: &[Diagnostic]) -> bool {
         match diagnostic.code().as_str() {
             "missing_output"
             | "project_model.missing_output"
-            | "output_unverified"
-            | "project_model.output_unverified"
             | "upstream_output_pending"
             | "project_model.upstream_output_pending" => pending = true,
             _ if diagnostic.has_error() => return false,
@@ -1026,7 +992,6 @@ fn requoted_quote(quote: &RunQuote, node: &NodeKey, state: RunQuoteState) -> Run
         binding.targets().to_vec(),
         binding.closure().to_vec(),
         binding.edges().clone(),
-        binding.source_revisions().clone(),
         binding.output_baselines().clone(),
         binding.schema_revisions().clone(),
         binding.connection_revisions().clone(),
@@ -1248,29 +1213,6 @@ impl AppHandle {
         }
     }
 
-    async fn capture_source_revisions(
-        &self,
-        scope: &SemanticRunScope,
-        closure: &[NodeKey],
-    ) -> Result<BTreeMap<WorkspacePath, FileRevision>, AppError> {
-        let mut paths = BTreeSet::new();
-        paths.insert(WorkspacePath::parse("openflow.toml")?);
-        for node in closure {
-            if let Ok(path) = WorkspacePath::parse(&node_file(scope, node).unwrap_or_default())
-                && !path.as_str().is_empty()
-            {
-                paths.insert(path);
-            }
-        }
-        let mut revisions = BTreeMap::new();
-        for path in paths {
-            if let Some(revision) = self.semantic_source_revision(&path)? {
-                revisions.insert(path, revision);
-            }
-        }
-        Ok(revisions)
-    }
-
     async fn capture_output_baselines(
         &self,
         scope: &SemanticRunScope,
@@ -1296,7 +1238,6 @@ impl AppHandle {
         cancel: CancellationToken,
     ) -> Result<RunQuote, AppError> {
         self.flush_project_edits().await?;
-        let initial_scope = self.capture_semantic_scope()?;
         let Some(first) = targets.first() else {
             return Err(app_error("app.node_not_runnable"));
         };
@@ -1304,10 +1245,8 @@ impl AppHandle {
         if targets.iter().any(|key| key.scope() != &target_scope) {
             return Err(app_error("app.invalid_parameter"));
         }
-        validate_semantic_targets(&initial_scope, &targets)?;
-        self.ensure_freshness_verified_for_targets(&initial_scope, &targets, &cancel)
-            .await?;
         let scope = self.capture_semantic_scope()?;
+        validate_semantic_targets(&scope, &targets)?;
         let plan = if single {
             plan_single_node(&scope, &targets)
         } else {
@@ -1316,6 +1255,7 @@ impl AppHandle {
         let client = self.semantic_quote_media_client().await?;
         let scheduled = plan.scheduled();
         let scheduled_set = scheduled.iter().cloned().collect::<HashSet<_>>();
+        let target_set = targets.iter().cloned().collect::<HashSet<_>>();
         let snapshot_version = scope.snapshot().version();
         let mut entries = Vec::new();
         let mut schema_revisions = BTreeMap::new();
@@ -1324,7 +1264,8 @@ impl AppHandle {
             if cancel.is_cancelled() {
                 return Err(app_error("app.cancelled"));
             }
-            let prerequisite = scope
+            let prerequisite = !target_set.contains(node);
+            let has_scheduled_dependency = scope
                 .snapshot()
                 .core()
                 .dependencies_in(node)
@@ -1334,7 +1275,7 @@ impl AppHandle {
             let (_node_scope, prepared) = self.prepare_semantic_node(node, &cancel).await?;
             match prepared {
                 PreparedSemanticGeneration::Invalid(diagnostics) => {
-                    let quote = if prerequisite && is_pending_upstream(&diagnostics) {
+                    let quote = if has_scheduled_dependency && is_pending_upstream(&diagnostics) {
                         RunQuoteState::PendingUpstream
                     } else {
                         RunQuoteState::Unknown
@@ -1365,25 +1306,12 @@ impl AppHandle {
                 }
             }
         }
-        for node in &plan.reused {
-            entries.push(RunQuoteEntry::new(
-                node.clone(),
-                RunQuoteReason::Reused { locked: false },
-                snapshot_version,
-                RunQuoteState::Unknown,
-            ));
-        }
         for skipped in &plan.skipped {
-            let reason = match skipped.reason() {
-                SkipReason::Locked => RunQuoteReason::Reused { locked: true },
-                SkipReason::FreshOutput => RunQuoteReason::Reused { locked: false },
-                _ => RunQuoteReason::Skipped {
-                    reason: skipped.reason(),
-                },
-            };
             entries.push(RunQuoteEntry::new(
                 plan.skipped_key(skipped),
-                reason,
+                RunQuoteReason::Skipped {
+                    reason: skipped.reason(),
+                },
                 snapshot_version,
                 RunQuoteState::Unknown,
             ));
@@ -1402,7 +1330,6 @@ impl AppHandle {
                 .collect::<Vec<_>>();
             edges.insert(node.clone(), dependencies);
         }
-        let source_revisions = self.capture_source_revisions(&scope, &closure).await?;
         let output_baselines = self
             .capture_output_baselines(&scope, &closure, &cancel)
             .await?;
@@ -1411,7 +1338,6 @@ impl AppHandle {
             targets.clone(),
             closure,
             edges,
-            source_revisions,
             output_baselines,
             schema_revisions,
             connection_revisions,
@@ -1425,15 +1351,6 @@ impl AppHandle {
             entries,
             binding,
         ))
-    }
-
-    fn validate_quote_sources(&self, quote: &RunQuote) -> Result<(), AppError> {
-        for (path, expected) in quote.binding().source_revisions() {
-            if self.semantic_source_revision(path)?.as_ref() != Some(expected) {
-                return Err(app_error("project_model.stale_plan"));
-            }
-        }
-        Ok(())
     }
 
     fn validate_quote_expiry(&self, quote: &RunQuote) -> Result<(), AppError> {
@@ -1515,7 +1432,7 @@ impl AppHandle {
             .get(node)
             .cloned()
             .unwrap_or_default();
-        let mut source_baselines = self.current_source_baselines(quote);
+        let mut source_baselines = Vec::new();
         for source in prepared.render_inputs().media_sources() {
             let Some(digest) = source.digest() else {
                 continue;
@@ -1535,7 +1452,6 @@ impl AppHandle {
             source_baselines,
             output_baselines,
         )
-        .with_dependency_fingerprint(prepared.fingerprint().to_owned())
         .with_legacy_fingerprint(prepared.legacy_fingerprint().to_owned());
         let candidates = match self
             .execute_semantic_generation(scope, attempt, request, cancel.clone())
@@ -1565,20 +1481,6 @@ impl AppHandle {
         )
     }
 
-    fn current_source_baselines(&self, quote: &RunQuote) -> Vec<SemanticFileBaseline> {
-        quote
-            .binding()
-            .source_revisions()
-            .keys()
-            .filter_map(|path| {
-                self.semantic_source_revision(path)
-                    .ok()
-                    .flatten()
-                    .map(|revision| SemanticFileBaseline::new(path.clone(), Some(revision), None))
-            })
-            .collect()
-    }
-
     async fn adopt_semantic_node(
         &self,
         node: &NodeKey,
@@ -1602,7 +1504,6 @@ impl AppHandle {
                 scope.epoch().clone(),
                 node.clone(),
                 take.id().clone(),
-                scope.snapshot().version(),
             );
             match self.adopt_semantic_take(adoption, cancel.clone()).await {
                 Ok(_) => return Ok(Some(take.id().clone())),
@@ -1667,7 +1568,6 @@ impl AppHandle {
         if !admit_semantic_quote(quote.id()) {
             return Err(app_error("project_model.stale_plan"));
         }
-        self.validate_quote_sources(&quote)?;
         self.validate_quote_expiry(&quote)?;
         self.update_task_state(&task_id, execution_id, TaskState::Running, None);
         if !quote.layers().is_empty() && !matches!(mode, CascadeMode::Single) {
@@ -1679,23 +1579,9 @@ impl AppHandle {
         let mut available: HashSet<NodeKey> = HashSet::new();
         for entry in quote.entries() {
             match entry.reason() {
-                RunQuoteReason::Reused { locked } => {
-                    let disposition = if locked {
-                        RunDisposition::Locked
-                    } else {
-                        RunDisposition::Reused
-                    };
-                    outcomes.insert(
-                        entry.node().clone(),
-                        SemanticRunOutcome::new(entry.node().clone(), disposition)
-                            .with_diagnostics(entry.diagnostics().to_vec()),
-                    );
-                    available.insert(entry.node().clone());
-                }
                 RunQuoteReason::Skipped { reason } => {
                     let disposition = match reason {
                         SkipReason::Locked => RunDisposition::Locked,
-                        SkipReason::FreshOutput => RunDisposition::Reused,
                         _ => RunDisposition::Blocked,
                     };
                     outcomes.insert(
@@ -1991,14 +1877,6 @@ impl AppHandle {
     }
 }
 
-fn node_file(scope: &SemanticRunScope, node: &NodeKey) -> Option<String> {
-    scope
-        .snapshot()
-        .core()
-        .row_in_scope(node.scope(), node.id().as_str())
-        .map(|row| row.file().to_owned())
-}
-
 fn validate_semantic_targets(
     scope: &SemanticRunScope,
     targets: &[NodeKey],
@@ -2038,7 +1916,6 @@ fn plan_layered_nodes(
             .iter()
             .map(|layer| layer.iter().map(key).collect())
             .collect(),
-        reused: layers.reused().iter().map(key).collect(),
         skipped: layers.skipped().to_vec(),
     })
 }
@@ -2067,7 +1944,6 @@ fn plan_single_node(scope: &SemanticRunScope, targets: &[NodeKey]) -> SemanticLa
     SemanticLayers {
         scope: target_scope,
         layers,
-        reused: Vec::new(),
         skipped,
     }
 }
@@ -2215,42 +2091,6 @@ pub(crate) fn spawn_run_semantic_plan(
         },
         run_semantic_task_terminal_state,
     )
-}
-
-impl AppHandle {
-    async fn ensure_freshness_verified_for_targets(
-        &self,
-        scope: &SemanticRunScope,
-        targets: &[NodeKey],
-        cancel: &CancellationToken,
-    ) -> Result<(), AppError> {
-        let core = scope.snapshot().core();
-        let mut pending = std::collections::BTreeSet::new();
-        let mut queue: std::collections::VecDeque<NodeKey> = targets.iter().cloned().collect();
-        let mut visited = std::collections::BTreeSet::new();
-        while let Some(node) = queue.pop_front() {
-            if !visited.insert(node.clone()) {
-                continue;
-            }
-            if let Some(row) = core.row_in_scope(node.scope(), node.id().as_str())
-                && row.category() == project_model::SymbolCategory::GenerationNode
-            {
-                let freshness = core.freshness_in(&node);
-                if freshness.is_none() || freshness == Some(Freshness::PendingFacts) {
-                    pending.insert(node.clone());
-                }
-            }
-            for dep in core.dependencies_in(&node) {
-                queue.push_back(dep.clone());
-            }
-        }
-        if !pending.is_empty() {
-            let epoch = self.project_epoch()?;
-            self.recompute_freshness_for_nodes(&epoch, pending, cancel)
-                .await?;
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]

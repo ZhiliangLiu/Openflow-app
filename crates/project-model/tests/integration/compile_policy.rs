@@ -1,8 +1,8 @@
 use project_model::{
     CompilePlan, CompileResult, CompletionQuery, Consumer, CreativeDefaults, DiagnosticCode,
-    FileDelta, Freshness, FreshnessInput, InputRole, MarkdownAnchor, MarkdownField,
+    FileDelta, InputRole, MarkdownAnchor, MarkdownField,
     MarkdownFrontMatter, MarkdownHeading, MarkdownSourceView, MediaFactEntry, MediaFacts,
-    ModelSchema, NodeCompileState, OutputVerification, ParameterRule, ParameterValueType,
+    ModelSchema, NodeState, ParameterRule, ParameterValueType,
     PromptPart, ResolvedTarget, SemanticSnapshot, SemanticUpdate, Severity, SlotSource,
     SourceFile, SymbolId, SymbolScope, Target, TextPromptPolicy, compile, compile_for_preview,
     compile_prompt_for_preview, complete,
@@ -1388,7 +1388,7 @@ fn pending_upstream_with_incompatible_generation_kind_reports_incompatible_media
 }
 
 #[test]
-fn freshness_tracks_outputs_and_upstream_nodes() {
+fn node_state_reports_missing_output_then_ready_and_plans_existing_outputs() {
     let first = r#"<video-gen id="a" name="甲">
   <params provider="studio" model="video-preview" duration="5" />
   <prompt>甲</prompt>
@@ -1401,49 +1401,39 @@ fn freshness_tracks_outputs_and_upstream_nodes() {
 "#;
     let output_a = r#"{"version":2,"node":"a","src":"media/outputs/a-1.mp4"}"#;
     let output_c = r#"{"version":2,"node":"c","src":"media/outputs/c-1.mp4"}"#;
-    let update = SemanticUpdate::new()
-        .with_file(file_delta("canvases/main/nodes/a.xml", first))
-        .with_file(file_delta("canvases/main/nodes/c.xml", second))
-        .with_file(file_delta("canvases/main/results/a.json", output_a))
-        .with_file(file_delta("canvases/main/results/c.json", output_c));
-    let snapshot = update_snapshot(None, update);
-    assert_eq!(
-        snapshot.freshness(&symbol("a")),
-        Some(project_model::Freshness::UnverifiedOutput)
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("canvases/main/nodes/a.xml", first))
+            .with_file(file_delta("canvases/main/nodes/c.xml", second)),
     );
     assert_eq!(
-        snapshot.freshness(&symbol("c")),
-        Some(project_model::Freshness::Stale)
-    );
-    let update = SemanticUpdate::new()
-        .with_freshness_input(
-            FreshnessInput::new(
-                symbol("a"),
-                NodeCompileState::ready("digest-a"),
-                OutputVerification::Verified,
-            )
-            .with_run_fingerprint("digest-a"),
-        )
-        .with_freshness_input(
-            FreshnessInput::new(
-                symbol("c"),
-                NodeCompileState::ready("digest-c"),
-                OutputVerification::Verified,
-            )
-            .with_run_fingerprint("digest-c"),
-        );
-    let snapshot = update_snapshot(Some(&snapshot), update);
-    assert_eq!(
-        snapshot.freshness(&symbol("a")),
-        Some(project_model::Freshness::Fresh)
+        snapshot.node_state(&symbol("a")),
+        Some(NodeState::MissingOutput)
     );
     assert_eq!(
-        snapshot.freshness(&symbol("c")),
-        Some(project_model::Freshness::Fresh)
+        snapshot.node_state(&symbol("c")),
+        Some(NodeState::MissingOutput)
     );
+    assert_eq!(snapshot.node_state(&symbol("missing")), None);
+    let snapshot = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new()
+            .with_file(file_delta("canvases/main/results/a.json", output_a))
+            .with_file(file_delta("canvases/main/results/c.json", output_c)),
+    );
+    assert_eq!(snapshot.node_state(&symbol("a")), Some(NodeState::Ready));
+    assert_eq!(snapshot.node_state(&symbol("c")), Some(NodeState::Ready));
     let layers = plan_run(&snapshot, &[symbol("c")]).expect("the graph is acyclic");
-    assert!(layers.reused().iter().any(|node| node.as_str() == "c"));
-    assert_eq!(layers.node_count(), 0);
+    assert_eq!(layers.node_count(), 2);
+    let flattened = layers
+        .layers()
+        .iter()
+        .flatten()
+        .cloned()
+        .collect::<Vec<_>>();
+    assert!(flattened.contains(&symbol("a")));
+    assert!(flattened.contains(&symbol("c")));
 }
 
 #[test]
@@ -1462,8 +1452,8 @@ fn self_references_report_a_dependency_cycle() {
             .any(|diagnostic| { diagnostic.code().as_str() == "dependency_cycle" })
     );
     assert_eq!(
-        snapshot.freshness(&symbol("loop")),
-        Some(project_model::Freshness::Invalid)
+        snapshot.node_state(&symbol("loop")),
+        Some(NodeState::Invalid)
     );
     assert!(plan_run(&snapshot, &[symbol("loop")]).is_err());
 }
@@ -1914,14 +1904,8 @@ fn two_node_cycles_are_invalid_instead_of_recursing() {
             r#"{"version":2,"node":"b","src":"media/outputs/b-1.mp4"}"#,
         ));
     let snapshot = update_snapshot(None, update);
-    assert_eq!(
-        snapshot.freshness(&symbol("a")),
-        Some(project_model::Freshness::Invalid)
-    );
-    assert_eq!(
-        snapshot.freshness(&symbol("b")),
-        Some(project_model::Freshness::Invalid)
-    );
+    assert_eq!(snapshot.node_state(&symbol("a")), Some(NodeState::Invalid));
+    assert_eq!(snapshot.node_state(&symbol("b")), Some(NodeState::Invalid));
 }
 
 #[test]
@@ -2146,65 +2130,6 @@ fn system_context_inputs_inject_text_before_the_prompt() {
         .expect("the context is injected");
     let prompt = text.find("继续写").expect("the prompt is kept");
     assert!(context < prompt, "{text}");
-}
-
-#[test]
-fn removing_a_run_digest_makes_the_node_and_downstream_stale() {
-    let first = r#"<video-gen id="a" name="甲">
-  <params provider="studio" model="video-preview" duration="5" />
-  <prompt>旧文本</prompt>
-</video-gen>
-"#;
-    let second = r#"<video-gen id="c" name="丙">
-  <params provider="studio" model="video-preview" duration="5" />
-  <prompt>@{a}</prompt>
-</video-gen>
-"#;
-    let update = SemanticUpdate::new()
-        .with_file(file_delta("canvases/main/nodes/a.xml", first))
-        .with_file(file_delta("canvases/main/nodes/c.xml", second))
-        .with_file(file_delta(
-            "canvases/main/results/a.json",
-            r#"{"version":2,"node":"a","src":"media/outputs/a-1.mp4"}"#,
-        ))
-        .with_file(file_delta(
-            "canvases/main/results/c.json",
-            r#"{"version":2,"node":"c","src":"media/outputs/c-1.mp4"}"#,
-        ))
-        .with_freshness_input(
-            FreshnessInput::new(
-                symbol("a"),
-                NodeCompileState::ready("digest-a"),
-                OutputVerification::Verified,
-            )
-            .with_run_fingerprint("digest-a"),
-        )
-        .with_freshness_input(
-            FreshnessInput::new(
-                symbol("c"),
-                NodeCompileState::ready("digest-c"),
-                OutputVerification::Verified,
-            )
-            .with_run_fingerprint("digest-c"),
-        );
-    let snapshot = update_snapshot(None, update);
-    assert_eq!(
-        snapshot.freshness(&symbol("a")),
-        Some(project_model::Freshness::Fresh)
-    );
-    let changed = first.replace("旧文本", "新文本");
-    let update = SemanticUpdate::new()
-        .with_file(file_delta("canvases/main/nodes/a.xml", &changed))
-        .without_freshness_input(symbol("a"));
-    let snapshot = update_snapshot(Some(&snapshot), update);
-    assert_eq!(
-        snapshot.freshness(&symbol("a")),
-        Some(project_model::Freshness::UnverifiedOutput)
-    );
-    assert_eq!(
-        snapshot.freshness(&symbol("c")),
-        Some(project_model::Freshness::Stale)
-    );
 }
 
 #[test]
@@ -2549,100 +2474,6 @@ fn reference_repair_reports_a_relocated_target_that_does_not_resolve() {
 }
 
 #[test]
-fn freshness_compares_current_fingerprints_and_output_verification() {
-    let node = r#"<video-gen id="a" name="甲">
-  <params provider="studio" model="video-preview" duration="5" />
-  <prompt>旧文本</prompt>
-</video-gen>
-"#;
-    let update = SemanticUpdate::new()
-        .with_file(file_delta("canvases/main/nodes/a.xml", node))
-        .with_file(file_delta(
-            "canvases/main/results/a.json",
-            r#"{"version":2,"node":"a","src":"media/outputs/a-1.mp4"}"#,
-        ));
-    let snapshot = update_snapshot(None, update);
-    let plan = ready_plan(&snapshot, "a", &video_schema(), &MediaFacts::new());
-    let fingerprint = plan.fingerprint().to_owned();
-    let verified = FreshnessInput::new(
-        symbol("a"),
-        NodeCompileState::ready(fingerprint.clone()),
-        OutputVerification::Verified,
-    )
-    .with_run_fingerprint(fingerprint.clone());
-    let snapshot = update_snapshot(
-        Some(&snapshot),
-        SemanticUpdate::new().with_freshness_input(verified),
-    );
-    assert_eq!(snapshot.freshness(&symbol("a")), Some(Freshness::Fresh));
-    let unbound = update_snapshot(
-        Some(&snapshot),
-        SemanticUpdate::new().with_freshness_input(
-            FreshnessInput::new(
-                symbol("a"),
-                NodeCompileState::unbound(fingerprint.clone()),
-                OutputVerification::Verified,
-            )
-            .with_run_fingerprint(fingerprint.clone()),
-        ),
-    );
-    assert_eq!(
-        unbound.freshness(&symbol("a")),
-        Some(Freshness::UnverifiedOutput)
-    );
-    let mismatched = FreshnessInput::new(
-        symbol("a"),
-        NodeCompileState::ready(fingerprint.clone()),
-        OutputVerification::Mismatched,
-    )
-    .with_run_fingerprint(fingerprint.clone());
-    let mismatched = update_snapshot(
-        Some(&snapshot),
-        SemanticUpdate::new().with_freshness_input(mismatched),
-    );
-    assert_eq!(mismatched.freshness(&symbol("a")), Some(Freshness::Stale));
-    let changed = node.replace("旧文本", "新文本");
-    let changed = update_snapshot(
-        Some(&snapshot),
-        SemanticUpdate::new().with_file(file_delta("canvases/main/nodes/a.xml", &changed)),
-    );
-    let changed_plan = ready_plan(&changed, "a", &video_schema(), &MediaFacts::new());
-    assert_ne!(changed_plan.fingerprint(), fingerprint);
-    let stale = FreshnessInput::new(
-        symbol("a"),
-        NodeCompileState::ready(changed_plan.fingerprint()),
-        OutputVerification::Verified,
-    )
-    .with_run_fingerprint(fingerprint);
-    let stale = update_snapshot(
-        Some(&changed),
-        SemanticUpdate::new().with_freshness_input(stale),
-    );
-    assert_eq!(stale.freshness(&symbol("a")), Some(Freshness::Stale));
-    let pending = update_snapshot(
-        Some(&stale),
-        SemanticUpdate::new().with_freshness_input(FreshnessInput::new(
-            symbol("a"),
-            NodeCompileState::Pending,
-            OutputVerification::Verified,
-        )),
-    );
-    assert_eq!(
-        pending.freshness(&symbol("a")),
-        Some(Freshness::PendingFacts)
-    );
-    let invalid = update_snapshot(
-        Some(&stale),
-        SemanticUpdate::new().with_freshness_input(FreshnessInput::new(
-            symbol("a"),
-            NodeCompileState::Invalid,
-            OutputVerification::Verified,
-        )),
-    );
-    assert_eq!(invalid.freshness(&symbol("a")), Some(Freshness::Invalid));
-}
-
-#[test]
 fn schema_fingerprint_uses_content_and_ignores_catalog_version() {
     let node = r#"<image-gen id="a" name="甲">
   <params provider="studio" model="image-preview" />
@@ -2711,169 +2542,6 @@ fn schema_fingerprint_uses_content_and_ignores_catalog_version() {
         base_plan.fingerprint(),
         ready_plan(&snapshot, "a", &changed_limit, &MediaFacts::new()).fingerprint()
     );
-}
-
-#[test]
-fn freshness_keeps_v2_fresh_across_catalog_version_and_stales_on_schema_content() {
-    let node = r#"<image-gen id="a" name="甲">
-  <params provider="studio" model="image-preview" />
-  <prompt>绘画</prompt>
-</image-gen>
-"#;
-    let snapshot = update_snapshot(
-        None,
-        SemanticUpdate::new()
-            .with_file(file_delta("canvases/main/nodes/a.xml", node))
-            .with_file(file_delta(
-                "canvases/main/results/a.json",
-                r#"{"version":2,"node":"a","src":"media/outputs/a-1.png"}"#,
-            )),
-    );
-    let base = image_schema();
-    let base_plan = ready_plan(&snapshot, "a", &base, &MediaFacts::new());
-    let base_fingerprint = base_plan.fingerprint().to_owned();
-    let relabeled = base.clone().with_catalog_version("2026-12-12");
-    let relabeled_plan = ready_plan(&snapshot, "a", &relabeled, &MediaFacts::new());
-    let relabeled_state = NodeCompileState::ready(relabeled_plan.fingerprint())
-        .with_legacy_fingerprint(relabeled_plan.legacy_fingerprint().to_owned());
-    let fresh = update_snapshot(
-        Some(&snapshot),
-        SemanticUpdate::new().with_freshness_input(
-            FreshnessInput::new(symbol("a"), relabeled_state, OutputVerification::Verified)
-                .with_run_fingerprint(base_fingerprint.clone()),
-        ),
-    );
-    assert_eq!(fresh.freshness(&symbol("a")), Some(Freshness::Fresh));
-    let changed = base.clone().with_parameter(
-        "resolution",
-        ParameterRule::new(ParameterValueType::Enum).with_allowed_values(["1080p", "1024"]),
-    );
-    let changed_plan = ready_plan(&snapshot, "a", &changed, &MediaFacts::new());
-    let changed_state = NodeCompileState::ready(changed_plan.fingerprint())
-        .with_legacy_fingerprint(changed_plan.legacy_fingerprint().to_owned());
-    let stale = update_snapshot(
-        Some(&snapshot),
-        SemanticUpdate::new().with_freshness_input(
-            FreshnessInput::new(symbol("a"), changed_state, OutputVerification::Verified)
-                .with_run_fingerprint(base_fingerprint),
-        ),
-    );
-    assert_eq!(stale.freshness(&symbol("a")), Some(Freshness::Stale));
-}
-
-#[test]
-fn freshness_accepts_legacy_fingerprint_records() {
-    let node = r#"<video-gen id="a" name="甲">
-  <params provider="studio" model="video-preview" duration="5" />
-  <prompt>旧文本</prompt>
-</video-gen>
-"#;
-    let snapshot = update_snapshot(
-        None,
-        SemanticUpdate::new()
-            .with_file(file_delta("canvases/main/nodes/a.xml", node))
-            .with_file(file_delta(
-                "canvases/main/results/a.json",
-                r#"{"version":2,"node":"a","src":"media/outputs/a-1.mp4"}"#,
-            )),
-    );
-    let plan = ready_plan(&snapshot, "a", &video_schema(), &MediaFacts::new());
-    let legacy_fingerprint = plan.legacy_fingerprint().to_owned();
-    let compile_state = NodeCompileState::ready(plan.fingerprint())
-        .with_legacy_fingerprint(legacy_fingerprint.clone());
-    let input = FreshnessInput::new(
-        symbol("a"),
-        compile_state,
-        OutputVerification::Verified,
-    )
-    .with_run_fingerprint(legacy_fingerprint.clone());
-    let snapshot = update_snapshot(
-        Some(&snapshot),
-        SemanticUpdate::new().with_freshness_input(input),
-    );
-    assert_eq!(snapshot.freshness(&symbol("a")), Some(Freshness::Fresh));
-    for changed_node in [
-        node.replace("旧文本", "新文本"),
-        node.replace("duration=\"5\"", "duration=\"6\""),
-    ] {
-        let changed_snapshot = update_snapshot(
-            Some(&snapshot),
-            SemanticUpdate::new().with_file(file_delta("canvases/main/nodes/a.xml", &changed_node)),
-        );
-        let changed_plan = ready_plan(&changed_snapshot, "a", &video_schema(), &MediaFacts::new());
-        let changed_state = NodeCompileState::ready(changed_plan.fingerprint())
-            .with_legacy_fingerprint(changed_plan.legacy_fingerprint().to_owned());
-        let stale = update_snapshot(
-            Some(&changed_snapshot),
-            SemanticUpdate::new().with_freshness_input(
-                FreshnessInput::new(symbol("a"), changed_state, OutputVerification::Verified)
-                    .with_run_fingerprint(legacy_fingerprint.clone()),
-            ),
-        );
-        assert_eq!(stale.freshness(&symbol("a")), Some(Freshness::Stale));
-    }
-}
-
-#[test]
-fn freshness_propagates_stale_upstreams_but_respects_locks() {
-    let source = r#"<video-gen id="a" name="甲" locked="true">
-  <params provider="studio" model="video-preview" duration="5" />
-  <prompt>甲</prompt>
-</video-gen>
-"#;
-    let consumer = r#"<video-gen id="c" name="丙">
-  <params provider="studio" model="video-preview" duration="5" />
-  <prompt>@{a}</prompt>
-</video-gen>
-"#;
-    let update = SemanticUpdate::new()
-        .with_file(file_delta("canvases/main/nodes/a.xml", source))
-        .with_file(file_delta("canvases/main/nodes/c.xml", consumer))
-        .with_file(file_delta(
-            "canvases/main/results/a.json",
-            r#"{"version":2,"node":"a","src":"media/outputs/a-1.mp4"}"#,
-        ))
-        .with_file(file_delta(
-            "canvases/main/results/c.json",
-            r#"{"version":2,"node":"c","src":"media/outputs/c-1.mp4"}"#,
-        ));
-    let snapshot = update_snapshot(None, update);
-    let source_fingerprint = ready_plan(&snapshot, "a", &video_schema(), &MediaFacts::new())
-        .fingerprint()
-        .to_owned();
-    let consumer_plan = ready_plan(&snapshot, "c", &video_schema(), &MediaFacts::new());
-    let consumer_fingerprint = consumer_plan.fingerprint().to_owned();
-    let update = SemanticUpdate::new()
-        .with_freshness_input(
-            FreshnessInput::new(
-                symbol("a"),
-                NodeCompileState::ready(source_fingerprint.clone()),
-                OutputVerification::Verified,
-            )
-            .with_run_fingerprint("older-run"),
-        )
-        .with_freshness_input(
-            FreshnessInput::new(
-                symbol("c"),
-                NodeCompileState::ready(consumer_fingerprint.clone()),
-                OutputVerification::Verified,
-            )
-            .with_run_fingerprint(consumer_fingerprint.clone()),
-        );
-    let snapshot = update_snapshot(Some(&snapshot), update);
-    assert_eq!(snapshot.freshness(&symbol("a")), Some(Freshness::Stale));
-    assert_eq!(snapshot.freshness(&symbol("c")), Some(Freshness::Fresh));
-    let update = SemanticUpdate::new().with_freshness_input(
-        FreshnessInput::new(
-            symbol("a"),
-            NodeCompileState::ready(source_fingerprint.clone()),
-            OutputVerification::Mismatched,
-        )
-        .with_run_fingerprint(source_fingerprint),
-    );
-    let snapshot = update_snapshot(Some(&snapshot), update);
-    assert_eq!(snapshot.freshness(&symbol("a")), Some(Freshness::Stale));
-    assert_eq!(snapshot.freshness(&symbol("c")), Some(Freshness::Stale));
 }
 
 #[test]
@@ -2986,7 +2654,7 @@ fn fingerprints_follow_marker_points_and_ranges_but_not_names() {
 }
 
 #[test]
-fn freshness_excludes_owner_conflicts_and_duplicate_ids_from_run_plans() {
+fn run_plans_reject_owner_conflicts_and_duplicate_ids() {
     let twin = r#"<video-gen id="twin" name="双">
   <params provider="studio" model="video-preview" duration="5" />
   <prompt>双</prompt>
@@ -3001,8 +2669,8 @@ fn freshness_excludes_owner_conflicts_and_duplicate_ids_from_run_plans() {
         ));
     let snapshot = update_snapshot(None, update);
     assert_eq!(
-        snapshot.freshness(&symbol("twin")),
-        Some(Freshness::Invalid)
+        snapshot.node_state(&symbol("twin")),
+        Some(NodeState::Invalid)
     );
     assert!(plan_run(&snapshot, &[symbol("twin")]).is_err());
     let first = r#"<video-gen id="a" name="甲">
@@ -3023,8 +2691,8 @@ fn freshness_excludes_owner_conflicts_and_duplicate_ids_from_run_plans() {
         .with_file(file_delta("canvases/main/results/a.json", shared))
         .with_file(file_delta("canvases/main/results/b.json", other));
     let snapshot = update_snapshot(None, update);
-    assert_eq!(snapshot.freshness(&symbol("a")), Some(Freshness::Invalid));
-    assert_eq!(snapshot.freshness(&symbol("b")), Some(Freshness::Invalid));
+    assert_eq!(snapshot.node_state(&symbol("a")), Some(NodeState::Invalid));
+    assert_eq!(snapshot.node_state(&symbol("b")), Some(NodeState::Invalid));
     assert!(plan_run(&snapshot, &[symbol("a")]).is_err());
     let both_kinds = r#"<video-gen id="both" name="双份">
   <params provider="studio" model="video-preview" duration="5" />
@@ -3040,8 +2708,8 @@ fn freshness_excludes_owner_conflicts_and_duplicate_ids_from_run_plans() {
         .with_file(file_delta("canvases/main/results/both.md", "text output"));
     let snapshot = update_snapshot(None, update);
     assert_eq!(
-        snapshot.freshness(&symbol("both")),
-        Some(Freshness::Invalid)
+        snapshot.node_state(&symbol("both")),
+        Some(NodeState::Invalid)
     );
     assert!(plan_run(&snapshot, &[symbol("both")]).is_err());
 }
@@ -3061,22 +2729,9 @@ fn invalid_sources_keep_last_valid_rows_and_block_dependent_nodes() {
             r#"{"version":2,"node":"consumer","src":"media/outputs/consumer.mp4"}"#,
         ));
     let snapshot = update_snapshot(None, update);
-    let plan = ready_plan(&snapshot, "consumer", &video_schema(), &MediaFacts::new());
-    let fingerprint = plan.fingerprint().to_owned();
-    let snapshot = update_snapshot(
-        Some(&snapshot),
-        SemanticUpdate::new().with_freshness_input(
-            FreshnessInput::new(
-                symbol("consumer"),
-                NodeCompileState::ready(fingerprint.clone()),
-                OutputVerification::Verified,
-            )
-            .with_run_fingerprint(fingerprint),
-        ),
-    );
     assert_eq!(
-        snapshot.freshness(&symbol("consumer")),
-        Some(Freshness::Fresh)
+        snapshot.node_state(&symbol("consumer")),
+        Some(NodeState::Ready)
     );
     let broken = r#"<entity id="linxiao" kind="character" name="林霄">
   <variant id="default" name="少年">
@@ -3097,8 +2752,8 @@ fn invalid_sources_keep_last_valid_rows_and_block_dependent_nodes() {
             .any(|diagnostic| { diagnostic.code().as_str() == "upstream_source_invalid" })
     );
     assert_eq!(
-        broken.freshness(&symbol("consumer")),
-        Some(Freshness::Invalid)
+        broken.node_state(&symbol("consumer")),
+        Some(NodeState::Invalid)
     );
 }
 

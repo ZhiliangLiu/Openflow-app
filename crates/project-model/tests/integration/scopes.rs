@@ -325,10 +325,10 @@ fn canvases_keep_independent_nodes_outputs_and_references() {
         Some(("media/outputs/b.png", project_model::MediaType::Image))
     );
     assert_eq!(
-        snapshot.freshness_in(&NodeKey::new(canvas_a.clone(), id("shot01"))),
-        Some(project_model::Freshness::UnverifiedOutput)
+        snapshot.node_state_in(&NodeKey::new(canvas_a.clone(), id("shot01"))),
+        Some(project_model::NodeState::Ready)
     );
-    assert_eq!(snapshot.freshness(&id("shot01")), None);
+    assert_eq!(snapshot.node_state(&id("shot01")), None);
     let references_a = snapshot.references_in(&canvas_a, &target("shot01"));
     assert_eq!(references_a.len(), 1);
     assert_eq!(references_a[0].path(), "canvases/canvas-a/nodes/probe_a.xml");

@@ -33,7 +33,7 @@ Use for creating or updating global Library entities under `entities/**/*.xml` a
 5. Confirm compute-consuming image generation batches with the user before triggering generation.
 6. Linking reference-sheet generation nodes to entities:
    - Always read `protocol/gen-node` and `protocol/mentions` before authoring `<image-gen>` nodes.
-   - Reuse the entity's description in `<prompt>` via `@{<entity>#desc}` (or `@{<entity>/<variant>#desc}` for non-default variants) instead of copying description text verbatim or using bare `@{<entity>}` (bare references consume the primary image and create self-read staleness when saving back).
+   - Reuse the entity's description in `<prompt>` via `@{<entity>#desc}` (or `@{<entity>/<variant>#desc}` for non-default variants) instead of copying description text verbatim or using bare `@{<entity>}` (bare references also consume and bind the primary image).
    - For a non-default variant that should preserve the base identity of `default`, bind the default primary image in `<inputs>` using `<ref role="reference-image" target="<entity>/default#image" />` while keeping `@{<entity>/<variant>#desc}` in `<prompt>`.
    - Never create image generation nodes for `voice` entities; `voice` entities are audio-only.
    - Ordinary node creation, execution, and adoption never write back to `entities/**/*.xml`. Only an explicit user-confirmed save action copies the chosen image into `media/imports/` and inserts `<media>` into the target variant (Save to entity or Save as new variant). To reuse a result elsewhere, save it into the entity variant and reference the entity.
