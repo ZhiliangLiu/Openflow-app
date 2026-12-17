@@ -698,11 +698,19 @@ impl Element for GraphCanvas {
             window,
         );
         let inputs = frame.inputs.clone();
+        let over_canvas_target = frame.hovered_node.is_some()
+            || frame.hovered_edge.is_some()
+            || frame.port_hovered_node.is_some();
         let cursor = {
             let interaction = frame.interaction.borrow();
             if interaction.is_panning() {
                 CursorStyle::ClosedHand
             } else if interaction.space_pan() || inputs.config.tool == GraphTool::Pan {
+                CursorStyle::OpenHand
+            } else if inputs.config.tool == GraphTool::Select
+                && !interaction.is_gesture_active()
+                && !over_canvas_target
+            {
                 CursorStyle::OpenHand
             } else {
                 CursorStyle::Arrow

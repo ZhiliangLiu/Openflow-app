@@ -173,6 +173,7 @@ enum GestureState {
 struct Pressed {
     target: PressTarget,
     button: MouseButton,
+    shift: bool,
     start_screen: PixelPoint,
     start_world: Point,
     start_viewport: Viewport,
@@ -620,6 +621,7 @@ fn handle_mouse_down(
             let pressed = Pressed {
                 target,
                 button: MouseButton::Left,
+                shift: event.modifiers.shift,
                 start_screen: event.position,
                 start_world: world,
                 start_viewport: inputs.viewport,
@@ -1046,8 +1048,13 @@ fn begin_gesture(
             update_resize(interaction, inputs, &resizing, position, window);
         }
         PressTarget::Edge(_) => {}
-        PressTarget::Canvas => match inputs.config.tool {
-            GraphTool::Marquee => {
+        PressTarget::Canvas => {
+            let start_marquee = match inputs.config.tool {
+                GraphTool::Select => pressed.shift,
+                GraphTool::Marquee => true,
+                GraphTool::Pan => false,
+            };
+            if start_marquee {
                 clear_hovered(interaction, inputs, window, cx);
                 let marquee = Marquee {
                     start_world: pressed.start_world,
@@ -1076,8 +1083,7 @@ fn begin_gesture(
                 if changed {
                     emit(inputs, GraphEvent::SelectionChanged(selection), window, cx);
                 }
-            }
-            GraphTool::Pan => {
+            } else {
                 clear_hovered(interaction, inputs, window, cx);
                 {
                     let mut state = interaction.borrow_mut();
@@ -1101,8 +1107,7 @@ fn begin_gesture(
                     emit(inputs, GraphEvent::ViewportChanged(viewport), window, cx);
                 }
             }
-            GraphTool::Select => {}
-        },
+        }
     }
 }
 
@@ -1854,6 +1859,7 @@ mod tests {
         let pressed = GestureState::Pressed(Pressed {
             target: PressTarget::Canvas,
             button: MouseButton::Left,
+            shift: false,
             start_screen: gpui_kit::point(px(10.0), px(20.0)),
             start_world: Point::new(10.0, 20.0),
             start_viewport: Viewport::default(),
