@@ -66,6 +66,7 @@ pub struct AppState {
     semantic_candidates: HashMap<app::NodeKey, Vec<app::CandidateTake>>,
     active_generation_tasks: HashMap<app::SymbolId, app::TaskId>,
     starting_generation_nodes: HashSet<app::SymbolId>,
+    queued_generations: HashMap<app::SymbolId, u8>,
     active_canvas: Option<WorkspacePath>,
     pending_agent_session: Option<app::SessionFile>,
     prompt_drafts: BTreeMap<app::SymbolId, String>,
@@ -114,6 +115,7 @@ impl AppState {
             semantic_candidates: HashMap::new(),
             active_generation_tasks: HashMap::new(),
             starting_generation_nodes: HashSet::new(),
+            queued_generations: HashMap::new(),
             active_canvas: local_state_canvas(&handle),
             pending_agent_session: None,
             prompt_drafts: BTreeMap::new(),
@@ -238,8 +240,11 @@ impl AppState {
                     self.document_saves.clear();
                     self.prompt_drafts.clear();
                     self.semantic_candidates.clear();
-                    self.active_generation_tasks.clear();
-                    self.starting_generation_nodes.clear();
+                    reset_project_generation_state(
+                        &mut self.active_generation_tasks,
+                        &mut self.starting_generation_nodes,
+                        &mut self.queued_generations,
+                    );
                 }
                 self.project = project;
                 self.refresh_active_canvas();
@@ -588,6 +593,48 @@ impl AppState {
         }
     }
 
+    pub fn enqueue_generation(
+        &mut self,
+        node: app::SymbolId,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> u8 {
+        let (count, changed) = enqueue_queued_generation(&mut self.queued_generations, node);
+        if changed {
+            cx.emit(AppStateEvent::TasksUpdated);
+            cx.notify();
+        }
+        count
+    }
+
+    pub fn queued_generation_count(&self, node: &app::SymbolId) -> u8 {
+        queued_generation_count(&self.queued_generations, node)
+    }
+
+    pub fn take_queued_generation(
+        &mut self,
+        node: &app::SymbolId,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> bool {
+        if take_queued_generation_entry(&mut self.queued_generations, node) {
+            cx.emit(AppStateEvent::TasksUpdated);
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn clear_queued_generations(
+        &mut self,
+        node: &app::SymbolId,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        if clear_queued_generation_entry(&mut self.queued_generations, node) {
+            cx.emit(AppStateEvent::TasksUpdated);
+            cx.notify();
+        }
+    }
+
     pub fn active_generation_task_id(&self, node: &app::SymbolId) -> Option<&app::TaskId> {
         self.active_generation_tasks.get(node)
     }
@@ -794,6 +841,7 @@ impl AppState {
         self.refresh_projects(cx);
         self.refresh_plugins(cx);
         if project_changed {
+            self.queued_generations.clear();
             cx.emit(AppStateEvent::ProjectChanged);
         }
         cx.emit(AppStateEvent::SnapshotReplaced);
@@ -922,6 +970,56 @@ fn is_generating_state(state: &app::TaskState) -> bool {
     matches!(state, app::TaskState::Queued | app::TaskState::Running)
 }
 
+pub const MAX_QUEUED_GENERATIONS: u8 = 9;
+
+fn reset_project_generation_state(
+    active_generation_tasks: &mut HashMap<app::SymbolId, app::TaskId>,
+    starting_generation_nodes: &mut HashSet<app::SymbolId>,
+    queued_generations: &mut HashMap<app::SymbolId, u8>,
+) {
+    active_generation_tasks.clear();
+    starting_generation_nodes.clear();
+    queued_generations.clear();
+}
+
+fn enqueue_queued_generation(
+    queued: &mut HashMap<app::SymbolId, u8>,
+    node: app::SymbolId,
+) -> (u8, bool) {
+    let count = queued.entry(node).or_insert(0);
+    if *count >= MAX_QUEUED_GENERATIONS {
+        return (*count, false);
+    }
+    *count = count.saturating_add(1);
+    (*count, true)
+}
+
+fn queued_generation_count(queued: &HashMap<app::SymbolId, u8>, node: &app::SymbolId) -> u8 {
+    queued.get(node).copied().unwrap_or(0)
+}
+
+fn take_queued_generation_entry(
+    queued: &mut HashMap<app::SymbolId, u8>,
+    node: &app::SymbolId,
+) -> bool {
+    let Some(count) = queued.get(node).copied() else {
+        return false;
+    };
+    if count > 1 {
+        queued.insert(node.clone(), count - 1);
+    } else {
+        queued.remove(node);
+    }
+    true
+}
+
+fn clear_queued_generation_entry(
+    queued: &mut HashMap<app::SymbolId, u8>,
+    node: &app::SymbolId,
+) -> bool {
+    queued.remove(node).is_some()
+}
+
 fn track_generation_task(
     active: &mut HashMap<app::SymbolId, app::TaskId>,
     node: app::SymbolId,
@@ -961,10 +1059,12 @@ impl gpui_kit::EventEmitter<AppStateEvent> for AppState {}
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     use super::{
+        MAX_QUEUED_GENERATIONS, clear_queued_generation_entry, enqueue_queued_generation,
         is_finished, is_template_path, prune_active_generation_tasks, prune_oldest_finished,
+        queued_generation_count, reset_project_generation_state, take_queued_generation_entry,
         track_generation_task, untrack_generation_task,
     };
     use app::{AppError, ErrorCode, SymbolId, TaskId, TaskState, WorkspacePath};
@@ -1080,5 +1180,70 @@ mod tests {
                 .map(|state| matches!(state, TaskState::Queued | TaskState::Running))
         });
         assert!(!active.contains_key(&shot));
+    }
+
+    #[test]
+    fn queued_generation_enqueue_increments_up_to_the_limit() {
+        let node = SymbolId::parse("shot").expect("node");
+        let mut queued = HashMap::new();
+        assert_eq!(
+            enqueue_queued_generation(&mut queued, node.clone()),
+            (1, true)
+        );
+        assert_eq!(
+            enqueue_queued_generation(&mut queued, node.clone()),
+            (2, true)
+        );
+        assert_eq!(queued_generation_count(&queued, &node), 2);
+        for _ in 0..20 {
+            enqueue_queued_generation(&mut queued, node.clone());
+        }
+        assert_eq!(
+            queued_generation_count(&queued, &node),
+            MAX_QUEUED_GENERATIONS
+        );
+        assert_eq!(
+            enqueue_queued_generation(&mut queued, node),
+            (MAX_QUEUED_GENERATIONS, false)
+        );
+    }
+
+    #[test]
+    fn taking_a_queued_generation_decrements_and_reports_zero() {
+        let node = SymbolId::parse("shot").expect("node");
+        let mut queued = HashMap::new();
+        assert!(!take_queued_generation_entry(&mut queued, &node));
+        enqueue_queued_generation(&mut queued, node.clone());
+        enqueue_queued_generation(&mut queued, node.clone());
+        assert!(take_queued_generation_entry(&mut queued, &node));
+        assert_eq!(queued_generation_count(&queued, &node), 1);
+        assert!(take_queued_generation_entry(&mut queued, &node));
+        assert_eq!(queued_generation_count(&queued, &node), 0);
+        assert!(!take_queued_generation_entry(&mut queued, &node));
+    }
+
+    #[test]
+    fn clearing_queued_generations_resets_only_that_node() {
+        let node = SymbolId::parse("shot").expect("node");
+        let other = SymbolId::parse("hero").expect("other");
+        let mut queued = HashMap::new();
+        enqueue_queued_generation(&mut queued, node.clone());
+        enqueue_queued_generation(&mut queued, other.clone());
+        assert!(clear_queued_generation_entry(&mut queued, &node));
+        assert_eq!(queued_generation_count(&queued, &node), 0);
+        assert_eq!(queued_generation_count(&queued, &other), 1);
+        assert!(!clear_queued_generation_entry(&mut queued, &node));
+    }
+
+    #[test]
+    fn project_change_clears_queued_generations() {
+        let node = SymbolId::parse("shot").expect("node");
+        let mut active = HashMap::from([(node.clone(), TaskId::new())]);
+        let mut starting = HashSet::from([node.clone()]);
+        let mut queued = HashMap::from([(node, 2)]);
+        reset_project_generation_state(&mut active, &mut starting, &mut queued);
+        assert!(active.is_empty());
+        assert!(starting.is_empty());
+        assert!(queued.is_empty());
     }
 }
