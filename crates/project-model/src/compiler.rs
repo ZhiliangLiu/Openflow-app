@@ -1344,14 +1344,18 @@ fn apply_delta(
                 snapshot
                     .media_outputs
                     .insert(key.clone(), source_path.clone());
+                snapshot
+                    .media_outputs_by_file
+                    .insert(output_path.clone(), (key.clone(), source_path.clone()));
                 snapshot.output_files.insert(output_path.clone(), key);
             }
             for output in &source.text_outputs {
                 let key = NodeKey::new(source.scope.clone(), output.node().clone());
                 impacted.insert(key.clone());
+                snapshot.text_outputs.insert(key.clone(), output.clone());
                 snapshot
-                    .text_outputs
-                    .insert(key.clone(), output.clone());
+                    .text_outputs_by_file
+                    .insert(path.clone(), (key.clone(), output.clone()));
                 snapshot.output_files.insert(path.clone(), key);
             }
         }
@@ -1414,11 +1418,13 @@ fn remove_file(snapshot: &mut SemanticSnapshot, path: &str) {
                 .rows
                 .get(address)
                 .map(|row| (row.scope.clone(), row.address.clone()));
-            if let Some((scope, local_address)) = row_info {
-                detach_child(snapshot, &scope, &local_address);
-            }
             remove_root_row(snapshot, address);
             remove_row(snapshot, address, path);
+            if let Some((scope, local_address)) = row_info
+                && !snapshot.rows.contains_key(address)
+            {
+                detach_child(snapshot, &scope, &local_address);
+            }
         }
     }
     if let Some(usages) = snapshot.file_usages.remove(path) {
@@ -1432,9 +1438,31 @@ fn remove_file(snapshot: &mut SemanticSnapshot, path: &str) {
     snapshot.files.remove(path);
     if let Some(node) = snapshot.output_files.remove(path) {
         if path.ends_with(".json") {
-            snapshot.media_outputs.remove(&node);
+            snapshot.media_outputs_by_file.remove(path);
+            let survivor = snapshot
+                .media_outputs_by_file
+                .iter()
+                .filter(|(_, (entry_node, _))| entry_node == &node)
+                .min_by(|(left, _), (right, _)| left.cmp(right))
+                .map(|(_, (_, source_path))| source_path.clone());
+            if let Some(source_path) = survivor {
+                snapshot.media_outputs.insert(node, source_path);
+            } else {
+                snapshot.media_outputs.remove(&node);
+            }
         } else {
-            snapshot.text_outputs.remove(&node);
+            snapshot.text_outputs_by_file.remove(path);
+            let survivor = snapshot
+                .text_outputs_by_file
+                .iter()
+                .filter(|(_, (entry_node, _))| entry_node == &node)
+                .min_by(|(left, _), (right, _)| left.cmp(right))
+                .map(|(_, (_, output))| output.clone());
+            if let Some(output) = survivor {
+                snapshot.text_outputs.insert(node, output);
+            } else {
+                snapshot.text_outputs.remove(&node);
+            }
         }
     }
 }
@@ -6764,7 +6792,10 @@ fn collect_consumed_references(
 #[cfg(test)]
 mod tests {
     use super::{ParameterRule, ParameterValueType, parse_source, parse_source_in_scope, update_snapshot};
-    use crate::contracts::{DiagnosticCode, SemanticUpdate, SourceFile};
+    use crate::contracts::{
+        DiagnosticCode, FileDelta, MediaType, NodeKey, SemanticUpdate, SourceFile, SymbolId,
+        SymbolScope,
+    };
     use std::sync::Arc;
 
     #[test]
@@ -6938,5 +6969,138 @@ mod tests {
         assert_eq!(ranged.validate("5.5"), Ok(()));
         assert_eq!(ranged.validate("NaN"), Err("a number".to_owned()));
         assert_eq!(ranged.validate("inf"), Err("a number".to_owned()));
+    }
+
+    #[test]
+    fn removing_duplicate_entity_file_preserves_surviving_child_index() {
+        let entity = "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc>Base</desc></variant></entity>\n";
+        let first = parse_source(
+            SourceFile::new(
+                "entities/hero-a.xml".to_owned(),
+                "r1".to_owned(),
+                Arc::from(entity.as_bytes()),
+            ),
+            None,
+        );
+        let second = parse_source(
+            SourceFile::new(
+                "entities/hero-b.xml".to_owned(),
+                "r1".to_owned(),
+                Arc::from(entity.as_bytes()),
+            ),
+            None,
+        );
+        let snapshot = update_snapshot(
+            None,
+            SemanticUpdate::new().with_file(first).with_file(second),
+        );
+        assert_eq!(
+            snapshot.children_of("hero"),
+            Some(&["hero/default".to_owned()][..])
+        );
+
+        let after_first_removal = update_snapshot(
+            Some(&snapshot),
+            SemanticUpdate::new().with_file(FileDelta::remove("entities/hero-a.xml")),
+        );
+        assert_eq!(
+            after_first_removal.children_of("hero"),
+            Some(&["hero/default".to_owned()][..])
+        );
+
+        let after_second_removal = update_snapshot(
+            Some(&after_first_removal),
+            SemanticUpdate::new().with_file(FileDelta::remove("entities/hero-b.xml")),
+        );
+        assert_eq!(after_second_removal.children_of("hero"), None);
+    }
+
+    #[test]
+    fn removing_conflicting_output_file_restores_surviving_media_and_text_outputs()
+    -> Result<(), String> {
+        let canvas = SymbolId::parse("main").map_err(|error| format!("{error:?}"))?;
+        let scope = SymbolScope::Canvas(canvas);
+        let media_a = parse_source_in_scope(
+            SourceFile::new(
+                "canvases/a/results/shot02.json".to_owned(),
+                "r1".to_owned(),
+                Arc::from(
+                    r#"{"version":2,"node":"shot02","src":"media/outputs/shot02-a.png"}"#
+                        .as_bytes(),
+                ),
+            ),
+            None,
+            scope.clone(),
+        );
+        let media_b = parse_source_in_scope(
+            SourceFile::new(
+                "canvases/b/results/shot02.json".to_owned(),
+                "r1".to_owned(),
+                Arc::from(
+                    r#"{"version":2,"node":"shot02","src":"media/outputs/shot02-b.png"}"#
+                        .as_bytes(),
+                ),
+            ),
+            None,
+            scope.clone(),
+        );
+        let text_a = parse_source_in_scope(
+            SourceFile::new(
+                "canvases/a/results/shot03.md".to_owned(),
+                "r1".to_owned(),
+                Arc::from("alpha text\n".as_bytes()),
+            ),
+            None,
+            scope.clone(),
+        );
+        let text_b = parse_source_in_scope(
+            SourceFile::new(
+                "canvases/b/results/shot03.md".to_owned(),
+                "r1".to_owned(),
+                Arc::from("beta text\n".as_bytes()),
+            ),
+            None,
+            scope.clone(),
+        );
+        let snapshot = update_snapshot(
+            None,
+            SemanticUpdate::new()
+                .with_file(media_a)
+                .with_file(media_b)
+                .with_file(text_a)
+                .with_file(text_b),
+        );
+        let media_node = SymbolId::parse("shot02").map_err(|error| format!("{error:?}"))?;
+        let text_node = SymbolId::parse("shot03").map_err(|error| format!("{error:?}"))?;
+        let media_key = NodeKey::new(scope.clone(), media_node);
+        let text_key = NodeKey::new(scope, text_node);
+
+        let after_removing_b = update_snapshot(
+            Some(&snapshot),
+            SemanticUpdate::new()
+                .with_file(FileDelta::remove("canvases/b/results/shot02.json"))
+                .with_file(FileDelta::remove("canvases/b/results/shot03.md")),
+        );
+        assert_eq!(
+            after_removing_b.output_media_in(&media_key),
+            Some(("media/outputs/shot02-a.png", MediaType::Image))
+        );
+        assert_eq!(
+            after_removing_b
+                .text_outputs
+                .get(&text_key)
+                .map(|output| output.body()),
+            Some("alpha text\n")
+        );
+
+        let after_removing_all = update_snapshot(
+            Some(&after_removing_b),
+            SemanticUpdate::new()
+                .with_file(FileDelta::remove("canvases/a/results/shot02.json"))
+                .with_file(FileDelta::remove("canvases/a/results/shot03.md")),
+        );
+        assert_eq!(after_removing_all.output_media_in(&media_key), None);
+        assert!(after_removing_all.text_outputs.get(&text_key).is_none());
+        Ok(())
     }
 }

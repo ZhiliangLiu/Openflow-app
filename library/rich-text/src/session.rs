@@ -7,7 +7,9 @@ use std::sync::{Arc, OnceLock};
 use gpui_kit::base::UndoHistory;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::contracts::{EditError, ReferenceCatalog, SearchMode, SourceHighlight, SourceHighlightTone};
+use crate::contracts::{
+    EditError, ReferenceCatalog, SearchMode, SourceHighlight, SourceHighlightTone,
+};
 use crate::document::{
     Block, BlockContent, BlockId, Leaf, LeafProjection, Mark, MarkSpan, Position, Selection,
     SourceDocument, content_fingerprint, heading_anchor, project_leaf,
@@ -88,6 +90,7 @@ pub(crate) enum SessionChange {
 pub(crate) struct Composition {
     pub(crate) position: Position,
     pub(crate) replaced: std::ops::Range<usize>,
+    pub(crate) replace_selection: Option<Selection>,
     pub(crate) text: String,
     pub(crate) selected: Option<std::ops::Range<usize>>,
 }
@@ -228,14 +231,12 @@ impl EditSession {
         };
         let mut occurrences = Vec::new();
         let mut search_from = 0;
-        while search_from < raw.len() && let Some(found) = raw[search_from..].find(&leaf.text) {
+        while search_from < raw.len()
+            && let Some(found) = raw[search_from..].find(&leaf.text)
+        {
             let start = search_from + found;
             occurrences.push(start..start + leaf.text.len());
-            let step = raw[start..]
-                .chars()
-                .next()
-                .map(char::len_utf8)
-                .unwrap_or(1);
+            let step = raw[start..].chars().next().map(char::len_utf8).unwrap_or(1);
             search_from = start + step;
         }
         if occurrences.is_empty() {
@@ -265,6 +266,10 @@ impl EditSession {
         }
         converted.sort_by_key(|(range, _)| (range.start, range.end));
         converted
+    }
+
+    pub(crate) fn references(&self) -> &ReferenceCatalog {
+        &self.references
     }
 
     pub(crate) fn set_references(&mut self, references: ReferenceCatalog) -> SessionChange {
@@ -918,11 +923,19 @@ impl EditSession {
         if read_only == self.read_only {
             return SessionChange::Unchanged;
         }
-        if read_only {
-            self.composition = None;
-        }
+        let cleared_block = if read_only {
+            self.composition.take().map(|composition| {
+                self.composition_revision = self.composition_revision.wrapping_add(1);
+                composition.position.block
+            })
+        } else {
+            None
+        };
         self.read_only = read_only;
-        SessionChange::Selection
+        match cleared_block {
+            Some(block) => SessionChange::Display(block),
+            None => SessionChange::Selection,
+        }
     }
 
     pub(crate) fn edit(&mut self, operation: EditOperation) -> Result<SessionChange, EditError> {
@@ -1161,18 +1174,20 @@ impl EditSession {
             .ordered(&normalized)
             .ok_or(EditError::InvalidEdit)?;
         let same_leaf = start.block == end.block && start.leaf == end.leaf;
-        self.selection = Selection::caret(start);
-        let position = start;
+        let replace_selection = (!same_leaf).then_some(normalized);
         let replaced = if same_leaf {
             start.offset..end.offset
         } else {
             start.offset..start.offset
         };
+        let position = start;
+        self.selection = Selection::caret(start);
         self.stored_marks = None;
         self.typing_end = None;
         self.composition = Some(Composition {
             position,
             replaced,
+            replace_selection,
             text: text.to_string(),
             selected,
         });
@@ -1194,19 +1209,27 @@ impl EditSession {
         };
         self.composition_revision = self.composition_revision.wrapping_add(1);
         let effective = text.unwrap_or(&composition.text).to_string();
-        if effective.is_empty() && composition.replaced.is_empty() {
+        if effective.is_empty()
+            && composition.replaced.is_empty()
+            && composition.replace_selection.is_none()
+        {
             tracing::trace!(phase = "commit", utf8_len = 0, "rich text composition");
             return Ok(SessionChange::Display(composition.position.block));
         }
-        let selection = Selection::caret(Position {
-            offset: composition.replaced.start,
-            ..composition.position
-        });
-        let operation = EditOperation::ReplaceRange {
-            block: composition.position.block,
-            leaf: composition.position.leaf,
-            range: composition.replaced.clone(),
-            text: effective.clone(),
+        let (selection, operation) = match composition.replace_selection {
+            Some(selection) => (selection, EditOperation::InsertText(effective.clone())),
+            None => (
+                Selection::caret(Position {
+                    offset: composition.replaced.start,
+                    ..composition.position
+                }),
+                EditOperation::ReplaceRange {
+                    block: composition.position.block,
+                    leaf: composition.position.leaf,
+                    range: composition.replaced.clone(),
+                    text: effective.clone(),
+                },
+            ),
         };
         let transaction = editing::plan(&self.document, &selection, None, operation)?;
         let change = self.commit(transaction, false)?;
@@ -1924,9 +1947,9 @@ mod tests {
             .commit_composition(Some("你"))
             .expect("composition commits");
         assert!(matches!(change, SessionChange::Content(_)));
-        assert_eq!(leaf_text(&session, 0), "a你b");
-        assert_eq!(leaf_text(&session, 1), "cd");
-        assert_eq!(session.edited_source(), Some("a你b\n\ncd\n"));
+        assert_eq!(session.document().blocks.len(), 1);
+        assert_eq!(leaf_text(&session, 0), "a你d");
+        assert_eq!(session.edited_source(), Some("a你d\n"));
     }
 
     #[test]
@@ -2166,7 +2189,10 @@ mod tests {
         let reference_start = raw.find("@{linxiao}").expect("reference");
         session.set_source_highlights(vec![
             SourceHighlight::new(0..5, SourceHighlightTone::Removed),
-            SourceHighlight::new(reference_start..reference_start + 10, SourceHighlightTone::Added),
+            SourceHighlight::new(
+                reference_start..reference_start + 10,
+                SourceHighlightTone::Added,
+            ),
             SourceHighlight::new(reference_start + 10..raw.len(), SourceHighlightTone::Added),
         ]);
         let highlights = session.coordinate_source_highlights(block, &leaf, &projection);
@@ -2175,10 +2201,8 @@ mod tests {
         assert_eq!(highlights[1].0, 6..9);
         assert_eq!(highlights[1].1, SourceHighlightTone::Added);
         assert_eq!(highlights[2].0, 9..14);
-        let changed = session.set_source_highlights(vec![SourceHighlight::new(
-            0..5,
-            SourceHighlightTone::Added,
-        )]);
+        let changed = session
+            .set_source_highlights(vec![SourceHighlight::new(0..5, SourceHighlightTone::Added)]);
         assert_eq!(changed, SessionChange::Projection);
         assert_eq!(
             session.set_source_highlights(vec![SourceHighlight::new(
@@ -2189,4 +2213,47 @@ mod tests {
         );
     }
 
+    #[test]
+    fn set_read_only_clears_active_composition_and_returns_display_change() {
+        let mut session = session(
+            "ab
+",
+        );
+        let block = session.document().blocks[0].id;
+        session.compose("ni", None).expect("composition starts");
+        let revision_before = session.composition_revision;
+        assert_eq!(session.set_read_only(true), SessionChange::Display(block));
+        assert!(session.composition().is_none());
+        assert_ne!(session.composition_revision, revision_before);
+        let display = session.display_leaf(block, 0).expect("display leaf");
+        assert_eq!(display.text, "ab");
+    }
+
+    #[test]
+    fn compose_over_multi_block_selection_deletes_selected_range() {
+        let mut session = session(
+            "alpha
+
+beta
+",
+        );
+        let selection = Selection {
+            anchor: caret(&session, 0, 0, 2),
+            head: caret(&session, 1, 0, 2),
+        };
+        session.set_selection(selection);
+        let change = session.compose("中", None).expect("composition starts");
+        assert!(matches!(change, SessionChange::Display(_)));
+        assert_eq!(session.edited_source(), None);
+        session
+            .commit_composition(None)
+            .expect("composition commits");
+        assert_eq!(
+            session.edited_source(),
+            Some(
+                "al中ta
+"
+            )
+        );
+    }
 }

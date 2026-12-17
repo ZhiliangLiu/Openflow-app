@@ -31,6 +31,8 @@ const OPENFLOW_USER_AGENT: &str = concat!("Openflow/", env!("CARGO_PKG_VERSION")
 const SESSION_ID_TEMPLATE: &str = "{{session_id}}";
 const OPENCODE_SESSION_HEADER: &str = "x-opencode-session";
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+const STREAM_RESPONSE_HEADER_TIMEOUT: Duration = STREAM_IDLE_TIMEOUT;
+const ERROR_BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_SSE_EVENT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ACCUMULATED_BLOCK_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ACTIVE_STREAM_BLOCKS: usize = 256;
@@ -113,18 +115,15 @@ pub(crate) async fn stream(
             add_files_beta(&mut headers)?;
         }
         let request_started = Instant::now();
-        let response = tokio::select! {
-            _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
-            response = client.http.post(url).headers(headers).json(&body).send() => {
-                response.map_err(|error| {
-                    let error = ProviderError::Network {
-                        message: crate::redact::sanitize(&error.to_string(), client.secret_value()),
-                    };
-                    log_provider_failure(&provider_id, &model_id, None, None, None, &error);
-                    error
-                })?
-            }
-        };
+        let response = send_request_with_timeout(
+            client.http.post(url).headers(headers).json(&body).send(),
+            &cancel,
+            STREAM_RESPONSE_HEADER_TIMEOUT,
+            &provider_id,
+            &model_id,
+            client.secret_value(),
+        )
+        .await?;
         let status = response.status();
         if !status.is_success() {
             let retry_after = response
@@ -132,7 +131,12 @@ pub(crate) async fn stream(
                 .get(reqwest::header::RETRY_AFTER)
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.trim().parse::<u64>().ok());
-            let error_body = read_error_body(response).await;
+            let error_body = read_error_body_with_timeout(
+                read_error_body(response),
+                &cancel,
+                ERROR_BODY_READ_TIMEOUT,
+            )
+            .await?;
             if !recovered && let Some(files) = files.as_mut() {
                 let stale = stale_file_ids(status.as_u16(), &error_body, &files.referenced_ids());
                 if !stale.is_empty() {
@@ -3224,6 +3228,54 @@ async fn read_error_body(response: reqwest::Response) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
+async fn send_request_with_timeout<F, E>(
+    send: F,
+    cancel: &CancellationToken,
+    timeout: Duration,
+    provider_id: &str,
+    model_id: &str,
+    secret: &str,
+) -> Result<reqwest::Response, ProviderError>
+where
+    F: std::future::Future<Output = Result<reqwest::Response, E>>,
+    E: std::fmt::Display,
+{
+    tokio::select! {
+        _ = cancel.cancelled() => Err(ProviderError::Cancelled),
+        response = tokio::time::timeout(timeout, send) => match response {
+            Ok(Ok(response)) => Ok(response),
+            Ok(Err(error)) => {
+                let error = ProviderError::Network {
+                    message: crate::redact::sanitize(&error.to_string(), secret),
+                };
+                log_provider_failure(provider_id, model_id, None, None, None, &error);
+                Err(error)
+            }
+            Err(_) => {
+                let error = ProviderError::Network {
+                    message: "provider response header timeout".to_owned(),
+                };
+                log_provider_failure(provider_id, model_id, None, None, None, &error);
+                Err(error)
+            }
+        },
+    }
+}
+
+async fn read_error_body_with_timeout<F>(
+    read: F,
+    cancel: &CancellationToken,
+    timeout: Duration,
+) -> Result<String, ProviderError>
+where
+    F: std::future::Future<Output = String>,
+{
+    tokio::select! {
+        _ = cancel.cancelled() => Err(ProviderError::Cancelled),
+        body = tokio::time::timeout(timeout, read) => Ok(body.unwrap_or_default()),
+    }
+}
+
 fn status_error(
     provider_id: &str,
     model_id: &str,
@@ -4199,5 +4251,58 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(error, ProviderError::Network { .. }));
+    }
+
+    #[tokio::test]
+    async fn response_header_and_error_body_timeouts_handle_timeout_and_cancellation() {
+        assert_eq!(STREAM_RESPONSE_HEADER_TIMEOUT, STREAM_IDLE_TIMEOUT);
+        assert_eq!(ERROR_BODY_READ_TIMEOUT, Duration::from_secs(30));
+
+        let err = send_request_with_timeout(
+            std::future::pending::<Result<reqwest::Response, &'static str>>(),
+            &CancellationToken::new(),
+            Duration::from_millis(10),
+            "provider",
+            "model",
+            "",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            ProviderError::Network { ref message } if message == "provider response header timeout"
+        ));
+
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let err = send_request_with_timeout(
+            std::future::pending::<Result<reqwest::Response, &'static str>>(),
+            &cancelled,
+            Duration::from_secs(5),
+            "provider",
+            "model",
+            "",
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ProviderError::Cancelled));
+
+        let body = read_error_body_with_timeout(
+            std::future::pending::<String>(),
+            &CancellationToken::new(),
+            Duration::from_millis(10),
+        )
+        .await
+        .expect("timed out body");
+        assert!(body.is_empty());
+
+        let err = read_error_body_with_timeout(
+            std::future::pending::<String>(),
+            &cancelled,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, ProviderError::Cancelled));
     }
 }

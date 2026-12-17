@@ -1194,7 +1194,8 @@ impl AgentRuntime {
         message: UserMessage,
         options: RunOptions,
     ) -> Result<SendOutcome, AgentError> {
-        self.send_with_context(session, message, options, None).await
+        self.send_with_context(session, message, options, None)
+            .await
     }
 
     pub async fn send_with_context(
@@ -1223,10 +1224,11 @@ impl AgentRuntime {
             } else {
                 match context.as_ref() {
                     Some(context) => Some(context.clone()),
-                    None => self
-                        .inner
-                        .freeze_project_context(&state, &message, &cancel)
-                        .await?,
+                    None => {
+                        self.inner
+                            .freeze_project_context(&state, &message, &cancel)
+                            .await?
+                    }
                 }
             };
             let message_id = uuid::Uuid::new_v4().to_string();
@@ -2102,14 +2104,13 @@ impl RuntimeInner {
                 }
                 let timestamp = now_iso(self.dependencies.clock.as_ref());
                 let session_id = uuid::Uuid::new_v4().to_string();
-                let document = new_session_document(
-                    session_id,
-                    workspace.as_str().to_owned(),
-                    timestamp,
-                );
+                let document =
+                    new_session_document(session_id, workspace.as_str().to_owned(), timestamp);
                 (file, document, None)
             }
-            SessionOpenRequest::Current | SessionOpenRequest::New | SessionOpenRequest::NewDraft => {
+            SessionOpenRequest::Current
+            | SessionOpenRequest::New
+            | SessionOpenRequest::NewDraft => {
                 if replace_draft {
                     self.discard_unpersisted_drafts(&workspace).await;
                 }
@@ -2685,7 +2686,7 @@ impl RuntimeInner {
                 return RunOutcome::Failed(AgentError::RunFailed);
             };
             return match self
-                .compact_run(&state, &selection, instructions.as_deref(), &cancel)
+                .compact_run(&state, &selection, instructions.as_deref(), None, &cancel)
                 .await
             {
                 Ok(true) => RunOutcome::Completed,
@@ -2972,13 +2973,7 @@ impl RuntimeInner {
                     match self.prune_tool_results(state, &budget, estimated).await {
                         Ok(true) => {
                             request = match self
-                                .build_request(
-                                    state,
-                                    selection,
-                                    tools,
-                                    logical.current(),
-                                    cancel,
-                                )
+                                .build_request(state, selection, tools, logical.current(), cancel)
                                 .await
                             {
                                 Ok(request) => request,
@@ -2999,16 +2994,10 @@ impl RuntimeInner {
                         && estimated < tokens.saturating_mul(110) / 100
                 });
                 if estimated >= budget.compact_at && !cooling {
-                    match self.compact_run(state, selection, None, cancel).await {
+                    match self.compact_run(state, selection, None, None, cancel).await {
                         Ok(true) => {
                             request = match self
-                                .build_request(
-                                    state,
-                                    selection,
-                                    tools,
-                                    logical.current(),
-                                    cancel,
-                                )
+                                .build_request(state, selection, tools, logical.current(), cancel)
                                 .await
                             {
                                 Ok(request) => request,
@@ -3061,10 +3050,7 @@ impl RuntimeInner {
                 return error_outcome(error);
             }
             self.publish_stats(state, selection);
-            if !matches!(
-                turn.reason,
-                Some(providers::FinishReason::Length)
-            ) {
+            if !matches!(turn.reason, Some(providers::FinishReason::Length)) {
                 consecutive_length_compactions = 0;
             }
             if let Some(reason) = &turn.reason {
@@ -3113,7 +3099,7 @@ impl RuntimeInner {
                         }
                         if consecutive_length_compactions < MAX_CONSECUTIVE_LENGTH_COMPACTIONS {
                             let tokens_before = active_context_tokens(state);
-                            match self.compact_run(state, selection, None, cancel).await {
+                            match self.compact_run(state, selection, None, None, cancel).await {
                                 Ok(true) => {
                                     let tokens_after = active_context_tokens(state);
                                     if tokens_after >= tokens_before {
@@ -3910,15 +3896,7 @@ impl RuntimeInner {
         match execution {
             ToolExecution::Output { output, timing } => {
                 if let Err(error) = self
-                    .persist_tool_result(
-                        state,
-                        call,
-                        &output,
-                        timing,
-                        output.failed,
-                        false,
-                        cancel,
-                    )
+                    .persist_tool_result(state, call, &output, timing, output.failed, false, cancel)
                     .await
                 {
                     return Some(RunOutcome::ResultUnknown(AgentError::ToolResultUnknown(
@@ -4479,7 +4457,11 @@ fn validate_arguments_at(schema: &Value, value: &Value, path: &str) -> Result<()
         if let Some(properties) = object.get("properties").and_then(Value::as_object) {
             for (key, property) in properties {
                 if let Some(property_value) = map.get(key) {
-                    validate_arguments_at(property, property_value, &join_argument_path(path, key))?;
+                    validate_arguments_at(
+                        property,
+                        property_value,
+                        &join_argument_path(path, key),
+                    )?;
                 }
             }
         }
@@ -4557,8 +4539,8 @@ impl RuntimeInner {
                 if protected {
                     continue;
                 }
-                let saving = estimate_entry_tokens(entry)
-                    .saturating_sub(projected_entry_tokens(entry));
+                let saving =
+                    estimate_entry_tokens(entry).saturating_sub(projected_entry_tokens(entry));
                 if saving < 64 {
                     continue;
                 }
@@ -4597,6 +4579,7 @@ impl RuntimeInner {
         state: &Arc<SessionState>,
         selection: &ModelSelection,
         instructions: Option<&str>,
+        excluded_message_id: Option<&str>,
         cancel: &types::CancellationToken,
     ) -> Result<bool, AgentError> {
         struct CompactionGuard<'a> {
@@ -4630,7 +4613,7 @@ impl RuntimeInner {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let branch = loaded.document.branch();
-            let active = active_branch_slice(&branch);
+            let active = compaction_active_entries(&branch, excluded_message_id);
             let pruned = pruned_entry_ids(&branch);
             let transcript = active
                 .iter()
@@ -4651,9 +4634,9 @@ impl RuntimeInner {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            let tokens = estimate_active_tokens(active, &pruned);
+            let tokens = estimate_active_tokens(&active, &pruned);
             let first_kept =
-                select_first_kept_entry(active, &pruned, &budget, tokens).unwrap_or_default();
+                select_first_kept_entry(&active, &pruned, &budget, tokens).unwrap_or_default();
             let first_kept_is_first = active.first().is_some_and(|entry| entry.id == first_kept);
             (transcript, first_kept, first_kept_is_first, tokens)
         };
@@ -4908,10 +4891,7 @@ fn protected_tail_start(
     let mut start = branch.len();
     let mut tokens = 0u64;
     while start > 0 && tokens < protect {
-        tokens = tokens.saturating_add(estimate_entry_tokens_projected(
-            branch[start - 1],
-            pruned,
-        ));
+        tokens = tokens.saturating_add(estimate_entry_tokens_projected(branch[start - 1], pruned));
         start -= 1;
     }
     let users = branch
@@ -5055,9 +5035,7 @@ fn measured_active_tokens(
             continue;
         }
         let after = estimate_active_tokens(&active[index + 1..], &pruned);
-        return prompt
-            .saturating_add(usage.output)
-            .saturating_add(after);
+        return prompt.saturating_add(usage.output).saturating_add(after);
     }
     0
 }
@@ -5176,11 +5154,8 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
     } else {
         None
     };
-    let budget = ContextBudget::for_session(
-        context_window,
-        max_output_tokens,
-        session_context_limit,
-    );
+    let budget =
+        ContextBudget::for_session(context_window, max_output_tokens, session_context_limit);
     let context_usage = compute_context(
         document,
         budget,
@@ -5718,7 +5693,9 @@ fn select_first_kept_entry(
         Some("user") | Some("assistant") => true,
         _ => false,
     };
-    let candidates = (1..branch.len()).filter(|&index| valid_cut(index)).collect::<Vec<_>>();
+    let candidates = (1..branch.len())
+        .filter(|&index| valid_cut(index))
+        .collect::<Vec<_>>();
     let within_half = candidates
         .iter()
         .copied()
@@ -5770,7 +5747,34 @@ fn entry_has_tool_calls(entry: &SessionEntry) -> bool {
         })
 }
 
-fn bounded_compaction_transcript(transcript: &str, context_window: u64) -> String {
+fn compaction_active_entries<'a>(
+    branch: &'a [&'a SessionEntry],
+    excluded_message_id: Option<&str>,
+) -> Vec<&'a SessionEntry> {
+    let mut retried: HashSet<String> = branch
+        .iter()
+        .filter(|entry| entry.custom_type() == Some("openflowRetriedMessage"))
+        .filter_map(|entry| entry.data()?.get("messageId")?.as_str().map(str::to_owned))
+        .collect();
+    if let Some(message_id) = excluded_message_id {
+        retried.insert(message_id.to_owned());
+    }
+    active_branch_slice(branch)
+        .iter()
+        .copied()
+        .filter(|entry| {
+            !(entry.role() == Some("assistant")
+                && entry
+                    .message()
+                    .and_then(|message| message.get("stopReason"))
+                    .and_then(Value::as_str)
+                    == Some("error")
+                && retried.contains(&entry.id))
+        })
+        .collect()
+}
+
+pub(crate) fn bounded_compaction_transcript(transcript: &str, context_window: u64) -> String {
     let window_chars = if context_window > 0 {
         usize::try_from(context_window / 2)
             .unwrap_or(MAX_COMPACTION_TRANSCRIPT_CHARS)
@@ -5892,8 +5896,8 @@ mod compaction_tests {
             .map(|entry| estimate_entry_tokens(entry))
             .sum::<u64>();
         let budget = ContextBudget::new(100_000, 4_096);
-        let first_kept = select_first_kept_entry(&branch, &HashSet::new(), &budget, tokens)
-            .expect("boundary");
+        let first_kept =
+            select_first_kept_entry(&branch, &HashSet::new(), &budget, tokens).expect("boundary");
         let kept_start = branch
             .iter()
             .position(|entry| entry.id == first_kept)
@@ -5962,8 +5966,8 @@ mod compaction_tests {
             .map(|entry| estimate_entry_tokens(entry))
             .sum::<u64>();
         let budget = ContextBudget::new(100_000, 4_096);
-        let first_kept = select_first_kept_entry(&branch, &HashSet::new(), &budget, tokens)
-            .expect("boundary");
+        let first_kept =
+            select_first_kept_entry(&branch, &HashSet::new(), &budget, tokens).expect("boundary");
         let kept_start = branch
             .iter()
             .position(|entry| entry.id == first_kept)
@@ -6009,10 +6013,7 @@ mod compaction_tests {
             prompt_tokens(&usage, providers::Protocol::OpenAiCompletions),
             1_000
         );
-        assert_eq!(
-            fallback_prompt_tokens(&usage, "Anthropic"),
-            1_350
-        );
+        assert_eq!(fallback_prompt_tokens(&usage, "Anthropic"), 1_350);
         assert_eq!(fallback_prompt_tokens(&usage, "custom"), 1_000);
     }
 
@@ -6224,8 +6225,8 @@ mod compaction_tests {
         assert!(text.contains("exec_command"));
         assert!(text.contains("first line"));
         assert!(!text.contains("second line"));
-        assert!(text.contains("失败"));
-        assert!(text.contains("会话记录"));
+        assert!(text.contains("The call failed"));
+        assert!(text.contains("session record"));
     }
 
     #[test]
@@ -6249,6 +6250,87 @@ mod compaction_tests {
         assert!(bounded.chars().count() <= 2_048 + 32);
         let tiny = bounded_compaction_transcript(&oversized, 2_048);
         assert!(tiny.chars().count() <= 1_024 + 32);
+    }
+
+    #[test]
+    fn compaction_active_entries_excludes_committed_and_uncommitted_retried_errors() {
+        let mut document = SessionDocument::new(
+            "session".to_owned(),
+            "2026-01-01T00:00:00.000Z".to_owned(),
+            "workspace".to_owned(),
+        );
+        let timestamp = "2026-01-01T00:00:00.000Z";
+        let user_id = document
+            .append_message("user", Value::String("hello".to_owned()), timestamp)
+            .expect("user");
+        let committed_err = document
+            .append_message_map(
+                json!({
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "partial 1"}],
+                    "stopReason": "error"
+                })
+                .as_object()
+                .expect("assistant")
+                .clone(),
+                timestamp,
+            )
+            .expect("committed err");
+        document
+            .append_custom(
+                "openflowRetriedMessage",
+                json!({ "messageId": committed_err }),
+                timestamp,
+            )
+            .expect("retried marker");
+        let uncommitted_err = document
+            .append_message_map(
+                json!({
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "partial 2"}],
+                    "stopReason": "error"
+                })
+                .as_object()
+                .expect("assistant")
+                .clone(),
+                timestamp,
+            )
+            .expect("uncommitted err");
+        let kept_err = document
+            .append_message_map(
+                json!({
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "unretried err"}],
+                    "stopReason": "error"
+                })
+                .as_object()
+                .expect("assistant")
+                .clone(),
+                timestamp,
+            )
+            .expect("kept err");
+        let normal_assistant = document
+            .append_message_map(
+                json!({
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "ok"}],
+                    "stopReason": "stop"
+                })
+                .as_object()
+                .expect("assistant")
+                .clone(),
+                timestamp,
+            )
+            .expect("normal");
+
+        let branch = document.branch();
+        let active = compaction_active_entries(&branch, Some(&uncommitted_err));
+        let ids: Vec<&str> = active.iter().map(|entry| entry.id.as_str()).collect();
+        assert!(ids.contains(&user_id.as_str()));
+        assert!(!ids.contains(&committed_err.as_str()));
+        assert!(!ids.contains(&uncommitted_err.as_str()));
+        assert!(ids.contains(&kept_err.as_str()));
+        assert!(ids.contains(&normal_assistant.as_str()));
     }
 }
 
@@ -7292,7 +7374,7 @@ mod tool_execution_tests {
     use super::*;
     use crate::contracts::{
         ApprovalDecision, ApprovalRequest, CommandApproval, QuestionAnswer, QuestionRequest,
-        QuestionSink,
+        QuestionSink, Tool,
     };
 
     struct SlowApproval;
@@ -7406,7 +7488,9 @@ mod tool_execution_tests {
             .await
             .expect("approved");
         assert_eq!(decision, ApprovalDecision::Approved);
-        let elapsed = state.take_approval_wait("call-1").expect("approval observed");
+        let elapsed = state
+            .take_approval_wait("call-1")
+            .expect("approval observed");
         assert!(elapsed >= 1, "approval wait {elapsed}ms");
         assert_eq!(state.take_approval_wait("call-1"), None);
         assert_eq!(state.take_approval_wait("call-2"), None);
@@ -7482,20 +7566,18 @@ mod tool_execution_tests {
         .expect_err("invalid schema");
         assert_eq!(error, "use cmd with the documented example");
         assert!(!error.contains("secret-token"));
-        let error = validate_tool_arguments(
-            &tool,
-            &definition.parameters,
-            &serde_json::json!({}),
-        )
-        .expect_err("missing cmd");
+        let error = validate_tool_arguments(&tool, &definition.parameters, &serde_json::json!({}))
+            .expect_err("missing cmd");
         assert!(error.contains("缺少参数 cmd"));
     }
 
     #[test]
     fn title_and_compaction_prompts_are_english_and_follow_user_language() {
-        assert!(SESSION_TITLE_SYSTEM_PROMPT.starts_with(
-            "Generate a concise title for this conversation in the user's language."
-        ));
+        assert!(
+            SESSION_TITLE_SYSTEM_PROMPT.starts_with(
+                "Generate a concise title for this conversation in the user's language."
+            )
+        );
         assert!(SESSION_TITLE_SYSTEM_PROMPT.contains("same language and script"));
         assert!(SESSION_TITLE_SYSTEM_PROMPT.is_ascii());
         assert!(COMPACTION_SYSTEM_PROMPT.is_ascii());
@@ -7523,8 +7605,8 @@ mod tool_execution_tests {
             .expect_err("wrong key");
         assert!(error.contains("缺少参数 cmd"));
         assert!(error.contains("包含未知参数 command"));
-        let error = validate_arguments(&schema, &serde_json::json!({"cmd": [["ls"]]}))
-            .expect_err("nested");
+        let error =
+            validate_arguments(&schema, &serde_json::json!({"cmd": [["ls"]]})).expect_err("nested");
         assert!(error.contains("cmd[0] 类型不匹配，应为 string"), "{error}");
         assert!(validate_arguments(&schema, &serde_json::json!({"cmd": ["ls"]})).is_ok());
     }

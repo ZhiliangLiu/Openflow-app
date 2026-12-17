@@ -314,6 +314,7 @@ struct Live {
     volume: f32,
     muted: bool,
     looping: bool,
+    loop_restarting: bool,
     video_enabled: bool,
     buffering: bool,
     metadata: Option<Arc<PlaybackMetadata>>,
@@ -334,6 +335,7 @@ impl Live {
             volume: 1.0,
             muted: request.muted,
             looping: request.looping,
+            loop_restarting: false,
             video_enabled: request.video_size.is_some(),
             buffering: false,
             metadata: None,
@@ -369,6 +371,7 @@ impl Live {
         self.status = PlaybackStatus::Error;
         self.error = Some(error);
         self.buffering = false;
+        self.loop_restarting = false;
         self.preroll = None;
         events.push(PlaybackEvent::State(self.session, self.snapshot()));
     }
@@ -413,6 +416,7 @@ impl Live {
         self.position = native.pause_and_time()?;
         self.status = PlaybackStatus::Paused;
         self.buffering = false;
+        self.loop_restarting = false;
         events.push(PlaybackEvent::State(self.session, self.snapshot()));
         Ok(())
     }
@@ -429,6 +433,7 @@ impl Live {
             return;
         }
         self.revision = revision;
+        self.loop_restarting = false;
         self.preroll = None;
         let target = clamp_duration(time, self.duration());
         let Some(native) = self.native.as_ref() else {
@@ -459,6 +464,7 @@ impl Live {
             return;
         }
         self.revision = revision;
+        self.loop_restarting = false;
         self.preroll = None;
         let target = {
             let Some(native) = self.native.as_mut() else {
@@ -593,6 +599,15 @@ impl Live {
         let Some((waiting, position)) = self.native.as_ref().and_then(Native::playing_state) else {
             return;
         };
+        let near_end = self.duration().is_some_and(|duration| {
+            !duration.is_zero() && position.saturating_add(Duration::from_millis(20)) >= duration
+        });
+        if self.loop_restarting {
+            if near_end {
+                return;
+            }
+            self.loop_restarting = false;
+        }
         self.position = position;
         let buffering_changed = waiting != self.buffering;
         self.buffering = waiting;
@@ -604,8 +619,10 @@ impl Live {
             && self.position.saturating_add(Duration::from_millis(20)) >= duration
         {
             if self.looping {
+                self.loop_restarting = true;
                 if let Some(native) = self.native.as_mut() {
                     if let Err(error) = native.loop_restart(rate_value(self.rate)) {
+                        self.loop_restarting = false;
                         logging::debug!(?error, "macos playback loop restart failed");
                     }
                     native.last_frame_pts = None;
@@ -1291,10 +1308,16 @@ pub(super) fn backend(sink: PlaybackEventSink) -> Result<Arc<dyn PlaybackBackend
         sink: sink.clone(),
     });
     let worker_extraction = extraction.clone();
-    thread::Builder::new()
+    if thread::Builder::new()
         .name("openflow-media-macos-extraction".to_owned())
         .spawn(move || extraction_loop(worker_extraction))
-        .map_err(|_| PlaybackError::BackendUnavailable)?;
+        .is_err()
+    {
+        if sender.send(Command::Shutdown).is_err() {
+            logging::debug!("macos playback shutdown not delivered after extraction spawn failure");
+        }
+        return Err(PlaybackError::BackendUnavailable);
+    }
     Ok(Arc::new(MacPlaybackBackend {
         commands: Mutex::new(sender),
         extraction,

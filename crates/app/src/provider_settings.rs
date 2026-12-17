@@ -262,6 +262,7 @@ impl AppHandle {
                     &package_digest,
                 )
                 .await?;
+                self.0.media_registry.invalidate().await;
                 publish_settings(self);
                 return media_provider_settings_from(self, &store).await;
             }
@@ -322,6 +323,7 @@ impl AppHandle {
                     if let Some(key) = credential_to_delete {
                         self.apply_credential_deletes(std::iter::once(&key));
                     }
+                    self.0.media_registry.invalidate().await;
                     match &change {
                         MediaProviderChange::Configure { provider, .. } => {
                             logging::info!(provider_id = %provider, "app.provider_settings_updated");
@@ -2190,5 +2192,45 @@ mod app_tests {
             .await
             .expect_err("nan cost reminder rejected");
         assert_eq!(nan.code().as_str(), "providers.invalid_cost_reminder");
+    }
+
+    #[tokio::test]
+    async fn rotating_media_provider_api_key_invalidates_cached_media_snapshot() {
+        let harness = harness_with_loopback_provider().await;
+        let handle = harness.handle();
+        let media = handle.media_provider_settings().await.expect("settings");
+        let mut settings = Map::new();
+        settings.insert(
+            "baseUrl".to_owned(),
+            Value::String("http://127.0.0.1:8295".to_owned()),
+        );
+        let first = handle
+            .apply_media_provider_settings(
+                media.revision().clone(),
+                MediaProviderChange::Configure {
+                    provider: "loopback-media".to_owned(),
+                    api_key: Some("sk-first".to_owned()),
+                    settings: settings.clone(),
+                    confirm_loopback: true,
+                },
+            )
+            .await
+            .expect("first configure");
+        let first_snapshot = handle.media_snapshot().await.expect("first snapshot");
+        let second = handle
+            .apply_media_provider_settings(
+                first.revision().clone(),
+                MediaProviderChange::Configure {
+                    provider: "loopback-media".to_owned(),
+                    api_key: Some("sk-second".to_owned()),
+                    settings,
+                    confirm_loopback: true,
+                },
+            )
+            .await
+            .expect("second configure");
+        assert_eq!(second.revision(), first.revision());
+        let second_snapshot = handle.media_snapshot().await.expect("second snapshot");
+        assert!(!Arc::ptr_eq(&first_snapshot, &second_snapshot));
     }
 }

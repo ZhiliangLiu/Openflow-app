@@ -1443,10 +1443,13 @@ impl DocumentPanel {
         }
         self.save_generation = self.save_generation.wrapping_add(1);
         let generation = self.save_generation;
-        let saving_revision = self
-            .editor
-            .as_ref()
-            .map(|editor| editor.read(cx).revision());
+        let saving_revision = if self.source_active {
+            None
+        } else {
+            self.editor
+                .as_ref()
+                .map(|editor| editor.read(cx).revision())
+        };
         let id = *document.id();
         let text = self.editor_text(cx);
         let handle = self.app_state.read(cx).handle().clone();
@@ -1480,10 +1483,11 @@ impl DocumentPanel {
             Ok(document) => {
                 self.saved_text = document.text().clone();
                 self.saved_revision = saving_revision;
-                if self
-                    .editor
-                    .as_ref()
-                    .is_some_and(|editor| editor.read(cx).is_edited())
+                if saving_revision.is_none()
+                    || self
+                        .editor
+                        .as_ref()
+                        .is_some_and(|editor| editor.read(cx).is_edited())
                 {
                     self.saved_matches_initial = false;
                 }
@@ -1610,10 +1614,13 @@ impl DocumentPanel {
         };
         self.save_generation = self.save_generation.wrapping_add(1);
         let generation = self.save_generation;
-        let saving_revision = self
-            .editor
-            .as_ref()
-            .map(|editor| editor.read(cx).revision());
+        let saving_revision = if self.source_active {
+            None
+        } else {
+            self.editor
+                .as_ref()
+                .map(|editor| editor.read(cx).revision())
+        };
         let id = *document.id();
         let revision = document.revision().clone();
         let text = self.editor_text(cx);

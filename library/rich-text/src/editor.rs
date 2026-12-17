@@ -439,6 +439,7 @@ impl RichTextEditor {
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
         let change = self.session.set_read_only(read_only);
         if change != SessionChange::Unchanged {
+            self.rebuild_change(&change, cx);
             self.scroll_to_caret();
             cx.notify();
         }
@@ -564,7 +565,15 @@ impl RichTextEditor {
         if document.has_legacy_table() {
             return Err(EditError::UnsupportedStructure);
         }
+        let read_only = self.session.read_only();
+        let source_mode = self.session.source_mode();
+        let project_id = self.session.project_id().map(ToOwned::to_owned);
+        let references = self.session.references().clone();
         let mut session = EditSession::new(document)?;
+        session.set_read_only(read_only);
+        session.set_source_mode(source_mode);
+        session.set_project_id(project_id);
+        session.set_references(references);
         session.set_source_highlights(self.source_highlights.clone());
         self.session = session;
         self.active_reference = None;
@@ -4775,10 +4784,13 @@ impl MarkdownPlugin for HeadingAnchorPlugin {
 
     fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = app_theme(cx);
+        let element_id = node
+            .data::<ReferenceChipData>()
+            .map_or(0, |data| data.element_id);
         div()
-            .id((
-                "rich-text-heading-anchor",
-                node.source_range().map_or(0, |range| range.start as u64),
+            .id(ElementId::NamedInteger(
+                "rich-text-heading-anchor".into(),
+                element_id,
             ))
             .role(Role::Label)
             .aria_label(node.accessibility_name())
@@ -6077,5 +6089,36 @@ mod tests {
             definite_length("100"),
             Some(DefiniteLength::Absolute(AbsoluteLength::Pixels(px(100.))))
         );
+    }
+
+    #[gpui_kit::test]
+    fn set_source_text_preserves_session_configuration(cx: &mut TestAppContext) {
+        let (host, window) = mount_nested_editor(cx, "alpha @{entity/short}");
+        let catalog = chip_catalog();
+        window.update(|window, cx| {
+            let editor = host.read(cx).editor.clone();
+            editor.update(cx, |editor, cx| {
+                editor.set_references(catalog.clone(), cx);
+                editor.set_reference_project(Some("proj-1".to_string()));
+                editor.set_source_mode(true, window, cx);
+                editor.set_read_only(true, cx);
+                editor
+                    .set_source_text("beta @{entity/short}", window, cx)
+                    .expect("source text replaces");
+            });
+        });
+        let state = host.read_with(window, |host, cx| {
+            let editor = host.editor.read(cx);
+            (
+                editor.is_read_only(),
+                editor.source_mode(),
+                editor.session.project_id().map(ToOwned::to_owned),
+                editor.session.references().clone(),
+            )
+        });
+        assert!(state.0);
+        assert!(state.1);
+        assert_eq!(state.2.as_deref(), Some("proj-1"));
+        assert_eq!(state.3, catalog);
     }
 }

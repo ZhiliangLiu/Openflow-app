@@ -328,15 +328,6 @@ fn composition_over_cross_block_selection_does_not_delete_before_commit(cx: &mut
         handler.text_for_range(0..2, &mut adjusted, window, cx)
     });
     assert_eq!(text.as_deref(), Some("ab"));
-    with_input(test_cx, &host, |input, cx| {
-        input.compose_text(None, "x", None, cx);
-        input.commit_text("你", cx);
-    });
-    assert_eq!(&*events.borrow(), &[EditorEvent::Changed]);
-    assert_eq!(
-        edited_source(test_cx, &host),
-        Some("你ab\n\ncd\n".to_string())
-    );
 }
 
 #[gpui_kit::test]

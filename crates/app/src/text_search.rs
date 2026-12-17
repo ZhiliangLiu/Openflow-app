@@ -525,7 +525,7 @@ fn folded_ranges(text: &str, query: &str, limit: usize) -> Vec<(usize, usize)> {
     }
     let mut ranges = Vec::new();
     let mut cursor = 0usize;
-    while ranges.len() < limit {
+    while ranges.len() < limit && cursor < lowered.len() {
         let Some(found) = lowered[cursor..].find(&lowered_query) else {
             break;
         };
@@ -537,8 +537,16 @@ fn folded_ranges(text: &str, query: &str, limit: usize) -> Vec<(usize, usize)> {
         let Some(last) = map.get(end.saturating_sub(1)) else {
             break;
         };
-        ranges.push((first.0, last.1));
+        let original_start = first.0;
+        let original_end = last.1;
+        ranges.push((original_start, original_end));
         cursor = end.max(start + 1);
+        while let Some(entry) = map.get(cursor) {
+            if entry.0 >= original_end {
+                break;
+            }
+            cursor += 1;
+        }
     }
     ranges
 }
@@ -641,4 +649,29 @@ fn project_is_current(app: &AppHandle, project_id: u64) -> bool {
         .project
         .as_ref()
         .is_some_and(|project| project.id == project_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folded_ranges_do_not_overlap_on_unicode_case_expansion() {
+        let text = "\u{0130}\u{0130}\u{0130}";
+        let query = "\u{0307}i";
+        let ranges = folded_ranges(text, query, 10);
+        assert_eq!(ranges, vec![(0, 4)]);
+        let (matches, exceeded) = find_matches(text, query, false, 10);
+        assert!(!exceeded);
+        let expected: Vec<TextReplaceExpectedMatch> = matches
+            .iter()
+            .map(|item| {
+                TextReplaceExpectedMatch::new(
+                    item.match_range(),
+                    text[item.match_range()].to_owned(),
+                )
+            })
+            .collect();
+        assert!(valid_ranges(&expected));
+    }
 }

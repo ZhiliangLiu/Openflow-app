@@ -216,6 +216,7 @@ struct Marquee {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Panning {
+    button: MouseButton,
     start_screen: PixelPoint,
     start_viewport: Viewport,
 }
@@ -551,6 +552,7 @@ fn handle_mouse_down(
         {
             let mut state = interaction.borrow_mut();
             state.state = GestureState::Panning(Panning {
+                button: event.button,
                 start_screen: event.position,
                 start_viewport: inputs.viewport,
             });
@@ -630,6 +632,7 @@ fn handle_mouse_down(
             let had_hover = {
                 let mut state = interaction.borrow_mut();
                 state.state = GestureState::Panning(Panning {
+                    button: MouseButton::Middle,
                     start_screen: event.position,
                     start_viewport: inputs.viewport,
                 });
@@ -769,7 +772,7 @@ fn handle_mouse_move(
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReleaseAction {
     Click,
     DragNodes,
@@ -777,6 +780,38 @@ enum ReleaseAction {
     Connect,
     Marquee,
     Pan,
+}
+
+fn release_action_for(gesture: &GestureState, button: MouseButton) -> Option<ReleaseAction> {
+    if button != MouseButton::Left
+        && matches!(
+            gesture,
+            GestureState::DraggingNodes(_)
+                | GestureState::ResizingNode(_)
+                | GestureState::Connecting(_)
+                | GestureState::Marquee(_)
+        )
+    {
+        return None;
+    }
+    match gesture {
+        GestureState::Idle => None,
+        GestureState::Pressed(pressed) => {
+            if button != pressed.button {
+                return None;
+            }
+            if pressed.button != MouseButton::Left {
+                Some(ReleaseAction::Pan)
+            } else {
+                Some(ReleaseAction::Click)
+            }
+        }
+        GestureState::DraggingNodes(_) => Some(ReleaseAction::DragNodes),
+        GestureState::ResizingNode(_) => Some(ReleaseAction::Resize),
+        GestureState::Connecting(_) => Some(ReleaseAction::Connect),
+        GestureState::Marquee(_) => Some(ReleaseAction::Marquee),
+        GestureState::Panning(panning) => (button == panning.button).then_some(ReleaseAction::Pan),
+    }
 }
 
 fn handle_mouse_up(
@@ -787,31 +822,8 @@ fn handle_mouse_up(
     cx: &mut App,
 ) {
     let gesture = interaction.borrow().state.clone();
-    if event.button != MouseButton::Left
-        && matches!(
-            &gesture,
-            GestureState::DraggingNodes(_)
-                | GestureState::ResizingNode(_)
-                | GestureState::Connecting(_)
-                | GestureState::Marquee(_)
-        )
-    {
+    let Some(action) = release_action_for(&gesture, event.button) else {
         return;
-    }
-    let action = match &gesture {
-        GestureState::Idle => return,
-        GestureState::Pressed(pressed) => {
-            if pressed.button != MouseButton::Left || event.button != MouseButton::Left {
-                ReleaseAction::Pan
-            } else {
-                ReleaseAction::Click
-            }
-        }
-        GestureState::DraggingNodes(_) => ReleaseAction::DragNodes,
-        GestureState::ResizingNode(_) => ReleaseAction::Resize,
-        GestureState::Connecting(_) => ReleaseAction::Connect,
-        GestureState::Marquee(_) => ReleaseAction::Marquee,
-        GestureState::Panning(_) => ReleaseAction::Pan,
     };
     let mut events = Vec::new();
     match (gesture, action) {
@@ -1070,6 +1082,7 @@ fn begin_gesture(
                 {
                     let mut state = interaction.borrow_mut();
                     state.state = GestureState::Panning(Panning {
+                        button: pressed.button,
                         start_screen: pressed.start_screen,
                         start_viewport: pressed.start_viewport,
                     });
@@ -1834,5 +1847,34 @@ mod tests {
         );
         assert_eq!(select_primary_dragged_node(&second, &dragged), Some(second));
         assert_eq!(select_primary_dragged_node(&locked, &[]), None);
+    }
+
+    #[test]
+    fn release_action_ignores_unrelated_mouse_buttons_during_pressed_and_panning() {
+        let pressed = GestureState::Pressed(Pressed {
+            target: PressTarget::Canvas,
+            button: MouseButton::Left,
+            start_screen: gpui_kit::point(px(10.0), px(20.0)),
+            start_world: Point::new(10.0, 20.0),
+            start_viewport: Viewport::default(),
+        });
+        assert_eq!(release_action_for(&pressed, MouseButton::Right), None);
+        assert_eq!(release_action_for(&pressed, MouseButton::Middle), None);
+        assert_eq!(
+            release_action_for(&pressed, MouseButton::Left),
+            Some(ReleaseAction::Click)
+        );
+
+        let panning = GestureState::Panning(Panning {
+            button: MouseButton::Middle,
+            start_screen: gpui_kit::point(px(10.0), px(20.0)),
+            start_viewport: Viewport::default(),
+        });
+        assert_eq!(release_action_for(&panning, MouseButton::Left), None);
+        assert_eq!(release_action_for(&panning, MouseButton::Right), None);
+        assert_eq!(
+            release_action_for(&panning, MouseButton::Middle),
+            Some(ReleaseAction::Pan)
+        );
     }
 }

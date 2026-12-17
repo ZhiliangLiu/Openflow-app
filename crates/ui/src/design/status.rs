@@ -148,8 +148,12 @@ impl RenderOnce for StatusBadge {
             })
             .child(StatusDot::new(self.tone))
             .child(label);
+        let prefix = match self.variant {
+            StatusBadgeVariant::Dot => "status-badge-dot",
+            StatusBadgeVariant::Soft => "status-badge-soft",
+        };
         let id = self.id.unwrap_or_else(|| {
-            ElementId::NamedChild(Arc::new(ElementId::from("status-badge")), self.label.clone())
+            ElementId::NamedChild(Arc::new(ElementId::from(prefix)), self.label.clone())
         });
         badge
             .id(id)

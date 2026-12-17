@@ -548,7 +548,19 @@ fn stage_archive(
     } else {
         parent.create_dir(&staging_name)?;
     }
-    let staging = parent.open_dir(&staging_name)?;
+    let staging = match parent.open_dir(&staging_name) {
+        Ok(staging) => staging,
+        Err(error) => {
+            if let Err(cleanup_error) = parent.remove_dir_all(&staging_name) {
+                logging::warn!(
+                    state = "degraded",
+                    "error.code" = %cleanup_error.code(),
+                    "workspace.staged_project_cleanup_failed"
+                );
+            }
+            return Err(error);
+        }
+    };
     let staging_identity = staging.identity();
     if executable.is_some()
         && let Err(error) = set_directory_mode(&staging, 0o700)

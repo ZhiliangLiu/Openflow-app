@@ -3781,11 +3781,7 @@ impl AppHandle {
         let adopted_output = new_output
             .clone()
             .unwrap_or_else(|| result_markdown.clone());
-        log_semantic_terminal(
-            store
-                .mark_adopted(index, &adopted_output, &cancel)
-                .await,
-        );
+        log_semantic_terminal(store.mark_adopted(index, &adopted_output, &cancel).await);
         if let Ok(current) = self.semantic_project()
             && current.epoch() == request.epoch()
         {
@@ -4092,6 +4088,17 @@ impl AppHandle {
             let mut patches = Vec::new();
             match workspace.stat(&output_path).await? {
                 Some(entry) if entry.entry_type() == EntryType::File => {
+                    let existing_revision = match workspace
+                        .read_limited(&output_path, workspace::MAX_TRUSTED_IMPORT_BYTES, &cancel)
+                        .await
+                    {
+                        Ok(existing) => existing.into_parts().1,
+                        Err(WorkspaceError::FileTooLarge) => return Err(app_error("app.conflict")),
+                        Err(error) => return Err(error.into()),
+                    };
+                    if existing_revision != imported_revision {
+                        return Err(app_error("app.conflict"));
+                    }
                     patches.push(ProjectPatch::delete(temp_path.clone(), imported_revision));
                 }
                 Some(_) => {
@@ -4901,6 +4908,89 @@ mod staging_tests {
         sweep_staging(&workspace, &CancellationToken::new()).await;
         assert!(workspace.stat(&old).await.expect("stat").is_none());
         assert!(workspace.stat(&fresh).await.expect("stat").is_some());
+    }
+
+    #[tokio::test]
+    async fn adopt_external_semantic_output_rejects_mismatched_existing_output() {
+        let temp = tempfile::tempdir().expect("temp");
+        let data = temp.path().join("data");
+        let installation = temp.path().join("installation");
+        std::fs::create_dir_all(&data).expect("data");
+        std::fs::create_dir_all(&installation).expect("installation");
+        let config = crate::AppConfig::new(
+            data,
+            installation,
+            logging::LogConfig::new(temp.path().join("logs"), "test").with_stderr(false),
+        )
+        .with_runtime(tokio::runtime::Handle::current());
+        let mut app = crate::App::start(config, crate::PlatformPorts::default())
+            .await
+            .expect("app");
+        let handle = app.handle();
+        let project_dir = temp.path().join("project");
+        std::fs::create_dir_all(&project_dir).expect("project dir");
+        handle
+            .create_semantic_project(
+                crate::NewSemanticProject::new(project_dir.clone(), "ExternalOutput")
+                    .with_creative_defaults(project_model::CreativeDefaults::default()),
+            )
+            .await
+            .expect("create project");
+        let epoch = handle.project_epoch().expect("epoch");
+        let node = handle
+            .create_generation_node(
+                crate::SemanticGenerationNodeRequest::new(
+                    epoch.clone(),
+                    "shot01",
+                    project_model::GenerationKind::Image,
+                )
+                .with_prompt("a calm landscape"),
+                crate::SemanticNodeTarget::scratch("test"),
+                None,
+                CancellationToken::new(),
+            )
+            .await
+            .expect("create node")
+            .key()
+            .clone();
+        let staged_path = temp.path().join("staged.png");
+        let new_bytes = b"\x89PNG\r\n\x1a\nnew-payload".to_vec();
+        std::fs::write(&staged_path, &new_bytes).expect("write staged");
+        let sha256_hex = workspace::FileRevision::from_bytes(&new_bytes)
+            .as_str()
+            .to_owned();
+        let output_path =
+            semantic_output_path(node.id().as_str(), &sha256_hex, "png").expect("output path");
+        let existing_bytes = b"\x89PNG\r\n\x1a\ncorrupted-existing".to_vec();
+        let full_output = project_dir.join(output_path.as_str());
+        std::fs::create_dir_all(full_output.parent().expect("parent")).expect("outputs dir");
+        std::fs::write(&full_output, &existing_bytes).expect("write existing");
+        let provenance = ExternalOutputProvenance {
+            source: "plugin".to_owned(),
+            plugin_id: "example.bridge".to_owned(),
+            delivery_id: "delivery-1".to_owned(),
+            origin: "https://example.invalid".to_owned(),
+            digest_sha256: sha256_hex.clone(),
+            mime_type: "image/png".to_owned(),
+            adopted_at_unix_ms: 1,
+        };
+        let error = handle
+            .adopt_external_semantic_output(
+                epoch,
+                node,
+                plugins::PluginMediaType::Image,
+                staged_path,
+                "image/png".to_owned(),
+                sha256_hex,
+                provenance,
+                true,
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("mismatched existing output must conflict");
+        assert_eq!(error.code().as_str(), "app.conflict");
+        assert_eq!(std::fs::read(&full_output).expect("read"), existing_bytes);
+        app.shutdown().await.expect("shutdown");
     }
 }
 

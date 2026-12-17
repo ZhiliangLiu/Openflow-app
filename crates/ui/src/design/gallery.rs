@@ -265,8 +265,8 @@ fn action_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
         .label(t!("doc.action.save").into_owned());
     let secondary = action_button("gallery-secondary", true, cx).label("Secondary");
     let link = action_button("gallery-link", true, cx).link().label("Open");
-    let outline = action_button("gallery-outline", true, cx)
-        .label(t!("shell.action.cancel").into_owned());
+    let outline =
+        action_button("gallery-outline", true, cx).label(t!("shell.action.cancel").into_owned());
     let ghost = action_button("gallery-ghost", true, cx)
         .ghost()
         .label(t!("shell.action.close").into_owned());
@@ -287,10 +287,7 @@ fn action_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
                 .small()
                 .label("SM"),
         )
-        .child(
-            action_button("gallery-size-md", true, cx)
-                .label("MD"),
-        )
+        .child(action_button("gallery-size-md", true, cx).label("MD"))
         .child(
             action_button("gallery-size-lg", true, cx)
                 .large()
@@ -549,13 +546,13 @@ fn status_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
         .flex_wrap()
         .items_center()
         .gap(theme.style.space.control_gap)
-        .children(
-            tones
-                .iter()
-                .map(|tone| StatusBadge::new(*tone, SharedString::from(format!("{tone:?}")))),
-        )
         .children(tones.iter().map(|tone| {
             StatusBadge::new(*tone, SharedString::from(format!("{tone:?}")))
+                .id(SharedString::from(format!("gallery-status-dot-{tone:?}")))
+        }))
+        .children(tones.iter().map(|tone| {
+            StatusBadge::new(*tone, SharedString::from(format!("{tone:?}")))
+                .id(SharedString::from(format!("gallery-status-soft-{tone:?}")))
                 .variant(StatusBadgeVariant::Soft)
         }));
     let dots = h_flex()
@@ -654,8 +651,7 @@ fn form_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
                         SettingRow::new("Reasoning")
                             .description("Inherited from the provider when unset.")
                             .control(
-                                action_button("gallery-setting-control", true, cx)
-                                    .label("Inherit"),
+                                action_button("gallery-setting-control", true, cx).label("Inherit"),
                             ),
                     ),
             )
@@ -897,14 +893,8 @@ fn layout_section(
                     .actions(
                         h_flex()
                             .gap(theme.style.space.control_gap)
-                            .child(
-                                action_button("gallery-selection-move", true, cx)
-                                    .label("Move"),
-                            )
-                            .child(
-                                action_button("gallery-selection-copy", true, cx)
-                                    .label("Copy"),
-                            ),
+                            .child(action_button("gallery-selection-move", true, cx).label("Move"))
+                            .child(action_button("gallery-selection-copy", true, cx).label("Copy")),
                     )
                     .danger(
                         action_button("gallery-selection-delete", true, cx)
@@ -924,10 +914,7 @@ fn empty_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
         "No media yet",
     )
     .description("Generate an image or drop a file here.")
-    .action(
-        action_button("gallery-empty-action", true, cx)
-            .label("Add media"),
-    );
+    .action(action_button("gallery-empty-action", true, cx).label("Add media"));
     let inline = EmptyState::new(
         "gallery-empty-inline",
         concept_icon(cx, super::icons::Concept::Search),

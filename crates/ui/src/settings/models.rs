@@ -2624,13 +2624,13 @@ impl ConfigureEditor {
         self.submitting = false;
         match result {
             Ok(settings) => {
+                let provider = self.provider.clone();
                 if let Some(page) = self.page.upgrade() {
                     page.update(cx, |page, cx| {
                         page.settings = Some(settings);
                         page.notice = Some(t!("models.media.saved").into_owned());
                         page.error = None;
-                        page.balance = None;
-                        page.balance_stale = false;
+                        page.clear_balance_for(&provider);
                         cx.notify();
                     });
                 }
@@ -3100,6 +3100,7 @@ pub struct MediaModelsPage {
     detail_transition: DetailTransition,
     balance: Option<(String, app::ProviderBalance)>,
     balance_stale: bool,
+    balance_generation: u64,
     provider_select: Entity<SelectState<Vec<SettingsChoice<Option<String>>>>>,
     notice: Option<String>,
     error: Option<app::AppError>,
@@ -3329,6 +3330,7 @@ impl MediaModelsPage {
             detail_transition: None,
             balance: None,
             balance_stale: false,
+            balance_generation: 0,
             provider_select,
             notice: None,
             error: None,
@@ -3492,7 +3494,21 @@ impl MediaModelsPage {
         .detach();
     }
 
+    fn clear_balance_for(&mut self, provider: &str) {
+        self.balance_generation = self.balance_generation.wrapping_add(1);
+        if self
+            .balance
+            .as_ref()
+            .is_some_and(|(existing, _)| existing == provider)
+        {
+            self.balance = None;
+            self.balance_stale = false;
+        }
+    }
+
     fn refresh_balance(&mut self, provider: String, cx: &mut Context<Self>) {
+        self.balance_generation = self.balance_generation.wrapping_add(1);
+        let generation = self.balance_generation;
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
             let result = match handle.media_balance(&provider, true) {
@@ -3501,6 +3517,9 @@ impl MediaModelsPage {
             };
             if let Some(this) = this.upgrade() {
                 this.update(cx, |page, cx| {
+                    if page.balance_generation != generation {
+                        return;
+                    }
                     match result {
                         Ok(balance) => {
                             page.balance = Some((provider, balance.balance().clone()));
@@ -3683,6 +3702,7 @@ impl MediaModelsPage {
                 preserved
             })
             .unwrap_or_default();
+        let cleared_provider = provider.clone();
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
             let result = handle
@@ -3704,8 +3724,7 @@ impl MediaModelsPage {
                             page.notice =
                                 Some(t!("models.media.clear_credential_done").into_owned());
                             page.error = None;
-                            page.balance = None;
-                            page.balance_stale = false;
+                            page.clear_balance_for(&cleared_provider);
                         }
                         Err(error) => page.error = Some(error),
                     }

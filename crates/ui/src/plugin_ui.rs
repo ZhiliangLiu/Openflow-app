@@ -320,10 +320,10 @@ fn render_node(
             .into_any_element(),
         app::UiContent::Badge { tone } => h_flex()
             .min_w_0()
-            .child(StatusBadge::new(
-                tone_value(*tone),
-                resolve_label(node.label_key(), resolve),
-            ))
+            .child(
+                StatusBadge::new(tone_value(*tone), resolve_label(node.label_key(), resolve))
+                    .id(node_element_id(plugin, node.id())),
+            )
             .into_any_element(),
         app::UiContent::Callout { tone } => InlineAlert::new(
             node_element_id(plugin, node.id()),

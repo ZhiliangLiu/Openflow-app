@@ -40,12 +40,7 @@ impl SearchForms {
         Self::for_candidate(name, aliases, id.as_str(), None)
     }
 
-    pub fn for_candidate(
-        name: &str,
-        aliases: &[String],
-        id: &str,
-        detail: Option<&str>,
-    ) -> Self {
+    pub fn for_candidate(name: &str, aliases: &[String], id: &str, detail: Option<&str>) -> Self {
         let normalized_name = normalize_search_text(name);
         let normalized_aliases = aliases
             .iter()
@@ -842,8 +837,7 @@ fn match_pinyin_boundary(forms: &SearchForms, query: &SearchQuery) -> Option<Mat
     let mut matched = CompletionMatch::default();
     let mut best_position: Option<usize> = None;
     for form in &forms.pinyin_forms {
-        if let Some(position) =
-            pinyin_boundary_position(&form.full, &form.full_boundaries, needle)
+        if let Some(position) = pinyin_boundary_position(&form.full, &form.full_boundaries, needle)
         {
             matched.pinyin = true;
             best_position = Some(best_position.map_or(position, |best| best.min(position)));
@@ -1537,6 +1531,33 @@ pub fn code_actions(snapshot: &SemanticSnapshot, diagnostic: &Diagnostic) -> Vec
     repairs
 }
 
+fn file_matches_diagnostic(
+    snapshot: &SemanticSnapshot,
+    path: &str,
+    diagnostic: &Diagnostic,
+) -> bool {
+    let Some(file) = snapshot.files.get(path) else {
+        return false;
+    };
+    if !file.valid {
+        return false;
+    }
+    if !diagnostic.revision().is_empty() && file.revision != diagnostic.revision() {
+        return false;
+    }
+    snapshot
+        .reference_diagnostics
+        .get(path)
+        .is_some_and(|diagnostics| {
+            diagnostics.iter().any(|entry| {
+                entry.code() == diagnostic.code()
+                    && entry.range() == diagnostic.range()
+                    && (diagnostic.revision().is_empty()
+                        || entry.revision() == diagnostic.revision())
+            })
+        })
+}
+
 fn member_retarget_repairs(snapshot: &SemanticSnapshot, diagnostic: &Diagnostic) -> Vec<Repair> {
     if diagnostic.code() != DiagnosticCode::new("project_model.ref.member_missing") {
         return Vec::new();
@@ -1544,7 +1565,7 @@ fn member_retarget_repairs(snapshot: &SemanticSnapshot, diagnostic: &Diagnostic)
     let range = diagnostic.range().clone();
     let mut repairs = Vec::new();
     for (path, usages) in snapshot.raw_usages.iter() {
-        if !snapshot.files.get(path).is_some_and(|file| file.valid) {
+        if !file_matches_diagnostic(snapshot, path, diagnostic) {
             continue;
         }
         for usage in usages {
@@ -1554,6 +1575,9 @@ fn member_retarget_repairs(snapshot: &SemanticSnapshot, diagnostic: &Diagnostic)
                 .iter()
                 .any(|member_range| member_range == &range);
             if !offender {
+                continue;
+            }
+            if resolve(snapshot, &usage.target).is_ok() {
                 continue;
             }
             let Some(parent_address) = raw_parent_address(&usage.target) else {
@@ -1633,7 +1657,7 @@ fn address_section_repairs(snapshot: &SemanticSnapshot, diagnostic: &Diagnostic)
     let range = diagnostic.range().clone();
     let mut repairs = Vec::new();
     for (path, usages) in &snapshot.raw_usages {
-        if !snapshot.files.get(path).is_some_and(|file| file.valid) {
+        if !file_matches_diagnostic(snapshot, path, diagnostic) {
             continue;
         }
         for usage in usages {
@@ -1643,6 +1667,9 @@ fn address_section_repairs(snapshot: &SemanticSnapshot, diagnostic: &Diagnostic)
                 .last()
                 .is_some_and(|member| member == &range)
             {
+                continue;
+            }
+            if resolve(snapshot, &usage.target).is_ok() {
                 continue;
             }
             let Some(parent_address) = raw_parent_address(&usage.target) else {
@@ -1707,9 +1734,11 @@ fn address_section_repairs(snapshot: &SemanticSnapshot, diagnostic: &Diagnostic)
 fn heading_matches(forms: &SearchForms, typed: &str) -> bool {
     let typed = normalize_search_text(typed);
     !typed.is_empty()
-        && (forms.pinyin_forms.iter().any(|form| {
-            form.full.starts_with(&typed) || form.initials == typed
-        }) || forms.normalized_name == typed
+        && (forms
+            .pinyin_forms
+            .iter()
+            .any(|form| form.full.starts_with(&typed) || form.initials == typed)
+            || forms.normalized_name == typed
             || forms.id.starts_with(&typed))
 }
 
@@ -2227,9 +2256,11 @@ mod tests {
     use std::sync::Arc;
 
     use crate::compiler::{parse_source, update_snapshot};
-    use crate::contracts::{CreativeDefaults, SemanticSnapshot, SemanticUpdate, SourceFile};
+    use crate::contracts::{
+        CreativeDefaults, DiagnosticCode, SemanticSnapshot, SemanticUpdate, SourceFile,
+    };
 
-    use super::{CompletionItem, CompletionQuery, SearchForms, complete};
+    use super::{CompletionItem, CompletionQuery, SearchForms, code_actions, complete};
 
     fn snapshot_with_entities(entries: &[(&str, &str, &str)]) -> SemanticSnapshot {
         let mut update = SemanticUpdate::new().with_defaults(CreativeDefaults::default());
@@ -2249,7 +2280,11 @@ mod tests {
         update_snapshot(None, update)
     }
 
-    fn completion_addresses(snapshot: &SemanticSnapshot, query: &str, recency: &[String]) -> Vec<String> {
+    fn completion_addresses(
+        snapshot: &SemanticSnapshot,
+        query: &str,
+        recency: &[String],
+    ) -> Vec<String> {
         let source = format!("@{{{query}");
         let items = complete(
             snapshot,
@@ -2420,10 +2455,8 @@ mod tests {
 
     #[test]
     fn prefix_match_does_not_hide_chinese_substring_match() {
-        let snapshot = snapshot_with_entities(&[
-            ("xiao-cloud", "霄云", ""),
-            ("linxiao", "林霄", ""),
-        ]);
+        let snapshot =
+            snapshot_with_entities(&[("xiao-cloud", "霄云", ""), ("linxiao", "林霄", "")]);
         let addresses = completion_addresses(&snapshot, "霄", &[]);
         assert_eq!(addresses, vec!["xiao-cloud", "linxiao"]);
     }
@@ -2498,7 +2531,9 @@ mod tests {
         let snapshot = snapshot_with_entities(&[("huan", "还", "")]);
         for query in ["hai", "huan", "fu"] {
             assert_eq!(
-                completion_addresses(&snapshot, query, &[]).first().map(String::as_str),
+                completion_addresses(&snapshot, query, &[])
+                    .first()
+                    .map(String::as_str),
                 Some("huan"),
                 "{query}"
             );
@@ -2601,5 +2636,60 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn code_actions_ignores_unrelated_file_with_matching_byte_range() -> Result<(), String> {
+        let entity = "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Default\"><desc>Default</desc></variant><variant id=\"rain\" name=\"Rain\"><desc>Rain</desc></variant></entity>\n";
+        let broken_node = "<image-gen id=\"shota\" name=\"Shot A\"><params provider=\"studio\" model=\"image-preview\" /><prompt>@{hero/raen}</prompt></image-gen>\n";
+        let valid_node = "<image-gen id=\"shotb\" name=\"Shot B\"><params provider=\"studio\" model=\"image-preview\" /><prompt>@{hero/rain}</prompt></image-gen>\n";
+        let snapshot = update_snapshot(
+            None,
+            SemanticUpdate::new()
+                .with_defaults(CreativeDefaults::default())
+                .with_file(parse_source(
+                    SourceFile::new(
+                        "entities/hero.xml".to_owned(),
+                        "rev-1".to_owned(),
+                        Arc::from(entity.as_bytes()),
+                    ),
+                    None,
+                ))
+                .with_file(parse_source(
+                    SourceFile::new(
+                        "canvases/main/nodes/shota.xml".to_owned(),
+                        "rev-1".to_owned(),
+                        Arc::from(broken_node.as_bytes()),
+                    ),
+                    None,
+                ))
+                .with_file(parse_source(
+                    SourceFile::new(
+                        "canvases/main/nodes/shotb.xml".to_owned(),
+                        "rev-1".to_owned(),
+                        Arc::from(valid_node.as_bytes()),
+                    ),
+                    None,
+                )),
+        );
+        let diagnostic = snapshot
+            .diagnostics("canvases/main/nodes/shota.xml")
+            .iter()
+            .find(|item| item.code() == DiagnosticCode::new("project_model.ref.member_missing"))
+            .ok_or_else(|| {
+                format!(
+                    "missing member_missing diagnostic: {:?}",
+                    snapshot.diagnostics("canvases/main/nodes/shota.xml")
+                )
+            })?;
+        let repairs = code_actions(&snapshot, diagnostic);
+        assert!(!repairs.is_empty());
+        assert!(
+            repairs
+                .iter()
+                .flat_map(|repair| repair.edits.iter())
+                .all(|edit| edit.path == "canvases/main/nodes/shota.xml")
+        );
+        Ok(())
     }
 }

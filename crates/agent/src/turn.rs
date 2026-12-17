@@ -110,7 +110,14 @@ impl RuntimeInner {
                     {
                         offload_rebuilds += 1;
                         request = self
-                            .build_request(state, selection, tools, logical.current(), cancel)
+                            .build_request_excluding(
+                                state,
+                                selection,
+                                tools,
+                                logical.current(),
+                                retry_message.as_deref(),
+                                cancel,
+                            )
                             .await?;
                         continue;
                     }
@@ -126,14 +133,24 @@ impl RuntimeInner {
                             context_compacted = true;
                             self.publish_retry(state, turn_index, logical.current());
                             Self::log_context_compaction(selection, &error);
-                            match self.compact_run(state, selection, None, cancel).await {
+                            match self
+                                .compact_run(
+                                    state,
+                                    selection,
+                                    None,
+                                    retry_message.as_deref(),
+                                    cancel,
+                                )
+                                .await
+                            {
                                 Ok(true) => {
                                     request = self
-                                        .build_request(
+                                        .build_request_excluding(
                                             state,
                                             selection,
                                             tools,
                                             logical.current(),
+                                            retry_message.as_deref(),
                                             cancel,
                                         )
                                         .await?;
@@ -150,14 +167,18 @@ impl RuntimeInner {
                         context_compacted = true;
                         self.publish_retry(state, turn_index, logical.current());
                         Self::log_context_compaction(selection, &error);
-                        match self.compact_run(state, selection, None, cancel).await {
+                        match self
+                            .compact_run(state, selection, None, retry_message.as_deref(), cancel)
+                            .await
+                        {
                             Ok(true) => {
                                 request = self
-                                    .build_request(
+                                    .build_request_excluding(
                                         state,
                                         selection,
                                         tools,
                                         logical.current(),
+                                        retry_message.as_deref(),
                                         cancel,
                                     )
                                     .await?;
@@ -192,6 +213,7 @@ impl RuntimeInner {
                                 cancel,
                                 &mut request,
                                 logical,
+                                retry_message.as_deref(),
                             )
                             .await?
                         {
@@ -253,7 +275,14 @@ impl RuntimeInner {
                         }
                         self.publish_retry(state, turn_index, logical.current());
                         request = self
-                            .build_request(state, selection, tools, logical.current(), cancel)
+                            .build_request_excluding(
+                                state,
+                                selection,
+                                tools,
+                                logical.current(),
+                                retry_message.as_deref(),
+                                cancel,
+                            )
                             .await?;
                         continue;
                     }
@@ -269,7 +298,9 @@ impl RuntimeInner {
                             context_compacted = true;
                             let timestamp = now_iso(self.dependencies.clock.as_ref());
                             let persisted = self
-                                .persist_assistant(state, selection, &turn, &timestamp, true, cancel)
+                                .persist_assistant(
+                                    state, selection, &turn, &timestamp, true, cancel,
+                                )
                                 .await?;
                             if let Some(message_id) = persisted {
                                 retry_message = Some(message_id);
@@ -277,14 +308,24 @@ impl RuntimeInner {
                             }
                             self.publish_retry(state, turn_index, logical.current());
                             Self::log_context_compaction(selection, &error);
-                            match self.compact_run(state, selection, None, cancel).await {
+                            match self
+                                .compact_run(
+                                    state,
+                                    selection,
+                                    None,
+                                    retry_message.as_deref(),
+                                    cancel,
+                                )
+                                .await
+                            {
                                 Ok(true) => {
                                     request = self
-                                        .build_request(
+                                        .build_request_excluding(
                                             state,
                                             selection,
                                             tools,
                                             logical.current(),
+                                            retry_message.as_deref(),
                                             cancel,
                                         )
                                         .await?;
@@ -309,14 +350,18 @@ impl RuntimeInner {
                         }
                         self.publish_retry(state, turn_index, logical.current());
                         Self::log_context_compaction(selection, &error);
-                        match self.compact_run(state, selection, None, cancel).await {
+                        match self
+                            .compact_run(state, selection, None, retry_message.as_deref(), cancel)
+                            .await
+                        {
                             Ok(true) => {
                                 request = self
-                                    .build_request(
+                                    .build_request_excluding(
                                         state,
                                         selection,
                                         tools,
                                         logical.current(),
+                                        retry_message.as_deref(),
                                         cancel,
                                     )
                                     .await?;
@@ -359,6 +404,7 @@ impl RuntimeInner {
                                     cancel,
                                     &mut request,
                                     logical,
+                                    retry_message.as_deref(),
                                 )
                                 .await?
                             {
@@ -438,6 +484,7 @@ impl RuntimeInner {
         cancel: &types::CancellationToken,
         request: &mut providers::TextRequest,
         logical: &mut TurnState,
+        excluded_message_id: Option<&str>,
     ) -> Result<bool, AgentError> {
         match self.retry_wait(state, run_id, delay, cancel).await {
             RetryWake::Elapsed => Ok(true),
@@ -450,7 +497,14 @@ impl RuntimeInner {
                     result?;
                 }
                 *request = self
-                    .build_request(state, selection, tools, logical.current(), cancel)
+                    .build_request_excluding(
+                        state,
+                        selection,
+                        tools,
+                        logical.current(),
+                        excluded_message_id,
+                        cancel,
+                    )
                     .await?;
                 Ok(true)
             }

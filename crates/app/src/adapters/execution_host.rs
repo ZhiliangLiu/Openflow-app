@@ -986,7 +986,7 @@ pub(crate) async fn collect_canvas_paths(
                     if relative.to_ascii_lowercase().ends_with(".json")
                         && is_canvas_file(workspace, entry.path(), cancel).await? =>
                 {
-                    found.insert(relative.to_ascii_lowercase());
+                    found.insert(relative.to_owned());
                 }
                 _ => {}
             }
@@ -1027,9 +1027,10 @@ fn is_protected_agent_path(relative: &str, protected_canvases: &HashSet<String>)
     if trimmed.is_empty() {
         return true;
     }
-    let lower = trimmed.to_ascii_lowercase();
     if trimmed.eq_ignore_ascii_case(crate::semantic::MANIFEST_PATH_TEXT)
-        || protected_canvases.contains(&lower)
+        || protected_canvases
+            .iter()
+            .any(|canvas| canvas.eq_ignore_ascii_case(trimmed))
     {
         return true;
     }
@@ -1061,9 +1062,10 @@ fn is_protected_delete_target(relative: &str, protected_canvases: &HashSet<Strin
     if ".agent".starts_with(&prefix) {
         return true;
     }
-    protected_canvases
-        .iter()
-        .any(|canvas| canvas == &lower || canvas.starts_with(&prefix))
+    protected_canvases.iter().any(|canvas| {
+        let canvas_lower = canvas.to_ascii_lowercase();
+        canvas_lower == lower || canvas_lower.starts_with(&prefix)
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -1105,9 +1107,7 @@ impl AppWorkspaceFiles {
         let joined = segments.join("/");
         let workspace_path = WorkspacePath::parse(&joined)
             .map_err(|_| AgentError::InvalidCommand("invalid_path".to_owned()))?;
-        if for_write
-            && is_protected_agent_path(workspace_path.as_str(), &self.protected_canvases)
-        {
+        if for_write && is_protected_agent_path(workspace_path.as_str(), &self.protected_canvases) {
             return Err(AgentError::InvalidCommand("protected_path".to_owned()));
         }
         Ok(workspace_path)
@@ -1702,10 +1702,7 @@ mod tests {
         let checked = host
             .read_managed_checked(
                 ExecutionRequest::new(workspace_id.clone(), RunId::new(), ToolScope::Main),
-                vec![
-                    "entities/hero.xml".to_owned(),
-                    "notes/new.txt".to_owned(),
-                ],
+                vec!["entities/hero.xml".to_owned(), "notes/new.txt".to_owned()],
                 vec!["entities/hero.xml".to_owned()],
                 CancellationToken::new(),
             )
@@ -1761,5 +1758,35 @@ mod tests {
             assert!(matches!(error, AgentError::InvalidCommand(_)), "{path}");
         }
         app.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn collect_canvas_paths_preserves_mixed_case_and_protects_case_insensitively() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(root.join("canvases")).expect("canvases");
+        let canvas_bytes = CanvasDocument::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas document")
+            .to_bytes()
+            .expect("canvas bytes");
+        std::fs::write(root.join("canvases/MainScene.JSON"), &canvas_bytes).expect("canvas");
+        let root = std::fs::canonicalize(&root).expect("canonical root");
+        let workspace = Workspace::new(WorkspaceRoot::open(&root).await.expect("root"));
+        let found = collect_canvas_paths(&workspace, &CancellationToken::new())
+            .await
+            .expect("collect");
+        assert!(found.contains("canvases/MainScene.JSON"));
+        assert!(is_protected_agent_path("canvases/MainScene.JSON", &found));
+        assert!(is_protected_agent_path("canvases/mainscene.json", &found));
+        for candidate in ["canvases/MainScene.JSON", "canvases/mainscene.json"] {
+            let edits = vec![WorkspaceFileEdit::Create {
+                path: candidate.to_owned(),
+                bytes: Vec::new(),
+            }];
+            assert_eq!(
+                deny_protected_agent_edits(&edits, &root, &found),
+                Err(ToolError::Failed("project_model.protected_path".to_owned()))
+            );
+        }
     }
 }

@@ -818,8 +818,7 @@ impl AppHandle {
         }
         let (references, active_inputs) = reference_guard(&workspace, &semantic, &cancel).await?;
         let active_inputs = active_input_strings(&request, active_inputs);
-        let mut patches = Vec::new();
-        let mut created_dirs = Vec::new();
+        let mut prepared = Vec::new();
         for (entry, revision) in pending {
             if is_referenced(entry.original_path(), &references, &active_inputs) {
                 retained.push(entry.original_path().clone());
@@ -827,17 +826,38 @@ impl AppHandle {
             }
             let file_path = trash_file_path(&entry)?;
             let entry_path = trash_entry_path(entry.id())?;
-            create_trash_directories(&workspace, entry.id()).await?;
-            created_dirs.push(entry.id().clone());
             let record = serde_json::to_vec_pretty(&entry.to_record())
                 .map_err(|_| app_error("app.invalid_trash_entry"))?;
-            patches.push(ProjectPatch::move_file(
-                entry.original_path().clone(),
+            prepared.push(PreparedTrashEntry {
+                entry,
                 file_path,
+                entry_path,
+                record,
                 revision,
+            });
+        }
+        let mut patches = Vec::new();
+        let mut created_dirs = Vec::new();
+        for prepared in prepared {
+            if let Err(error) = create_trash_directories(&workspace, prepared.entry.id()).await {
+                remove_trash_entry_directory(&workspace, prepared.entry.id()).await;
+                for id in &created_dirs {
+                    remove_trash_entry_directory(&workspace, id).await;
+                }
+                return Err(error);
+            }
+            created_dirs.push(prepared.entry.id().clone());
+            patches.push(ProjectPatch::move_file(
+                prepared.entry.original_path().clone(),
+                prepared.file_path,
+                prepared.revision,
             ));
-            patches.push(ProjectPatch::write(entry_path, record, None));
-            entries.push(entry);
+            patches.push(ProjectPatch::write(
+                prepared.entry_path,
+                prepared.record,
+                None,
+            ));
+            entries.push(prepared.entry);
         }
         if patches.is_empty() {
             return Ok(TrashMoveReport { entries, retained });
@@ -1327,4 +1347,53 @@ pub(crate) async fn stage_entity_media_trash(
             .push(prepared.entry.original_path().clone());
     }
     Ok(staging)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn trash_media_cleans_up_created_directories_when_directory_creation_fails() {
+        let temp = tempfile::tempdir().expect("temp");
+        let data = temp.path().join("data");
+        let installation = temp.path().join("installation");
+        std::fs::create_dir_all(&data).expect("data");
+        std::fs::create_dir_all(&installation).expect("installation");
+        let config = crate::AppConfig::new(
+            data,
+            installation,
+            logging::LogConfig::new(temp.path().join("logs"), "test").with_stderr(false),
+        )
+        .with_runtime(tokio::runtime::Handle::current());
+        let mut app = crate::App::start(config, crate::PlatformPorts::default())
+            .await
+            .expect("app");
+        let handle = app.handle();
+        let project_dir = temp.path().join("project");
+        std::fs::create_dir_all(&project_dir).expect("project dir");
+        handle
+            .create_semantic_project(
+                crate::NewSemanticProject::new(project_dir.clone(), "TrashCleanup")
+                    .with_creative_defaults(project_model::CreativeDefaults::default()),
+            )
+            .await
+            .expect("create project");
+        let media_dir = project_dir.join("media/imports");
+        std::fs::create_dir_all(&media_dir).expect("media dir");
+        std::fs::write(media_dir.join("a.png"), b"img-a").expect("write a");
+        std::fs::create_dir_all(project_dir.join(".openflow/trash")).expect("trash dir");
+        std::fs::write(project_dir.join(".openflow/trash/entries"), b"blocker")
+            .expect("block entries dir");
+        let revision = FileRevision::from_bytes(b"img-a");
+        let request = MediaTrashRequest::new().with_candidate(MediaTrashCandidate::new(
+            WorkspacePath::parse("media/imports/a.png").expect("path"),
+            revision,
+            TrashReason::Manual,
+        ));
+        let result = handle.trash_media(request, CancellationToken::new()).await;
+        assert!(result.is_err());
+        assert!(project_dir.join("media/imports/a.png").exists());
+        app.shutdown().await.expect("shutdown");
+    }
 }

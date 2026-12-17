@@ -2952,6 +2952,9 @@ impl AppHandle {
         from: &SymbolId,
         to: &SymbolId,
     ) -> Result<(), AppError> {
+        if from == to {
+            return Ok(());
+        }
         let manager = AgentManager::for_handle(self)?;
         let (project_id, _, workspace_id, workspace) = manager.ensure_current_project()?;
         let from_file = SessionFile::prompt_help(from.as_str())
@@ -3724,5 +3727,48 @@ mod tests {
         assert!(built.text.contains("<slots>"));
         assert!(built.text.contains("<omitted slot=") || built.text.contains("[truncated]"));
         assert!(built.text.contains("media/00.png"));
+    }
+
+    #[tokio::test]
+    async fn rename_prompt_help_session_to_same_symbol_is_noop() {
+        let temp = tempfile::tempdir().expect("temp");
+        let data = temp.path().join("data");
+        let installation = temp.path().join("installation");
+        std::fs::create_dir_all(&data).expect("data");
+        std::fs::create_dir_all(&installation).expect("installation");
+        let config = crate::AppConfig::new(
+            data,
+            installation,
+            logging::LogConfig::new(temp.path().join("logs"), "test").with_stderr(false),
+        )
+        .with_runtime(tokio::runtime::Handle::current());
+        let mut app = crate::App::start(config, crate::PlatformPorts::default())
+            .await
+            .expect("app");
+        let handle = app.handle();
+        let project_dir = temp.path().join("project");
+        std::fs::create_dir_all(&project_dir).expect("project dir");
+        handle
+            .create_semantic_project(
+                crate::NewSemanticProject::new(project_dir.clone(), "PromptHelp")
+                    .with_creative_defaults(project_model::CreativeDefaults::default()),
+            )
+            .await
+            .expect("create project");
+        let symbol = SymbolId::parse("shot01").expect("symbol");
+        let session_file = SessionFile::prompt_help(symbol.as_str()).expect("session file");
+        let sessions_dir = project_dir.join(".openflow/sessions");
+        std::fs::create_dir_all(&sessions_dir).expect("sessions dir");
+        let session_path = sessions_dir.join(session_file.as_str());
+        std::fs::write(&session_path, b"session-data").expect("write session");
+        handle
+            .rename_prompt_help_session_in_runtime(&symbol, &symbol)
+            .await
+            .expect("same-symbol rename");
+        assert_eq!(
+            std::fs::read(&session_path).expect("read session"),
+            b"session-data"
+        );
+        app.shutdown().await.expect("shutdown");
     }
 }

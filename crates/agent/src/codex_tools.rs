@@ -1902,6 +1902,7 @@ mod tests {
             crate::contracts::WorkspaceId::new(),
             types::RunId::new(),
             ToolScope::Main,
+            Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         );
         let definition = tool.definition();
         assert!(definition.description.contains("[\"ls\", \"-la\"]"));

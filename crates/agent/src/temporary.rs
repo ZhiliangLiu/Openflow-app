@@ -24,10 +24,8 @@ const COMPACTION_COOLDOWN_ROUNDS: u32 = 3;
 const MAX_TURNS_PER_RUN: u32 = 64;
 const MAX_REPEATED_TOOL_FAILURES: u8 = 3;
 
-const DEFAULT_SYSTEM_PROMPT: &str =
-    "Complete the current task according to the user's request, using the provided tools when needed.";
-const COMPACTION_INSTRUCTIONS: &str =
-    "Compress the following conversation into a concise context summary, preserving facts, decisions, open items, and key paths. Output only the summary body.";
+const DEFAULT_SYSTEM_PROMPT: &str = "Complete the current task according to the user's request, using the provided tools when needed.";
+const COMPACTION_INSTRUCTIONS: &str = "Compress the following conversation into a concise context summary, preserving facts, decisions, open items, and key paths. Output only the summary body.";
 
 type ToolResultSender = oneshot::Sender<ClientToolResult>;
 
@@ -1395,8 +1393,9 @@ async fn maybe_compact(
         input.selection.model_id.clone(),
         vec![providers::Message::new(
             providers::MessageRole::User,
-            vec![providers::MessageBlock::text(format!(
-                "{COMPACTION_INSTRUCTIONS}\n\n{transcript}"
+            vec![providers::MessageBlock::text(format_compaction_prompt(
+                &transcript,
+                budget.context_window,
             ))],
         )],
     )
@@ -1494,6 +1493,13 @@ fn message_transcript(message: &providers::Message) -> String {
     format!("{role}: {text}")
 }
 
+fn format_compaction_prompt(transcript: &str, context_window: u64) -> String {
+    format!(
+        "{COMPACTION_INSTRUCTIONS}\n\n{}",
+        crate::runtime::bounded_compaction_transcript(transcript, context_window)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{TemporaryCall, TemporaryOutcome, temporary_tool_signature};
@@ -1546,5 +1552,15 @@ mod tests {
             temporary_tool_signature(&first),
             temporary_tool_signature(&different)
         );
+    }
+
+    #[test]
+    fn compaction_prompt_bounds_oversized_transcript() {
+        let oversized = format!("HEAD{}TAIL", "x".repeat(20_000));
+        let prompt = super::format_compaction_prompt(&oversized, 4_096);
+        assert!(prompt.starts_with(super::COMPACTION_INSTRUCTIONS));
+        assert!(prompt.contains("HEAD"));
+        assert!(prompt.ends_with("TAIL"));
+        assert!(prompt.chars().count() < oversized.chars().count());
     }
 }

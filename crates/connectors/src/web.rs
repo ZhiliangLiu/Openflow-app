@@ -1170,10 +1170,7 @@ impl WebClient {
                     .map_err(|_| ConnectorError::invalid_request())?;
                 let mut header_value = reqwest::header::HeaderValue::from_str(value)
                     .map_err(|_| ConnectorError::invalid_request())?;
-                if matches!(
-                    name.to_ascii_lowercase().as_str(),
-                    "authorization" | "proxy-authorization" | "x-api-key" | "api-key" | "cookie"
-                ) {
+                if sensitive_request_header(name) {
                     header_value.set_sensitive(true);
                 }
                 builder = builder.header(header_name, header_value);
@@ -2012,10 +2009,23 @@ fn strip_sensitive_headers(headers: &mut Vec<(String, String)>, previous: &Url, 
 }
 
 fn sensitive_request_header(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
     matches!(
-        name.to_ascii_lowercase().as_str(),
-        "authorization" | "proxy-authorization" | "cookie" | "cookie2"
-    )
+        name.as_str(),
+        "authorization"
+            | "proxy-authorization"
+            | "cookie"
+            | "cookie2"
+            | "set-cookie"
+            | "x-api-key"
+            | "api-key"
+            | "x-goog-api-key"
+    ) || name.contains("token")
+        || name.contains("secret")
+        || name.contains("password")
+        || name.contains("credential")
+        || name.contains("auth")
+        || name.contains("apikey")
 }
 
 fn validate_request_header(name: &str, value: &str) -> Result<(), ConnectorError> {
@@ -4212,6 +4222,28 @@ mod redirect_header_tests {
         let mut headers = vec![("Authorization".to_owned(), "secret".to_owned())];
         strip_sensitive_headers(&mut headers, &previous, &next);
         assert_eq!(headers.len(), 1);
+    }
+
+    #[test]
+    fn api_key_and_auth_token_headers_stripped_cross_origin_and_kept_same_origin() {
+        let origin_a = Url::parse("https://a.example.com/one").expect("url");
+        let same_origin = Url::parse("https://a.example.com/two").expect("url");
+        let cross_origin = Url::parse("https://b.example.com/two").expect("url");
+        let initial = vec![
+            ("X-Api-Key".to_owned(), "k1".to_owned()),
+            ("api-key".to_owned(), "k2".to_owned()),
+            ("x-goog-api-key".to_owned(), "k3".to_owned()),
+            ("X-Auth-Token".to_owned(), "t1".to_owned()),
+            ("X-Request-Id".to_owned(), "req-1".to_owned()),
+        ];
+
+        let mut same = initial.clone();
+        strip_sensitive_headers(&mut same, &origin_a, &same_origin);
+        assert_eq!(same, initial);
+
+        let mut cross = initial;
+        strip_sensitive_headers(&mut cross, &origin_a, &cross_origin);
+        assert_eq!(cross, vec![("X-Request-Id".to_owned(), "req-1".to_owned())]);
     }
 }
 

@@ -947,8 +947,8 @@ impl MediaType {
                 | "m2ts" | "mts" | "3gp",
             ) => Self::Video,
             Some(
-                "wav" | "mp3" | "m4a" | "aac" | "flac" | "ogg" | "oga" | "opus" | "weba" | "aif" | "aiff"
-                | "wma" | "amr" | "caf" | "pcm",
+                "wav" | "mp3" | "m4a" | "aac" | "flac" | "ogg" | "oga" | "opus" | "weba" | "aif"
+                | "aiff" | "wma" | "amr" | "caf" | "pcm",
             ) => Self::Audio,
             Some(_) => Self::Other,
             None => Self::Other,
@@ -2175,7 +2175,9 @@ pub struct SemanticSnapshot {
     pub(crate) cross_diagnostics: ShardedMap<String, Vec<Diagnostic>>,
     pub(crate) diagnostics: ShardedMap<String, Vec<Diagnostic>>,
     pub(crate) text_outputs: ShardedMap<NodeKey, TextOutput>,
+    pub(crate) text_outputs_by_file: ShardedMap<String, (NodeKey, TextOutput)>,
     pub(crate) media_outputs: ShardedMap<NodeKey, String>,
+    pub(crate) media_outputs_by_file: ShardedMap<String, (NodeKey, String)>,
     pub(crate) output_files: ShardedMap<String, NodeKey>,
     pub(crate) graph: Arc<DependencyGraph>,
     pub(crate) graph_signature: Option<u64>,
@@ -2213,7 +2215,9 @@ impl SemanticSnapshot {
             cross_diagnostics: ShardedMap::new(),
             diagnostics: ShardedMap::new(),
             text_outputs: ShardedMap::new(),
+            text_outputs_by_file: ShardedMap::new(),
             media_outputs: ShardedMap::new(),
+            media_outputs_by_file: ShardedMap::new(),
             output_files: ShardedMap::new(),
             graph: Arc::new(DependencyGraph::default()),
             graph_signature: None,
@@ -2613,6 +2617,9 @@ mod tests {
         assert!(parsed.is_media());
         let from_workspace_path = Target::media("media/imports/cover.png");
         assert_eq!(from_workspace_path.as_str(), "media:imports/cover.png");
-        assert_eq!(from_workspace_path.as_braced(), "@{media:imports/cover.png}");
+        assert_eq!(
+            from_workspace_path.as_braced(),
+            "@{media:imports/cover.png}"
+        );
     }
 }

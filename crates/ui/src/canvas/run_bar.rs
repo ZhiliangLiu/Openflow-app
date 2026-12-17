@@ -630,10 +630,15 @@ impl RunBar {
                         match result {
                             Ok(summary) => bar.finish(summary, cx),
                             Err(error) => {
-                                let cancelled = error.code().as_str() == "app.cancelled";
-                                bar.fail(error, cx);
-                                if cancelled {
+                                if error.code().as_str() == "app.cancelled" {
+                                    bar.clear_generation_tasks(cx);
+                                    bar.paused_nodes.clear();
+                                    bar.error = None;
+                                    bar.gate = None;
+                                    bar.requote = None;
                                     bar.phase = RunBarPhase::Idle;
+                                } else {
+                                    bar.fail(error, cx);
                                 }
                             }
                         }
@@ -804,6 +809,7 @@ impl RunBar {
             self.fail(error, cx);
             return;
         }
+        self.quote = Some(requote.quote);
         self.phase = RunBarPhase::Running;
         let nodes = std::mem::take(&mut self.paused_nodes);
         self.register_generation_tasks(nodes, cx);
@@ -887,12 +893,14 @@ impl RunBar {
                 self.requote = Some(RunBarRequote { approval, quote });
                 self.phase = RunBarPhase::Requote;
                 let nodes = self.pause_generation_tasks(cx);
-                self.paused_nodes = nodes;
+                if !nodes.is_empty() {
+                    self.paused_nodes = nodes;
+                }
                 cx.notify();
             }
-        } else if self.requote.is_some() {
-            self.requote = None;
+        } else if let Some(previous) = self.requote.take() {
             if self.phase == RunBarPhase::Requote {
+                self.quote = Some(previous.quote);
                 self.phase = RunBarPhase::Running;
                 let nodes = std::mem::take(&mut self.paused_nodes);
                 self.register_generation_tasks(nodes, cx);

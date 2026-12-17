@@ -1609,8 +1609,12 @@ fn copy_bgra_rows(info: &gst_video::VideoInfo, buffer: &gst::BufferRef) -> Optio
     let data: &[u8] = &map;
     let mut bytes = vec![0u8; length];
     for y in 0..height {
-        let source_row = if stride < 0 { height - 1 - y } else { y };
-        let start = offset.checked_add(source_row.checked_mul(stride_size)?)?;
+        let row_offset = y.checked_mul(stride_size)?;
+        let start = if stride < 0 {
+            offset.checked_sub(row_offset)?
+        } else {
+            offset.checked_add(row_offset)?
+        };
         let source = data.get(start..start.checked_add(row)?)?;
         let target = y.checked_mul(row)?;
         let destination = bytes.get_mut(target..target.checked_add(row)?)?;

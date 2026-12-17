@@ -5147,7 +5147,9 @@ const MAX_MEMORIES: usize = 16;
 struct MemoryLimiter {
     max_memory_bytes: usize,
     total_bytes: usize,
+    previous_bytes: usize,
     total_table_elements: usize,
+    previous_table_elements: usize,
     exceeded: Arc<AtomicBool>,
 }
 
@@ -5156,7 +5158,9 @@ impl MemoryLimiter {
         Self {
             max_memory_bytes,
             total_bytes: 0,
+            previous_bytes: 0,
             total_table_elements: 0,
+            previous_table_elements: 0,
             exceeded: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -5181,11 +5185,13 @@ impl ResourceLimiter for MemoryLimiter {
             self.exceeded.store(true, Ordering::Relaxed);
             return Ok(false);
         }
+        self.previous_bytes = self.total_bytes;
         self.total_bytes = total;
         Ok(true)
     }
 
     fn memory_grow_failed(&mut self, _error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.total_bytes = self.previous_bytes;
         self.exceeded.store(true, Ordering::Relaxed);
         Ok(())
     }
@@ -5204,11 +5210,13 @@ impl ResourceLimiter for MemoryLimiter {
             self.exceeded.store(true, Ordering::Relaxed);
             return Ok(false);
         }
+        self.previous_table_elements = self.total_table_elements;
         self.total_table_elements = total;
         Ok(true)
     }
 
     fn table_grow_failed(&mut self, _error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.total_table_elements = self.previous_table_elements;
         self.exceeded.store(true, Ordering::Relaxed);
         Ok(())
     }
@@ -6310,5 +6318,30 @@ id = "example-cache"
                 .expect("second table exceeds cumulative cap")
         );
         assert!(limiter.exceeded());
+    }
+
+    #[test]
+    fn memory_limiter_rolls_back_accounting_on_grow_failure() {
+        let mut limiter = MemoryLimiter::new(1024 * 1024);
+        assert!(limiter.memory_growing(0, 768 * 1024, None).expect("grow"));
+        limiter
+            .memory_grow_failed(wasmtime::Error::msg("oom"))
+            .expect("rollback");
+        assert!(limiter.exceeded());
+        assert!(
+            limiter
+                .memory_growing(0, 768 * 1024, None)
+                .expect("subsequent grow after rollback")
+        );
+
+        assert!(limiter.table_growing(0, 6_000, None).expect("table grow"));
+        limiter
+            .table_grow_failed(wasmtime::Error::msg("table oom"))
+            .expect("table rollback");
+        assert!(
+            limiter
+                .table_growing(0, 6_000, None)
+                .expect("subsequent table grow after rollback")
+        );
     }
 }

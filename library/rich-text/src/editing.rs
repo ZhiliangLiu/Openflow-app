@@ -913,16 +913,20 @@ pub(crate) fn selection_ranges(
         let index = first_block + offset;
         let mut leaf_index = 0u32;
         block.content.visit_leaves(&mut |leaf| {
-            let is_start = index == first_block && leaf_index == start.leaf;
-            let is_end = index == last_block && leaf_index == end.leaf;
-            let range = match (is_start, is_end) {
-                (true, true) => start.offset..end.offset,
-                (true, false) => start.offset..leaf.len(),
-                (false, true) => 0..end.offset,
-                (false, false) => 0..leaf.len(),
-            };
-            if range.start < range.end {
-                ranges.push((block.id, leaf_index, range));
+            let before_start = index == first_block && leaf_index < start.leaf;
+            let after_end = index == last_block && leaf_index > end.leaf;
+            if !before_start && !after_end {
+                let is_start = index == first_block && leaf_index == start.leaf;
+                let is_end = index == last_block && leaf_index == end.leaf;
+                let range = match (is_start, is_end) {
+                    (true, true) => start.offset..end.offset,
+                    (true, false) => start.offset..leaf.len(),
+                    (false, true) => 0..end.offset,
+                    (false, false) => 0..leaf.len(),
+                };
+                if range.start < range.end {
+                    ranges.push((block.id, leaf_index, range));
+                }
             }
             leaf_index += 1;
         });
@@ -1075,7 +1079,18 @@ fn delete_range(
         .leaf_mut(start.leaf)
         .ok_or(EditError::InvalidEdit)?
         .clone_from(&merged);
-    blocks.drain(start_index + 1..=end_index);
+    let end_leaf_count = blocks[end_index].content.leaves().len() as u32;
+    let keep_end_block = if end.leaf + 1 < end_leaf_count {
+        let mut cursor = 0u32;
+        !remove_leaves_in_range(blocks[end_index].content_mut(), 0, end.leaf, &mut cursor)
+    } else {
+        false
+    };
+    if keep_end_block {
+        blocks.drain(start_index + 1..end_index);
+    } else {
+        blocks.drain(start_index + 1..=end_index);
+    }
     Ok(start)
 }
 
@@ -2916,5 +2931,83 @@ mod tests {
             .map(|leaf| leaf.text.clone())
             .collect();
         assert_eq!(texts, vec!["", "alta", "gamma"]);
+    }
+
+    #[test]
+    fn selection_ranges_excludes_unselected_leaves_in_multi_leaf_block() {
+        let mut document = open(
+            "- first
+- second
+- third
+",
+        );
+        let block = document.blocks[0].id;
+        let selection = Selection {
+            anchor: Position {
+                block,
+                leaf: 1,
+                offset: 1,
+            },
+            head: Position {
+                block,
+                leaf: 1,
+                offset: 4,
+            },
+        };
+        assert_eq!(
+            selection_ranges(&document, &selection),
+            vec![(block, 1, 1..4)]
+        );
+        assert_eq!(selected_text(&document, &selection), "eco");
+        run(
+            &mut document,
+            selection,
+            None,
+            EditOperation::ToggleMark(Mark::Bold),
+        );
+        let leaves = document.blocks[0].content().leaves();
+        assert!(leaves[0].marks.is_empty());
+        assert_eq!(leaves[1].marks.len(), 1);
+        assert_eq!(leaves[1].marks[0].range, 1..4);
+        assert!(leaves[2].marks.is_empty());
+    }
+
+    #[test]
+    fn cross_block_delete_preserves_unselected_trailing_list_items() {
+        let mut document = open(
+            "intro
+
+- first
+- second
+- third
+",
+        );
+        let selection = Selection {
+            anchor: Position {
+                block: document.blocks[0].id,
+                leaf: 0,
+                offset: 2,
+            },
+            head: Position {
+                block: document.blocks[1].id,
+                leaf: 0,
+                offset: 2,
+            },
+        };
+        run(
+            &mut document,
+            selection,
+            None,
+            EditOperation::Delete(Direction::Backward, Granularity::Grapheme),
+        );
+        assert_eq!(document.blocks.len(), 2);
+        assert_eq!(document.blocks[0].content().leaves()[0].text, "inrst");
+        let remaining: Vec<String> = document.blocks[1]
+            .content()
+            .leaves()
+            .into_iter()
+            .map(|leaf| leaf.text.clone())
+            .collect();
+        assert_eq!(remaining, vec!["second", "third"]);
     }
 }

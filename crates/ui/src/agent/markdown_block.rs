@@ -165,9 +165,11 @@ pub fn parse_markdown_blocks(source: &str) -> Vec<MarkdownBlock> {
             let mut code_lines = Vec::new();
             while index < lines.len() {
                 let candidate = lines[index];
-                if candidate.trim().strip_prefix(marker).is_some_and(|tail| {
-                    tail.chars().all(|ch| marker.starts_with(ch))
-                }) {
+                if candidate
+                    .trim()
+                    .strip_prefix(marker)
+                    .is_some_and(|tail| tail.chars().all(|ch| marker.starts_with(ch)))
+                {
                     index += 1;
                     break;
                 }
@@ -488,24 +490,26 @@ pub fn parse_inline_spans(input: &str) -> Vec<InlineSpan> {
                 links_possible = false;
                 continue;
             };
-            let Some(close_paren) = rest[1 + close_bracket + 2..].find(')') else {
-                links_possible = false;
-                continue;
-            };
             let label = &rest[1..1 + close_bracket];
-            let url = &rest[1 + close_bracket + 2..1 + close_bracket + 2 + close_paren];
-            if !label.is_empty() && !url.is_empty() {
-                flush_plain(&mut plain, &mut spans);
-                spans.push(InlineSpan {
-                    text: SharedString::from(label.to_owned()),
-                    bold: false,
-                    italic: false,
-                    code: false,
-                    strikethrough: false,
-                    link_url: Some(SharedString::from(url.to_owned())),
-                });
-                index += 1 + close_bracket + 2 + close_paren + 1;
-                continue;
+            if !label.contains([']', '[', '\n']) {
+                let Some(close_paren) = rest[1 + close_bracket + 2..].find(')') else {
+                    links_possible = false;
+                    continue;
+                };
+                let url = &rest[1 + close_bracket + 2..1 + close_bracket + 2 + close_paren];
+                if !label.is_empty() && !url.is_empty() && !url.chars().any(char::is_whitespace) {
+                    flush_plain(&mut plain, &mut spans);
+                    spans.push(InlineSpan {
+                        text: SharedString::from(label.to_owned()),
+                        bold: false,
+                        italic: false,
+                        code: false,
+                        strikethrough: false,
+                        link_url: Some(SharedString::from(url.to_owned())),
+                    });
+                    index += 1 + close_bracket + 2 + close_paren + 1;
+                    continue;
+                }
             }
         }
 
@@ -573,12 +577,7 @@ impl ShapedStyledCache {
         Some((entry.lines.clone(), entry.total_height))
     }
 
-    fn insert(
-        &mut self,
-        key: StyledBlockKey,
-        lines: Arc<Vec<WrappedLine>>,
-        total_height: Pixels,
-    ) {
+    fn insert(&mut self, key: StyledBlockKey, lines: Arc<Vec<WrappedLine>>, total_height: Pixels) {
         self.tick = self.tick.wrapping_add(1);
         if self.entries.len() >= self.capacity && !self.entries.contains_key(&key) {
             let victim = self
@@ -706,8 +705,8 @@ impl ChatTextSegment {
             let line_bottom = cursor_y + line_block_height;
             if position.y < line_bottom {
                 let local_y = (position.y - cursor_y).max(Pixels::ZERO);
-                let visual_index = ((local_y / line_height) as usize)
-                    .min(wrapped_line.wrap_boundaries().len());
+                let visual_index =
+                    ((local_y / line_height) as usize).min(wrapped_line.wrap_boundaries().len());
                 let visual_spans = wrapped_line_visual_spans(wrapped_line);
                 let (visual_start, visual_end) = visual_spans
                     .get(visual_index)
@@ -719,10 +718,7 @@ impl ChatTextSegment {
                     visual_start,
                     visual_end,
                 );
-                let local = point(
-                    position.x - self.bounds.left() - align_shift,
-                    local_y,
-                );
+                let local = point(position.x - self.bounds.left() - align_shift, local_y);
                 let index = match wrapped_line.closest_index_for_position(local, line_height) {
                     Ok(index) | Err(index) => index,
                 };
@@ -799,7 +795,9 @@ impl ChatTextSelection {
     }
 
     pub fn segment(&self, key: &str) -> Option<&ChatTextSegment> {
-        self.segments.iter().find(|segment| segment.key.as_ref() == key)
+        self.segments
+            .iter()
+            .find(|segment| segment.key.as_ref() == key)
     }
 
     pub fn segment_index(&self, key: &str) -> Option<usize> {
@@ -870,7 +868,8 @@ impl ChatTextSelection {
     }
 
     pub fn segment_offset(&self, key: &str, position: Point<Pixels>) -> Option<usize> {
-        self.segment(key).map(|segment| segment.byte_offset_at(position))
+        self.segment(key)
+            .map(|segment| segment.byte_offset_at(position))
     }
 
     pub fn nearest_selection_point(&self, position: Point<Pixels>) -> Option<TextSelectionPoint> {
@@ -923,9 +922,7 @@ impl ChatTextSelection {
             }
         }
         match nearest {
-            Some((segment, _, true)) => {
-                Some(TextSelectionPoint::new(segment.key.clone(), 0))
-            }
+            Some((segment, _, true)) => Some(TextSelectionPoint::new(segment.key.clone(), 0)),
             Some((segment, _, false)) => Some(TextSelectionPoint::new(
                 segment.key.clone(),
                 segment.text.len(),
@@ -996,11 +993,7 @@ impl ChatTextSelection {
         };
         let start = clamp_char_boundary(&segment.text, start);
         let end = clamp_char_boundary(&segment.text, end);
-        if end <= start {
-            None
-        } else {
-            Some(start..end)
-        }
+        if end <= start { None } else { Some(start..end) }
     }
 
     pub fn selected_text(&self) -> String {
@@ -1359,13 +1352,11 @@ fn selection_rects_for_lines(
                 let visual_spans = wrapped_line_visual_spans(wrapped_line);
                 let subline_count = byte_spans.len().max(visual_spans.len());
                 for subline_index in 0..subline_count {
-                    let Some((subline_start, subline_end)) =
-                        byte_spans.get(subline_index).copied()
+                    let Some((subline_start, subline_end)) = byte_spans.get(subline_index).copied()
                     else {
                         continue;
                     };
-                    let Some((visual_start, visual_end)) =
-                        visual_spans.get(subline_index).copied()
+                    let Some((visual_start, visual_end)) = visual_spans.get(subline_index).copied()
                     else {
                         continue;
                     };
@@ -1691,14 +1682,9 @@ impl Element for CachedStyledText {
         let mut cursor_y = bounds.origin.y;
         for wrapped_line in lines.iter() {
             let origin = point(bounds.origin.x, cursor_y);
-            if let Err(error) = wrapped_line.paint(
-                origin,
-                line_height,
-                self.align,
-                Some(bounds),
-                window,
-                cx,
-            ) {
+            if let Err(error) =
+                wrapped_line.paint(origin, line_height, self.align, Some(bounds), window, cx)
+            {
                 logging::trace!(reason = ?error, "cached styled text paint skipped");
             }
             cursor_y += wrapped_line.size(line_height).height;
@@ -1976,9 +1962,7 @@ pub fn render_markdown_block_with_selection(
 
     let mut container = v_flex().id(id).w_full().min_w_0().gap(gap);
     for (block_index, block) in blocks.iter().enumerate() {
-        let sub_id = ElementId::Name(SharedString::from(format!(
-            "{parent_key}-md-{block_index}"
-        )));
+        let sub_id = ElementId::Name(SharedString::from(format!("{parent_key}-md-{block_index}")));
         match block {
             MarkdownBlock::Heading { level, spans } => {
                 let role = match level {
@@ -1987,13 +1971,7 @@ pub fn render_markdown_block_with_selection(
                     _ => TypographyRole::Body,
                 };
                 container = container.child(div().w_full().min_w_0().child(styled_text_for_spans(
-                    sub_id,
-                    spans,
-                    role,
-                    base_color,
-                    true,
-                    selection,
-                    cx,
+                    sub_id, spans, role, base_color, true, selection, cx,
                 )));
             }
             MarkdownBlock::Paragraph { spans } => {
@@ -2131,14 +2109,9 @@ pub fn render_markdown_block_with_selection(
                                 .gap(gap)
                                 .child(div().when_some(lang.clone(), |slot, lang_label| {
                                     slot.child(
-                                        typography(
-                                            div(),
-                                            TypographyRole::Metadata,
-                                            size_token,
-                                            cx,
-                                        )
-                                        .text_color(text_muted)
-                                        .child(lang_label),
+                                        typography(div(), TypographyRole::Metadata, size_token, cx)
+                                            .text_color(text_muted)
+                                            .child(lang_label),
                                     )
                                 }))
                                 .child(
@@ -2192,13 +2165,7 @@ pub fn render_markdown_block_with_selection(
                             "{parent_key}-md-cell-{block_index}-{row_index}-{column_index}"
                         )));
                         let mut text = styled_text_for_spans(
-                            cell_id,
-                            spans,
-                            role,
-                            color,
-                            header,
-                            selection,
-                            cx,
+                            cell_id, spans, role, color, header, selection, cx,
                         );
                         text.align = alignments.get(column_index).copied().unwrap_or_default();
                         row = row.child(div().flex_1().min_w_0().overflow_hidden().child(text));
@@ -2220,8 +2187,8 @@ mod tests {
     use gpui_kit::{Bounds, TextAlign, point, px, size};
 
     use super::{
-        ChatTextSegment, ChatTextSelection, MarkdownBlock, TextSelectionPoint,
-        parse_inline_spans, parse_markdown_blocks, parse_markdown_blocks_cached, word_range_in_text,
+        ChatTextSegment, ChatTextSelection, MarkdownBlock, TextSelectionPoint, parse_inline_spans,
+        parse_markdown_blocks, parse_markdown_blocks_cached, word_range_in_text,
     };
 
     fn selection_segment(key: &str, text: &str) -> ChatTextSegment {
@@ -2392,5 +2359,18 @@ mod tests {
         let first = parse_markdown_blocks_cached(&source);
         let second = parse_markdown_blocks_cached(&source);
         assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[test]
+    fn bracketed_prefix_does_not_swallow_following_markdown_link() {
+        let spans = parse_inline_spans("[Step 1] Read [the docs](https://example.com)");
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].text.as_ref(), "[Step 1] Read ");
+        assert_eq!(spans[0].link_url, None);
+        assert_eq!(spans[1].text.as_ref(), "the docs");
+        assert_eq!(
+            spans[1].link_url.as_ref().map(|url| url.as_ref()),
+            Some("https://example.com")
+        );
     }
 }
