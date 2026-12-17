@@ -25,6 +25,7 @@ use rich_text::{
     ReferenceCatalog, ReferenceCategory, ReferenceDisplay, ReferenceDisposition, ReferenceSpan,
 };
 use rust_i18n::t;
+use serde_json::{Map, Value};
 use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 
 use super::icons::{Concept, concept};
@@ -2476,6 +2477,25 @@ pub fn diagnostic_key(code: &str) -> String {
 }
 
 pub fn format_diagnostic(diagnostic: &app::Diagnostic) -> String {
+    if let Some(error) = diagnostic.error() {
+        let mut params = Map::new();
+        if let Some(field) = diagnostic.field() {
+            params.insert("field".to_owned(), Value::String(field.to_owned()));
+        }
+        if let Some(expected) = diagnostic.expected() {
+            params.insert("expected".to_owned(), Value::String(expected.to_owned()));
+        }
+        let message = crate::i18n::localize_error_message(
+            error.code(),
+            error.detail_key(),
+            error.domain_code(),
+            &params,
+        );
+        return match error.external_message() {
+            Some(quote) => format!("{message} · “{quote}”"),
+            None => message,
+        };
+    }
     format_diagnostic_parts(
         diagnostic.code().as_str(),
         diagnostic.field(),
@@ -2663,8 +2683,9 @@ mod tests {
         Styled as _, TestAppContext, Window, div, px, size,
     };
     use project_model::{
-        CreativeDefaults, Diagnostic, DiagnosticCode, SemanticSnapshot, SemanticUpdate, Severity,
-        SourceFile, SymbolCategory, SymbolId, SymbolScope, parse_source, update_snapshot,
+        CreativeDefaults, Diagnostic, DiagnosticCode, DiagnosticError, SemanticSnapshot,
+        SemanticUpdate, Severity, SourceFile, SymbolCategory, SymbolId, SymbolScope, parse_source,
+        update_snapshot,
     };
     use rich_text::{ReferenceCategory, ReferenceDisposition};
     use rust_i18n::t;
@@ -3404,8 +3425,75 @@ mod tests {
         )
         .with_field("aspect_ratio");
         let message = format_diagnostic(&diagnostic);
-        assert!(message.contains("aspect_ratio"), "{message}");
-        assert!(!message.contains("%{field}"), "{message}");
+        assert_eq!(message, "Parameter \"aspect_ratio\" is invalid");
+    }
+
+    #[test]
+    fn format_diagnostic_renders_provider_failures() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let plain = Diagnostic::new(
+            DiagnosticCode::RUN_FAILURE,
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_error(DiagnosticError::new("providers.bad_response"));
+        let expected =
+            "The provider returned an unreadable response. Try again, or switch models if it repeats.";
+        assert_eq!(format_diagnostic(&plain), expected);
+
+        let wrapped = Diagnostic::new(
+            DiagnosticCode::RUN_FAILURE,
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_error(
+            DiagnosticError::new("plugins.trap").with_domain_code("providers.bad_response"),
+        );
+        assert_eq!(format_diagnostic(&wrapped), expected);
+
+        let detailed = Diagnostic::new(
+            DiagnosticCode::RUN_FAILURE,
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_error(
+            DiagnosticError::new("plugins.trap")
+                .with_domain_code("providers.bad_response")
+                .with_detail_key("providers.colab.media_too_large"),
+        );
+        assert_eq!(
+            format_diagnostic(&detailed),
+            "The reference media exceeds the size limit. Use a smaller image, video or audio file."
+        );
+
+        let unknown = Diagnostic::new(
+            DiagnosticCode::RUN_FAILURE,
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_error(DiagnosticError::new("providers.result_unknown"));
+        assert_eq!(
+            format_diagnostic(&unknown),
+            "The result status is unknown. Check the provider console before retrying."
+        );
+
+        let quoted = Diagnostic::new(
+            DiagnosticCode::RUN_FAILURE,
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_error(
+            DiagnosticError::new("providers.bad_response").with_external_message("raw body"),
+        );
+        assert_eq!(
+            format_diagnostic(&quoted),
+            format!("{expected} · “raw body”")
+        );
     }
 
     #[test]

@@ -7,9 +7,9 @@ use crate::tasks::TaskDescriptor;
 use crate::*;
 use agent::ModelSelection;
 use project_model::{
-    CompilePlan, CompileResult, Diagnostic, DiagnosticCode, Freshness, GenerationKind, NodeKey,
-    PromptPart, SelectorValue, Severity, SkipReason, SkippedNode, SymbolCategory, SymbolId,
-    SymbolScope, plan_run_in,
+    CompilePlan, CompileResult, Diagnostic, DiagnosticCode, DiagnosticError, Freshness,
+    GenerationKind, NodeKey, PromptPart, SelectorValue, Severity, SkipReason, SkippedNode,
+    SymbolCategory, SymbolId, SymbolScope, plan_run_in,
 };
 use providers::{
     MediaCheckpoint, MediaClient, MediaRequest, MediaType, PriceRequest, ProviderPrice,
@@ -807,21 +807,26 @@ fn plan_diagnostic_code(code: &'static str) -> &'static str {
 }
 
 fn diagnostic_from_error(error: &AppError) -> Diagnostic {
-    let bare = error
-        .code()
-        .as_str()
-        .strip_prefix("project_model.")
-        .unwrap_or(error.code().as_str());
+    let raw = error.code().as_str();
+    let bare = raw.strip_prefix("project_model.").unwrap_or(raw);
     let code = match bare {
         "stale_plan" => DiagnosticCode::STALE_PLAN,
         "output_unverified" => DiagnosticCode::OUTPUT_UNVERIFIED,
         "model_unavailable" => DiagnosticCode::MODEL_UNAVAILABLE,
+        "required_slot_unavailable" => DiagnosticCode::REQUIRED_SLOT_UNAVAILABLE,
         "providers.mutually_exclusive_roles" | "mutually_exclusive_roles" => {
             DiagnosticCode::MUTUALLY_EXCLUSIVE_ROLES
         }
         "revision_conflict" => DiagnosticCode::new("revision_conflict"),
         "media_purged" => DiagnosticCode::new("media_purged"),
-        _ => DiagnosticCode::INVALID_PARAMETER,
+        _ if raw.starts_with("project_model.")
+            || !raw.contains('.')
+            || raw == "app.invalid_parameter"
+            || error_param(error, "parameter").is_some() =>
+        {
+            DiagnosticCode::INVALID_PARAMETER
+        }
+        _ => DiagnosticCode::RUN_FAILURE,
     };
     let mut diagnostic = Diagnostic::new(code, Severity::Error, 0..0, String::new());
     if let Some(field) = error_param(error, "field").or_else(|| error_param(error, "parameter")) {
@@ -829,6 +834,19 @@ fn diagnostic_from_error(error: &AppError) -> Diagnostic {
     }
     if let Some(expected) = error_param(error, "expected") {
         diagnostic = diagnostic.with_expected(expected);
+    }
+    if code == DiagnosticCode::RUN_FAILURE {
+        let mut failure = DiagnosticError::new(raw);
+        if let Some(detail_key) = error_param(error, "detail_key") {
+            failure = failure.with_detail_key(detail_key);
+        }
+        if let Some(domain_code) = error_param(error, "domain_code") {
+            failure = failure.with_domain_code(domain_code);
+        }
+        if let Some(external_message) = error.external_message() {
+            failure = failure.with_external_message(external_message.as_str());
+        }
+        diagnostic = diagnostic.with_error(failure);
     }
     diagnostic
 }
@@ -2287,5 +2305,71 @@ impl AppHandle {
                 .await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::diagnostic_from_error;
+    use crate::{AppError, ErrorCode};
+    use plugins::{PluginError, PluginErrorCode};
+    use project_model::{DiagnosticCode, Severity};
+    use providers::ProviderError;
+
+    #[test]
+    fn provider_bad_response_becomes_a_run_failure_diagnostic() {
+        let error: AppError = ProviderError::bad_response("scripted failure").into();
+        let diagnostic = diagnostic_from_error(&error);
+        assert_eq!(diagnostic.code(), DiagnosticCode::RUN_FAILURE);
+        assert_eq!(diagnostic.severity(), Severity::Error);
+        let failure = diagnostic.error().expect("run failure");
+        assert_eq!(failure.code(), "providers.bad_response");
+        assert_eq!(failure.detail_key(), None);
+        assert_eq!(failure.domain_code(), None);
+        assert_eq!(failure.external_message(), None);
+    }
+
+    #[test]
+    fn plugin_trap_with_provider_domain_code_keeps_localization_details() {
+        let error: AppError = PluginError::new(PluginErrorCode::Trap)
+            .with_domain_code("providers.bad_response")
+            .with_detail_key("providers.colab.media_too_large")
+            .into();
+        let diagnostic = diagnostic_from_error(&error);
+        assert_eq!(diagnostic.code(), DiagnosticCode::RUN_FAILURE);
+        let failure = diagnostic.error().expect("run failure");
+        assert_eq!(failure.code(), "plugins.trap");
+        assert_eq!(failure.domain_code(), Some("providers.bad_response"));
+        assert_eq!(failure.detail_key(), Some("providers.colab.media_too_large"));
+    }
+
+    #[test]
+    fn result_unknown_becomes_a_run_failure_diagnostic() {
+        let error: AppError = ProviderError::ResultUnknown { remote_id: None }.into();
+        let diagnostic = diagnostic_from_error(&error);
+        assert_eq!(diagnostic.code(), DiagnosticCode::RUN_FAILURE);
+        let failure = diagnostic.error().expect("run failure");
+        assert_eq!(failure.code(), "providers.result_unknown");
+    }
+
+    #[test]
+    fn invalid_parameter_errors_stay_parameter_diagnostics() {
+        let error = AppError::builder(ErrorCode::from_static("project_model.invalid_parameter"))
+            .param("field", "resolution")
+            .param("expected", "720p")
+            .build();
+        let diagnostic = diagnostic_from_error(&error);
+        assert_eq!(diagnostic.code(), DiagnosticCode::INVALID_PARAMETER);
+        assert_eq!(diagnostic.field(), Some("resolution"));
+        assert_eq!(diagnostic.expected(), Some("720p"));
+        assert!(diagnostic.error().is_none());
+
+        let error = AppError::builder(ErrorCode::from_static("providers.parameter_invalid"))
+            .param("parameter", "duration")
+            .build();
+        let diagnostic = diagnostic_from_error(&error);
+        assert_eq!(diagnostic.code(), DiagnosticCode::INVALID_PARAMETER);
+        assert_eq!(diagnostic.field(), Some("duration"));
+        assert!(diagnostic.error().is_none());
     }
 }

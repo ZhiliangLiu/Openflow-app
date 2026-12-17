@@ -832,16 +832,26 @@ async fn automatic_cascade_keeps_independent_branches_and_blocks_failed_descenda
         .result()
         .await
         .expect("run summary");
-    let disposition = |node: &str| {
+    let outcome = |node: &str| {
         summary
             .outcomes()
             .iter()
             .find(|outcome| outcome.node() == &node_key(node))
-            .map(|outcome| outcome.disposition())
+            .cloned()
+            .expect("outcome")
     };
-    assert_eq!(disposition("side"), Some(RunDisposition::Adopted));
-    assert_eq!(disposition("bad"), Some(RunDisposition::Failed));
-    assert_eq!(disposition("child"), Some(RunDisposition::Blocked));
+    assert_eq!(outcome("side").disposition(), RunDisposition::Adopted);
+    assert_eq!(outcome("bad").disposition(), RunDisposition::Failed);
+    let bad_diagnostics = outcome("bad").diagnostics();
+    assert_eq!(bad_diagnostics.len(), 1);
+    assert_eq!(bad_diagnostics[0].code().as_str(), "run_failure");
+    assert_eq!(
+        bad_diagnostics[0]
+            .error()
+            .map(|failure| failure.code()),
+        Some("providers.bad_response")
+    );
+    assert_eq!(outcome("child").disposition(), RunDisposition::Blocked);
     assert_eq!(provider.generate_calls(), 2);
     assert!(directory.join("canvases/main/results/side.json").is_file());
     assert!(!directory.join("canvases/main/results/child.json").exists());

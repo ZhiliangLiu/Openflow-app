@@ -16385,7 +16385,7 @@ mod tests {
     };
     use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TextEvent};
     use app::{FinishReason, ModelConfig, ProviderConfig, Protocol, TextProviderChange};
-    use project_model::{Diagnostic, DiagnosticCode, Severity, SymbolId};
+    use project_model::{Diagnostic, DiagnosticCode, DiagnosticError, Severity, SymbolId};
 
     use super::{
         AppState, CanvasCardSelection, DiffLine, GenerationModelChoice, GenerationPreview,
@@ -16533,6 +16533,36 @@ mod tests {
             generation_outcome_error(RunDisposition::Failed, &[diagnostic]).expect("message");
         assert_eq!(message.as_ref(), "Parameter \"prompt\" is invalid");
         assert!(!message.contains("%{"));
+        let message = generation_outcome_error(
+            RunDisposition::Failed,
+            &[Diagnostic::new(
+                DiagnosticCode::RUN_FAILURE,
+                Severity::Error,
+                0..0,
+                String::new(),
+            )
+            .with_error(DiagnosticError::new("providers.bad_response"))],
+        )
+        .expect("message");
+        assert_eq!(
+            message.as_ref(),
+            "The provider returned an unreadable response. Try again, or switch models if it repeats."
+        );
+        let message = generation_outcome_error(
+            RunDisposition::ResultUnknown,
+            &[Diagnostic::new(
+                DiagnosticCode::RUN_FAILURE,
+                Severity::Error,
+                0..0,
+                String::new(),
+            )
+            .with_error(DiagnosticError::new("providers.result_unknown"))],
+        )
+        .expect("message");
+        assert_eq!(
+            message.as_ref(),
+            "The result status is unknown. Check the provider console before retrying."
+        );
         let message = generation_outcome_error(
             RunDisposition::ResultUnknown,
             &[Diagnostic::new(

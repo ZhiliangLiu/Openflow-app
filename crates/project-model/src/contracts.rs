@@ -52,6 +52,7 @@ impl DiagnosticCode {
 
     pub const IDENTITY_CHANGED: Self = Self::new("manifest.identity_changed");
     pub const READ_ONLY_FIELD: Self = Self::new("manifest.read_only_field");
+    pub const RUN_FAILURE: Self = Self::new("run_failure");
 
     pub const fn new(value: &'static str) -> Self {
         Self(value)
@@ -150,12 +151,63 @@ impl TextEdit {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiagnosticError {
+    code: String,
+    detail_key: Option<String>,
+    domain_code: Option<String>,
+    external_message: Option<String>,
+}
+
+impl DiagnosticError {
+    pub fn new(code: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            detail_key: None,
+            domain_code: None,
+            external_message: None,
+        }
+    }
+
+    pub fn with_detail_key(mut self, detail_key: impl Into<String>) -> Self {
+        self.detail_key = Some(detail_key.into());
+        self
+    }
+
+    pub fn with_domain_code(mut self, domain_code: impl Into<String>) -> Self {
+        self.domain_code = Some(domain_code.into());
+        self
+    }
+
+    pub fn with_external_message(mut self, external_message: impl Into<String>) -> Self {
+        self.external_message = Some(external_message.into());
+        self
+    }
+
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn detail_key(&self) -> Option<&str> {
+        self.detail_key.as_deref()
+    }
+
+    pub fn domain_code(&self) -> Option<&str> {
+        self.domain_code.as_deref()
+    }
+
+    pub fn external_message(&self) -> Option<&str> {
+        self.external_message.as_deref()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct DiagnosticDetail {
     field: Option<String>,
     expected: Option<String>,
     related: Vec<RelatedLocation>,
     fix: Option<TextEdit>,
+    error: Option<DiagnosticError>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,6 +260,11 @@ impl Diagnostic {
         self
     }
 
+    pub fn with_error(mut self, error: DiagnosticError) -> Self {
+        self.detail_mut().error = Some(error);
+        self
+    }
+
     pub fn with_range(mut self, range: Range<usize>) -> Self {
         self.range = range;
         self
@@ -249,6 +306,10 @@ impl Diagnostic {
 
     pub fn fix(&self) -> Option<&TextEdit> {
         self.detail.as_ref().and_then(|detail| detail.fix.as_ref())
+    }
+
+    pub fn error(&self) -> Option<&DiagnosticError> {
+        self.detail.as_ref().and_then(|detail| detail.error.as_ref())
     }
 
     pub fn has_error(&self) -> bool {

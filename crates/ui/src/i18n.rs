@@ -163,21 +163,42 @@ pub fn localize_error(error: &AppError) -> LocalizedError {
         .iter()
         .map(|(key, value)| (key.clone(), param_to_value(value)))
         .collect::<serde_json::Map<String, Value>>();
-    let detail_message = error
-        .params()
-        .get("detail_key")
-        .and_then(|value| match value {
-            ParamValue::Text(key) => localize_detail_key(key, &params),
-            _ => None,
-        });
+    let detail_key = error_param_text(error, "detail_key");
+    let domain_code = error_param_text(error, "domain_code");
     LocalizedError {
-        message: detail_message.unwrap_or_else(|| localize_code(error.code().as_str(), &params)),
+        message: localize_error_message(error.code().as_str(), detail_key, domain_code, &params),
         error_id: error.id().as_str().to_owned(),
         code: error.code().as_str().to_owned(),
         external_quote: error
             .external_message()
             .map(|message| message.as_str().to_owned()),
         retryable: error.retryable(),
+    }
+}
+
+pub(crate) fn localize_error_message(
+    code: &str,
+    detail_key: Option<&str>,
+    domain_code: Option<&str>,
+    params: &serde_json::Map<String, Value>,
+) -> String {
+    if let Some(detail_key) = detail_key
+        && let Some(message) = localize_detail_key(detail_key, params)
+    {
+        return message;
+    }
+    let code = if code.starts_with("plugins.") {
+        domain_code.filter(|value| !value.is_empty()).unwrap_or(code)
+    } else {
+        code
+    };
+    localize_code(code, params)
+}
+
+fn error_param_text<'a>(error: &'a AppError, key: &str) -> Option<&'a str> {
+    match error.params().get(key)? {
+        ParamValue::Text(value) => Some(value.as_str()),
+        _ => None,
     }
 }
 
@@ -286,6 +307,35 @@ mod tests {
         assert_eq!(
             message,
             "An unexpected error occurred (agent.code_that_is_not_localized)."
+        );
+    }
+
+    #[test]
+    fn plugin_domain_codes_and_detail_keys_localize_the_error_message() {
+        let plugin = AppError::builder(app::ErrorCode::from_static("plugins.trap"))
+            .param("domain_code", "providers.bad_response")
+            .build();
+        for (locale, expected) in [
+            (
+                LocalePreference::En,
+                "The provider returned an unreadable response. Try again, or switch models if it repeats.",
+            ),
+            (
+                LocalePreference::ZhCn,
+                "供应商返回了无法解析的响应，请重试；若持续出现，请更换模型。",
+            ),
+        ] {
+            let _guard = scope_locale(locale, None);
+            assert_eq!(localize_error(&plugin).message, expected);
+        }
+        let _guard = scope_locale(LocalePreference::En, None);
+        let detailed = AppError::builder(app::ErrorCode::from_static("plugins.trap"))
+            .param("domain_code", "providers.bad_response")
+            .param("detail_key", "providers.colab.media_too_large")
+            .build();
+        assert_eq!(
+            localize_error(&detailed).message,
+            "The reference media exceeds the size limit. Use a smaller image, video or audio file."
         );
     }
 
