@@ -211,14 +211,13 @@ fn image_resolution_tier_maps_to_the_model_size_scale() {
     assert_eq!(resolved.values.get("image-count"), Some(&json!(1)));
 
     let too_large = schema.resolve(&CreativeValues::new().with_resolution("2160p"), &Map::new());
-    assert_eq!(
-        too_large.diagnostics,
-        vec![SchemaDiagnostic::new(
-            SchemaDiagnosticCode::InvalidValue,
-            "resolution",
-            "creative_defaults.resolution",
-        )]
-    );
+    assert_eq!(too_large.diagnostics.len(), 1);
+    let diagnostic = &too_large.diagnostics[0];
+    assert_eq!(diagnostic.code, SchemaDiagnosticCode::InvalidValue);
+    assert_eq!(diagnostic.parameter, "resolution");
+    assert_eq!(diagnostic.location, "creative_defaults.resolution");
+    assert_eq!(diagnostic.value.as_deref(), Some("2160p"));
+    assert!(!diagnostic.allowed_values.is_empty());
 }
 
 #[test]
@@ -228,13 +227,15 @@ fn an_unrepresentable_creative_default_is_located_at_the_manifest_key() {
     let creative = CreativeValues::new().with_resolution("4k");
 
     let resolved = schema.resolve(&creative, &Map::new());
+    assert_eq!(resolved.diagnostics.len(), 1);
+    let diagnostic = &resolved.diagnostics[0];
+    assert_eq!(diagnostic.code, SchemaDiagnosticCode::InvalidValue);
+    assert_eq!(diagnostic.parameter, "resolution");
+    assert_eq!(diagnostic.location, "creative_defaults.resolution");
+    assert_eq!(diagnostic.value.as_deref(), Some("4k"));
     assert_eq!(
-        resolved.diagnostics,
-        vec![SchemaDiagnostic::new(
-            SchemaDiagnosticCode::InvalidValue,
-            "resolution",
-            "creative_defaults.resolution",
-        )]
+        diagnostic.allowed_values,
+        vec!["1K".to_owned(), "1.5K".to_owned(), "2K".to_owned()]
     );
     assert!(!resolved.values.contains_key("resolution"));
 
@@ -249,26 +250,81 @@ fn unknown_and_invalid_overrides_are_located_at_the_node_parameter() {
     let schema = registry.model_schema(PROVIDER_ID, VIDEO_MODEL).unwrap();
 
     let unknown = schema.resolve(&CreativeValues::new(), &overrides(json!({ "steps": 4 })));
-    assert_eq!(
-        unknown.diagnostics,
-        vec![SchemaDiagnostic::new(
-            SchemaDiagnosticCode::UnknownParameter,
-            "steps",
-            "params.steps",
-        )]
-    );
+    assert_eq!(unknown.diagnostics.len(), 1);
+    let diagnostic = &unknown.diagnostics[0];
+    assert_eq!(diagnostic.code, SchemaDiagnosticCode::UnknownParameter);
+    assert_eq!(diagnostic.parameter, "steps");
+    assert_eq!(diagnostic.location, "params.steps");
+    assert_eq!(diagnostic.value.as_deref(), Some("4"));
 
     let invalid = schema.resolve(
         &CreativeValues::new(),
         &overrides(json!({ "resolution": "8k" })),
     );
+    assert_eq!(invalid.diagnostics.len(), 1);
+    let diagnostic = &invalid.diagnostics[0];
+    assert_eq!(diagnostic.code, SchemaDiagnosticCode::InvalidValue);
+    assert_eq!(diagnostic.parameter, "resolution");
+    assert_eq!(diagnostic.location, "params.resolution");
+    assert_eq!(diagnostic.value.as_deref(), Some("8k"));
     assert_eq!(
-        invalid.diagnostics,
-        vec![SchemaDiagnostic::new(
-            SchemaDiagnosticCode::InvalidValue,
-            "resolution",
-            "params.resolution",
-        )]
+        diagnostic.allowed_values,
+        vec![
+            "480p".to_owned(),
+            "720p".to_owned(),
+            "1080p".to_owned(),
+            "4k".to_owned()
+        ]
+    );
+}
+
+#[test]
+fn schema_diagnostics_carry_labels_ranges_and_bounded_values() {
+    let schema = ModelParameterSchema::new("test", "model", "family", MediaType::Image)
+        .with_parameter(
+            ParameterSpec::new(
+                "steps",
+                ParameterValueType::Integer {
+                    minimum: Some(1),
+                    maximum: Some(10),
+                },
+            )
+            .with_label("Steps"),
+        )
+        .with_parameter(
+            ParameterSpec::new(
+                "note",
+                ParameterValueType::Text {
+                    maximum_characters: Some(3),
+                },
+            )
+            .with_label("Note"),
+        );
+    let resolved = schema.resolve(
+        &CreativeValues::new(),
+        &overrides(json!({ "steps": 99, "note": "x".repeat(400) })),
+    );
+    let steps = resolved
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.parameter == "steps")
+        .expect("steps diagnostic");
+    assert_eq!(steps.label.as_deref(), Some("Steps"));
+    assert_eq!(steps.value.as_deref(), Some("99"));
+    assert_eq!(steps.minimum.as_deref(), Some("1"));
+    assert_eq!(steps.maximum.as_deref(), Some("10"));
+    assert_eq!(steps.expected_text().as_deref(), Some("1–10"));
+    let note = resolved
+        .diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.parameter == "note")
+        .expect("note diagnostic");
+    assert_eq!(note.label.as_deref(), Some("Note"));
+    assert_eq!(note.expected_text().as_deref(), Some("≤3"));
+    assert!(
+        note.value
+            .as_deref()
+            .is_some_and(|value| value.chars().count() <= 128)
     );
 }
 
@@ -286,14 +342,14 @@ fn a_required_parameter_must_be_supplied_by_some_layer() {
             .with_required(),
         );
     let missing = schema.resolve(&CreativeValues::new(), &Map::new());
-    assert_eq!(
-        missing.diagnostics,
-        vec![SchemaDiagnostic::new(
-            SchemaDiagnosticCode::MissingParameter,
-            "steps",
-            "params.steps",
-        )]
-    );
+    assert_eq!(missing.diagnostics.len(), 1);
+    let diagnostic = &missing.diagnostics[0];
+    assert_eq!(diagnostic.code, SchemaDiagnosticCode::MissingParameter);
+    assert_eq!(diagnostic.parameter, "steps");
+    assert_eq!(diagnostic.location, "params.steps");
+    assert_eq!(diagnostic.value, None);
+    assert_eq!(diagnostic.minimum.as_deref(), Some("1"));
+    assert_eq!(diagnostic.maximum.as_deref(), Some("100"));
     let supplied = schema.resolve(&CreativeValues::new(), &overrides(json!({ "steps": 20 })));
     assert!(supplied.diagnostics.is_empty());
     assert_eq!(supplied.values.get("steps"), Some(&json!(20)));
@@ -324,14 +380,14 @@ fn an_invalid_declared_default_is_diagnosed_instead_of_used() {
         );
 
     let resolved = schema.resolve(&CreativeValues::new(), &Map::new());
-    assert_eq!(
-        resolved.diagnostics,
-        vec![SchemaDiagnostic::new(
-            SchemaDiagnosticCode::InvalidDefault,
-            "duration",
-            "schema.default.duration",
-        )]
-    );
+    assert_eq!(resolved.diagnostics.len(), 1);
+    let diagnostic = &resolved.diagnostics[0];
+    assert_eq!(diagnostic.code, SchemaDiagnosticCode::InvalidDefault);
+    assert_eq!(diagnostic.parameter, "duration");
+    assert_eq!(diagnostic.location, "schema.default.duration");
+    assert_eq!(diagnostic.value.as_deref(), Some("99"));
+    assert_eq!(diagnostic.minimum.as_deref(), Some("1"));
+    assert_eq!(diagnostic.maximum.as_deref(), Some("10"));
     assert!(!resolved.values.contains_key("duration"));
     assert_eq!(resolved.values.get("seed"), Some(&json!(5)));
 }
@@ -638,14 +694,13 @@ fn video_durations_accept_every_whole_second_in_range() {
             &CreativeValues::new(),
             &overrides(json!({ "duration": duration })),
         );
-        assert_eq!(
-            resolved.diagnostics,
-            vec![SchemaDiagnostic::new(
-                SchemaDiagnosticCode::InvalidValue,
-                "duration",
-                "params.duration",
-            )]
-        );
+        assert_eq!(resolved.diagnostics.len(), 1);
+        let diagnostic = &resolved.diagnostics[0];
+        assert_eq!(diagnostic.code, SchemaDiagnosticCode::InvalidValue);
+        assert_eq!(diagnostic.parameter, "duration");
+        assert_eq!(diagnostic.location, "params.duration");
+        assert_eq!(diagnostic.value, Some(duration.to_string()));
+        assert!(!diagnostic.allowed_values.is_empty());
     }
 }
 
@@ -665,14 +720,13 @@ fn video_frame_rate_inherits_the_creative_default_and_rejects_other_rates() {
         &CreativeValues::new().with_frames_per_second(30),
         &Map::new(),
     );
-    assert_eq!(
-        rejected.diagnostics,
-        vec![SchemaDiagnostic::new(
-            SchemaDiagnosticCode::InvalidValue,
-            "fps",
-            "creative_defaults.fps",
-        )]
-    );
+    assert_eq!(rejected.diagnostics.len(), 1);
+    let diagnostic = &rejected.diagnostics[0];
+    assert_eq!(diagnostic.code, SchemaDiagnosticCode::InvalidValue);
+    assert_eq!(diagnostic.parameter, "fps");
+    assert_eq!(diagnostic.location, "creative_defaults.fps");
+    assert_eq!(diagnostic.value.as_deref(), Some("30"));
+    assert_eq!(diagnostic.allowed_values, vec!["24".to_owned()]);
 }
 
 #[test]
@@ -1460,26 +1514,23 @@ fn text_models_declare_parameters_and_vision_from_their_configuration() {
         &CreativeValues::new(),
         &overrides(json!({ "vision": true })),
     );
-    assert_eq!(
-        unsupported_vision.diagnostics,
-        vec![SchemaDiagnostic::new(
-            SchemaDiagnosticCode::InvalidValue,
-            "vision",
-            "params.vision",
-        )]
-    );
+    assert_eq!(unsupported_vision.diagnostics.len(), 1);
+    let diagnostic = &unsupported_vision.diagnostics[0];
+    assert_eq!(diagnostic.code, SchemaDiagnosticCode::InvalidValue);
+    assert_eq!(diagnostic.parameter, "vision");
+    assert_eq!(diagnostic.location, "params.vision");
+    assert_eq!(diagnostic.value.as_deref(), Some("true"));
+    assert_eq!(diagnostic.allowed_values, vec!["false".to_owned()]);
     let unknown = plain.resolve(
         &CreativeValues::new(),
         &overrides(json!({ "temperature": 0.5 })),
     );
-    assert_eq!(
-        unknown.diagnostics,
-        vec![SchemaDiagnostic::new(
-            SchemaDiagnosticCode::UnknownParameter,
-            "temperature",
-            "params.temperature",
-        )]
-    );
+    assert_eq!(unknown.diagnostics.len(), 1);
+    let diagnostic = &unknown.diagnostics[0];
+    assert_eq!(diagnostic.code, SchemaDiagnosticCode::UnknownParameter);
+    assert_eq!(diagnostic.parameter, "temperature");
+    assert_eq!(diagnostic.location, "params.temperature");
+    assert_eq!(diagnostic.value.as_deref(), Some("0.5"));
 
     let rejected_image = lower_generation(
         &plain,

@@ -52,6 +52,7 @@ impl DiagnosticCode {
 
     pub const IDENTITY_CHANGED: Self = Self::new("manifest.identity_changed");
     pub const READ_ONLY_FIELD: Self = Self::new("manifest.read_only_field");
+    pub const RUN_FAILURE: Self = Self::new("run_failure");
 
     pub const fn new(value: &'static str) -> Self {
         Self(value)
@@ -150,12 +151,106 @@ impl TextEdit {
     }
 }
 
+const MAX_DIAGNOSTIC_EXTERNAL_MESSAGE_CHARS: usize = 1024;
+const MAX_DIAGNOSTIC_DETAIL_TEXT_CHARS: usize = 256;
+const MAX_DIAGNOSTIC_ALLOWED_VALUES: usize = 24;
+const MAX_DIAGNOSTIC_ALLOWED_VALUE_CHARS: usize = 64;
+
+fn bounded_diagnostic_text(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let mut truncated: String = text
+        .chars()
+        .take(max_chars.saturating_sub(1))
+        .collect();
+    truncated.push('…');
+    truncated
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct DiagnosticError {
+    code: String,
+    detail_key: Option<String>,
+    domain_code: Option<String>,
+    external_message: Option<String>,
+}
+
+impl fmt::Debug for DiagnosticError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DiagnosticError")
+            .field("code", &self.code)
+            .field("detail_key", &self.detail_key)
+            .field("domain_code", &self.domain_code)
+            .field(
+                "external_message",
+                &self.external_message.as_ref().map(|_| "[redacted]"),
+            )
+            .finish()
+    }
+}
+
+impl DiagnosticError {
+    pub fn new(code: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            detail_key: None,
+            domain_code: None,
+            external_message: None,
+        }
+    }
+
+    pub fn with_detail_key(mut self, detail_key: impl Into<String>) -> Self {
+        self.detail_key = Some(detail_key.into());
+        self
+    }
+
+    pub fn with_domain_code(mut self, domain_code: impl Into<String>) -> Self {
+        self.domain_code = Some(domain_code.into());
+        self
+    }
+
+    pub fn with_external_message(mut self, external_message: impl Into<String>) -> Self {
+        let text = external_message
+            .into()
+            .chars()
+            .filter(|character| *character == '\n' || !character.is_control())
+            .take(MAX_DIAGNOSTIC_EXTERNAL_MESSAGE_CHARS)
+            .collect::<String>();
+        if !text.is_empty() {
+            self.external_message = Some(text);
+        }
+        self
+    }
+
+    pub fn code(&self) -> &str {
+        &self.code
+    }
+
+    pub fn detail_key(&self) -> Option<&str> {
+        self.detail_key.as_deref()
+    }
+
+    pub fn domain_code(&self) -> Option<&str> {
+        self.domain_code.as_deref()
+    }
+
+    pub fn external_message(&self) -> Option<&str> {
+        self.external_message.as_deref()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct DiagnosticDetail {
     field: Option<String>,
+    label: Option<String>,
+    value: Option<String>,
+    allowed_values: Vec<String>,
     expected: Option<String>,
     related: Vec<RelatedLocation>,
     fix: Option<TextEdit>,
+    error: Option<DiagnosticError>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -193,6 +288,38 @@ impl Diagnostic {
         self
     }
 
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        let label = label.into();
+        if !label.trim().is_empty() {
+            self.detail_mut().label = Some(bounded_diagnostic_text(
+                label.trim(),
+                MAX_DIAGNOSTIC_DETAIL_TEXT_CHARS,
+            ));
+        }
+        self
+    }
+
+    pub fn with_value(mut self, value: impl Into<String>) -> Self {
+        self.detail_mut().value = Some(bounded_diagnostic_text(
+            &value.into(),
+            MAX_DIAGNOSTIC_DETAIL_TEXT_CHARS,
+        ));
+        self
+    }
+
+    pub fn with_allowed_values(mut self, values: impl IntoIterator<Item = String>) -> Self {
+        let bounded = values
+            .into_iter()
+            .take(MAX_DIAGNOSTIC_ALLOWED_VALUES)
+            .map(|value| {
+                bounded_diagnostic_text(value.trim(), MAX_DIAGNOSTIC_ALLOWED_VALUE_CHARS)
+            })
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>();
+        self.detail_mut().allowed_values = bounded;
+        self
+    }
+
     pub fn with_expected(mut self, expected: impl Into<String>) -> Self {
         self.detail_mut().expected = Some(expected.into());
         self
@@ -205,6 +332,11 @@ impl Diagnostic {
 
     pub fn with_fix(mut self, fix: TextEdit) -> Self {
         self.detail_mut().fix = Some(fix);
+        self
+    }
+
+    pub fn with_error(mut self, error: DiagnosticError) -> Self {
+        self.detail_mut().error = Some(error);
         self
     }
 
@@ -235,6 +367,24 @@ impl Diagnostic {
             .and_then(|detail| detail.field.as_deref())
     }
 
+    pub fn label(&self) -> Option<&str> {
+        self.detail
+            .as_ref()
+            .and_then(|detail| detail.label.as_deref())
+    }
+
+    pub fn value(&self) -> Option<&str> {
+        self.detail
+            .as_ref()
+            .and_then(|detail| detail.value.as_deref())
+    }
+
+    pub fn allowed_values(&self) -> &[String] {
+        self.detail
+            .as_ref()
+            .map_or(&[], |detail| detail.allowed_values.as_slice())
+    }
+
     pub fn expected(&self) -> Option<&str> {
         self.detail
             .as_ref()
@@ -249,6 +399,10 @@ impl Diagnostic {
 
     pub fn fix(&self) -> Option<&TextEdit> {
         self.detail.as_ref().and_then(|detail| detail.fix.as_ref())
+    }
+
+    pub fn error(&self) -> Option<&DiagnosticError> {
+        self.detail.as_ref().and_then(|detail| detail.error.as_ref())
     }
 
     pub fn has_error(&self) -> bool {
@@ -2629,6 +2783,25 @@ mod tests {
         assert_eq!(row.generation_prompt_range(35), Some(&(30..45)));
         assert_eq!(row.generation_prompt_range(10), Some(&(10..20)));
         assert_eq!(row.generation_prompt_range(45), None);
+    }
+
+    #[test]
+    fn diagnostic_external_messages_are_bounded_and_redacted_in_debug_output() {
+        let message = "s".repeat(MAX_DIAGNOSTIC_EXTERNAL_MESSAGE_CHARS + 100);
+        let error = DiagnosticError::new("providers.bad_response").with_external_message(message);
+        assert_eq!(
+            error
+                .external_message()
+                .map(|message| message.chars().count()),
+            Some(MAX_DIAGNOSTIC_EXTERNAL_MESSAGE_CHARS)
+        );
+        let debug = format!(
+            "{:?}",
+            DiagnosticError::new("providers.bad_response")
+                .with_external_message("EXTERNAL_MARKER")
+        );
+        assert!(!debug.contains("EXTERNAL_MARKER"), "{debug}");
+        assert!(debug.contains("[redacted]"), "{debug}");
     }
 
     #[test]

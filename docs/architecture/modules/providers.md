@@ -565,6 +565,7 @@ pub enum ParameterValueType {
 }
 pub struct ParameterSpec {
     pub key: String,
+    pub label: Option<String>,
     pub value_type: ParameterValueType,
     pub default: Option<Value>,
     pub required: bool,
@@ -606,7 +607,16 @@ pub struct CreativeValues {
     pub frames_per_second: Option<u32>,
     pub language: Option<String>,
 }
-pub struct SchemaDiagnostic { pub code: SchemaDiagnosticCode, pub parameter: String, pub location: String }
+pub struct SchemaDiagnostic {
+    pub code: SchemaDiagnosticCode,
+    pub parameter: String,
+    pub location: String,
+    pub label: Option<String>,
+    pub value: Option<String>,
+    pub allowed_values: Vec<String>,
+    pub minimum: Option<String>,
+    pub maximum: Option<String>,
+}
 pub enum ParameterOrigin { SchemaDefault, CreativeDefault, ExplicitOverride }
 pub struct ResolvedParameters {
     pub values: Map<String, Value>,
@@ -652,7 +662,7 @@ pub fn render_generation(schema: &ModelParameterSchema, selection: MediaSelectio
 
 `ModelParameterSchema::resolve` applies schema defaults, then project creative values, then node overrides; a later layer wins. `origins` records which of those three layers supplied each accepted value. A creative value passes through the parameter's `value_map` and then the declared value type, so a model tier such as `1080p` can resolve to a model parameter value such as `1.5K`. Required parameters are checked after all layers. A diagnostic points at `schema.default.<key>`, `creative_defaults.<key>` or `params.<key>` according to the layer that supplied the rejected value. `lower_generation` runs the same resolution, prompt concatenation, slot validation and combination checks as `render_generation` but returns the prompt, parameters, origins and slot metadata without building a `MediaRequest`, so a quote and a preview can run before materialization. `render_generation` is the single neutral rendering step for preview and submission: it joins text fragments, binds attachments to slot roles in encounter order, renders the effective parameters into the request, and returns every diagnostic instead of submitting. `NeutralRequest::attachments` is the indexed attachment list; `PromptPart::Slot(index)` marks an inline occurrence of one attachment, and the same index may occur more than once. `PromptPart::Media` attachments join the effective list after the declared attachments, in part order. For video, each slot occurrence renders a `{{ref N}}` marker whose `N` is the attachment's position in `reference_order`, so duplicate occurrences share one attachment and one reference while both markers remain in the prompt. `PromptPart::Media` keeps the earlier encounter-ordered form for existing callers and adds no marker. `InputSlot` preserves the role and source index of every image or audio input so an adapter with a dedicated style, mask or voice slot can tell them apart. Video slots use `ReferenceSlot::Role` for style, attachment, voice, background and lip-sync media, and the plain `ReferenceSlot::Media` form for reference images, reference videos and ordinary audio. `validate_generation_request` applies the same parameter, requiredness, negative-prompt and slot checks to a request that a caller assembled without rendering; `MediaClient::generate` and `MediaClient::price` reject undeclared models and requests that fail validation.
 
-A text schema has `media_type == None` and `is_text()` returns true, and it carries `supports_vision`. `text_model_schema` reads the configured model's `vision` (or `supportsVision`) capability; without it, `vision` accepts only `false` and image inputs are rejected, while `doc-glossary` remains available. `render_generation` rejects a text schema with `providers.unsupported_request`; text generation uses `lower_generation` plus `TextClient::stream`.
+Schema diagnostics carry bounded presentation detail from their schema (`label`, `value`, `allowed_values`, and numeric or character bounds) and are not persisted. A text schema has `media_type == None` and `is_text()` returns true, and it carries `supports_vision`. `text_model_schema` reads the configured model's `vision` (or `supportsVision`) capability; without it, `vision` accepts only `false` and image inputs are rejected, while `doc-glossary` remains available. `render_generation` rejects a text schema with `providers.unsupported_request`; text generation uses `lower_generation` plus `TextClient::stream`.
 
 | Stable code under `providers.` | Condition |
 |---|---|

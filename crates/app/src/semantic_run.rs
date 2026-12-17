@@ -7,9 +7,9 @@ use crate::tasks::TaskDescriptor;
 use crate::*;
 use agent::ModelSelection;
 use project_model::{
-    CompilePlan, CompileResult, Diagnostic, DiagnosticCode, Freshness, GenerationKind, NodeKey,
-    PromptPart, SelectorValue, Severity, SkipReason, SkippedNode, SymbolCategory, SymbolId,
-    SymbolScope, plan_run_in,
+    CompilePlan, CompileResult, Diagnostic, DiagnosticCode, DiagnosticError, Freshness,
+    GenerationKind, NodeKey, PromptPart, SelectorValue, Severity, SkipReason, SkippedNode,
+    SymbolCategory, SymbolId, SymbolScope, plan_run_in,
 };
 use providers::{
     MediaCheckpoint, MediaClient, MediaRequest, MediaType, PriceRequest, ProviderPrice,
@@ -830,29 +830,95 @@ fn plan_diagnostic_code(code: &'static str) -> &'static str {
     }
 }
 
-fn diagnostic_from_error(error: &AppError) -> Diagnostic {
-    let bare = error
-        .code()
-        .as_str()
-        .strip_prefix("project_model.")
-        .unwrap_or(error.code().as_str());
-    let code = match bare {
-        "stale_plan" => DiagnosticCode::STALE_PLAN,
-        "output_unverified" => DiagnosticCode::OUTPUT_UNVERIFIED,
-        "model_unavailable" => DiagnosticCode::MODEL_UNAVAILABLE,
-        "providers.mutually_exclusive_roles" | "mutually_exclusive_roles" => {
-            DiagnosticCode::MUTUALLY_EXCLUSIVE_ROLES
+fn provider_schema_diagnostic_code(raw: &str) -> Option<DiagnosticCode> {
+    match raw {
+        "providers.parameter_invalid" => Some(DiagnosticCode::new("providers.parameter_invalid")),
+        "providers.parameter_unknown" => Some(DiagnosticCode::new("providers.parameter_unknown")),
+        "providers.parameter_missing" => Some(DiagnosticCode::new("providers.parameter_missing")),
+        "providers.parameter_combination" => {
+            Some(DiagnosticCode::new("providers.parameter_combination"))
         }
-        "revision_conflict" => DiagnosticCode::new("revision_conflict"),
-        "media_purged" => DiagnosticCode::new("media_purged"),
-        _ => DiagnosticCode::INVALID_PARAMETER,
+        "providers.parameter_invalid_default" => {
+            Some(DiagnosticCode::new("providers.parameter_invalid_default"))
+        }
+        "providers.schema_unavailable" => {
+            Some(DiagnosticCode::new("providers.schema_unavailable"))
+        }
+        "providers.slot_unavailable" => Some(DiagnosticCode::new("providers.slot_unavailable")),
+        "providers.slot_count" => Some(DiagnosticCode::new("providers.slot_count")),
+        "providers.slot_media_type" => Some(DiagnosticCode::new("providers.slot_media_type")),
+        "providers.negative_prompt_unsupported" => {
+            Some(DiagnosticCode::new("providers.negative_prompt_unsupported"))
+        }
+        "providers.unsupported_request" => {
+            Some(DiagnosticCode::new("providers.unsupported_request"))
+        }
+        "providers.mutually_exclusive_roles" => {
+            Some(DiagnosticCode::new("providers.mutually_exclusive_roles"))
+        }
+        _ => None,
+    }
+}
+
+fn diagnostic_from_error(error: &AppError) -> Diagnostic {
+    let raw = error.code().as_str();
+    let bare = raw.strip_prefix("project_model.").unwrap_or(raw);
+    let code = if let Some(code) = provider_schema_diagnostic_code(raw) {
+        code
+    } else {
+        match bare {
+            "stale_plan" => DiagnosticCode::STALE_PLAN,
+            "output_unverified" => DiagnosticCode::OUTPUT_UNVERIFIED,
+            "model_unavailable" => DiagnosticCode::MODEL_UNAVAILABLE,
+            "required_slot_unavailable" => DiagnosticCode::REQUIRED_SLOT_UNAVAILABLE,
+            "providers.mutually_exclusive_roles" | "mutually_exclusive_roles" => {
+                DiagnosticCode::MUTUALLY_EXCLUSIVE_ROLES
+            }
+            "revision_conflict" => DiagnosticCode::new("revision_conflict"),
+            "media_purged" => DiagnosticCode::new("media_purged"),
+            _ if raw.starts_with("project_model.")
+                || !raw.contains('.')
+                || raw == "app.invalid_parameter"
+                || error_param(error, "parameter").is_some() =>
+            {
+                DiagnosticCode::INVALID_PARAMETER
+            }
+            _ => DiagnosticCode::RUN_FAILURE,
+        }
     };
     let mut diagnostic = Diagnostic::new(code, Severity::Error, 0..0, String::new());
     if let Some(field) = error_param(error, "field").or_else(|| error_param(error, "parameter")) {
         diagnostic = diagnostic.with_field(field);
     }
+    if let Some(label) = error_param(error, "label") {
+        diagnostic = diagnostic.with_label(label);
+    }
+    if let Some(value) = error_param(error, "value") {
+        diagnostic = diagnostic.with_value(value);
+    }
+    if let Some(allowed_values) = error_param(error, "allowed_values") {
+        diagnostic = diagnostic.with_allowed_values(
+            allowed_values
+                .split(", ")
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+        );
+    }
     if let Some(expected) = error_param(error, "expected") {
         diagnostic = diagnostic.with_expected(expected);
+    }
+    if code == DiagnosticCode::RUN_FAILURE {
+        let mut failure = DiagnosticError::new(raw);
+        if let Some(detail_key) = error_param(error, "detail_key") {
+            failure = failure.with_detail_key(detail_key);
+        }
+        if let Some(domain_code) = error_param(error, "domain_code") {
+            failure = failure.with_domain_code(domain_code);
+        }
+        if let Some(external_message) = error.external_message() {
+            failure = failure.with_external_message(external_message.as_str());
+        }
+        diagnostic = diagnostic.with_error(failure);
     }
     diagnostic
 }
@@ -2312,5 +2378,82 @@ impl AppHandle {
                 .await?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::diagnostic_from_error;
+    use crate::{AppError, ErrorCode};
+    use plugins::{PluginError, PluginErrorCode};
+    use project_model::{DiagnosticCode, Severity};
+    use providers::ProviderError;
+
+    #[test]
+    fn provider_bad_response_becomes_a_run_failure_diagnostic() {
+        let error: AppError = ProviderError::bad_response("scripted failure").into();
+        let diagnostic = diagnostic_from_error(&error);
+        assert_eq!(diagnostic.code(), DiagnosticCode::RUN_FAILURE);
+        assert_eq!(diagnostic.severity(), Severity::Error);
+        let failure = diagnostic.error().expect("run failure");
+        assert_eq!(failure.code(), "providers.bad_response");
+        assert_eq!(failure.detail_key(), None);
+        assert_eq!(failure.domain_code(), None);
+        assert_eq!(failure.external_message(), Some("scripted failure"));
+    }
+
+    #[test]
+    fn plugin_trap_with_provider_domain_code_keeps_localization_details() {
+        let error: AppError = PluginError::new(PluginErrorCode::Trap)
+            .with_domain_code("providers.bad_response")
+            .with_detail_key("providers.colab.media_too_large")
+            .into();
+        let diagnostic = diagnostic_from_error(&error);
+        assert_eq!(diagnostic.code(), DiagnosticCode::RUN_FAILURE);
+        let failure = diagnostic.error().expect("run failure");
+        assert_eq!(failure.code(), "plugins.trap");
+        assert_eq!(failure.domain_code(), Some("providers.bad_response"));
+        assert_eq!(failure.detail_key(), Some("providers.colab.media_too_large"));
+    }
+
+    #[test]
+    fn result_unknown_becomes_a_run_failure_diagnostic() {
+        let error: AppError = ProviderError::ResultUnknown { remote_id: None }.into();
+        let diagnostic = diagnostic_from_error(&error);
+        assert_eq!(diagnostic.code(), DiagnosticCode::RUN_FAILURE);
+        let failure = diagnostic.error().expect("run failure");
+        assert_eq!(failure.code(), "providers.result_unknown");
+    }
+
+    #[test]
+    fn invalid_parameter_errors_stay_parameter_diagnostics() {
+        let error = AppError::builder(ErrorCode::from_static("project_model.invalid_parameter"))
+            .param("field", "resolution")
+            .param("expected", "720p")
+            .build();
+        let diagnostic = diagnostic_from_error(&error);
+        assert_eq!(diagnostic.code(), DiagnosticCode::INVALID_PARAMETER);
+        assert_eq!(diagnostic.field(), Some("resolution"));
+        assert_eq!(diagnostic.expected(), Some("720p"));
+        assert!(diagnostic.error().is_none());
+
+        let error = AppError::builder(ErrorCode::from_static("providers.parameter_invalid"))
+            .param("parameter", "duration")
+            .param("label", "Duration")
+            .param("value", "99")
+            .param("expected", "1–10")
+            .param("allowed_values", "4, 8, 10")
+            .build();
+        let diagnostic = diagnostic_from_error(&error);
+        assert_eq!(diagnostic.code().as_str(), "providers.parameter_invalid");
+        assert_eq!(diagnostic.field(), Some("duration"));
+        assert_eq!(diagnostic.label(), Some("Duration"));
+        assert_eq!(diagnostic.value(), Some("99"));
+        assert_eq!(diagnostic.expected(), Some("1–10"));
+        assert_eq!(
+            diagnostic.allowed_values(),
+            &["4".to_owned(), "8".to_owned(), "10".to_owned()]
+        );
+        assert!(diagnostic.error().is_none());
     }
 }

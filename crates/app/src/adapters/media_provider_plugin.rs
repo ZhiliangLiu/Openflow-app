@@ -1139,6 +1139,8 @@ struct ExclusiveRolePairDocument {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ParameterDocument {
     key: String,
+    #[serde(default)]
+    label: Option<String>,
     #[serde(rename = "type")]
     kind: String,
     #[serde(default)]
@@ -1285,6 +1287,9 @@ fn build_model_schema(
         }
         let value_type = parameter_value_type(parameter)?;
         let mut spec = ParameterSpec::new(parameter.key.clone(), value_type);
+        if let Some(label) = parameter.label.as_deref().map(str::trim).filter(|label| !label.is_empty()) {
+            spec = spec.with_label(label);
+        }
         if let Some(default) = &parameter.default {
             spec = spec.with_default(default.clone());
         }
@@ -3709,7 +3714,7 @@ mod tests {
                 "family": "gemini-image",
                 "mediaType": "image",
                 "parameters": [
-                    { "key": "size", "type": "text", "default": "1K" },
+                    { "key": "size", "label": "Size", "type": "text", "default": "1K" },
                     { "key": "n", "type": "integer", "minimum": 1, "maximum": 4 }
                 ],
                 "inputRoles": [
@@ -3756,6 +3761,7 @@ mod tests {
         let schema = parsed.schemas.get("gemini-nano-banana-3").expect("schema");
         assert_eq!(schema.family, "gemini-image");
         assert_eq!(schema.parameters.len(), 2);
+        assert_eq!(schema.parameters[0].label(), Some("Size"));
         assert_eq!(schema.input_roles.len(), 1);
         assert!(schema.supports_negative_prompt);
     }

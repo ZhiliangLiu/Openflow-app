@@ -319,6 +319,8 @@ fn localized_proposal_diagnostic(diagnostic: &app::PromptProposalDiagnostic) -> 
         return SharedString::from(format_diagnostic_parts(
             &code,
             diagnostic.field(),
+            None,
+            None,
             diagnostic.expected(),
         ));
     }

@@ -25,6 +25,7 @@ use rich_text::{
     ReferenceCatalog, ReferenceCategory, ReferenceDisplay, ReferenceDisposition, ReferenceSpan,
 };
 use rust_i18n::t;
+use serde_json::{Map, Value};
 use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 
 use super::icons::{Concept, concept};
@@ -2483,22 +2484,80 @@ fn reference_concept(category: ReferenceCategory) -> Concept {
 }
 
 pub fn diagnostic_key(code: &str) -> String {
+    if code.starts_with("providers.") {
+        return format!("semantic_diagnostics.{code}");
+    }
     let bare = code.strip_prefix("project_model.").unwrap_or(code);
     format!("semantic_diagnostics.project_model.{bare}")
 }
 
+fn localized_list_separator() -> &'static str {
+    if rust_i18n::locale().starts_with("zh") {
+        "、"
+    } else {
+        ", "
+    }
+}
+
 pub fn format_diagnostic(diagnostic: &app::Diagnostic) -> String {
+    if let Some(error) = diagnostic.error() {
+        let mut params = Map::new();
+        if let Some(field) = diagnostic.field() {
+            params.insert("field".to_owned(), Value::String(field.to_owned()));
+        }
+        if let Some(label) = diagnostic.label() {
+            params.insert("label".to_owned(), Value::String(label.to_owned()));
+        }
+        if let Some(value) = diagnostic.value() {
+            params.insert("value".to_owned(), Value::String(value.to_owned()));
+        }
+        if let Some(expected) = diagnostic.expected() {
+            params.insert("expected".to_owned(), Value::String(expected.to_owned()));
+        }
+        let message = crate::i18n::localize_error_message(
+            error.code(),
+            error.detail_key(),
+            error.domain_code(),
+            &params,
+        );
+        return match error.external_message() {
+            Some(quote) => format!("{message} · “{quote}”"),
+            None => message,
+        };
+    }
+    let expected = if diagnostic.allowed_values().is_empty() {
+        diagnostic.expected().map(str::to_owned)
+    } else {
+        Some(diagnostic.allowed_values().join(localized_list_separator()))
+    };
     format_diagnostic_parts(
         diagnostic.code().as_str(),
         diagnostic.field(),
-        diagnostic.expected(),
+        diagnostic.label(),
+        diagnostic.value(),
+        expected.as_deref(),
     )
 }
 
 pub fn format_diagnostic_error(error: &app::AppError) -> String {
     let field = error_param(error, "field").or_else(|| error_param(error, "parameter"));
-    let expected = error_param(error, "expected");
-    format_diagnostic_parts(error.code().as_str(), field.as_deref(), expected.as_deref())
+    let label = error_param(error, "label");
+    let value = error_param(error, "value");
+    let expected = error_param(error, "allowed_values")
+        .map(|values| {
+            values
+                .split(", ")
+                .collect::<Vec<_>>()
+                .join(localized_list_separator())
+        })
+        .or_else(|| error_param(error, "expected"));
+    format_diagnostic_parts(
+        error.code().as_str(),
+        field.as_deref(),
+        label.as_deref(),
+        value.as_deref(),
+        expected.as_deref(),
+    )
 }
 
 fn error_param(error: &app::AppError, key: &str) -> Option<String> {
@@ -2510,16 +2569,37 @@ fn error_param(error: &app::AppError, key: &str) -> Option<String> {
     }
 }
 
-pub(crate) fn format_diagnostic_parts(code: &str, field: Option<&str>, expected: Option<&str>) -> String {
+pub(crate) fn format_diagnostic_parts(
+    code: &str,
+    field: Option<&str>,
+    label: Option<&str>,
+    value: Option<&str>,
+    expected: Option<&str>,
+) -> String {
     let key = diagnostic_key(code);
-    let field = field.filter(|value| !value.is_empty());
-    let expected = expected.filter(|value| !value.is_empty());
-    let message = match (field, expected) {
-        (Some(field), Some(expected)) => t!(&key, field = field, expected = expected).into_owned(),
-        (Some(field), None) => t!(&key, field = field).into_owned(),
-        (None, Some(expected)) => t!(&key, expected = expected).into_owned(),
-        (None, None) => t!(&key).into_owned(),
+    let explicit_label = label.filter(|value| !value.is_empty());
+    let field = match explicit_label.or_else(|| field.filter(|value| !value.is_empty())) {
+        Some(value) if explicit_label.is_some() || !code.starts_with("providers.") => {
+            value.to_owned()
+        }
+        Some(value) => crate::i18n::parameter_label(value).unwrap_or_else(|| value.to_owned()),
+        None => "%{field}".to_owned(),
     };
+    let value = value
+        .filter(|value| !value.is_empty())
+        .unwrap_or("%{value}")
+        .to_owned();
+    let expected = expected
+        .filter(|value| !value.is_empty())
+        .unwrap_or("%{expected}")
+        .to_owned();
+    let message = t!(
+        &key,
+        field = field.as_str(),
+        value = value.as_str(),
+        expected = expected.as_str()
+    )
+    .into_owned();
     if message == key || message.contains("translation missing") {
         return t!("semantic_diagnostics.project_model.unknown", code = code).into_owned();
     }
@@ -2535,7 +2615,7 @@ pub(crate) fn format_diagnostic_parts(code: &str, field: Option<&str>, expected:
 }
 
 pub fn diagnostic_message(code: &str) -> String {
-    format_diagnostic_parts(code, None, None)
+    format_diagnostic_parts(code, None, None, None, None)
 }
 
 pub fn reference_addresses(source: &str) -> Vec<String> {
@@ -2675,8 +2755,9 @@ mod tests {
         Styled as _, TestAppContext, Window, div, px, size,
     };
     use project_model::{
-        CreativeDefaults, Diagnostic, DiagnosticCode, SemanticSnapshot, SemanticUpdate, Severity,
-        SourceFile, SymbolCategory, SymbolId, SymbolScope, parse_source, update_snapshot,
+        CreativeDefaults, Diagnostic, DiagnosticCode, DiagnosticError, SemanticSnapshot,
+        SemanticUpdate, Severity, SourceFile, SymbolCategory, SymbolId, SymbolScope, parse_source,
+        update_snapshot,
     };
     use rich_text::{ReferenceCategory, ReferenceDisposition};
     use rust_i18n::t;
@@ -3426,6 +3507,153 @@ mod tests {
             diagnostic_key("invalid_xml"),
             "semantic_diagnostics.project_model.invalid_xml"
         );
+        assert_eq!(
+            diagnostic_key("providers.parameter_invalid"),
+            "semantic_diagnostics.providers.parameter_invalid"
+        );
+    }
+
+    #[test]
+    fn provider_schema_diagnostic_codes_have_localized_messages() {
+        for code in [
+            "providers.parameter_invalid",
+            "providers.parameter_unknown",
+            "providers.parameter_missing",
+            "providers.parameter_combination",
+            "providers.parameter_invalid_default",
+            "providers.schema_unavailable",
+            "providers.slot_unavailable",
+            "providers.slot_count",
+            "providers.slot_media_type",
+            "providers.negative_prompt_unsupported",
+            "providers.unsupported_request",
+            "providers.mutually_exclusive_roles",
+        ] {
+            let diagnostic = Diagnostic::new(
+                DiagnosticCode::new(code),
+                Severity::Error,
+                0..0,
+                String::new(),
+            )
+            .with_field("resolution")
+            .with_value("768p")
+            .with_expected("720p");
+            for locale in [
+                crate::i18n::LocalePreference::En,
+                crate::i18n::LocalePreference::ZhCn,
+            ] {
+                let _locale_guard = crate::i18n::scope_locale(locale, None);
+                let message = format_diagnostic(&diagnostic);
+                assert!(!message.contains("%{"), "{code}: {message}");
+                assert!(
+                    !message.contains("could not be checked")
+                        && !message.contains("无法检查该引用"),
+                    "{code}: {message}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn format_diagnostic_renders_provider_parameter_details() {
+        let diagnostic = Diagnostic::new(
+            DiagnosticCode::new("providers.parameter_invalid"),
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("resolution")
+        .with_label("Resolution")
+        .with_value("768p")
+        .with_allowed_values(vec![
+            "4k".to_owned(),
+            "1080p".to_owned(),
+            "720p".to_owned(),
+            "360p".to_owned(),
+        ]);
+        {
+            let _locale_guard =
+                crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+            assert_eq!(
+                format_diagnostic(&diagnostic),
+                "Resolution 768p 当前模型不支持，可选：4k、1080p、720p、360p"
+            );
+        }
+        {
+            let _locale_guard =
+                crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+            assert_eq!(
+                format_diagnostic(&diagnostic),
+                "Resolution \"768p\" is not supported by the current model; allowed: 4k, 1080p, 720p, 360p"
+            );
+        }
+        let range = Diagnostic::new(
+            DiagnosticCode::new("providers.parameter_invalid"),
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("steps")
+        .with_value("99")
+        .with_expected("1–10");
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        assert_eq!(
+            format_diagnostic(&range),
+            "steps \"99\" is not supported by the current model; allowed: 1–10"
+        );
+    }
+
+    #[test]
+    fn unlabelled_provider_parameter_fields_use_localized_parameter_names() {
+        let diagnostic = Diagnostic::new(
+            DiagnosticCode::new("providers.parameter_invalid"),
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("resolution")
+        .with_value("768p")
+        .with_allowed_values(vec!["1080p".to_owned(), "720p".to_owned()]);
+        {
+            let _locale_guard =
+                crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+            assert_eq!(
+                format_diagnostic(&diagnostic),
+                "分辨率 768p 当前模型不支持，可选：1080p、720p"
+            );
+        }
+        {
+            let _locale_guard =
+                crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+            assert_eq!(
+                format_diagnostic(&diagnostic),
+                "Resolution \"768p\" is not supported by the current model; allowed: 1080p, 720p"
+            );
+        }
+        let error = app::AppError::builder(app::ErrorCode::from_static(
+            "providers.parameter_invalid",
+        ))
+        .param("parameter", "resolution")
+        .param("value", "768p")
+        .param("allowed_values", "1080p, 720p")
+        .build();
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        assert_eq!(
+            format_diagnostic_error(&error),
+            "分辨率 768p 当前模型不支持，可选：1080p、720p"
+        );
+        let fallback = Diagnostic::new(
+            DiagnosticCode::new("providers.parameter_unknown"),
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("custom-param");
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        assert_eq!(
+            format_diagnostic(&fallback),
+            "Unknown parameter \"custom-param\""
+        );
     }
 
     #[test]
@@ -3446,6 +3674,29 @@ mod tests {
     }
 
     #[test]
+    fn provider_schema_codes_resolve_without_parameters() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        for code in [
+            "providers.parameter_invalid",
+            "providers.parameter_unknown",
+            "providers.parameter_missing",
+            "providers.parameter_combination",
+            "providers.parameter_invalid_default",
+            "providers.schema_unavailable",
+            "providers.slot_unavailable",
+            "providers.slot_count",
+            "providers.slot_media_type",
+            "providers.negative_prompt_unsupported",
+            "providers.unsupported_request",
+            "providers.mutually_exclusive_roles",
+        ] {
+            let message = diagnostic_message(code);
+            assert!(!message.contains("%{"), "{code}: {message}");
+            assert!(!message.contains("could not be checked"), "{code}: {message}");
+        }
+    }
+
+    #[test]
     fn format_diagnostic_interpolates_the_parameter_field() {
         let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         let diagnostic = Diagnostic::new(
@@ -3456,8 +3707,75 @@ mod tests {
         )
         .with_field("aspect_ratio");
         let message = format_diagnostic(&diagnostic);
-        assert!(message.contains("aspect_ratio"), "{message}");
-        assert!(!message.contains("%{field}"), "{message}");
+        assert_eq!(message, "Parameter \"aspect_ratio\" is invalid");
+    }
+
+    #[test]
+    fn format_diagnostic_renders_provider_failures() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let plain = Diagnostic::new(
+            DiagnosticCode::RUN_FAILURE,
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_error(DiagnosticError::new("providers.bad_response"));
+        let expected =
+            "The provider returned an unreadable response. Try again, or switch models if it repeats.";
+        assert_eq!(format_diagnostic(&plain), expected);
+
+        let wrapped = Diagnostic::new(
+            DiagnosticCode::RUN_FAILURE,
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_error(
+            DiagnosticError::new("plugins.trap").with_domain_code("providers.bad_response"),
+        );
+        assert_eq!(format_diagnostic(&wrapped), expected);
+
+        let detailed = Diagnostic::new(
+            DiagnosticCode::RUN_FAILURE,
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_error(
+            DiagnosticError::new("plugins.trap")
+                .with_domain_code("providers.bad_response")
+                .with_detail_key("providers.colab.media_too_large"),
+        );
+        assert_eq!(
+            format_diagnostic(&detailed),
+            "The reference media exceeds the size limit. Use a smaller image, video or audio file."
+        );
+
+        let unknown = Diagnostic::new(
+            DiagnosticCode::RUN_FAILURE,
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_error(DiagnosticError::new("providers.result_unknown"));
+        assert_eq!(
+            format_diagnostic(&unknown),
+            "The result status is unknown. Check the provider console before retrying."
+        );
+
+        let quoted = Diagnostic::new(
+            DiagnosticCode::RUN_FAILURE,
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_error(
+            DiagnosticError::new("providers.bad_response").with_external_message("raw body"),
+        );
+        assert_eq!(
+            format_diagnostic(&quoted),
+            format!("{expected} · “raw body”")
+        );
     }
 
     #[test]

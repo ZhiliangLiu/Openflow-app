@@ -88,6 +88,49 @@ fn document() -> &'static str {
 }
 
 #[tokio::test]
+async fn invalid_generation_parameter_carries_schema_detail_in_the_plan() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) =
+        start_with_ports(&temp, semantic_ports(Arc::new(TestFacts::new()), provider)).await;
+    let directory = temp.path().join("parameter-detail");
+    create_semantic_project(&handle, &directory, "parameter-detail").await;
+    write_text(
+        &handle,
+        "canvases/main/nodes/bad-param.xml",
+        r#"<image-gen id="bad-param" name="Bad Param">
+  <params provider="studio" model="image-preview" resolution="768p" />
+  <prompt>paint a doorway</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    let quote = plan(&handle, vec![node_key("bad-param")])
+        .await
+        .expect("plan invalid parameter");
+    let entry = quote
+        .entries()
+        .iter()
+        .find(|entry| entry.node() == &node_key("bad-param"))
+        .expect("target entry");
+    assert_eq!(entry.diagnostics().len(), 1);
+    let diagnostic = &entry.diagnostics()[0];
+    assert_eq!(diagnostic.code().as_str(), "providers.parameter_invalid");
+    assert_eq!(diagnostic.field(), Some("resolution"));
+    assert_eq!(diagnostic.value(), Some("768p"));
+    assert_eq!(diagnostic.expected(), Some("1080p, 720p"));
+    assert_eq!(
+        diagnostic.allowed_values(),
+        &["1080p".to_owned(), "720p".to_owned()]
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn plan_rejects_unknown_targets_and_non_generation_nodes() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
@@ -832,19 +875,104 @@ async fn automatic_cascade_keeps_independent_branches_and_blocks_failed_descenda
         .result()
         .await
         .expect("run summary");
-    let disposition = |node: &str| {
+    let outcome = |node: &str| {
         summary
             .outcomes()
             .iter()
             .find(|outcome| outcome.node() == &node_key(node))
-            .map(|outcome| outcome.disposition())
+            .cloned()
+            .expect("outcome")
     };
-    assert_eq!(disposition("side"), Some(RunDisposition::Adopted));
-    assert_eq!(disposition("bad"), Some(RunDisposition::Failed));
-    assert_eq!(disposition("child"), Some(RunDisposition::Blocked));
+    assert_eq!(outcome("side").disposition(), RunDisposition::Adopted);
+    let bad = outcome("bad");
+    assert_eq!(bad.disposition(), RunDisposition::Failed);
+    let bad_diagnostics = bad.diagnostics();
+    assert_eq!(bad_diagnostics.len(), 1);
+    assert_eq!(bad_diagnostics[0].code().as_str(), "run_failure");
+    let failure = bad_diagnostics[0].error().expect("run failure");
+    assert_eq!(failure.code(), "providers.bad_response");
+    assert_eq!(failure.external_message(), Some("scripted failure"));
+    assert_eq!(outcome("child").disposition(), RunDisposition::Blocked);
     assert_eq!(provider.generate_calls(), 2);
     assert!(directory.join("canvases/main/results/side.json").is_file());
     assert!(!directory.join("canvases/main/results/child.json").exists());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn automatic_cascade_fails_a_schema_blocked_node_with_its_diagnostic() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("blocked-schema");
+    create_chain_project(&handle, &directory).await;
+    write_text(
+        &handle,
+        "canvases/main/nodes/side.xml",
+        r#"<image-gen id="side" name="Side">
+  <params provider="studio" model="image-preview" />
+  <prompt>side NODE_SIDE</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    write_text(
+        &handle,
+        "canvases/main/nodes/bad.xml",
+        r#"<image-gen id="bad" name="Bad">
+  <params provider="studio" model="image-preview" resolution="768p" />
+  <prompt>bad NODE_BAD</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    write_text(
+        &handle,
+        "canvases/main/nodes/child.xml",
+        r#"<image-gen id="child" name="Child">
+  <params provider="studio" model="image-preview" />
+  <prompt>child @{bad} NODE_CHILD</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    provider.set_project_directory(directory.clone());
+    provider.push_complete("NODE_SIDE", b"side-bytes");
+    provider.push_complete("NODE_CHILD", b"child-bytes");
+    let quote = plan(&handle, vec![node_key("side"), node_key("child")])
+        .await
+        .expect("plan blocked branch");
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Automatic)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary");
+    let outcome = |node: &str| {
+        summary
+            .outcomes()
+            .iter()
+            .find(|outcome| outcome.node() == &node_key(node))
+            .cloned()
+            .expect("outcome")
+    };
+    assert_eq!(outcome("side").disposition(), RunDisposition::Adopted);
+    let bad = outcome("bad");
+    assert_eq!(bad.disposition(), RunDisposition::Failed);
+    assert_eq!(bad.diagnostics().len(), 1);
+    assert_eq!(
+        bad.diagnostics()[0].code().as_str(),
+        "providers.parameter_invalid"
+    );
+    assert_eq!(bad.diagnostics()[0].field(), Some("resolution"));
+    assert_eq!(bad.diagnostics()[0].value(), Some("768p"));
+    assert_eq!(outcome("child").disposition(), RunDisposition::Blocked);
+    assert_eq!(provider.generate_calls(), 1);
     app.shutdown().await.expect("shutdown");
 }
 

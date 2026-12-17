@@ -110,6 +110,9 @@ semantic_diagnostics.project_model.no_variant_media:
 semantic_diagnostics.project_model.stale_plan:
   en: 'The plan is out of date'
   zh-CN: '计划已过期'
+semantic_diagnostics.project_model.run_failure:
+  en: 'The generation failed'
+  zh-CN: '生成失败'
 semantic_diagnostics.project_model.manifest.identity_changed:
   en: 'The project identity changed'
   zh-CN: '项目标识已变更'
@@ -200,3 +203,63 @@ semantic_diagnostics.project_model.manifest.required_field_generic:
 semantic_diagnostics.project_model.manifest.read_only_field_generic:
   en: 'A read-only manifest field was set'
   zh-CN: '设置了只读的清单字段'
+semantic_diagnostics.providers.parameter_invalid:
+  en: '%{field} "%{value}" is not supported by the current model; allowed: %{expected}'
+  zh-CN: '%{field} %{value} 当前模型不支持，可选：%{expected}'
+semantic_diagnostics.providers.parameter_invalid_generic:
+  en: 'This parameter value is not supported by the current model'
+  zh-CN: '参数值不被当前模型支持'
+semantic_diagnostics.providers.parameter_unknown:
+  en: 'Unknown parameter "%{field}"'
+  zh-CN: '未知参数“%{field}”'
+semantic_diagnostics.providers.parameter_unknown_generic:
+  en: 'The current model does not accept this parameter'
+  zh-CN: '当前模型不接受该参数'
+semantic_diagnostics.providers.parameter_missing:
+  en: 'Required parameter "%{field}" is missing'
+  zh-CN: '缺少必填参数“%{field}”'
+semantic_diagnostics.providers.parameter_missing_generic:
+  en: 'A required parameter is missing'
+  zh-CN: '缺少必填参数'
+semantic_diagnostics.providers.parameter_combination:
+  en: 'This parameter combination is not supported by the current model'
+  zh-CN: '当前模型不支持该参数组合'
+semantic_diagnostics.providers.parameter_invalid_default:
+  en: 'The default value of "%{field}" is not supported by the current model'
+  zh-CN: '“%{field}”的默认值不被当前模型支持'
+semantic_diagnostics.providers.parameter_invalid_default_generic:
+  en: 'A model default value is not supported by the current model'
+  zh-CN: '模型默认值不被当前模型支持'
+semantic_diagnostics.providers.schema_unavailable:
+  en: 'The selected model has no parameter schema'
+  zh-CN: '所选模型没有参数结构定义'
+semantic_diagnostics.providers.slot_unavailable:
+  en: 'The model does not accept input "%{field}"'
+  zh-CN: '所选模型不接受输入“%{field}”'
+semantic_diagnostics.providers.slot_unavailable_generic:
+  en: 'The model does not accept this input'
+  zh-CN: '所选模型不接受该输入'
+semantic_diagnostics.providers.slot_count:
+  en: 'Input "%{field}" has an unsupported reference count'
+  zh-CN: '输入“%{field}”的引用数量不符合模型要求'
+semantic_diagnostics.providers.slot_count_generic:
+  en: 'An input has an unsupported reference count'
+  zh-CN: '输入数量不符合模型要求'
+semantic_diagnostics.providers.slot_media_type:
+  en: 'Input "%{field}" cannot use this media type'
+  zh-CN: '输入“%{field}”不支持此媒体类型'
+semantic_diagnostics.providers.slot_media_type_generic:
+  en: 'An input cannot use this media type'
+  zh-CN: '输入不支持此媒体类型'
+semantic_diagnostics.providers.negative_prompt_unsupported:
+  en: 'The selected model does not support negative prompts'
+  zh-CN: '所选模型不支持负向提示词'
+semantic_diagnostics.providers.unsupported_request:
+  en: 'The selected model cannot handle this request'
+  zh-CN: '所选模型无法处理此请求'
+semantic_diagnostics.providers.mutually_exclusive_roles:
+  en: 'Input "%{field}" cannot be combined with "%{expected}" in one generation'
+  zh-CN: '输入“%{field}”不能与“%{expected}”在同一次生成中同时使用'
+semantic_diagnostics.providers.mutually_exclusive_roles_generic:
+  en: 'These inputs cannot be combined in one generation'
+  zh-CN: '这些输入不能在同一次生成中同时使用'

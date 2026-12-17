@@ -143,6 +143,12 @@ node.run_bar.reason.fresh:
 node.run_bar.reason.skipped:
   en: 'Skipped'
   zh-CN: '已跳过'
+node.run_bar.reason.blocked:
+  en: 'Will not run until fixed'
+  zh-CN: '修复前不会运行'
+node.run_bar.reason.waiting_upstream:
+  en: 'Waiting for the upstream node'
+  zh-CN: '等待上游节点完成'
 node.run_bar.title:
   en: 'Generation run'
   zh-CN: '生成运行'
@@ -263,6 +269,9 @@ node.run_bar.no_targets:
 node.run_bar.no_quote:
   en: 'Plan the run first'
   zh-CN: '请先计划运行'
+node.run_bar.blocked_hint:
+  en: 'Fix the blocked nodes before running'
+  zh-CN: '请先修复受阻节点再运行'
 workspace.inspector.generation.title:
   en: 'Generation recipe'
   zh-CN: '生成配方'
@@ -273,14 +282,50 @@ workspace.inspector.generation.model:
   en: 'Model'
   zh-CN: '模型'
 workspace.inspector.generation.model_hint:
-  en: 'Changing the model rechecks parameters and marks the ones the new model no longer accepts.'
-  zh-CN: '更换模型后会重新校验参数，并标出新模型不再接受的参数。'
+  en: 'Changing the model resets parameters the new model rejects to its defaults (or removes them) and leaves unknown parameters unchanged.'
+  zh-CN: '更换模型后，新模型不接受的参数会重置为默认值（没有默认值则移除），未知参数保持不变。'
 workspace.inspector.id_details:
   en: 'ID details'
   zh-CN: 'ID 详情'
 workspace.inspector.generation.params:
   en: 'Parameters'
   zh-CN: '参数'
+workspace.inspector.generation.parameter.resolution:
+  en: 'Resolution'
+  zh-CN: '分辨率'
+workspace.inspector.generation.parameter.aspect_ratio:
+  en: 'Aspect ratio'
+  zh-CN: '画幅'
+workspace.inspector.generation.parameter.duration:
+  en: 'Duration'
+  zh-CN: '时长'
+workspace.inspector.generation.parameter.fps:
+  en: 'Frame rate'
+  zh-CN: '帧率'
+workspace.inspector.generation.parameter.language:
+  en: 'Language'
+  zh-CN: '语言'
+workspace.inspector.generation.parameter.generate_audio:
+  en: 'Generate audio'
+  zh-CN: '生成音频'
+workspace.inspector.generation.parameter.watermark:
+  en: 'Watermark'
+  zh-CN: '水印'
+workspace.inspector.generation.parameter.output_format:
+  en: 'Output format'
+  zh-CN: '输出格式'
+workspace.inspector.generation.parameter.image_count:
+  en: 'Image count'
+  zh-CN: '图片数量'
+workspace.inspector.generation.parameter.response_format:
+  en: 'Response format'
+  zh-CN: '响应格式'
+workspace.inspector.generation.parameter.vision:
+  en: 'Vision'
+  zh-CN: '视觉'
+workspace.inspector.generation.parameter.doc_glossary:
+  en: 'Document glossary'
+  zh-CN: '文档术语表'
 workspace.inspector.generation.fixed_value:
   en: 'Fixed to %{value}'
   zh-CN: '固定为 %{value}'
@@ -407,6 +452,18 @@ workspace.inspector.generation.parse_failed:
 workspace.inspector.generation.project_unavailable:
   en: 'The project is not available'
   zh-CN: '项目当前不可用'
+workspace.inspector.generation.params_reset:
+  en: 'Adjusted unsupported parameters: %{changes}'
+  zh-CN: '已调整不支持的参数：%{changes}'
+workspace.inspector.generation.params_reset_set:
+  en: '%{parameter} %{old} → %{new}'
+  zh-CN: '%{parameter} %{old} → %{new}'
+workspace.inspector.generation.params_reset_removed:
+  en: '%{parameter} %{old} → removed'
+  zh-CN: '%{parameter} %{old} → 已移除'
+workspace.inspector.generation.confirmation_in_run_bar:
+  en: 'Confirmation is waiting in the run bar'
+  zh-CN: '请前往运行栏确认'
 workspace.inspector.scratch_generation.title:
   en: 'Generate image'
   zh-CN: '生成图片'

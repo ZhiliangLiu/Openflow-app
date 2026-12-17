@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -339,6 +339,7 @@ pub struct ScriptedMediaProvider {
     descriptor: ProviderDescriptor,
     generations: Mutex<VecDeque<Result<Vec<GeneratedMedia>, ProviderError>>>,
     schema: Mutex<Option<providers::ModelParameterSchema>>,
+    schemas: Mutex<BTreeMap<String, providers::ModelParameterSchema>>,
     price: Mutex<Result<Option<ProviderPrice>, ProviderError>>,
     balance: Mutex<Result<ProviderBalance, ProviderError>>,
     requests: Mutex<Vec<MediaRequest>>,
@@ -350,6 +351,7 @@ impl ScriptedMediaProvider {
             descriptor,
             generations: Mutex::new(VecDeque::new()),
             schema: Mutex::new(None),
+            schemas: Mutex::new(BTreeMap::new()),
             price: Mutex::new(Ok(None)),
             balance: Mutex::new(Ok(ProviderBalance::new(
                 0.0,
@@ -365,6 +367,59 @@ impl ScriptedMediaProvider {
             .schema
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(schema);
+        self
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "test helper names each enum parameter property explicitly"
+    )]
+    pub fn with_enum_parameter(
+        self,
+        model_id: &str,
+        media_type: providers::MediaType,
+        key: &str,
+        label: Option<&str>,
+        values: &[&str],
+        default: Option<&str>,
+        resolution_creative: bool,
+    ) -> Self {
+        let provider_id = self.descriptor.id.clone();
+        let mut parameter = providers::ParameterSpec::new(
+            key,
+            providers::ParameterValueType::Enumeration {
+                values: values
+                    .iter()
+                    .map(|value| serde_json::Value::String((*value).to_owned()))
+                    .collect(),
+            },
+        );
+        if let Some(label) = label {
+            parameter = parameter.with_label(label);
+        }
+        if let Some(default) = default {
+            parameter = parameter.with_default(serde_json::Value::String(default.to_owned()));
+        }
+        if resolution_creative {
+            parameter = parameter.with_creative(providers::CreativeField::Resolution);
+        }
+        let mut schemas = self
+            .schemas
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let schema = schemas
+            .entry(model_id.to_owned())
+            .or_insert_with(|| {
+                providers::ModelParameterSchema::new(
+                    provider_id,
+                    model_id,
+                    "scripted",
+                    media_type,
+                )
+            });
+        *schema = schema.clone().with_parameter(parameter);
+        schema.allow_unknown_parameters = true;
+        drop(schemas);
         self
     }
 
@@ -403,7 +458,16 @@ impl MediaProviderPlugin for ScriptedMediaProvider {
         "scripted"
     }
 
-    fn parameter_schema(&self, _model_id: &str) -> Option<providers::ModelParameterSchema> {
+    fn parameter_schema(&self, model_id: &str) -> Option<providers::ModelParameterSchema> {
+        if let Some(schema) = self
+            .schemas
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(model_id)
+            .cloned()
+        {
+            return Some(schema);
+        }
         self.schema
             .lock()
             .unwrap_or_else(|error| error.into_inner())
