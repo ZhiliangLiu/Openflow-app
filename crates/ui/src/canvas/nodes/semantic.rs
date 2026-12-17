@@ -8060,6 +8060,12 @@ fn plain_media_thumbnail(
     }
 }
 
+fn card_focus_visible(focus_handle: Option<&FocusHandle>, window: &Window) -> bool {
+    focus_handle
+        .is_some_and(|handle| handle.is_focused(window))
+        && window.last_input_was_keyboard()
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "Card rendering receives its resolved plan, text metrics and measured width."
@@ -8081,9 +8087,7 @@ fn semantic_card_element(
     let theme = SharedAppTheme::get(cx);
     let color = theme.category(card_category(card));
     let plain_media = card.card_type() == SemanticCardType::Media;
-    let card_focused = focus_handle
-        .as_ref()
-        .is_some_and(|handle| handle.is_focused(window));
+    let card_focused = card_focus_visible(focus_handle.as_ref(), window);
     let title = card.title().clone();
     let address = card.address().map(str::to_owned);
     let generating = active_generation.is_some();
@@ -9365,8 +9369,8 @@ mod tests {
         ProjectionPurpose, Selection, SemanticCanvasEvent, SemanticCanvasPanel, SemanticCard,
         SemanticCardStatus, SemanticCardType, SemanticGenerationCategory, SemanticInspectorTarget,
         SemanticProjection, accepted_media_paths, canvas_after_patches, card_category,
-        card_concept, card_content, card_has_thumbnail, card_metrics, card_preview_media,
-        card_size,
+        card_concept, card_content, card_focus_visible, card_has_thumbnail, card_metrics,
+        card_preview_media, card_size,
         card_size_signature, card_size_signature_with_aspect, card_title_lines,
         coalesce_move_patches, edge_highlight_color, editing_context_focused, generation_preview,
         locate_card, media_asset_type, media_format_label, media_preview_path, menu_anchor,
@@ -11083,6 +11087,122 @@ mod tests {
                     .expect("card focus")
                     .is_focused(window)
             );
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn card_focus_ring_follows_keyboard_input_modality(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Canvas")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        let document = CanvasDocument::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas")
+            .with_nodes(vec![
+                CanvasNode::new(
+                    NodeId::parse("note-a").expect("note id"),
+                    CanvasNodeData::Note(NoteContent::new("first".to_owned())),
+                    Point::new(40.0, 40.0).expect("point"),
+                ),
+                CanvasNode::new(
+                    NodeId::parse("note-b").expect("note id"),
+                    CanvasNodeData::Note(NoteContent::new("second".to_owned())),
+                    Point::new(360.0, 40.0).expect("point"),
+                ),
+            ])
+            .expect("nodes");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let panel = cx.update(|cx| {
+            cx.new(|cx| {
+                SemanticCanvasPanel::build(
+                    state,
+                    WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path"),
+                    document,
+                    None,
+                    cx,
+                )
+            })
+        });
+        let (_root, window) = cx.add_window_view(|window, cx| {
+            gpui_kit::component::Root::new(panel.clone(), window, cx)
+        });
+        let note_a = NodeId::parse("note-a").expect("note id");
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.click("semantic-card-note-a", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let handle = panel
+                .read(cx)
+                .card_focus
+                .get(&note_a)
+                .expect("note a focus")
+                .clone();
+            assert!(handle.is_focused(window));
+            assert!(
+                panel
+                    .read(cx)
+                    .selection
+                    .contains_node(&node_graph::NodeId::new("note-a"))
+            );
+            assert!(!window.last_input_was_keyboard());
+            assert!(!card_focus_visible(Some(&handle), window));
+        });
+        window.update(|window, cx| {
+            window.press("enter", cx);
+            let handle = panel
+                .read(cx)
+                .card_focus
+                .get(&note_a)
+                .expect("note a focus")
+                .clone();
+            assert!(handle.is_focused(window));
+            assert!(window.last_input_was_keyboard());
+            assert!(card_focus_visible(Some(&handle), window));
+        });
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.focus_canvas(window, cx));
+            window.render_frame(cx);
+            window.focus_next(cx);
+            window.render_frame(cx);
+        });
+        window.simulate_keystrokes("tab");
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let focused = panel
+                .read(cx)
+                .card_focus
+                .values()
+                .find(|handle| handle.is_focused(window))
+                .cloned()
+                .expect("tab focuses a card");
+            assert!(window.last_input_was_keyboard());
+            assert!(card_focus_visible(Some(&focused), window));
         });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
