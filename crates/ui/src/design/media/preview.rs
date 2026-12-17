@@ -125,6 +125,7 @@ enum PreviewPlayer {
 
 pub(crate) struct PlaybackPreview {
     player: PreviewPlayer,
+    closed: bool,
     _release: Subscription,
 }
 
@@ -144,21 +145,33 @@ impl PlaybackPreview {
                 cx.new(|cx| AudioPlayer::new(id, source, window, cx).play_on_ready()),
             ),
         };
-        let release = cx.on_release(|preview, cx| match &preview.player {
-            PreviewPlayer::Video(player) => player.update(cx, |player, cx| player.close(cx)),
-            PreviewPlayer::Audio(player) => player.update(cx, |player, cx| player.close(cx)),
+        let release = cx.on_release(|preview, cx| {
+            if preview.closed {
+                return;
+            }
+            preview.closed = true;
+            Self::close_player(&preview.player, cx);
         });
         Self {
             player,
+            closed: false,
             _release: release,
         }
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
-        match &self.player {
+    fn close_player(player: &PreviewPlayer, cx: &mut App) {
+        match player {
             PreviewPlayer::Video(player) => player.update(cx, |player, cx| player.close(cx)),
             PreviewPlayer::Audio(player) => player.update(cx, |player, cx| player.close(cx)),
         }
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        Self::close_player(&self.player, cx);
         cx.notify();
     }
 }

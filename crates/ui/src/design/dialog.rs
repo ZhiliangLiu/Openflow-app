@@ -7,9 +7,9 @@ use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, Dialog, DialogEn
 use gpui_kit::component::{Icon, Sizable as _, Size, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement as _, IntoElement as _,
-    ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window, div,
+    AnyElement, App, AppContext as _, ClickEvent, Div, ElementId, InteractiveElement as _,
+    IntoElement as _, ParentElement, Pixels, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, TestSupportExt as _, Window, div,
 };
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
@@ -21,6 +21,35 @@ use super::scroll_region::{contain_vertical_scroll, persistent_scroll_handle};
 type DialogConfirm = dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool;
 type DialogCancel = dyn Fn(&ClickEvent, &mut Window, &mut App);
 type DialogClosed = dyn Fn(&mut Window, &mut App);
+
+#[derive(Clone)]
+struct DialogCloseState {
+    closed: Rc<Cell<bool>>,
+    handler: Rc<RefCell<Option<Rc<DialogClosed>>>>,
+}
+
+impl DialogCloseState {
+    fn new() -> Self {
+        Self {
+            closed: Rc::new(Cell::new(false)),
+            handler: Rc::new(RefCell::new(None)),
+        }
+    }
+
+    fn fire(&self, window: &mut Window, cx: &mut App) {
+        if self.closed.replace(true) {
+            return;
+        }
+        let handler = self.handler.borrow().clone();
+        if let Some(handler) = handler {
+            (handler.as_ref())(window, cx);
+        }
+    }
+}
+
+struct DialogCloseWatcher {
+    _release: Subscription,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DialogVariant {
@@ -232,6 +261,7 @@ pub struct AppDialog {
     on_confirm: Option<Rc<DialogConfirm>>,
     on_cancel: Option<Rc<DialogCancel>>,
     on_close: Option<Rc<DialogClosed>>,
+    close_state: Option<DialogCloseState>,
 }
 
 impl AppDialog {
@@ -251,6 +281,7 @@ impl AppDialog {
             on_confirm: None,
             on_cancel: None,
             on_close: None,
+            close_state: None,
         }
     }
 
@@ -343,7 +374,11 @@ impl AppDialog {
             on_confirm,
             on_cancel,
             on_close,
+            close_state,
         } = self;
+        if let Some(state) = &close_state {
+            *state.handler.borrow_mut() = on_close.clone();
+        }
         let primary_enabled = actions.primary_enabled();
         let footer = actions.element(&id, false, false, window, cx);
         let viewport = window.viewport_size();
@@ -414,6 +449,9 @@ impl AppDialog {
             .when_some(body, |dialog, body| dialog.child(body));
         let clean_cancel = on_cancel.clone();
         let pending = discard_pending.clone();
+        let discard_on_close = on_close.clone();
+        let discard_close_state = close_state.clone();
+        let window_close_state = close_state;
         dialog
             .on_ok(move |event, window, cx| {
                 if !primary_enabled {
@@ -436,8 +474,17 @@ impl AppDialog {
                         pending.set(true);
                         let cancel = clean_cancel.clone();
                         let pending = pending.clone();
+                        let on_close = discard_on_close.clone();
+                        let close_state = discard_close_state.clone();
                         window.defer(cx, move |window, cx| {
-                            open_discard_dialog(window, cx, pending, cancel);
+                            open_discard_dialog(
+                                window,
+                                cx,
+                                pending,
+                                cancel,
+                                on_close,
+                                close_state,
+                            );
                         });
                         false
                     }
@@ -445,7 +492,9 @@ impl AppDialog {
                 },
             )
             .on_close(move |_, window, cx| {
-                if let Some(handler) = &on_close {
+                if let Some(state) = &window_close_state {
+                    state.fire(window, cx);
+                } else if let Some(handler) = &on_close {
                     (handler.as_ref())(window, cx);
                 }
             })
@@ -468,7 +517,12 @@ impl AppDialog {
             on_confirm,
             on_cancel,
             on_close,
+            close_state,
         } = self;
+        if let Some(state) = &close_state {
+            *state.handler.borrow_mut() = on_close.clone();
+        }
+        let window_close_state = close_state;
         let destructive = variant == DialogVariant::Destructive;
         let primary_enabled = actions.primary_enabled();
         let footer = actions.element(&id, destructive, true, window, cx);
@@ -521,7 +575,9 @@ impl AppDialog {
                 true
             })
             .on_close(move |_, window, cx| {
-                if let Some(handler) = &on_close {
+                if let Some(state) = &window_close_state {
+                    state.fire(window, cx);
+                } else if let Some(handler) = &on_close {
                     (handler.as_ref())(window, cx);
                 }
             })
@@ -552,12 +608,40 @@ impl AppDialogWindowExt for Window {
         let first = build(self, cx);
         let variant = first.variant;
         let id = first.id.clone();
+        let close_state = first.on_close.as_ref().map(|_| DialogCloseState::new());
+        if let (Some(state), Some(handler)) = (&close_state, &first.on_close) {
+            *state.handler.borrow_mut() = Some(handler.clone());
+        }
+        let guard = close_state.as_ref().map(|state| {
+            let state = state.clone();
+            let window_handle = self.window_handle();
+            cx.new(|cx| {
+                let release = cx.on_release(move |_, cx| {
+                    if let Err(error) =
+                        window_handle.update(cx, |_, window, cx| state.fire(window, cx))
+                    {
+                        logging::debug!(reason = %error, "dialog close handler dropped");
+                    }
+                });
+                DialogCloseWatcher { _release: release }
+            })
+        });
         let factory = Rc::new(build);
         let slot = Rc::new(RefCell::new(Some(first)));
         let discard = Rc::new(Cell::new(false));
         let next = move |window: &mut Window, cx: &mut App| {
-            let mut slot = slot.borrow_mut();
-            let dialog = slot.take().unwrap_or_else(|| factory.as_ref()(window, cx));
+            let _guard_alive = &guard;
+            let mut dialog = {
+                let mut slot = slot.borrow_mut();
+                slot.take().unwrap_or_else(|| factory.as_ref()(window, cx))
+            };
+            dialog.close_state = close_state.clone();
+            if let Some(state) = &dialog.close_state
+                && !window.has_active_dialog(cx)
+            {
+                let state = state.clone();
+                window.defer(cx, move |window, cx| state.fire(window, cx));
+            }
             debug_assert_eq!(dialog.variant, variant);
             debug_assert_eq!(dialog.id, id);
             dialog
@@ -586,12 +670,16 @@ fn open_discard_dialog(
     cx: &mut App,
     pending: Rc<Cell<bool>>,
     cancel: Option<Rc<DialogCancel>>,
+    on_close: Option<Rc<DialogClosed>>,
+    close_state: Option<DialogCloseState>,
 ) {
     window.open_alert_dialog(cx, move |alert, _, _| {
         let cancel = cancel.clone();
         let cancel_pending = pending.clone();
         let close_pending = pending.clone();
         let confirm_pending = pending.clone();
+        let confirm_close = on_close.clone();
+        let confirm_close_state = close_state.clone();
         alert
             .title(SharedString::from(
                 t!("shell.dialog.discard_title").into_owned(),
@@ -616,10 +704,17 @@ fn open_discard_dialog(
                     (handler.as_ref())(event, window, cx);
                 }
                 let pending = confirm_pending.clone();
+                let on_close = confirm_close.clone();
+                let close_state = confirm_close_state.clone();
                 window.defer(cx, move |window, cx| {
                     pending.set(false);
                     window.close_dialog(cx);
                     window.close_dialog(cx);
+                    if let Some(state) = &close_state {
+                        state.fire(window, cx);
+                    } else if let Some(handler) = &on_close {
+                        (handler.as_ref())(window, cx);
+                    }
                 });
                 false
             })
@@ -949,6 +1044,92 @@ mod tests {
         window.run_until_parked();
         window.update(|window, cx| assert!(!window.has_active_dialog(cx)));
         assert_eq!(cancelled.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn on_close_runs_once_for_cancel_confirm_and_discard(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        let closed = Rc::new(Cell::new(0));
+        let cancel_closed = closed.clone();
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, _| {
+                let closed = cancel_closed.clone();
+                AppDialog::new("close-cancel")
+                    .title("Edit")
+                    .actions(DialogActions::new().cancel("Cancel"))
+                    .on_close(move |_, _| closed.set(closed.get() + 1))
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.press("escape", cx);
+        });
+        window.run_until_parked();
+        assert_eq!(closed.get(), 1);
+        window
+            .cx
+            .background_executor
+            .advance_clock(std::time::Duration::from_secs(1));
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+
+        let confirm_closed = closed.clone();
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, _| {
+                let closed = confirm_closed.clone();
+                AppDialog::new("close-confirm")
+                    .title("Edit")
+                    .actions(DialogActions::new().cancel("Cancel").primary("Save"))
+                    .on_confirm(|_, _, _| true)
+                    .on_close(move |_, _| closed.set(closed.get() + 1))
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.press("enter", cx);
+        });
+        window.run_until_parked();
+        assert_eq!(closed.get(), 2);
+        window
+            .cx
+            .background_executor
+            .advance_clock(std::time::Duration::from_secs(1));
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+
+        let discard_closed = closed.clone();
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, _| {
+                let closed = discard_closed.clone();
+                AppDialog::new("close-discard")
+                    .title("Edit")
+                    .dirty(true)
+                    .actions(DialogActions::new().cancel("Cancel").primary("Save"))
+                    .child(div().child("body"))
+                    .on_close(move |_, _| closed.set(closed.get() + 1))
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.press("escape", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            assert!(window.has_active_dialog(cx));
+            window.draw(cx).clear(cx);
+            window.press("enter", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        assert_eq!(closed.get(), 3);
     }
 
     #[gpui_kit::test]

@@ -57,7 +57,7 @@ use crate::design::media::frame::{
 };
 use crate::design::media::generation::{GenerationFrame, GenerationStatus};
 use crate::design::media::playback::{
-    PlaybackKind, PlaybackOrigin, PlaybackSource, resolve_source_path,
+    PlaybackKind, PlaybackOrigin, PlaybackSource, resolve_source_path, stop_current,
 };
 use crate::design::media::preview::{
     MediaPreview, open_playback_preview_dialog, preview_dialog_size, preview_display_size,
@@ -4605,6 +4605,7 @@ impl SemanticCanvasPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        stop_current(cx);
         let cache = self.thumbnail_cache.clone();
         let theme = cx.global::<AppTheme>().clone();
         let viewport = window.viewport_size();
@@ -6996,8 +6997,9 @@ fn semantic_generation_video_frame(
                 .absolute()
                 .inset_0()
                 .flex()
-                .items_center()
-                .justify_center()
+                .items_end()
+                .justify_start()
+                .p(px(f32::from(theme.style.space.control_gap) * scale))
                 .child(
                     div()
                         .id(ElementId::Name(

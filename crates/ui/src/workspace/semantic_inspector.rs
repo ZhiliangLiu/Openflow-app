@@ -53,7 +53,7 @@ use crate::design::media::frame::{
 };
 use crate::design::media::generation::GenerationStatus;
 use crate::design::media::playback::{
-    PlaybackKind, PlaybackOrigin, PlaybackSource, resolve_source_path,
+    PlaybackKind, PlaybackOrigin, PlaybackSource, resolve_source_path, stop_current,
 };
 use crate::design::media::preview::{
     MediaPreview, open_playback_preview_dialog, preview_dialog_size, preview_display_size,
@@ -14736,6 +14736,7 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        stop_current(cx);
         let theme = cx.global::<AppTheme>().clone();
         let MediaPreviewOpen {
             id,
