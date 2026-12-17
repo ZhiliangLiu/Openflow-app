@@ -3535,6 +3535,7 @@ mod tests {
             ContextLimit::Custom(4_000).effective_window(0),
             MIN_SESSION_CONTEXT_LIMIT
         );
+        assert_eq!(ContextLimit::Custom(64_000).effective_window(0), 64_000);
         assert_eq!(
             ContextLimit::Custom(64_000).effective_window(100_000),
             64_000
