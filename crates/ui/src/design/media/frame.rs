@@ -878,7 +878,7 @@ mod tests {
                 let scale = window.update(|window, _| window.scale_factor());
                 let expected = expected.scale(scale);
                 let square = px(0.).scale(scale);
-                let quads = window.update(|window, _| window.painted_quads());
+                let quads = window.update(|window, _| crate::design::painted_quads(window));
                 let scrim: Background = theme.scrim_soft().into();
                 let caption = quads.iter().find(|quad| {
                     quad.background == scrim

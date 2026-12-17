@@ -621,8 +621,8 @@ error.agent.mention_invalid:
   en: 'A referenced item is no longer available.'
   zh-CN: '引用的项目已不可用。'
 error.agent.nothing_to_compact:
-  en: 'There are no messages to compact.'
-  zh-CN: '没有可压缩的消息。'
+  en: 'Nothing to compact yet.'
+  zh-CN: '暂时没有可压缩的内容。'
 error.agent.sandbox_unavailable:
   en: 'Commands cannot run in a sandbox on this system.'
   zh-CN: '此系统无法在沙箱中运行命令。'

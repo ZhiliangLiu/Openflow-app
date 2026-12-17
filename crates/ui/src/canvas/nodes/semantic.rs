@@ -10650,10 +10650,22 @@ mod tests {
             window.click("canvas-image-preview-media-card-cancel", cx);
         });
         window.run_until_parked();
+        window
+            .cx
+            .background_executor
+            .advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
         window.update(|window, cx| {
             window.render_frame(cx);
             assert!(!window.has_active_dialog(cx));
-            assert!(panel.read(cx).focus_handle.is_focused(window));
+            assert!(
+                panel
+                    .read(cx)
+                    .card_focus
+                    .get(&NodeId::parse("media-card").expect("media id"))
+                    .expect("card focus")
+                    .is_focused(window)
+            );
         });
         window
             .cx
@@ -10673,10 +10685,22 @@ mod tests {
             window.press("escape", cx);
         });
         window.run_until_parked();
+        window
+            .cx
+            .background_executor
+            .advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
         window.update(|window, cx| {
             window.render_frame(cx);
             assert!(!window.has_active_dialog(cx));
-            assert!(panel.read(cx).focus_handle.is_focused(window));
+            assert!(
+                panel
+                    .read(cx)
+                    .card_focus
+                    .get(&NodeId::parse("media-card").expect("media id"))
+                    .expect("card focus")
+                    .is_focused(window)
+            );
         });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }

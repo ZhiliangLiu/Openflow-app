@@ -2107,7 +2107,7 @@ impl SemanticInspector {
         let bindings = generation_input_bindings(&snapshot, &row);
         let Some(binding) = bindings.iter().find(|binding| {
             matches!(binding.role(), "first-frame" | "last-frame")
-                && binding_target_is_video(&snapshot, binding.target())
+                && binding_target_is_video(&snapshot, row.scope(), binding.target())
         }) else {
             return;
         };
@@ -5869,9 +5869,13 @@ fn target_base_address(target: &str) -> String {
         .unwrap_or_else(|_| target.split('#').next().unwrap_or(target).to_owned())
 }
 
-fn binding_target_is_video(snapshot: &app::SemanticSnapshot, target: &str) -> bool {
+fn binding_target_is_video(
+    snapshot: &app::SemanticSnapshot,
+    scope: &app::SymbolScope,
+    target: &str,
+) -> bool {
     let base = target_base_address(target);
-    if let Ok(resolved) = snapshot.resolve_reference(&base) {
+    if let Ok(resolved) = snapshot.resolve_reference_in_scope(scope, &base) {
         if resolved
             .media()
             .is_some_and(|media| media.media_type() == project_model::MediaType::Video)
@@ -6007,9 +6011,13 @@ fn preview_slot_source_details(
     }
 }
 
-fn input_primary_image_path(snapshot: &app::SemanticSnapshot, target: &str) -> Option<String> {
+fn input_primary_image_path(
+    snapshot: &app::SemanticSnapshot,
+    scope: &app::SymbolScope,
+    target: &str,
+) -> Option<String> {
     let canonical = canonical_target(target);
-    if let Ok(resolved) = snapshot.resolve_reference(&canonical) {
+    if let Ok(resolved) = snapshot.resolve_reference_in_scope(scope, &canonical) {
         if let Some(media) = resolved.media() {
             return matches!(
                 media.media_type(),
@@ -6038,7 +6046,8 @@ fn input_primary_image_path(snapshot: &app::SemanticSnapshot, target: &str) -> O
     let media_rows = snapshot
         .symbols()
         .filter(|row| {
-            row.category() == app::SymbolCategory::Media
+            (row.scope() == scope || row.scope().is_global())
+                && row.category() == app::SymbolCategory::Media
                 && row.root() == root
                 && matches!(
                     row.media_type(),
@@ -6071,6 +6080,7 @@ fn input_primary_image_path(snapshot: &app::SemanticSnapshot, target: &str) -> O
 fn input_target_media_label(
     canvas_media: &[CanvasMediaNode],
     snapshot: &app::SemanticSnapshot,
+    scope: &app::SymbolScope,
     target: &str,
 ) -> Option<ResolvedMediaLabel> {
     let canonical = canonical_target(target);
@@ -6083,7 +6093,7 @@ fn input_target_media_label(
             path,
         ));
     }
-    let resolved = snapshot.resolve_reference(&canonical).ok()?;
+    let resolved = snapshot.resolve_reference_in_scope(scope, &canonical).ok()?;
     if resolved.category() != app::SymbolCategory::Media {
         return None;
     }
@@ -6098,17 +6108,18 @@ fn input_target_media_label(
 fn input_target_display_name(
     canvas_media: &[CanvasMediaNode],
     snapshot: &app::SemanticSnapshot,
+    scope: &app::SymbolScope,
     target: &str,
 ) -> String {
-    if let Some(label) = input_target_media_label(canvas_media, snapshot, target) {
+    if let Some(label) = input_target_media_label(canvas_media, snapshot, scope, target) {
         return label.display;
     }
     let canonical = canonical_target(target);
-    if let Ok(resolved) = snapshot.resolve_reference(&canonical) {
+    if let Ok(resolved) = snapshot.resolve_reference_in_scope(scope, &canonical) {
         return resolved.display_name().to_owned();
     }
     let base = target_base_address(target);
-    if let Some(row) = snapshot.resolve_row(&base) {
+    if let Some(row) = snapshot.resolve_row_in_scope(scope, &base) {
         return row.display_name().to_owned();
     }
     base.rsplit('/').next().unwrap_or(base.as_str()).to_owned()
@@ -6695,7 +6706,7 @@ fn add_input_menu_entries_for_roles(
             };
             let title = compact_candidate_title(title_source);
             let subtitle = t!("workspace.inspector.inputs.picker_source_node").into_owned();
-            let thumbnail_path = input_primary_image_path(snapshot, &target);
+            let thumbnail_path = input_primary_image_path(snapshot, node.scope(), &target);
             let aliases = node.aliases().join(" ");
             let search_text = candidate_search_text(&[
                 title.as_str(),
@@ -6827,7 +6838,7 @@ fn add_input_menu_entries_for_roles(
                 }
                 _ => kind_label,
             };
-            let thumbnail_path = input_primary_image_path(snapshot, &target);
+            let thumbnail_path = input_primary_image_path(snapshot, symbol.scope(), &target);
             let aliases = symbol.aliases().join(" ");
             let root_name = snapshot
                 .resolve_row(symbol.root().as_str())
@@ -11451,10 +11462,16 @@ impl SemanticInspector {
     ) -> Vec<ThumbnailRequest> {
         let mut requests = Vec::new();
         for (index, binding) in generation_input_bindings(snapshot, row).iter().enumerate() {
-            let Some(path) = input_primary_image_path(snapshot, binding.target()) else {
+            let Some(path) = input_primary_image_path(snapshot, row.scope(), binding.target())
+            else {
                 continue;
             };
-            let label = input_target_display_name(&self.canvas_media, snapshot, binding.target());
+            let label = input_target_display_name(
+                &self.canvas_media,
+                snapshot,
+                row.scope(),
+                binding.target(),
+            );
             if let Some(request) = semantic_thumbnail_request(
                 &format!(
                     "semantic-input-thumb-{}-{index}-{path}",
@@ -11553,12 +11570,13 @@ impl SemanticInspector {
         let canonical = canonical_target(&target);
         let base = target_base_address(&target);
         let key = format!("{role}:{base}");
-        let display_name = input_target_display_name(&self.canvas_media, snapshot, &target);
+        let display_name =
+            input_target_display_name(&self.canvas_media, snapshot, row.scope(), &target);
         let resolved = snapshot
             .resolve_reference_in_scope(row.scope(), &canonical)
             .ok();
-        let image_path = input_primary_image_path(snapshot, &target);
-        let video_target = binding_target_is_video(snapshot, &target);
+        let image_path = input_primary_image_path(snapshot, row.scope(), &target);
+        let video_target = binding_target_is_video(snapshot, row.scope(), &target);
         let pending = resolved.as_ref().is_none_or(|resolved| {
             resolved.media().is_none() && resolved.generation_kind().is_some()
         });
@@ -11990,11 +12008,12 @@ impl SemanticInspector {
         let role = binding.role().to_owned();
         let target = binding.target().to_owned();
         let canonical = canonical_target(&target);
-        let display_name = input_target_display_name(&self.canvas_media, snapshot, &target);
+        let display_name =
+            input_target_display_name(&self.canvas_media, snapshot, row.scope(), &target);
         let resolved = snapshot
             .resolve_reference_in_scope(row.scope(), &canonical)
             .ok();
-        let image_path = input_primary_image_path(snapshot, &target);
+        let image_path = input_primary_image_path(snapshot, row.scope(), &target);
         let pending = resolved.as_ref().is_none_or(|resolved| {
             resolved.media().is_none() && resolved.generation_kind().is_some()
         });
@@ -18177,20 +18196,21 @@ summary: First episode
         assert_eq!(label.name, "Old Portrait");
         assert_eq!(label.filename, "hero.png");
         assert_eq!(label.display, "Old Portrait · hero.png");
+        let global = app::SymbolScope::Global;
         assert_eq!(
-            input_primary_image_path(&snapshot, "media:imports/hero.png").as_deref(),
+            input_primary_image_path(&snapshot, &global, "media:imports/hero.png").as_deref(),
             Some("media/imports/hero.png")
         );
         assert_eq!(
-            input_target_display_name(&[], &snapshot, "media:imports/hero.png"),
+            input_target_display_name(&[], &snapshot, &global, "media:imports/hero.png"),
             "Old Portrait · hero.png"
         );
         assert_eq!(
-            input_target_display_name(&[], &snapshot, "hero"),
+            input_target_display_name(&[], &snapshot, &global, "hero"),
             "Hero"
         );
         assert_eq!(
-            input_target_display_name(&[], &snapshot, "hero/default"),
+            input_target_display_name(&[], &snapshot, &global, "hero/default"),
             "Hero"
         );
         let canvas_media = vec![
@@ -18290,12 +18310,18 @@ summary: First episode
                 .cloned()
                 .expect("snapshot")
         });
+        let clip = snapshot.resolve_row("clip").expect("clip row");
         assert_eq!(
-            input_primary_image_path(&snapshot, "clip").as_deref(),
+            input_primary_image_path(&snapshot, clip.scope(), "clip").as_deref(),
             Some("media/outputs/clip.mp4")
         );
         assert_eq!(
-            input_primary_image_path(&snapshot, "media:imports/raw.mp4").as_deref(),
+            input_primary_image_path(
+                &snapshot,
+                clip.scope(),
+                "media:imports/raw.mp4"
+            )
+            .as_deref(),
             Some("media/imports/raw.mp4")
         );
         assert_eq!(
@@ -18323,7 +18349,6 @@ summary: First episode
             "raw.mp4",
             project_model::MediaType::Video,
         )];
-        let clip = snapshot.resolve_row("clip").expect("clip row");
         let entries = add_input_menu_entries(&snapshot, clip, None, &canvas_media);
         let candidates = &entries
             .iter()
@@ -19985,8 +20010,9 @@ summary: First episode
         window.update(|window, cx| {
             editor.update(cx, |editor, cx| {
                 editor.focus(window, cx);
+                let len = editor.source_text().len();
                 editor
-                    .set_source_text("@", window, cx)
+                    .replace_caret_source_range(0..len, "@", window, cx)
                     .expect("mention trigger");
             });
         });
@@ -20065,7 +20091,12 @@ summary: First episode
             _ => panic!("preview should be ready"),
         });
         assert!(expected.contains("Keep *stars*, # hash, _under_, `tick`, [link](x)."));
+        window
+            .cx
+            .background_executor
+            .advance_clock(Duration::from_secs(1));
         window.update(|window, cx| {
+            window.render_frame(cx);
             window.click("generation-preview-copy-compiled-prompt", cx);
         });
         let copied = window.update(|_, cx| {

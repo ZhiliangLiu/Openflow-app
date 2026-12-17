@@ -2664,7 +2664,7 @@ mod tests {
     };
     use project_model::{
         CreativeDefaults, Diagnostic, DiagnosticCode, SemanticSnapshot, SemanticUpdate, Severity,
-        SourceFile, SymbolCategory, parse_source, update_snapshot,
+        SourceFile, SymbolCategory, SymbolId, SymbolScope, parse_source, update_snapshot,
     };
     use rich_text::{ReferenceCategory, ReferenceDisposition};
     use rust_i18n::t;
@@ -2675,7 +2675,8 @@ mod tests {
         MentionState, ReferenceChip, ReferenceSelectorMode, candidate_badge,
         candidate_group_label, completion, diagnostic_key, diagnostic_message, format_diagnostic,
         format_diagnostic_error, mention_hint_actions, reopen_closed_chip_for_refinement,
-        reference_addresses, reference_at_offset, reference_catalog_for,
+        reopen_closed_chip_for_refinement_in_scope, reference_addresses, reference_at_offset,
+        reference_catalog_for,
         reference_catalog_for_canvas, reference_display_name,
         rewrite_reference_selector, with_description_only,
     };
@@ -2757,7 +2758,7 @@ mod tests {
     fn mention_snapshot() -> SemanticSnapshot {
         snapshot_with_sources(&[
             ("entities/linxiao.xml", LINXIAO),
-            ("nodes/shot.xml", VIDEO_NODE),
+            ("canvases/main/nodes/shot.xml", VIDEO_NODE),
         ])
     }
 
@@ -3149,8 +3150,27 @@ mod tests {
         assert!(reopen_closed_chip_for_refinement(&snapshot, leaf, leaf.len(), '#').is_some());
 
         let node = "@{shot}";
-        assert!(reopen_closed_chip_for_refinement(&snapshot, node, node.len(), '/').is_none());
-        assert!(reopen_closed_chip_for_refinement(&snapshot, node, node.len(), '#').is_some());
+        let canvas = SymbolScope::canvas(SymbolId::parse("main").expect("canvas id"));
+        assert!(
+            reopen_closed_chip_for_refinement_in_scope(
+                &snapshot,
+                &canvas,
+                node,
+                node.len(),
+                '/'
+            )
+            .is_none()
+        );
+        assert!(
+            reopen_closed_chip_for_refinement_in_scope(
+                &snapshot,
+                &canvas,
+                node,
+                node.len(),
+                '#'
+            )
+            .is_some()
+        );
 
         let closed_selector = "@{linxiao#desc}";
         let reopened_selector = reopen_closed_chip_for_refinement(

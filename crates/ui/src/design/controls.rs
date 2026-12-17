@@ -2390,14 +2390,16 @@ mod tests {
 
     impl Render for NumberHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .w(px(220.))
-                .debug_selector(|| "number-probe".into())
-                .child(
-                    NumberField::new(&self.0)
-                        .suffix("kg")
-                        .aria_label("Batch size"),
-                )
+            div().size_full().child(
+                div()
+                    .w(px(220.))
+                    .debug_selector(|| "number-probe".into())
+                    .child(
+                        NumberField::new(&self.0)
+                            .suffix("kg")
+                            .aria_label("Batch size"),
+                    ),
+            )
         }
     }
 
@@ -2417,18 +2419,20 @@ mod tests {
 
     impl Render for InputPrefixHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-                .w(px(300.))
-                .debug_selector(|| "input-prefix-probe".into())
-                .child(
-                    InputField::new(&self.0)
-                        .prefix(
-                            div()
-                                .debug_selector(|| "input-field-prefix".into())
-                                .child("$"),
-                        )
-                        .aria_label("Amount"),
-                )
+            div().size_full().child(
+                div()
+                    .w(px(300.))
+                    .debug_selector(|| "input-prefix-probe".into())
+                    .child(
+                        InputField::new(&self.0)
+                            .prefix(
+                                div()
+                                    .debug_selector(|| "input-field-prefix".into())
+                                    .child("$"),
+                            )
+                            .aria_label("Amount"),
+                    ),
+            )
         }
     }
 

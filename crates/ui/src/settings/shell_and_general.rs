@@ -3991,9 +3991,6 @@ mod tests {
         cx.update(install_theme);
         let (shell, prefs, window) =
             open_shell(cx, handle.clone(), settings, SettingsSection::General);
-        wait_for_shell(&runtime, window, &shell, |shell, _| {
-            shell.personalization_state.ready() && shell.memory_state.ready()
-        });
         window.update(|window, cx| window.render_frame(cx));
         assert!(window.update(|window, _| window.try_find("general-edge-color-swatch").is_none()));
         focus_and_activate(window, "general-edge-custom");
@@ -4023,7 +4020,7 @@ mod tests {
         window.update(|window, cx| {
             let edge_color_hex = shell.read(cx).edge_color_hex.clone();
             edge_color_hex.update(cx, |input, cx| {
-                input.set_value("#ff8800".to_owned(), window, cx)
+                input.replace_all("#ff8800", window, cx)
             });
         });
         wait_for_setting(

@@ -1029,17 +1029,14 @@ impl PluginHost {
         verified: &VerifiedPackage,
         budget: Duration,
     ) -> Result<Arc<Component>, PluginError> {
-        let deadline = tokio::time::Instant::now() + budget;
         if let Some(component) = self.cached_component(verified.digest()) {
             return Ok(component);
         }
-        if let Some(component) = self
-            .load_disk_component_async(verified.digest(), deadline)
-            .await?
-        {
+        if let Some(component) = self.load_disk_component_async(verified.digest()).await? {
             self.cache_component(verified.digest(), &component);
             return Ok(component);
         }
+        let deadline = tokio::time::Instant::now() + budget;
         let permit =
             match tokio::time::timeout_at(deadline, self.compile_semaphore.clone().acquire_owned())
                 .await
@@ -1052,10 +1049,7 @@ impl PluginHost {
             drop(permit);
             return Ok(component);
         }
-        if let Some(component) = self
-            .load_disk_component_async(verified.digest(), deadline)
-            .await?
-        {
+        if let Some(component) = self.load_disk_component_async(verified.digest()).await? {
             self.cache_component(verified.digest(), &component);
             drop(permit);
             return Ok(component);
@@ -1245,21 +1239,15 @@ impl PluginHost {
     async fn load_disk_component_async(
         &self,
         digest: &PackageDigest,
-        deadline: tokio::time::Instant,
     ) -> Result<Option<Arc<Component>>, PluginError> {
         let Some(target) = self.component_cache_target(digest) else {
             return Ok(None);
         };
         let engine = self.engine.clone();
-        match tokio::time::timeout_at(
-            deadline,
-            tokio::task::spawn_blocking(move || load_disk_component_target(&engine, &target)),
-        )
-        .await
+        match tokio::task::spawn_blocking(move || load_disk_component_target(&engine, &target)).await
         {
-            Err(_) => Err(timeout_error()),
-            Ok(Err(_)) => Err(capability_unavailable()),
-            Ok(Ok(component)) => Ok(component),
+            Err(_) => Err(capability_unavailable()),
+            Ok(component) => Ok(component),
         }
     }
 

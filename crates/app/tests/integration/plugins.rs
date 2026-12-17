@@ -443,10 +443,10 @@ async fn legacy_plugin_inventory_is_read_only_and_honors_disabled_markers() {
     for directory in ["nodes", "tools", "ext"] {
         std::fs::create_dir_all(data.join(directory)).expect("legacy directory");
     }
-    std::fs::write(data.join("canvases/main/nodes/alpha.umd.js"), b"alpha").expect("alpha");
-    std::fs::write(data.join("canvases/main/nodes/alpha.disabled"), b"").expect("alpha disabled");
-    std::fs::write(data.join("canvases/main/nodes/beta.umd.js"), b"beta").expect("beta");
-    let unreadable = data.join("canvases/main/nodes/hidden.umd.js");
+    std::fs::write(data.join("nodes/alpha.umd.js"), b"alpha").expect("alpha");
+    std::fs::write(data.join("nodes/alpha.disabled"), b"").expect("alpha disabled");
+    std::fs::write(data.join("nodes/beta.umd.js"), b"beta").expect("beta");
+    let unreadable = data.join("nodes/hidden.umd.js");
     std::fs::write(&unreadable, b"hidden").expect("hidden");
     std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000))
         .expect("permissions");
@@ -454,11 +454,11 @@ async fn legacy_plugin_inventory_is_read_only_and_honors_disabled_markers() {
     std::fs::write(data.join("ext/x.ext.js"), b"ext").expect("ext");
     std::fs::write(data.join("ext/ext-y.umd.js"), b"ext-y").expect("ext-y");
     std::os::unix::fs::symlink(
-        data.join("canvases/main/nodes/alpha.umd.js"),
-        data.join("canvases/main/nodes/link.umd.js"),
+        data.join("nodes/alpha.umd.js"),
+        data.join("nodes/link.umd.js"),
     )
     .expect("symlink");
-    std::fs::create_dir_all(data.join("canvases/main/nodes/dir.umd.js")).expect("directory");
+    std::fs::create_dir_all(data.join("nodes/dir.umd.js")).expect("directory");
     std::fs::write(
         data.join("settings.json"),
         "{\"pluginInstalledAt\":{\"node:alpha\":111,\"tool:t\":222}}\n",

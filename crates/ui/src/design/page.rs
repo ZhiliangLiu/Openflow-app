@@ -492,10 +492,9 @@ mod tests {
             let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
             theme::install(theme, cx);
         });
-        let (_, window) = cx.add_window_view(|window, cx| {
-            window.resize(size(px(1280.), px(800.)));
-            Root::new(cx.new(|_| ReadingHost), window, cx)
-        });
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| ReadingHost), window, cx));
+        window.simulate_resize(size(px(1280.), px(800.)));
         let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
         window.update(|window, cx| {
             window.render_frame(cx);
@@ -529,10 +528,9 @@ mod tests {
             let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
             theme::install(theme, cx);
         });
-        let (_, window) = cx.add_window_view(|window, cx| {
-            window.resize(size(px(1280.), px(800.)));
-            Root::new(cx.new(|_| FixedBodyHost), window, cx)
-        });
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| FixedBodyHost), window, cx));
+        window.simulate_resize(size(px(1280.), px(800.)));
         let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
         window.update(|window, cx| {
             window.render_frame(cx);

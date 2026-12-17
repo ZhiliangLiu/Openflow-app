@@ -1382,12 +1382,17 @@ fn complete_path(
     };
     if normalized_prefix.is_empty() {
         let mut candidates = candidates;
-        candidates.sort_by(|left, right| {
+        let compare = |left: &&crate::contracts::SymbolRow,
+                       right: &&crate::contracts::SymbolRow| {
             recency_rank(recent, left.address())
                 .cmp(&recency_rank(recent, right.address()))
                 .then_with(|| compare_display_order(left, right))
-        });
-        candidates.truncate(limit);
+        };
+        if candidates.len() > limit {
+            candidates.select_nth_unstable_by(limit, compare);
+            candidates.truncate(limit);
+        }
+        candidates.sort_by(compare);
         return candidates
             .into_iter()
             .map(|row| {
@@ -1412,7 +1417,8 @@ fn complete_path(
         let recent_rank = recency_rank(recent, row.address());
         scored.push((core, row, recent_rank));
     }
-    scored.sort_by(|left, right| {
+    let compare = |left: &(MatchCore, &crate::contracts::SymbolRow, usize),
+                   right: &(MatchCore, &crate::contracts::SymbolRow, usize)| {
         let left_nested = top_level && left.1.address().contains('/');
         let right_nested = top_level && right.1.address().contains('/');
         left.0
@@ -1423,8 +1429,12 @@ fn complete_path(
             .then_with(|| left.0.position.cmp(&right.0.position))
             .then_with(|| left.0.name_len.cmp(&right.0.name_len))
             .then_with(|| compare_display_order(left.1, right.1))
-    });
-    scored.truncate(limit);
+    };
+    if scored.len() > limit {
+        scored.select_nth_unstable_by(limit, compare);
+        scored.truncate(limit);
+    }
+    scored.sort_by(compare);
     scored
         .into_iter()
         .map(|(core, row, _)| {
