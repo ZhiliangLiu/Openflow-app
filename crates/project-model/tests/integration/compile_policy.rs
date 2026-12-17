@@ -2655,12 +2655,40 @@ fn schema_fingerprint_uses_content_and_ignores_catalog_version() {
     );
     let base = image_schema();
     let base_plan = ready_plan(&snapshot, "a", &base, &MediaFacts::new());
+    assert_ne!(base_plan.fingerprint(), base_plan.legacy_fingerprint());
     let relabeled = base.clone().with_catalog_version("2026-12-12");
     let relabeled_plan = ready_plan(&snapshot, "a", &relabeled, &MediaFacts::new());
     assert_eq!(base_plan.fingerprint(), relabeled_plan.fingerprint());
     assert_ne!(
         base_plan.legacy_fingerprint(),
         relabeled_plan.legacy_fingerprint()
+    );
+    let reordered = ModelSchema::new("studio", "image-preview")
+        .with_catalog_version("2026-12-11")
+        .with_capacity(2, 0, 0)
+        .with_style_slots(1)
+        .with_vision(true)
+        .with_role(InputRole::FirstFrame)
+        .with_role(InputRole::StyleReference)
+        .with_role(InputRole::ReferenceImage)
+        .with_parameter(
+            "fps",
+            ParameterRule::new(ParameterValueType::Integer).with_numeric_range(1, 60),
+        )
+        .with_parameter(
+            "resolution",
+            ParameterRule::new(ParameterValueType::Enum)
+                .with_allowed_values(["2048", "1080p", "1024"]),
+        )
+        .with_parameter(
+            "aspect-ratio",
+            ParameterRule::new(ParameterValueType::Text).with_default("1:1"),
+        );
+    let reordered_plan = ready_plan(&snapshot, "a", &reordered, &MediaFacts::new());
+    assert_eq!(base_plan.fingerprint(), reordered_plan.fingerprint());
+    assert_eq!(
+        base_plan.legacy_fingerprint(),
+        reordered_plan.legacy_fingerprint()
     );
     let changed_enumeration = base.clone().with_parameter(
         "resolution",
@@ -2670,11 +2698,67 @@ fn schema_fingerprint_uses_content_and_ignores_catalog_version() {
         base_plan.fingerprint(),
         ready_plan(&snapshot, "a", &changed_enumeration, &MediaFacts::new()).fingerprint()
     );
+    let changed_default = base.clone().with_parameter(
+        "aspect-ratio",
+        ParameterRule::new(ParameterValueType::Text).with_default("16:9"),
+    );
+    assert_ne!(
+        base_plan.fingerprint(),
+        ready_plan(&snapshot, "a", &changed_default, &MediaFacts::new()).fingerprint()
+    );
     let changed_limit = base.clone().with_capacity(3, 0, 0);
     assert_ne!(
         base_plan.fingerprint(),
         ready_plan(&snapshot, "a", &changed_limit, &MediaFacts::new()).fingerprint()
     );
+}
+
+#[test]
+fn freshness_keeps_v2_fresh_across_catalog_version_and_stales_on_schema_content() {
+    let node = r#"<image-gen id="a" name="甲">
+  <params provider="studio" model="image-preview" />
+  <prompt>绘画</prompt>
+</image-gen>
+"#;
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("canvases/main/nodes/a.xml", node))
+            .with_file(file_delta(
+                "canvases/main/results/a.json",
+                r#"{"version":2,"node":"a","src":"media/outputs/a-1.png"}"#,
+            )),
+    );
+    let base = image_schema();
+    let base_plan = ready_plan(&snapshot, "a", &base, &MediaFacts::new());
+    let base_fingerprint = base_plan.fingerprint().to_owned();
+    let relabeled = base.clone().with_catalog_version("2026-12-12");
+    let relabeled_plan = ready_plan(&snapshot, "a", &relabeled, &MediaFacts::new());
+    let relabeled_state = NodeCompileState::ready(relabeled_plan.fingerprint())
+        .with_legacy_fingerprint(relabeled_plan.legacy_fingerprint().to_owned());
+    let fresh = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_freshness_input(
+            FreshnessInput::new(symbol("a"), relabeled_state, OutputVerification::Verified)
+                .with_run_fingerprint(base_fingerprint.clone()),
+        ),
+    );
+    assert_eq!(fresh.freshness(&symbol("a")), Some(Freshness::Fresh));
+    let changed = base.clone().with_parameter(
+        "resolution",
+        ParameterRule::new(ParameterValueType::Enum).with_allowed_values(["1080p", "1024"]),
+    );
+    let changed_plan = ready_plan(&snapshot, "a", &changed, &MediaFacts::new());
+    let changed_state = NodeCompileState::ready(changed_plan.fingerprint())
+        .with_legacy_fingerprint(changed_plan.legacy_fingerprint().to_owned());
+    let stale = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_freshness_input(
+            FreshnessInput::new(symbol("a"), changed_state, OutputVerification::Verified)
+                .with_run_fingerprint(base_fingerprint),
+        ),
+    );
+    assert_eq!(stale.freshness(&symbol("a")), Some(Freshness::Stale));
 }
 
 #[test]
@@ -2702,12 +2786,32 @@ fn freshness_accepts_legacy_fingerprint_records() {
         compile_state,
         OutputVerification::Verified,
     )
-    .with_run_fingerprint(legacy_fingerprint);
+    .with_run_fingerprint(legacy_fingerprint.clone());
     let snapshot = update_snapshot(
         Some(&snapshot),
         SemanticUpdate::new().with_freshness_input(input),
     );
     assert_eq!(snapshot.freshness(&symbol("a")), Some(Freshness::Fresh));
+    for changed_node in [
+        node.replace("旧文本", "新文本"),
+        node.replace("duration=\"5\"", "duration=\"6\""),
+    ] {
+        let changed_snapshot = update_snapshot(
+            Some(&snapshot),
+            SemanticUpdate::new().with_file(file_delta("canvases/main/nodes/a.xml", &changed_node)),
+        );
+        let changed_plan = ready_plan(&changed_snapshot, "a", &video_schema(), &MediaFacts::new());
+        let changed_state = NodeCompileState::ready(changed_plan.fingerprint())
+            .with_legacy_fingerprint(changed_plan.legacy_fingerprint().to_owned());
+        let stale = update_snapshot(
+            Some(&changed_snapshot),
+            SemanticUpdate::new().with_freshness_input(
+                FreshnessInput::new(symbol("a"), changed_state, OutputVerification::Verified)
+                    .with_run_fingerprint(legacy_fingerprint.clone()),
+            ),
+        );
+        assert_eq!(stale.freshness(&symbol("a")), Some(Freshness::Stale));
+    }
 }
 
 #[test]

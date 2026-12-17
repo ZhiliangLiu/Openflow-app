@@ -3972,13 +3972,13 @@ fn frame_selector(
 mod tests {
     use super::{explicit_creative_override, provider_schema_digest};
 
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use providers::{
-        CreativeField, InputRoleSpec, MediaType, ModelParameterSchema, ParameterSpec,
-        ParameterValueType, PromptSlotSyntax, ReferenceRole,
+        CreativeField, ExclusiveRolePair, InputRoleSpec, MediaType, ModelParameterSchema,
+        ParameterSpec, ParameterValueType, PromptSlotSyntax, ReferenceRole,
     };
-    use serde_json::Value;
+    use serde_json::{Map, Value};
 
     fn resolution_schema(provider: &str, creative: Option<CreativeField>) -> ModelParameterSchema {
         let parameter = ParameterSpec::new(
@@ -4010,35 +4010,157 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn provider_schema_digest_tracks_compilation_fields() {
-        let schema = |quality: &str, maximum: u16, syntax: PromptSlotSyntax| {
-            ModelParameterSchema::new("provider", "model", "family", MediaType::Image)
-                .with_parameter(ParameterSpec::new(
-                    "quality",
-                    ParameterValueType::Enumeration {
-                        values: vec![Value::String(quality.to_owned())],
-                    },
-                ))
-                .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, maximum))
-                .with_prompt_slot_syntax(syntax)
+    fn digest_schema(reverse: bool) -> ModelParameterSchema {
+        let mut enumeration_values = vec![
+            Value::String("high".to_owned()),
+            Value::String("low".to_owned()),
+        ];
+        let mut default_object = Map::new();
+        if reverse {
+            default_object.insert("b".to_owned(), Value::from(2));
+            default_object.insert("a".to_owned(), Value::from(1));
+        } else {
+            default_object.insert("a".to_owned(), Value::from(1));
+            default_object.insert("b".to_owned(), Value::from(2));
+        }
+        let value_map: BTreeMap<String, String> = if reverse {
+            BTreeMap::from([
+                ("2x".to_owned(), "high".to_owned()),
+                ("1x".to_owned(), "low".to_owned()),
+            ])
+        } else {
+            BTreeMap::from([
+                ("1x".to_owned(), "low".to_owned()),
+                ("2x".to_owned(), "high".to_owned()),
+            ])
         };
-        let base = provider_schema_digest(&schema("high", 2, PromptSlotSyntax::image_index()));
-        assert_eq!(
-            base,
-            provider_schema_digest(&schema("high", 2, PromptSlotSyntax::image_index()))
-        );
-        assert_ne!(
-            base,
-            provider_schema_digest(&schema("low", 2, PromptSlotSyntax::image_index()))
-        );
-        assert_ne!(
-            base,
-            provider_schema_digest(&schema("high", 3, PromptSlotSyntax::image_index()))
-        );
-        assert_ne!(
-            base,
-            provider_schema_digest(&schema("high", 2, PromptSlotSyntax::qwen_image_tag()))
-        );
+        if reverse {
+            enumeration_values.reverse();
+        }
+        let mut parameters = vec![
+            ParameterSpec::new(
+                "quality",
+                ParameterValueType::Enumeration {
+                    values: enumeration_values,
+                },
+            )
+            .with_default(Value::String("high".to_owned()))
+            .with_required()
+            .with_creative(CreativeField::Resolution)
+            .with_value_map(value_map),
+            ParameterSpec::new(
+                "scale",
+                ParameterValueType::Number {
+                    minimum: Some(0.5),
+                    maximum: Some(2.0),
+                },
+            )
+            .with_default(Value::Object(default_object)),
+        ];
+        let mut roles = vec![
+            InputRoleSpec::new(ReferenceRole::ReferenceImage, 2)
+                .with_minimum(1)
+                .with_max_bytes(2048),
+            InputRoleSpec::new(ReferenceRole::StyleReference, 1),
+        ];
+        let mut groups = vec![
+            ExclusiveRolePair::new(
+                vec![ReferenceRole::FirstFrame, ReferenceRole::LastFrame],
+                vec![ReferenceRole::ReferenceImage],
+            ),
+            ExclusiveRolePair::new(
+                vec![ReferenceRole::StyleReference],
+                vec![ReferenceRole::ControlDepth],
+            ),
+        ];
+        if reverse {
+            parameters.reverse();
+            roles.reverse();
+            for pair in &mut groups {
+                pair.left.reverse();
+                pair.right.reverse();
+            }
+            groups.reverse();
+        }
+        let mut schema = ModelParameterSchema::new("provider", "model", "family", MediaType::Image)
+            .with_vision()
+            .with_negative_prompt()
+            .allow_unknown_parameters(true)
+            .with_prompt_slot_syntax(PromptSlotSyntax::image_index())
+            .with_exclusive_role_groups(groups);
+        for parameter in parameters {
+            schema = schema.with_parameter(parameter);
+        }
+        for role in roles {
+            schema = schema.with_input_role(role);
+        }
+        schema
+    }
+
+    #[test]
+    fn provider_schema_digest_is_canonical_and_tracks_compilation_fields() {
+        let schema = digest_schema(false);
+        let base = provider_schema_digest(&schema);
+        assert_eq!(base, provider_schema_digest(&schema));
+        assert_eq!(base, provider_schema_digest(&digest_schema(false)));
+        assert_eq!(base, provider_schema_digest(&digest_schema(true)));
+        let mut changed = schema.clone();
+        changed.parameters[0].required = false;
+        assert_ne!(base, provider_schema_digest(&changed));
+        let mut changed = schema.clone();
+        changed.parameters[0].default = Some(Value::String("low".to_owned()));
+        assert_ne!(base, provider_schema_digest(&changed));
+        let mut changed = schema.clone();
+        changed.parameters[0].creative = None;
+        assert_ne!(base, provider_schema_digest(&changed));
+        let mut changed = schema.clone();
+        changed.parameters[0]
+            .value_map
+            .insert("3x".to_owned(), "ultra".to_owned());
+        assert_ne!(base, provider_schema_digest(&changed));
+        let mut changed = schema.clone();
+        changed.parameters[0].value_type = ParameterValueType::Enumeration {
+            values: vec![Value::String("high".to_owned())],
+        };
+        assert_ne!(base, provider_schema_digest(&changed));
+        let mut changed = schema.clone();
+        changed.parameters[1].value_type = ParameterValueType::Number {
+            minimum: Some(0.25),
+            maximum: Some(2.0),
+        };
+        assert_ne!(base, provider_schema_digest(&changed));
+        let mut changed = schema.clone();
+        changed.input_roles[0].maximum = 3;
+        assert_ne!(base, provider_schema_digest(&changed));
+        let mut changed = schema.clone();
+        changed.supports_vision = false;
+        assert_ne!(base, provider_schema_digest(&changed));
+        let mut changed = schema.clone();
+        changed.requires_prompt = false;
+        assert_ne!(base, provider_schema_digest(&changed));
+        let mut changed = schema.clone();
+        changed.supports_negative_prompt = false;
+        assert_ne!(base, provider_schema_digest(&changed));
+        let mut changed = schema.clone();
+        changed.allow_unknown_parameters = false;
+        assert_ne!(base, provider_schema_digest(&changed));
+        let mut changed = schema.clone();
+        changed
+            .exclusive_role_groups
+            .as_mut()
+            .expect("explicit role groups")
+            .reverse();
+        assert_eq!(base, provider_schema_digest(&changed));
+        let mut changed = schema.clone();
+        changed
+            .exclusive_role_groups
+            .as_mut()
+            .expect("explicit role groups")
+            .pop();
+        assert_ne!(base, provider_schema_digest(&changed));
+        let changed = schema
+            .clone()
+            .with_prompt_slot_syntax(PromptSlotSyntax::qwen_image_tag());
+        assert_ne!(base, provider_schema_digest(&changed));
     }
 }

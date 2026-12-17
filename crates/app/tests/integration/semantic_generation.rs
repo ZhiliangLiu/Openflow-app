@@ -1613,11 +1613,17 @@ async fn adoption_accepts_legacy_dependency_fingerprint() {
     let mut record: Value =
         serde_json::from_str(&std::fs::read_to_string(&record_path).expect("task record"))
             .expect("task record json");
-    assert_ne!(
+    let current_fingerprint = record["fingerprint"]
+        .as_str()
+        .expect("task record fingerprint")
+        .to_owned();
+    assert_eq!(
         record["dependencyFingerprint"].as_str(),
-        Some(legacy_fingerprint.as_str())
+        Some(current_fingerprint.as_str())
     );
-    record["dependencyFingerprint"] = Value::String(legacy_fingerprint);
+    assert_ne!(current_fingerprint, legacy_fingerprint);
+    assert!(record.get("legacyFingerprint").is_none());
+    record["dependencyFingerprint"] = Value::String(legacy_fingerprint.clone());
     std::fs::write(
         &record_path,
         serde_json::to_vec_pretty(&record).expect("task record json"),
@@ -1627,6 +1633,18 @@ async fn adoption_accepts_legacy_dependency_fingerprint() {
         .await
         .expect("legacy dependency fingerprint matches the current compile");
     assert!(directory.join("canvases/main/results/legacy.json").is_file());
+    let binding_path = directory.join(".openflow/tasks/adoptions/canvas/main/legacy.json");
+    let binding: Value =
+        serde_json::from_str(&std::fs::read_to_string(&binding_path).expect("adoption binding"))
+            .expect("adoption binding json");
+    assert_eq!(
+        binding["runFingerprint"].as_str(),
+        Some(current_fingerprint.as_str())
+    );
+    assert_ne!(
+        binding["runFingerprint"].as_str(),
+        Some(legacy_fingerprint.as_str())
+    );
     app.shutdown().await.expect("shutdown");
 }
 
