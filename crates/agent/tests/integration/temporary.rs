@@ -1042,7 +1042,7 @@ fn request_text(request: &providers::TextRequest) -> String {
 
 #[tokio::test]
 async fn compaction_summarizes_older_turns_and_keeps_the_current_prompt() {
-    let huge = format!("HUGE_MARKER {}", "x".repeat(320_000));
+    let huge = format!("HUGE_MARKER {}", "x".repeat(400_000));
     let model = Arc::new(ScriptedModel::new(vec![
         text_turn("first answer"),
         text_turn("summary text"),
