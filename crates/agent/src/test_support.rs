@@ -76,7 +76,7 @@ pub fn compaction_replacement() -> Result<Vec<Value>, AgentError> {
         Value::String("second".to_owned()),
         "2026-01-01T00:00:02.000Z",
     )?;
-    document.append_compaction("summary", &kept, 10, None, "2026-01-01T00:00:03.000Z")?;
+    document.append_compaction("summary", &kept, 10, None, None, "2026-01-01T00:00:03.000Z")?;
     Ok(document
         .compaction_replacement()
         .map(|values| values.to_vec())

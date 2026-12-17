@@ -648,6 +648,7 @@ impl SessionDocument {
         first_kept_entry_id: &str,
         tokens_before: u64,
         usage: Option<providers::TokenUsage>,
+        details: Option<Value>,
         timestamp: &str,
     ) -> Result<String, AgentError> {
         let replacement = self.compaction_replacement_items(summary, first_kept_entry_id);
@@ -662,6 +663,9 @@ impl SessionDocument {
         raw.insert("summary".to_owned(), Value::String(summary.to_owned()));
         if let Some(usage) = usage {
             raw.insert("usage".to_owned(), crate::contracts::usage_to_value(&usage));
+        }
+        if let Some(details) = details {
+            raw.insert("details".to_owned(), details);
         }
         self.append_entry(raw)
     }
@@ -1675,7 +1679,7 @@ mod tests {
             )
             .unwrap();
         let compaction = document
-            .append_compaction("summary", &user, 42, None, TS3)
+            .append_compaction("summary", &user, 42, None, None, TS3)
             .unwrap();
         let bytes = document.encode().unwrap();
         let parsed = SessionDocument::parse(&bytes).unwrap();
@@ -1869,13 +1873,34 @@ mod tests {
     }
 
     #[test]
+    fn compaction_details_round_trip() {
+        let mut document = document();
+        let user = document
+            .append_message("user", Value::String("hello".to_owned()), TS1)
+            .unwrap();
+        let details = json!({
+            "modelSummary": "model summary",
+            "readFiles": ["src/a.rs"],
+            "modifiedFiles": ["src/b.rs"],
+        });
+        let compaction = document
+            .append_compaction("final summary", &user, 42, None, Some(details.clone()), TS2)
+            .unwrap();
+        let bytes = document.encode().unwrap();
+        let parsed = SessionDocument::parse(&bytes).unwrap();
+        let entry = parsed.entry(&compaction).expect("compaction");
+        assert_eq!(entry.raw.get("details"), Some(&details));
+        assert_eq!(entry.raw.get("summary"), Some(&json!("final summary")));
+    }
+
+    #[test]
     fn compaction_does_not_remove_effective_entries() {
         let mut document = document();
         let user = document
             .append_message("user", Value::String("hello".to_owned()), TS1)
             .unwrap();
         document
-            .append_compaction("summary", &user, 10, None, TS2)
+            .append_compaction("summary", &user, 10, None, None, TS2)
             .unwrap();
         assert!(ids(&document).contains(&user));
         assert_eq!(
@@ -1912,7 +1937,7 @@ mod tests {
             )
             .unwrap();
         document
-            .append_compaction("summary", &user, 10, None, TS2)
+            .append_compaction("summary", &user, 10, None, None, TS2)
             .unwrap();
         let replacement = document.compaction_replacement().unwrap();
         assert_eq!(replacement.len(), 3);
@@ -1968,7 +1993,7 @@ mod tests {
         assert_eq!(decisions[1].decision, crate::contracts::PromptDecision::Accepted);
 
         document
-            .append_compaction("summary", &user, 10, None, TS2)
+            .append_compaction("summary", &user, 10, None, None, TS2)
             .unwrap();
         let carried = document
             .compaction_replacement()

@@ -4,6 +4,7 @@ mod automation_tool;
 mod builtin_tools;
 mod codex;
 mod codex_tools;
+mod compaction;
 mod context;
 pub mod contracts;
 mod execution;
