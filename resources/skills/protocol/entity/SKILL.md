@@ -50,6 +50,6 @@ Entities are global Library objects, visible from every canvas. Use them for cha
 
 - Missing `<variant id="default">`, or defining two default variants.
 - Using a `default="true"` attribute (invalid; use `id="default"`).
-- Omitting `<desc>` inside a variant, adding duplicate `<summary>` elements, or placing a media element before `<desc>`.
+- Omitting `<desc>` inside a variant, or adding duplicate `<summary>` elements.
 - Using `../`, absolute paths, or a directory outside `media/imports/` and `media/outputs/` in `src`.
 - Creating image generation nodes for a `voice` entity instead of audio nodes.
