@@ -34,7 +34,7 @@ This guide tells you what to read, what to write and what to report. It does not
 
 | Legacy project source | New project delivery |
 |---|---|
-| `canvases/*.json`, canvases in the legacy root and subdirectories, `remote-*GenerationNode` | Create generation nodes with explainable recipes, keeping the verifiable prompt and model parameters. Migrate the legacy marker `label` to `name`; when it is missing, fill a display name from the purpose. Turn connections with a clear data meaning into structured inputs or prompt references. Recreate the canvas layout with `ref`, `media`, `note`, `group` and `previz` nodes; keep positions and grouping and mount new semantic objects with `ref`. |
+| `canvases/*.json`, canvases in the legacy root and subdirectories, `remote-*GenerationNode` | Create generation nodes with explainable recipes, keeping the verifiable prompt and model parameters. Migrate the legacy marker `label` to `name`; when it is missing, fill a display name from the purpose. Turn connections with a clear data meaning into structured inputs or prompt references. Recreate the canvas layout in version 3 `layout` entries for generation cards and free-form `media`, `note` and `previz` nodes; keep positions and grouping. One generation node XML file under `canvases/<canvas>/nodes/` is one card; do not write `ref` or `group` nodes. |
 | Reference nodes or text for characters, scenes and props | Create entities when the evidence is sufficient. Use `id="default"` for the base appearance and explicit variant IDs for other appearances. Keep classification that cannot be confirmed as doc material and note it in the report. |
 | `assets/<node-id>/content.md`, synonymous body text in text nodes | Keep scripts, storyboards, lore and notes as Markdown docs with front matter. Split a generation recipe out into a text generation node. With no real file, trust only verifiable inline text. |
 | `assets/<node-id>/` and readable media the canvas references | Copy the validated source media into `media/imports/` and rewrite the media bindings and original references. On a path collision, allocate a unique safe name and keep the source-to-target mapping in the report. |
@@ -75,7 +75,7 @@ An adopted output is a file the legacy project already generated and the user ke
 1. Docs first when the project needs a script or lore file that entities and nodes will reference.
 2. Entities for confirmed characters, scenes and props, with the base variant `id="default"` and aliases from the source.
 3. Generation nodes with verifiable prompts, model parameters and structured inputs.
-4. Canvases last, mounting the new objects and preserving the source layout and grouping.
+4. Canvases last, creating the new generation nodes and layout entries while preserving the source layout and grouping.
 5. Re-read and run `semantic_query` with `diagnosticsPath` for every file you wrote or changed. Fix errors and warnings before you report.
 
 Do not leave partial references. If a target object cannot be created, leave it out of the canvas and report the original location.

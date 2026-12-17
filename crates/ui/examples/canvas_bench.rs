@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use app::test_support::TestAppHarness;
 use app::{
-    AppError, AppHandle, CanvasDocumentV2, CreativeDefaults, NewSemanticProject, Point,
+    AppError, AppHandle, CanvasDocument, CreativeDefaults, NewSemanticProject, Point,
     ProjectLocation, SemanticCanvasView, Viewport, WorkspacePath,
 };
 use gpui_kit::*;
@@ -357,7 +357,7 @@ fn grid_zoom(nodes: usize, spread: bool) -> f64 {
     )
 }
 
-fn spread_canvas(canvas: &CanvasDocumentV2) -> Result<CanvasDocumentV2, AppError> {
+fn spread_canvas(canvas: &CanvasDocument) -> Result<CanvasDocument, AppError> {
     let nodes = canvas
         .nodes()
         .iter()

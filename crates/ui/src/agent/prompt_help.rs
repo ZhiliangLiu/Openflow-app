@@ -667,7 +667,7 @@ pub(crate) struct PromptHelpBar {
     mention_context: Option<BarMentionContext>,
     pending_mentions: Vec<PendingMention>,
     templates: Vec<app::TemplateEntry>,
-    canvas: Option<Arc<app::CanvasDocumentV2>>,
+    canvas: Option<Arc<app::CanvasDocument>>,
     pending_intent: Option<&'static str>,
     running: bool,
     stopping: bool,
@@ -709,7 +709,7 @@ impl PromptHelpBar {
         node: SymbolId,
         node_name: String,
         live_prompt: String,
-        canvas: Option<Arc<app::CanvasDocumentV2>>,
+        canvas: Option<Arc<app::CanvasDocument>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1276,7 +1276,7 @@ impl PromptHelpBar {
 
     pub(crate) fn set_canvas(
         &mut self,
-        canvas: Option<Arc<app::CanvasDocumentV2>>,
+        canvas: Option<Arc<app::CanvasDocument>>,
         cx: &mut Context<Self>,
     ) {
         let unchanged = match (&self.canvas, &canvas) {
@@ -1712,7 +1712,7 @@ impl PromptHelpBar {
         self.app_state.read(cx).node_scope(&self.node)
     }
 
-    fn canvas_for_scope(&self, scope: &app::SymbolScope) -> Option<&app::CanvasDocumentV2> {
+    fn canvas_for_scope(&self, scope: &app::SymbolScope) -> Option<&app::CanvasDocument> {
         match scope {
             app::SymbolScope::Canvas(canvas) => self
                 .canvas

@@ -2,8 +2,8 @@ use std::path::Path;
 
 use app::test_support::TestAppHarness;
 use app::{
-    AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData, CreativeDefaults, NewSemanticProject,
-    NodeId, Point, ReferenceView, SemanticSnapshot, WorkspacePath,
+    AppHandle, CanvasDocument, CreativeDefaults, NewSemanticProject, NodeId, NodeLayout, Point,
+    SemanticSnapshot, WorkspacePath,
 };
 use ui::canvas::nodes::semantic::{
     ProjectionPurpose, project_semantic_canvas, projection_edge_label,
@@ -50,25 +50,24 @@ fn write(handle: &AppHandle, runtime: &tokio::runtime::Runtime, path: &str, text
         .expect("file written");
 }
 
-fn mounted_canvas() -> CanvasDocumentV2 {
-    let node = |id: &str, target: &str, x: f64, y: f64| {
-        CanvasNode::new(
-            NodeId::parse(id).expect("node id"),
-            CanvasNodeData::Reference(ReferenceView::new(target.to_owned()).expect("reference")),
-            Point::new(x, y).expect("point"),
-        )
-    };
-    CanvasDocumentV2::new("main".to_owned(), "主画布".to_owned())
+fn layout_canvas(placements: &[(&str, f64, f64)]) -> CanvasDocument {
+    let layouts = placements
+        .iter()
+        .map(|(id, x, y)| {
+            NodeLayout::new(
+                NodeId::parse(id).expect("node id"),
+                Point::new(*x, *y).expect("point"),
+            )
+        })
+        .collect::<Vec<_>>();
+    CanvasDocument::new("main".to_owned(), "主画布".to_owned())
         .expect("canvas")
-        .with_nodes(vec![
-            node("mounted-location", "inn", 0.0, 0.0),
-            node("mounted-poster", "poster", 400.0, 0.0),
-        ])
-        .expect("nodes")
+        .with_layout(layouts)
+        .expect("layout")
 }
 
 #[test]
-fn v2_projection_draws_sequence_edges_as_dashed_ordering_links() {
+fn projection_draws_sequence_edges_as_dashed_ordering_links() {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
@@ -102,25 +101,7 @@ fn v2_projection_draws_sequence_edges_as_dashed_ordering_links() {
         .expect("snapshot refreshed");
     let snapshot: std::sync::Arc<SemanticSnapshot> =
         handle.semantic_snapshot().expect("semantic snapshot");
-    let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
-        .expect("canvas")
-        .with_nodes(vec![
-            CanvasNode::new(
-                NodeId::parse("mounted-a").expect("node id"),
-                CanvasNodeData::Reference(
-                    ReferenceView::new("shot_a".to_owned()).expect("reference"),
-                ),
-                Point::new(0.0, 0.0).expect("point"),
-            ),
-            CanvasNode::new(
-                NodeId::parse("mounted-b").expect("node id"),
-                CanvasNodeData::Reference(
-                    ReferenceView::new("shot_b".to_owned()).expect("reference"),
-                ),
-                Point::new(400.0, 0.0).expect("point"),
-            ),
-        ])
-        .expect("nodes");
+    let document = layout_canvas(&[("shot_a", 0.0, 0.0), ("shot_b", 400.0, 0.0)]);
     let projection = project_semantic_canvas(&document, &snapshot);
     let sequence = projection
         .lines()
@@ -130,12 +111,14 @@ fn v2_projection_draws_sequence_edges_as_dashed_ordering_links() {
     assert_eq!(sequence.len(), 1);
     let line = sequence[0];
     assert!(line.roles().iter().any(|role| role == "sequence"));
+    assert_eq!(line.source().as_str(), "shot_a");
+    assert_eq!(line.target().as_str(), "shot_b");
     assert!(projection_edge_label(line).is_some());
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
 #[test]
-fn v2_projection_draws_a_structured_input_dependency() {
+fn projection_draws_a_structured_input_dependency_from_the_rail() {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
@@ -149,7 +132,7 @@ fn v2_projection_draws_a_structured_input_dependency() {
     let snapshot: std::sync::Arc<SemanticSnapshot> =
         handle.semantic_snapshot().expect("semantic snapshot");
 
-    let projection = project_semantic_canvas(&mounted_canvas(), &snapshot);
+    let projection = project_semantic_canvas(&layout_canvas(&[("poster", 400.0, 0.0)]), &snapshot);
 
     assert_eq!(projection.cards().len(), 2);
     assert!(projection.unresolved().is_empty());
@@ -160,9 +143,67 @@ fn v2_projection_draws_a_structured_input_dependency() {
         .collect();
     assert_eq!(input_lines.len(), 1);
     let line = input_lines.first().expect("input line");
-    assert_eq!(line.source().as_str(), "mounted-location");
-    assert_eq!(line.target().as_str(), "mounted-poster");
+    assert_eq!(line.source().as_str(), "rail:inn");
+    assert_eq!(line.target().as_str(), "poster");
     assert_eq!(line.address(), "inn");
     assert!(line.roles().iter().any(|role| role == "reference-image"));
     runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[test]
+fn projection_creates_a_deterministic_card_for_every_node_file_without_layout() {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write(
+        &handle,
+        &runtime,
+        "canvases/main/nodes/alpha.xml",
+        "<image-gen id=\"alpha\" name=\"Alpha\"><params model=\"poster-preview\" provider=\"studio\" /><prompt>A</prompt></image-gen>",
+    );
+    write(
+        &handle,
+        &runtime,
+        "canvases/main/nodes/beta.xml",
+        "<image-gen id=\"beta\" name=\"Beta\"><params model=\"poster-preview\" provider=\"studio\" /><prompt>B</prompt></image-gen>",
+    );
+    runtime
+        .block_on(handle.refresh_semantic_snapshot())
+        .expect("snapshot refreshed");
+    let snapshot: std::sync::Arc<SemanticSnapshot> =
+        handle.semantic_snapshot().expect("semantic snapshot");
+    let document = CanvasDocument::new("main".to_owned(), "Main".to_owned())
+        .expect("canvas")
+        .with_layout(vec![NodeLayout::new(
+            NodeId::parse("stale-ghost").expect("id"),
+            Point::new(0.0, 0.0).expect("point"),
+        )])
+        .expect("layout");
+    let first = project_semantic_canvas(&document, &snapshot);
+    let second = project_semantic_canvas(&document, &snapshot);
+    let stored: Vec<_> = first
+        .cards()
+        .iter()
+        .filter(|card| !card.derived())
+        .collect();
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].id().as_str(), "alpha");
+    assert_eq!(stored[1].id().as_str(), "beta");
+    let positions: Vec<Point> = stored.iter().map(|card| card.position()).collect();
+    assert_ne!(positions[0], positions[1]);
+    assert!(first
+        .cards()
+        .iter()
+        .all(|card| card.id().as_str() != "stale-ghost"));
+    assert_eq!(
+        positions,
+        second
+            .cards()
+            .iter()
+            .filter(|card| !card.derived())
+            .map(|card| card.position())
+            .collect::<Vec<_>>()
+    );
 }

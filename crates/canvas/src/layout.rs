@@ -5,7 +5,7 @@ use std::time::Instant;
 use rust_sugiyama::configure::{Config, CrossingMinimization, RankingType};
 use rust_sugiyama::from_vertices_and_edges;
 
-use crate::document::{CanvasDocumentV2, CanvasNodeType, NodeId, Point, Size};
+use crate::document::{CanvasDocument, CanvasNodeType, NodeId, Point, Size};
 use crate::error::CanvasError;
 use crate::session::ViewPatch;
 use crate::structure::selection_roots_v2;
@@ -277,11 +277,11 @@ impl Arrangement {
         &self.positions
     }
 
-    pub fn into_patches(self, document: &CanvasDocumentV2) -> Result<Vec<ViewPatch>, CanvasError> {
+    pub fn into_patches(self, document: &CanvasDocument) -> Result<Vec<ViewPatch>, CanvasError> {
         let mut patches = Vec::new();
         for (id, position) in &self.positions {
-            let original = document.node(id).ok_or(CanvasError::InvalidCommand)?;
-            if original.position() != *position {
+            let original = document.node_position(id).ok_or(CanvasError::InvalidCommand)?;
+            if original != *position {
                 patches.push(ViewPatch::MoveNode {
                     node: id.clone(),
                     position: *position,
@@ -292,7 +292,7 @@ impl Arrangement {
     }
 }
 
-impl CanvasDocumentV2 {
+impl CanvasDocument {
     pub fn arrangement_input(
         &self,
         scope: ArrangeScope,
@@ -306,7 +306,14 @@ impl CanvasDocumentV2 {
                 return Err(CanvasError::InvalidCommand);
             }
         }
-        let mut nodes = Vec::with_capacity(self.nodes().len());
+        let mut nodes = Vec::with_capacity(self.nodes().len() + self.layouts().len());
+        for layout in self.layouts() {
+            nodes.push(LayoutNode {
+                id: layout.id().clone(),
+                position: Some(layout.position()),
+                fallback_role: SemanticNodeRole::Other,
+            });
+        }
         for node in self.nodes() {
             nodes.push(LayoutNode {
                 id: node.id().clone(),
@@ -369,7 +376,6 @@ fn role_for_node_type(node_type: CanvasNodeType) -> SemanticNodeRole {
         CanvasNodeType::Media => SemanticNodeRole::Media,
         CanvasNodeType::Previz => SemanticNodeRole::Previz,
         CanvasNodeType::Note => SemanticNodeRole::Note,
-        CanvasNodeType::Reference => SemanticNodeRole::Other,
     }
 }
 

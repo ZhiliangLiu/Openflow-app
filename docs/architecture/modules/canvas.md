@@ -2,11 +2,11 @@
 
 > Priority: P0　Owning agent: unassigned　Type: business crate　Location: `crates/canvas/`
 
-The canvas protocol is in [project-model](project-model.md#canvas-data-and-projection). Only version 2 canvases are accepted. Canvas files store view nodes and finite geometry. The project projects dependency lines from semantic references and owns transactions and undo. Project-local state stores viewport and selection. See [project-model](project-model.md#ai-migration-of-legacy-projects) for refusal and AI migration.
+The canvas protocol is in [project-model](project-model.md#canvas-data-and-projection). Only version 3 canvases are accepted. Canvas files store a `layout` map for generation-node positions and free-form `media`, `note` and `previz` nodes. The project projects dependency lines from semantic references and owns transactions and undo. Project-local state stores viewport and selection. See [project-model](project-model.md#ai-migration-of-legacy-projects) for refusal and AI migration.
 
 ## Responsibilities
 
-- Parse, validate and output version 2 `openflowCanvas` JSON, display the canvas by the root `name` and an optional alias, and use a project-unique ASCII canvas ID as the file name. The document stores view nodes; the viewport is stored in the project's `.openflow/state.json`. The canvas stores no edges; the displayed edges are projected by `app` from the semantic snapshot.
+- Parse, validate and output version 3 `openflowCanvas` JSON, display the canvas by the root `name` and an optional alias, and use a project-unique ASCII canvas ID as the file name. The document stores layout entries and free-form nodes; the viewport is stored in the project's `.openflow/state.json`. The canvas stores no edges; the displayed edges are projected by `app` from the semantic snapshot.
 - Layout commands produce verifiable field patches; the session maintains the edit revision, and `app` manages undo, redo and transactions.
 - Compute selections, arrangement, clipboard, node copies and canvas copies, and produce asset cleanup candidates. Provide bounded node queries; dependency lines are projected from the semantic snapshot.
 - Provide read-only documents to `app` through a copy-on-write shared snapshot so that view refreshes and saves do not deep-copy the canvas.
@@ -54,7 +54,7 @@ The `serde_json` features apply uniformly across the whole workspace in a single
 
 ### Document model
 
-[Canvas data and projection](project-model.md#canvas-data-and-projection) is the data contract. `CanvasDocument` keeps node order, indexing by ID and shared snapshots. Node coordinates are absolute. Legacy canvases containing group nodes or parent links, and unknown node types, are refused on open; the original bytes are kept when the document is unedited.
+[Canvas data and projection](project-model.md#canvas-data-and-projection) is the data contract. `CanvasDocument` keeps node order, indexing by ID and shared snapshots. Layout coordinates are absolute. Only free-form `media`, `note` and `previz` nodes are accepted; `ref` nodes, version 2 documents, legacy canvases containing group nodes or parent links, unknown node types and duplicate IDs across layout and nodes are refused on open. The original bytes are kept when the document is unedited.
 
 ### Shared snapshot
 
@@ -81,11 +81,11 @@ The pinned version, types and fields are validated by the [canvas protocol](proj
 
 ### Clipboard
 
-The clipboard stores only the selected view nodes and the source project identity. Pasting within the same project creates a new mount for an existing symbol, generates a new node ID and translates positions around the drop point. Cross-project paste handles only plain text and media files; pasting a `ref` card across projects is rejected. Projected edges are not put on the clipboard and are not written to the canvas file.
+The clipboard stores selected free-form view nodes, their layout entries, and the source project identity. Pasting within the same project for free-form cards generates new node IDs and translates positions around the drop point. Generation cards are cloned by `app` as new node files with new scoped IDs and layout entries in one transaction. Cross-project paste handles only plain text and media files; structured canvas paste across projects is rejected. Projected edges are not put on the clipboard and are not written to the canvas file.
 
 ### References and assets
 
-`ref` stores only the canonical target and view state; `media` points at an authorized project path. Deleting a mount is committed through the project transaction, and media reclamation is decided by `app` from the reference roots.
+`media` points at an authorized project path; `note` stores canvas-local Markdown; `previz` points at a scene document. Layout entries can be created, moved, resized, collapsed and removed independently of the node list. Deleting a card is committed through the project transaction, and media reclamation is decided by `app` from the reference roots.
 
 ### Queries
 
@@ -286,7 +286,7 @@ impl CanvasQueryContext {
 }
 ```
 
-- `CanvasDocument::new` and `Default` create an empty canvas. `parse` keeps the raw bytes (internally `Arc<[u8]>`, so cloning does not copy them); before the session produces its first persistent change, `to_bytes` validates and returns those bytes unchanged, and afterwards serialization is used instead. Cloning preserves the raw bytes; the new document produced by `copy_with_remap` does not inherit the source bytes. `validate` returns a typed error when the complete version 2 document fails validation. `node` looks up by the original ID value. Documents are cloneable, and the caller captures save data for the same session and edit revision.
+- `CanvasDocument::new` and `Default` create an empty canvas. `parse` keeps the raw bytes (internally `Arc<[u8]>`, so cloning does not copy them); before the session produces its first persistent change, `to_bytes` validates and returns those bytes unchanged, and afterwards serialization is used instead. Cloning preserves the raw bytes; the new document produced by `copy_with_remap` does not inherit the source bytes. `validate` returns a typed error when the complete version 3 document fails validation. `node` looks up by the original ID value. Documents are cloneable, and the caller captures save data for the same session and edit revision.
 - `NodeId` implements cloning, comparison and hashing. `NodeId::new` and `Default` generate a lowercase UUID v4; `parse` validates only the shape of a single node ID, and uniqueness within the document is checked by `CanvasDocument::parse`. Accessors only borrow source fields or return numeric projections. `Node::label` returns only `data.label`, and the name fallback of query summaries happens inside the query implementation. Unknown JSON fields and the difference between missing and `null` are preserved through `fields`. `Point`, `Size` and `Viewport` are copyable and comparable, and their constructors reject non-finite values; sizes and zoom must be positive.
 - `apply` is called by `app`; all node commands first check that the target exists, the arguments are valid and the batch targets do not conflict. Moving respects `draggable: false` and stores absolute coordinates. Renaming accepts a non-empty name, modifying the existing `data` object or creating one when data is missing. A non-object value returns `InvalidCommand` on rename and keeps its original value.
 - `UpdateNodeData` accepts only an object and replaces the node's data as a whole. A substantive name change enters the project transaction; other data fields do not. `CanvasChange` implements `Default` and is empty when no persistent change occurred; the node lists are mutually exclusive and deduplicated in the corresponding document order. A node replaced while keeping the same ID is reported as `changed`.
@@ -326,7 +326,7 @@ None. This module receives external input through bytes and plain data. `app` ca
 
 ### Data formats
 
-Only version 2 canvases are accepted; see the [canvas protocol](project-model.md#canvas-data-and-projection). Canvas files store view nodes and finite geometry. Dependency lines are projected from semantic references, and the project owns transactions and undo.
+Only version 3 canvases are accepted; see the [canvas protocol](project-model.md#canvas-data-and-projection). Canvas files store a `layout` map and free-form nodes. Dependency lines are projected from semantic references, and the project owns transactions and undo.
 
 ### Concurrency and threading
 
@@ -350,7 +350,7 @@ Business commands, errors, queries and arrangement scope enums may gain variants
 
 | Scenario | Acceptance |
 |---|---|
-| New format round trip | Reject old samples safely; cover `ref`, `media`, `note`, `previz` and the viewport, reject legacy group nodes and parent links, and keep the original bytes when unedited. |
+| New format round trip | Reject version 2 documents and `ref` nodes safely; cover `media`, `note`, `previz`, layout entries and the viewport, reject legacy group nodes and parent links, and keep the original bytes when unedited. |
 | Structure and file header | Reject non-canvases, invalid viewports, illegal or duplicate node IDs. Cover reordered root keys, a truncated file header and a nested fake marker. |
 | Commands and patches | Batch commands take effect atomically, roll back on failure, a drag produces one patch, and a viewport-only change is saved separately; the project transaction applies patches in reverse. |
 | Clipboard and copying | Runtime field cleanup, paste position; `app` tests cross-project rejection, tokens and delete authorization. |

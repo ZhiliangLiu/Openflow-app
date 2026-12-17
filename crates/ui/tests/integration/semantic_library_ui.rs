@@ -12,7 +12,7 @@ use ui::state::AppState;
 use ui::workspace::semantic_inspector::SemanticInspector;
 use ui::workspace::semantic_library::{
     EntityCategory, LIBRARY_SEARCH_ID, LibraryEntryGroup, LibraryFilter, SemanticLibrary,
-    SemanticLibraryEvent, entries_from_snapshot, library_card_height, library_empty_state_variant,
+    entries_from_snapshot, library_card_height, library_empty_state_variant,
     library_filter_id, library_grid_columns, library_row_height, library_row_spacers,
     search_entries,
 };
@@ -181,7 +181,7 @@ fn dropped_images_import_into_media_and_create_entities(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn selected_library_cards_add_to_canvas_in_library_order(cx: &mut TestAppContext) {
+fn selected_library_cards_keep_library_order_for_dragging(cx: &mut TestAppContext) {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
@@ -204,17 +204,6 @@ fn selected_library_cards_add_to_canvas_in_library_order(cx: &mut TestAppContext
     let state = app_state(&handle, cx);
     let (library, window) =
         cx.add_window_view(|window, cx| SemanticLibrary::new(state, window, cx));
-    let captured = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let subscription = {
-        let captured = captured.clone();
-        window.update(|_, cx| {
-            cx.subscribe(&library, move |_, event: &SemanticLibraryEvent, _| {
-                if let SemanticLibraryEvent::AddToCanvas { addresses } = event {
-                    *captured.borrow_mut() = addresses.clone();
-                }
-            })
-        })
-    };
     window.update(|window, cx| {
         library.update(cx, |library, cx| {
             library.select_with_modifiers("inn", true, false, cx);
@@ -223,15 +212,9 @@ fn selected_library_cards_add_to_canvas_in_library_order(cx: &mut TestAppContext
                 library.drag_addresses("inn"),
                 vec!["alpha".to_owned(), "inn".to_owned()]
             );
-            library.add_selection_to_canvas(cx);
         });
         window.refresh();
     });
-    assert_eq!(
-        *captured.borrow(),
-        vec!["alpha".to_owned(), "inn".to_owned()]
-    );
-    drop(subscription);
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

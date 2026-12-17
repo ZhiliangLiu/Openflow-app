@@ -27,10 +27,7 @@ use crate::design::{
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
-actions!(
-    openflow_semantic_library,
-    [BeginEntityCreation, AddSelectionToCanvas]
-);
+actions!(openflow_semantic_library, [BeginEntityCreation]);
 
 const SEARCH_RESULT_LIMIT: usize = 50;
 const THUMBNAIL_BUDGET: usize = 67_108_864;
@@ -674,7 +671,6 @@ pub enum SemanticLibraryEvent {
     Created { address: String },
     Deleted { address: String },
     DragStarted { address: String },
-    AddToCanvas { addresses: Vec<String> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -734,10 +730,6 @@ pub struct SemanticLibrary {
     _subscriptions: Vec<Subscription>,
 }
 
-struct SemanticLibraryKeybindingsRegistered;
-
-impl gpui_kit::Global for SemanticLibraryKeybindingsRegistered {}
-
 impl SemanticLibrary {
     pub fn new(app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
@@ -775,25 +767,6 @@ impl SemanticLibrary {
         );
         let focus_handle = cx.focus_handle().tab_stop(true);
         let create_focus = cx.focus_handle().tab_stop(true);
-        if !cx.has_global::<SemanticLibraryKeybindingsRegistered>() {
-            cx.set_global(SemanticLibraryKeybindingsRegistered);
-            let library_context = Rc::new(KeyBindingContextPredicate::Identifier(
-                "SemanticLibrary".into(),
-            ));
-            match KeyBinding::load(
-                "secondary-shift-a",
-                Box::new(AddSelectionToCanvas),
-                Some(library_context),
-                false,
-                None,
-                cx,
-            ) {
-                Ok(binding) => cx.bind_keys([binding]),
-                Err(error) => {
-                    logging::warn!(reason = ?error, "semantic library key binding rejected");
-                }
-            }
-        }
         let handle = app_state.read(cx).handle().clone();
         let thumbnails = cx.new(|cx| ThumbnailCache::new(handle, THUMBNAIL_BUDGET, cx));
         let app_subscription = cx.observe(&app_state, |this, _, cx| {
@@ -1044,32 +1017,6 @@ impl SemanticLibrary {
         cx.notify();
     }
 
-    pub fn add_selection_to_canvas(&mut self, cx: &mut Context<Self>) {
-        let addresses = self
-            .entries
-            .iter()
-            .filter(|entry| {
-                self.selection
-                    .iter()
-                    .any(|address| address == &entry.address)
-            })
-            .map(|entry| entry.address.clone())
-            .collect::<Vec<_>>();
-        if addresses.is_empty() {
-            return;
-        }
-        cx.emit(SemanticLibraryEvent::AddToCanvas { addresses });
-    }
-
-    pub fn add_address_to_canvas(&mut self, address: impl Into<String>, cx: &mut Context<Self>) {
-        let address = address.into();
-        if self.entries.iter().any(|entry| entry.address == address) {
-            cx.emit(SemanticLibraryEvent::AddToCanvas {
-                addresses: vec![address],
-            });
-        }
-    }
-
     fn request_delete_symbol(
         &mut self,
         address: String,
@@ -1122,21 +1069,14 @@ impl SemanticLibrary {
         let symbol = impact.symbol().clone();
         let display_name = impact.display_name().to_owned();
         let reference_count = impact.reference_count();
-        let canvas_card_count = impact.canvas_card_count();
         window.open_app_dialog(cx, move |_, dialog_cx| {
             let panel = panel.clone();
             let symbol = symbol.clone();
             let origin_epoch = origin_epoch.clone();
             let delete_name = display_name.clone();
-            let copy =
-                DeleteConfirmationCopy::new(&display_name, reference_count, canvas_card_count);
+            let copy = DeleteConfirmationCopy::new(&display_name, reference_count);
             let theme = dialog_cx.global::<AppTheme>().clone();
             let references_tone = if reference_count > 0 {
-                theme.colors.status.warning
-            } else {
-                theme.colors.text.secondary
-            };
-            let canvas_cards_tone = if canvas_card_count > 0 {
                 theme.colors.status.warning
             } else {
                 theme.colors.text.secondary
@@ -1166,16 +1106,6 @@ impl SemanticLibrary {
                             .text_color(references_tone)
                             .child(copy.references),
                         )
-                        .child(
-                            typography(
-                                div().w_full().min_w_0().whitespace_normal(),
-                                TypographyRole::Body,
-                                theme.style.default_size,
-                                dialog_cx,
-                            )
-                            .text_color(canvas_cards_tone)
-                            .child(copy.canvas_cards),
-                        ),
                 )
                 .on_confirm(move |_, window, cx| {
                     if let Some(panel) = panel.upgrade() {
@@ -1806,17 +1736,15 @@ fn thumbnail_requests_for_rows(
 struct DeleteConfirmationCopy {
     title: SharedString,
     references: SharedString,
-    canvas_cards: SharedString,
 }
 
 impl DeleteConfirmationCopy {
-    fn new(name: &str, reference_count: usize, canvas_card_count: usize) -> Self {
+    fn new(name: &str, reference_count: usize) -> Self {
         Self {
             title: t!("workspace.library.delete.title", name = name.to_owned())
                 .into_owned()
                 .into(),
             references: delete_reference_summary(reference_count),
-            canvas_cards: delete_canvas_card_summary(canvas_card_count),
         }
     }
 }
@@ -1840,44 +1768,13 @@ fn delete_reference_summary(reference_count: usize) -> SharedString {
     }
 }
 
-fn delete_canvas_card_summary(canvas_card_count: usize) -> SharedString {
-    if canvas_card_count == 0 {
-        t!("workspace.library.delete.canvas_cards_none")
-            .into_owned()
-            .into()
-    } else if canvas_card_count == 1 {
-        t!("workspace.library.delete.canvas_cards_one")
-            .into_owned()
-            .into()
-    } else {
-        t!(
-            "workspace.library.delete.canvas_cards",
-            count = crate::format::integer(canvas_card_count as i64)
-        )
-        .into_owned()
-        .into()
-    }
-}
-
 fn library_entry_menu(
     menu: PopupMenu,
     panel: WeakEntity<SemanticLibrary>,
     address: String,
     deletable: bool,
 ) -> PopupMenu {
-    let add_panel = panel.clone();
-    let add_address = address.clone();
-    let app_menu = AppMenu::new().item(
-        AppMenuItem::new(t!("workspace.library.context_menu.add_to_canvas"))
-            .concept(Concept::Add)
-            .on_select(move |_, _, cx| {
-                if let Some(panel) = add_panel.upgrade() {
-                    panel.update(cx, |library, cx| {
-                        library.add_address_to_canvas(add_address.clone(), cx);
-                    });
-                }
-            }),
-    );
+    let app_menu = AppMenu::new();
     let app_menu = if deletable {
         let delete_panel = panel;
         let delete_address = address;
@@ -2563,9 +2460,6 @@ impl Render for SemanticLibrary {
                     .track_focus(&self.focus_handle)
                     .id("semantic-library-grid")
                     .key_context("SemanticLibrary")
-                    .on_action(cx.listener(|this, _: &AddSelectionToCanvas, _, cx| {
-                        this.add_selection_to_canvas(cx);
-                    }))
                     .on_drop(grid_drop)
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         if event.keystroke.modifiers.modified() {
@@ -2665,7 +2559,6 @@ impl Render for SemanticLibrary {
                         .w_full()
                         .min_w_0()
                         .items_center()
-                        .justify_between()
                         .gap(theme.style.space.control_gap)
                         .child(
                             typography(div().truncate(), TypographyRole::Caption, Size::Small, cx)
@@ -2676,14 +2569,6 @@ impl Render for SemanticLibrary {
                                     t!("canvas.semantic.selection.count", count = count)
                                         .into_owned()
                                 }),
-                        )
-                        .child(
-                            action_button("semantic-library-add-to-canvas", true, cx)
-                                .small()
-                                .label(t!("canvas.semantic.add_to_canvas"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.add_selection_to_canvas(cx);
-                                })),
                         ),
                 )
             })
@@ -3185,42 +3070,26 @@ mod tests {
     fn delete_confirmation_copy_names_target_and_counts() {
         {
             let _locale = scope_locale(LocalePreference::En, None);
-            let empty = DeleteConfirmationCopy::new("Hero", 0, 0);
+            let empty = DeleteConfirmationCopy::new("Hero", 0);
             assert_eq!(empty.title.as_ref(), "Delete \"Hero\" from the library?");
             assert_eq!(empty.references.as_ref(), "No other items reference it.");
-            assert_eq!(
-                empty.canvas_cards.as_ref(),
-                "No canvas cards will be removed."
-            );
-            let referenced = DeleteConfirmationCopy::new("Hero", 3, 2);
+            let referenced = DeleteConfirmationCopy::new("Hero", 3);
             assert_eq!(
                 referenced.references.as_ref(),
                 "3 references point to it and will become broken."
             );
-            assert_eq!(
-                referenced.canvas_cards.as_ref(),
-                "2 canvas cards will also be removed."
-            );
-            let single = DeleteConfirmationCopy::new("Hero", 1, 1);
+            let single = DeleteConfirmationCopy::new("Hero", 1);
             assert_eq!(
                 single.references.as_ref(),
                 "1 reference points to it and will become broken."
             );
-            assert_eq!(
-                single.canvas_cards.as_ref(),
-                "1 canvas card will also be removed."
-            );
         }
         let _locale = scope_locale(LocalePreference::ZhCn, None);
-        let chinese = DeleteConfirmationCopy::new("林霄", 2, 4);
+        let chinese = DeleteConfirmationCopy::new("林霄", 2);
         assert_eq!(chinese.title.as_ref(), "从库中彻底删除“林霄”？");
         assert_eq!(
             chinese.references.as_ref(),
             "有 2 处引用指向它，删除后这些引用将失效。"
-        );
-        assert_eq!(
-            chinese.canvas_cards.as_ref(),
-            "同时会移除画布上的 4 张卡片。"
         );
     }
 

@@ -1,12 +1,12 @@
 use canvas::{
-    ArrangeScope, Arrangement, CanvasDocumentV2, CanvasError, CanvasPatch, CanvasSessionV2,
+    ArrangeScope, Arrangement, CanvasDocument, CanvasError, CanvasPatch, CanvasSessionV2,
     NodeId, NodeLayoutHint, Point, ProjectionLine, ProjectionPurpose, SemanticNodeRole, Size,
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-fn parse_document(value: Value) -> CanvasDocumentV2 {
-    CanvasDocumentV2::parse(&serde_json::to_vec(&value).unwrap()).unwrap()
+fn parse_document(value: Value) -> CanvasDocument {
+    CanvasDocument::parse(&serde_json::to_vec(&value).unwrap()).unwrap()
 }
 
 fn id(text: &str) -> NodeId {
@@ -63,7 +63,8 @@ fn apply_arrangement(session: &mut CanvasSessionV2, arrangement: Arrangement) {
 fn layout_preserves_rank_and_component_rules() {
     let document = parse_document(json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
+        "layout": {},
         "id": "layout",
         "name": "Layout",
         "nodes": [
@@ -124,7 +125,8 @@ fn layout_preserves_rank_and_component_rules() {
 fn full_layout_separates_nodes_in_the_same_rank() {
     let document = parse_document(json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
+        "layout": {},
         "id": "layout",
         "name": "Layout",
         "nodes": [node("a", 0.0, 0.0), node("b", 0.0, 10.0), node("c", 0.0, 20.0)]
@@ -152,7 +154,8 @@ fn full_layout_separates_nodes_in_the_same_rank() {
 fn selection_layout_leaves_unselected_nodes_untouched() {
     let document = parse_document(json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
+        "layout": {},
         "id": "layout",
         "name": "Layout",
         "nodes": [node("a", 0.0, 0.0), node("b", 0.0, 100.0), node("c", 500.0, 500.0)]
@@ -185,7 +188,7 @@ fn layout_fixture_is_usable() {
     let fixture: Value =
         serde_json::from_slice(include_bytes!("../fixtures/legacy-layout.json")).unwrap();
     let document =
-        CanvasDocumentV2::parse(&serde_json::to_vec(&fixture["document"]).unwrap()).unwrap();
+        CanvasDocument::parse(&serde_json::to_vec(&fixture["document"]).unwrap()).unwrap();
     let lines = projection_lines(&fixture["projectionLines"]);
     let measured = fixture["measured"]
         .as_array()
@@ -222,7 +225,8 @@ fn layout_fixture_is_usable() {
 fn layout_refuses_missing_dimensions() {
     let document = parse_document(json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
+        "layout": {},
         "id": "layout",
         "name": "Layout",
         "nodes": [node("a", 0.0, 0.0)]
@@ -240,7 +244,8 @@ fn layout_refuses_missing_dimensions() {
 
     let two_roots = parse_document(json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
+        "layout": {},
         "id": "layout",
         "name": "Layout",
         "nodes": [node("a", 0.0, 0.0), node("b", 200.0, 0.0)]
@@ -255,7 +260,8 @@ fn layout_refuses_missing_dimensions() {
 fn whole_graph_arrangement_is_deterministic() {
     let document = parse_document(json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
+        "layout": {},
         "id": "layout",
         "name": "Layout",
         "nodes": [node("a", 0.0, 0.0), node("b", 200.0, 30.0), node("c", 0.0, 300.0)]
@@ -296,7 +302,8 @@ fn whole_graph_arrangement_is_deterministic() {
 fn stale_layout_cannot_be_applied() {
     let document = parse_document(json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
+        "layout": {},
         "id": "layout",
         "name": "Layout",
         "nodes": [node("a", 0.0, 0.0), node("b", 200.0, 0.0)]
@@ -436,7 +443,7 @@ fn multirow_layout() -> MultirowLayout {
     let fixture: Value =
         serde_json::from_slice(include_bytes!("../fixtures/layout-multirow.json")).unwrap();
     let document =
-        CanvasDocumentV2::parse(&serde_json::to_vec(&fixture["document"]).unwrap()).unwrap();
+        CanvasDocument::parse(&serde_json::to_vec(&fixture["document"]).unwrap()).unwrap();
     let lines = projection_lines(&fixture["projectionLines"]);
     let measured = fixture["measured"]
         .as_array()
@@ -625,7 +632,8 @@ fn arrangement_points(arrangement: &Arrangement) -> HashMap<NodeId, Point> {
 fn smart_layout_places_structural_inputs_above_prompt_inputs() {
     let document = parse_document(json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
+        "layout": {},
         "id": "layout",
         "name": "Layout",
         "nodes": [
@@ -663,7 +671,8 @@ fn smart_layout_places_structural_inputs_above_prompt_inputs() {
 fn smart_layout_orders_a_rank_by_semantic_role() {
     let document = parse_document(json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
+        "layout": {},
         "id": "layout",
         "name": "Layout",
         "nodes": [
@@ -718,7 +727,8 @@ fn smart_layout_orders_a_rank_by_semantic_role() {
 fn smart_layout_clusters_isolated_nodes_below_connected_flows() {
     let document = parse_document(json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
+        "layout": {},
         "id": "layout",
         "name": "Layout",
         "nodes": [
@@ -791,7 +801,8 @@ fn smart_layout_clusters_isolated_nodes_below_connected_flows() {
 fn smart_selection_arranges_selected_nodes() {
     let document = parse_document(json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
+        "layout": {},
         "id": "layout",
         "name": "Layout",
         "nodes": [
@@ -871,7 +882,8 @@ fn smart_layout_places_fan_out_hubs_in_left_rail_and_keeps_sequence_left_to_righ
     }
     let document = parse_document(json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
+        "layout": {},
         "id": "layout",
         "name": "Layout",
         "nodes": nodes,
@@ -939,7 +951,8 @@ fn smart_layout_places_fan_out_hubs_in_left_rail_and_keeps_sequence_left_to_righ
 fn smart_layout_places_global_hubs_in_vertical_left_rail() {
     let document = parse_document(json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
+        "layout": {},
         "id": "layout",
         "name": "Layout",
         "nodes": [
@@ -1032,7 +1045,8 @@ fn smart_layout_places_global_hubs_in_vertical_left_rail() {
 fn smart_layout_keeps_hub_only_targets_and_isolated_nodes_clear_of_global_hubs() {
     let document = parse_document(json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
+        "layout": {},
         "id": "layout",
         "name": "Layout",
         "nodes": [
@@ -1112,7 +1126,8 @@ fn smart_layout_keeps_hub_only_targets_and_isolated_nodes_clear_of_global_hubs()
 fn smart_layout_centers_short_local_hub_rail_against_tall_flow_body() {
     let document = parse_document(json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
+        "layout": {},
         "id": "layout",
         "name": "Layout",
         "nodes": [
@@ -1229,7 +1244,8 @@ fn smart_layout_scales_to_300_nodes_without_overlaps() {
     }
     let document = parse_document(json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
+        "layout": {},
         "id": "layout-300",
         "name": "Layout 300",
         "nodes": nodes,

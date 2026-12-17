@@ -512,7 +512,7 @@ async fn rename_checks_unopened_canvases_and_concurrent_sources() {
     .await;
     let doc = "---\nid: script\nkind: script\nname: Script\n---\n\n@{hero} and @{hero/calm} and @{hero/calmish}\n";
     create_file(&handle, &epoch, "docs/script.md", doc.as_bytes()).await;
-    let canvas = "{\n  \"openflowCanvas\": true,\n  \"version\": 2,\n  \"id\": \"extra\",\n  \"name\": \"Extra\",\n  \"nodes\": [\n    {\n      \"id\": \"ref1\",\n      \"type\": \"ref\",\n      \"position\": {\"x\": 10, \"y\": 20},\n      \"data\": {\"target\": \"@{hero/calm}\", \"view\": {\"activeVariant\": \"calm\"}}\n    },\n    {\n      \"id\": \"ref2\",\n      \"type\": \"ref\",\n      \"position\": {\"x\": 40, \"y\": 20},\n      \"data\": {\"target\": \"@{hero/calmish}\", \"view\": {\"activeVariant\": \"calm\"}}\n    }\n  ]\n}\n";
+    let canvas = "{\n  \"openflowCanvas\": true,\n  \"version\": 3,\n  \"id\": \"extra\",\n  \"name\": \"Extra\",\n  \"layout\": {\n    \"shot\": {\"position\": {\"x\": 10, \"y\": 20}}\n  },\n  \"nodes\": []\n}\n";
     create_file(&handle, &epoch, "canvases/extra/canvas.json", canvas.as_bytes()).await;
     let target = Target::symbol(SymbolId::parse("hero").expect("id"), Vec::new());
     handle
@@ -531,8 +531,7 @@ async fn rename_checks_unopened_canvases_and_concurrent_sources() {
     assert!(renamed_doc.contains("@{hero2/calmish}"));
     let renamed_canvas =
         std::fs::read_to_string(directory.join("canvases/extra/canvas.json")).expect("canvas");
-    assert!(renamed_canvas.contains("@{hero2/calm}"));
-    assert!(renamed_canvas.contains("\"activeVariant\": \"calm\""));
+    assert_eq!(renamed_canvas, canvas);
     let member = Target::symbol(
         SymbolId::parse("hero2").expect("id"),
         vec![SymbolId::parse("calm").expect("member")],
@@ -550,14 +549,7 @@ async fn rename_checks_unopened_canvases_and_concurrent_sources() {
     assert!(member_doc.contains("@{hero2/calmish}"));
     let member_canvas =
         std::fs::read_to_string(directory.join("canvases/extra/canvas.json")).expect("canvas");
-    assert!(member_canvas.contains("@{hero2/serene}"));
-    assert!(member_canvas.contains("@{hero2/calmish}"));
-    assert!(member_canvas.contains("\"activeVariant\": \"serene\""));
-    assert!(member_canvas.contains("\"activeVariant\": \"calm\""));
-    assert_eq!(
-        member_canvas.matches("\"activeVariant\": \"calm\"").count(),
-        1
-    );
+    assert_eq!(member_canvas, canvas);
     create_file(
         &handle,
         &epoch,

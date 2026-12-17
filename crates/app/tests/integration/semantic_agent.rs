@@ -853,7 +853,7 @@ async fn rename_checks_unopened_canvases_and_concurrent_sources() {
     let epoch = handle.project_epoch().expect("epoch");
     let hero = "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc /></variant><variant id=\"calm\" name=\"Calm\"><desc /></variant><variant id=\"calmish\" name=\"Calmish\"><desc /></variant></entity>";
     let doc = "---\nid: script\nkind: script\nname: Script\n---\n\n@{hero} and @{hero/calm} and @{hero/calmish}\n";
-    let canvas = "{\n  \"openflowCanvas\": true,\n  \"version\": 2,\n  \"id\": \"extra\",\n  \"name\": \"Extra\",\n  \"nodes\": [\n    {\n      \"id\": \"ref1\",\n      \"type\": \"ref\",\n      \"position\": {\"x\": 10, \"y\": 20},\n      \"data\": {\"target\": \"@{hero/calm}\", \"view\": {\"activeVariant\": \"calm\"}}\n    },\n    {\n      \"id\": \"ref2\",\n      \"type\": \"ref\",\n      \"position\": {\"x\": 40, \"y\": 20},\n      \"data\": {\"target\": \"@{hero/calmish}\", \"view\": {\"activeVariant\": \"calm\"}}\n    }\n  ]\n}\n";
+    let canvas = "{\n  \"openflowCanvas\": true,\n  \"version\": 3,\n  \"id\": \"extra\",\n  \"name\": \"Extra\",\n  \"layout\": {\n    \"shot\": {\"position\": {\"x\": 10, \"y\": 20}}\n  },\n  \"nodes\": []\n}\n";
     handle
         .commit_project_edit(
             ProjectTransaction::new(epoch.clone())
@@ -885,10 +885,7 @@ async fn rename_checks_unopened_canvases_and_concurrent_sources() {
     assert!(renamed.contains("@{hero2/calmish}"));
     let renamed_canvas =
         std::fs::read_to_string(directory.join("canvases/extra/canvas.json")).expect("canvas");
-    assert!(renamed_canvas.contains("@{hero2/serene}"));
-    assert!(renamed_canvas.contains("@{hero2/calmish}"));
-    assert!(renamed_canvas.contains("\"activeVariant\": \"serene\""));
-    assert!(renamed_canvas.contains("\"activeVariant\": \"calm\""));
+    assert_eq!(renamed_canvas, canvas);
     let recorded = server.recorded_requests();
     assert!(recorded[1].contains("transaction"));
     assert!(recorded[2].contains("transaction"));

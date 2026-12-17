@@ -373,7 +373,7 @@ impl AppHandle {
                     continue;
                 };
                 let (bytes, _) = snapshot.into_parts();
-                if canvas::CanvasDocumentV2::parse(&bytes).is_err() {
+                if canvas::CanvasDocument::parse(&bytes).is_err() {
                     continue;
                 }
                 canvases.push(path);
@@ -427,49 +427,83 @@ impl AppHandle {
             .await
             .map_err(|_| app_error("app.not_found"))?;
         let (bytes, _) = content.into_parts();
-        let document = canvas::CanvasDocumentV2::parse(&bytes)
+        let document = canvas::CanvasDocument::parse(&bytes)
             .map_err(|_| app_error("agent.mention_invalid"))?;
         let revision = snapshot.version();
         let cursor_scope = format!("canvas:{}", path.as_str());
         let offset = parse_cursor(cursor, &cursor_scope, text, revision)?;
         let search_query = SearchQuery::new(text);
         let mut matcher = SearchMatcher::new();
-        let scope = crate::semantic_canvas::canvas_scope(path).unwrap_or(SymbolScope::Global);
-        let nodes = document.nodes();
+        let canvas_scope = crate::semantic_canvas::canvas_scope(path)
+            .ok_or_else(|| app_error("app.invalid_path"))?;
+        let mut generation_rows: Vec<&project_model::SymbolRow> = snapshot
+            .core()
+            .rows_in_scope(&canvas_scope)
+            .filter(|row| {
+                row.category() == project_model::SymbolCategory::GenerationNode
+                    && row.members().is_empty()
+            })
+            .collect();
+        generation_rows.sort_by(|left, right| left.root().as_str().cmp(right.root().as_str()));
+        let total = document.nodes().len() + generation_rows.len();
         let mut items = Vec::new();
         let mut scanned = offset;
-        let end = offset.saturating_add(2000).min(nodes.len());
-        if let Some(window) = nodes.get(offset.min(end)..end) {
-            for node in window {
-                scanned += 1;
-                let label = semantic_node_label(&snapshot, &scope, node);
-                if !search_query.is_empty() {
-                    let node_id = node.id().as_str().to_owned();
-                    let forms = SearchForms::for_candidate(&label, &[node_id], "", None);
-                    if matcher.match_forms(&forms, &search_query).is_none() {
+        let end = offset.saturating_add(2000).min(total);
+        for index in offset.min(end)..end {
+            scanned += 1;
+            let (node_id, label, type_name, data_type, available, thumbnail) =
+                if let Some(node) = document.nodes().get(index) {
+                    let label = semantic_node_label(&snapshot, node);
+                    let (data_type, available, thumbnail) =
+                        semantic_node_candidate(&snapshot, node);
+                    (
+                        node.id().clone(),
+                        label,
+                        semantic_node_type_name(node).to_owned(),
+                        data_type.to_owned(),
+                        available,
+                        thumbnail,
+                    )
+                } else {
+                    let row_index = index.saturating_sub(document.nodes().len());
+                    let Some(row) = generation_rows.get(row_index).copied() else {
                         continue;
-                    }
-                }
-                let (data_type, available, thumbnail) =
-                    semantic_node_candidate(&snapshot, &scope, node);
-                items.push(MentionCandidate {
-                    reference: MentionCandidateRef::CanvasOutput {
-                        canvas: path.clone(),
-                        node: node.id().clone(),
-                        output_id: None,
-                    },
-                    label,
-                    detail: Some(semantic_node_type_name(node).to_owned()),
-                    data_type: Some(data_type.to_owned()),
-                    available,
-                    thumbnail,
-                });
-                if items.len() >= limit {
-                    break;
+                    };
+                    let node_id = NodeId::parse(row.root().as_str())
+                        .map_err(|_| app_error("agent.mention_invalid"))?;
+                    (
+                        node_id,
+                        row.display_name().chars().take(255).collect::<String>(),
+                        "generation".to_owned(),
+                        "REFERENCE".to_owned(),
+                        true,
+                        None,
+                    )
+                };
+            if !search_query.is_empty() {
+                let node_id_text = node_id.as_str().to_owned();
+                let forms = SearchForms::for_candidate(&label, &[node_id_text], "", None);
+                if matcher.match_forms(&forms, &search_query).is_none() {
+                    continue;
                 }
             }
+            items.push(MentionCandidate {
+                reference: MentionCandidateRef::CanvasOutput {
+                    canvas: path.clone(),
+                    node: node_id,
+                    output_id: None,
+                },
+                label,
+                detail: Some(type_name),
+                data_type: Some(data_type),
+                available,
+                thumbnail,
+            });
+            if items.len() >= limit {
+                break;
+            }
         }
-        let next = if scanned < nodes.len() {
+        let next = if scanned < total {
             Some(make_cursor(&cursor_scope, text, revision, scanned))
         } else {
             None
@@ -529,16 +563,8 @@ impl AppHandle {
             .await
             .map_err(|_| app_error("app.not_found"))?;
         let (bytes, _) = content.into_parts();
-        let document = canvas::CanvasDocumentV2::parse(&bytes)
+        let document = canvas::CanvasDocument::parse(&bytes)
             .map_err(|_| app_error("agent.mention_invalid"))?;
-        let node = document
-            .nodes()
-            .iter()
-            .find(|node| node.id() == node_id)
-            .ok_or_else(|| app_error("app.not_found"))?;
-        let scope = crate::semantic_canvas::canvas_scope(canvas_path)
-            .unwrap_or(SymbolScope::Global);
-        let name = semantic_node_label(&snapshot, &scope, node);
         let canvas_name = canvas_path
             .as_str()
             .rsplit('/')
@@ -548,22 +574,53 @@ impl AppHandle {
             .chars()
             .take(255)
             .collect::<String>();
+        if let Some(node) = document.nodes().iter().find(|node| node.id() == node_id) {
+            let name = semantic_node_label(&snapshot, node);
+            let source = MentionSource::Canvas {
+                canvas_id: canvas_path.as_str().to_owned(),
+                canvas_name,
+                node_id: node.id().as_str().to_owned(),
+                node_name: name.clone(),
+                output_id: None,
+                output_name: None,
+            };
+            let (data_type, _, _) = semantic_node_candidate(&snapshot, node);
+            let value = semantic_node_value(&snapshot, node)?;
+            return Ok(AgentMention {
+                id: uuid::Uuid::new_v4().to_string(),
+                label: name.chars().take(500).collect(),
+                source,
+                data_type: data_type.to_owned(),
+                value,
+            });
+        }
+        let scope = crate::semantic_canvas::canvas_scope(canvas_path)
+            .ok_or_else(|| app_error("app.invalid_path"))?;
+        let symbol = SymbolId::parse(node_id.as_str()).map_err(|_| app_error("app.not_found"))?;
+        let row = snapshot
+            .core()
+            .row_in_scope(&scope, symbol.as_str())
+            .filter(|row| {
+                row.category() == project_model::SymbolCategory::GenerationNode
+                    && row.root() == &symbol
+                    && row.members().is_empty()
+            })
+            .ok_or_else(|| app_error("app.not_found"))?;
+        let name = row.display_name().chars().take(500).collect::<String>();
         let source = MentionSource::Canvas {
             canvas_id: canvas_path.as_str().to_owned(),
             canvas_name,
-            node_id: node.id().as_str().to_owned(),
+            node_id: node_id.as_str().to_owned(),
             node_name: name.clone(),
             output_id: None,
             output_name: None,
         };
-        let (data_type, _, _) = semantic_node_candidate(&snapshot, &scope, node);
-        let value = semantic_node_value(&snapshot, &scope, node)?;
         Ok(AgentMention {
             id: uuid::Uuid::new_v4().to_string(),
-            label: name.chars().take(500).collect(),
+            label: name,
             source,
-            data_type: data_type.to_owned(),
-            value,
+            data_type: "REFERENCE".to_owned(),
+            value: Value::String(row.address().to_owned()),
         })
     }
 
@@ -618,17 +675,8 @@ impl AppHandle {
     }
 }
 
-fn semantic_node_label(
-    snapshot: &SemanticSnapshot,
-    scope: &SymbolScope,
-    node: &CanvasNode,
-) -> String {
+fn semantic_node_label(_snapshot: &SemanticSnapshot, node: &CanvasNode) -> String {
     let text = match node.data() {
-        CanvasNodeData::Reference(reference) => parse_target(reference.target())
-            .ok()
-            .and_then(|target| resolve_in_scope(snapshot.core(), scope, &target).ok())
-            .map(|resolved| resolved.display_name().to_owned())
-            .unwrap_or_else(|| reference.target().to_owned()),
         CanvasNodeData::Media(media) => match media.label() {
             Some(label) => label.to_owned(),
             None if media.is_empty() => media.inferred_kind().as_str().to_owned(),
@@ -652,7 +700,6 @@ fn semantic_node_label(
 
 fn semantic_node_type_name(node: &CanvasNode) -> &'static str {
     match node.data() {
-        CanvasNodeData::Reference(_) => "ref",
         CanvasNodeData::Media(_) => "media",
         CanvasNodeData::Note(_) => "note",
         CanvasNodeData::Previz(_) => "previz",
@@ -661,16 +708,10 @@ fn semantic_node_type_name(node: &CanvasNode) -> &'static str {
 }
 
 fn semantic_node_candidate(
-    snapshot: &SemanticSnapshot,
-    scope: &SymbolScope,
+    _snapshot: &SemanticSnapshot,
     node: &CanvasNode,
 ) -> (&'static str, bool, Option<MentionThumbnail>) {
     match node.data() {
-        CanvasNodeData::Reference(reference) => (
-            "REFERENCE",
-            semantic_reference_address(snapshot, scope, reference.target()).is_ok(),
-            None,
-        ),
         CanvasNodeData::Media(media) if media.is_empty() => {
             let data_type = match media.inferred_kind() {
                 MediaNodeKind::Image => "IMAGE",
@@ -703,15 +744,8 @@ fn semantic_node_candidate(
     }
 }
 
-fn semantic_node_value(
-    snapshot: &SemanticSnapshot,
-    scope: &SymbolScope,
-    node: &CanvasNode,
-) -> Result<Value, AppError> {
+fn semantic_node_value(_snapshot: &SemanticSnapshot, node: &CanvasNode) -> Result<Value, AppError> {
     match node.data() {
-        CanvasNodeData::Reference(reference) => Ok(Value::String(
-            semantic_reference_address(snapshot, scope, reference.target())?,
-        )),
         CanvasNodeData::Media(media) if media.is_empty() => Err(app_error("app.not_found")),
         CanvasNodeData::Media(media) => {
             let (_, mime_type) = media_type(media.src());
@@ -727,17 +761,6 @@ fn semantic_node_value(
         })),
         _ => Ok(Value::Null),
     }
-}
-
-fn semantic_reference_address(
-    snapshot: &SemanticSnapshot,
-    scope: &SymbolScope,
-    target: &str,
-) -> Result<String, AppError> {
-    let target = parse_target(target).map_err(|_| app_error("app.not_found"))?;
-    resolve_in_scope(snapshot.core(), scope, &target)
-        .map(|resolved| resolved.address().to_owned())
-        .map_err(|_| app_error("app.not_found"))
 }
 
 fn media_type(path: &str) -> (&'static str, &'static str) {

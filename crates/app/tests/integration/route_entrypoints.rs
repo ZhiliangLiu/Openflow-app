@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use app::{
-    App, AppConfig, CanvasDocumentV2, CloneProjectRequest, ConfirmationRequest, Dialogs,
+    App, AppConfig, CanvasDocument, CloneProjectRequest, ConfirmationRequest, Dialogs,
     FileManager, NewSemanticProject, PlatformPorts, PortFuture, SaveTarget, UrlOpener,
     WorkspacePath,
 };
@@ -384,7 +384,7 @@ async fn master_route_entrypoints() {
     fs::create_dir_all(project.join("canvases/second")).expect("second canvas directory");
     fs::write(
         project.join("canvases/second/canvas.json"),
-        CanvasDocumentV2::new("second".to_owned(), "Second".to_owned())
+        CanvasDocument::new("second".to_owned(), "Second".to_owned())
             .expect("second canvas")
             .to_bytes()
             .expect("second canvas bytes"),
@@ -398,7 +398,7 @@ async fn master_route_entrypoints() {
     fs::create_dir_all(project.join("canvases/folder")).expect("folder canvas directory");
     fs::write(
         project.join("canvases/folder/canvas.json"),
-        CanvasDocumentV2::new("folder".to_owned(), "Folder".to_owned())
+        CanvasDocument::new("folder".to_owned(), "Folder".to_owned())
             .expect("folder canvas")
             .to_bytes()
             .expect("folder canvas bytes"),

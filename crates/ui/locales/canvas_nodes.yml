@@ -546,15 +546,12 @@ canvas.semantic.media.rename.label:
 canvas.semantic.media.rename.confirm:
   en: 'Rename'
   zh-CN: '重命名'
-canvas.semantic.node_menu.delete_from_library:
-  en: 'Delete from library…'
-  zh-CN: '从库中彻底删除…'
 canvas.semantic.library_delete.title:
   en: 'Delete “%{name}” from the library?'
   zh-CN: '从库中彻底删除“%{name}”？'
 canvas.semantic.library_delete.body:
-  en: 'This permanently deletes “%{name}” from the library. It has %{references} references and appears on %{cards} canvas cards, which will be removed.'
-  zh-CN: '将“%{name}”从库中彻底删除。它共有 %{references} 处引用，并出现在 %{cards} 个画布卡片上，这些卡片会被一并移除。'
+  en: 'This permanently deletes “%{name}” and its results. It has %{references} references, and the operation can be undone immediately.'
+  zh-CN: '这将永久删除“%{name}”及其生成结果。它共有 %{references} 处引用，操作后可以立即撤销。'
 canvas.semantic.library_delete.confirm:
   en: 'Delete permanently'
   zh-CN: '彻底删除'

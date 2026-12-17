@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::contracts::{Diagnostic, DiagnosticCode, SemanticSnapshot, Severity, SymbolId};
+use crate::contracts::{
+    Diagnostic, DiagnosticCode, NodeKey, SemanticSnapshot, Severity, SymbolId,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -293,7 +295,7 @@ pub fn build_entity_contact_sheet(
 
     let mut entries = Vec::new();
     for node_row in snapshot.generation_nodes() {
-        if !references_entity(snapshot, node_row.root(), entity_id) {
+        if !references_entity(snapshot, &node_row.node_key(), entity_id) {
             continue;
         }
         let node_id = node_row.root().as_str().to_string();
@@ -314,12 +316,12 @@ pub fn build_entity_contact_sheet(
     }
 }
 
-fn references_entity(snapshot: &SemanticSnapshot, node: &SymbolId, entity_id: &SymbolId) -> bool {
+fn references_entity(snapshot: &SemanticSnapshot, node: &NodeKey, entity_id: &SymbolId) -> bool {
     let mut visited = BTreeSet::new();
     let mut stack = vec![node.clone()];
     while let Some(current) = stack.pop() {
-        for dependency in snapshot.dependencies(&current) {
-            if dependency.as_str() == entity_id.as_str() {
+        for dependency in snapshot.dependencies_in(&current) {
+            if dependency.id().as_str() == entity_id.as_str() {
                 return true;
             }
             if visited.insert(dependency.clone()) {

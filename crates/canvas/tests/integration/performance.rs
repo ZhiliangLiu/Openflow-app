@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use canvas::{
-    CanvasDocumentV2, CanvasError, CanvasPatch, CanvasSessionV2, NodeId, Point, ViewPatch,
+    CanvasDocument, CanvasError, CanvasPatch, CanvasSessionV2, NodeId, Point, ViewPatch,
 };
 use serde_json::json;
 
@@ -25,7 +25,8 @@ fn canvas_bytes(nodes: usize) -> Result<Vec<u8>, CanvasError> {
     }
     let root = json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
+        "layout": {},
         "id": "performance",
         "name": "Performance",
         "nodes": values
@@ -48,7 +49,7 @@ fn moves(count: usize, offset: f64) -> Result<Vec<(NodeId, Point)>, CanvasError>
 }
 
 fn open_session(bytes: &[u8]) -> Result<CanvasSessionV2, CanvasError> {
-    CanvasDocumentV2::parse(bytes).map(CanvasSessionV2::open)
+    CanvasDocument::parse(bytes).map(CanvasSessionV2::open)
 }
 
 fn move_patch(session: &CanvasSessionV2, moves: &[(NodeId, Point)]) -> CanvasPatch {
@@ -90,11 +91,11 @@ fn measure_parse_and_serialize() -> Result<(), CanvasError> {
     for nodes in SIZES {
         let bytes = canvas_bytes(nodes)?;
         {
-            let parsed = CanvasDocumentV2::parse(&bytes)?;
+            let parsed = CanvasDocument::parse(&bytes)?;
             assert_eq!(parsed.nodes().len(), nodes);
         }
 
-        let parse = median_ms(|| Ok(()), |_| CanvasDocumentV2::parse(&bytes))?;
+        let parse = median_ms(|| Ok(()), |_| CanvasDocument::parse(&bytes))?;
         report(nodes, "parse", parse);
 
         let serialize = median_ms(

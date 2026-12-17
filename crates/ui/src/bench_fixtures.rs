@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use app::{
-    AgentEvent, AssetType, CanvasDocumentV2, CanvasNode, CanvasNodeData, MessagePart, NodeId,
-    Point, ReferenceView, SessionMessage, SessionMessageRole,
+    AgentEvent, AssetType, CanvasDocument, MessagePart, NodeId, NodeLayout, Point, SessionMessage,
+    SessionMessageRole,
 };
 use serde_json::json;
 
@@ -108,7 +108,7 @@ pub const DENSE_COLUMN_SPACING: f64 = 160.0;
 pub const DENSE_ROW_SPACING: f64 = 120.0;
 
 pub struct DenseSemanticFixture {
-    pub canvas: CanvasDocumentV2,
+    pub canvas: CanvasDocument,
     pub files: Vec<(String, String)>,
     pub generation_nodes: usize,
     pub lines: usize,
@@ -136,38 +136,30 @@ pub fn build_dense_semantic_fixture(
     }
     let references_base = edge_count.checked_div(generation_nodes).unwrap_or_default();
     let references_extra = edge_count.checked_rem(generation_nodes).unwrap_or_default();
-    let mut nodes = Vec::with_capacity(node_count);
+    let mut layouts = Vec::with_capacity(generation_nodes);
     let mut lines = 0usize;
-    for index in 0..node_count {
-        let target = if index < generation_nodes {
-            let references =
-                (references_base + usize::from(index < references_extra)).min(entity_count);
-            let targets = (0..references)
-                .map(|offset| {
-                    let position = index.saturating_mul(references_base).saturating_add(offset)
-                        % entity_count.max(1);
-                    entity_identifiers
-                        .get(position)
-                        .cloned()
-                        .unwrap_or_default()
-                })
-                .collect::<Vec<_>>();
-            let references = targets
-                .iter()
-                .map(|target| format!("    <ref role=\"reference-image\" target=\"{target}\" />\n"))
-                .collect::<String>();
-            let xml = format!(
-                "<image-gen id=\"g{index}\" name=\"Shot {index}\">\n  <params model=\"poster-preview\" provider=\"studio\" />\n  <inputs>\n{references}  </inputs>\n  <prompt>benchmark shot {index}</prompt>\n</image-gen>\n"
-            );
-            files.push((format!("canvases/main/nodes/g{index}.xml"), xml));
-            lines = lines.saturating_add(targets.len());
-            format!("g{index}")
-        } else {
-            entity_identifiers
-                .get(index.saturating_sub(generation_nodes))
-                .cloned()
-                .unwrap_or_default()
-        };
+    for index in 0..generation_nodes {
+        let references =
+            (references_base + usize::from(index < references_extra)).min(entity_count);
+        let targets = (0..references)
+            .map(|offset| {
+                let position = index.saturating_mul(references_base).saturating_add(offset)
+                    % entity_count.max(1);
+                entity_identifiers
+                    .get(position)
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>();
+        let references = targets
+            .iter()
+            .map(|target| format!("    <ref role=\"reference-image\" target=\"{target}\" />\n"))
+            .collect::<String>();
+        let xml = format!(
+            "<image-gen id=\"g{index}\" name=\"Shot {index}\">\n  <params model=\"poster-preview\" provider=\"studio\" />\n  <inputs>\n{references}  </inputs>\n  <prompt>benchmark shot {index}</prompt>\n</image-gen>\n"
+        );
+        files.push((format!("canvases/main/nodes/g{index}.xml"), xml));
+        lines = lines.saturating_add(targets.len());
         let column = index % DENSE_GRID_COLUMNS;
         let row = index / DENSE_GRID_COLUMNS;
         let position = Point::new(
@@ -175,17 +167,12 @@ pub fn build_dense_semantic_fixture(
             row as f64 * DENSE_ROW_SPACING,
         )
         .map_err(app::AppError::from)?;
-        let reference = ReferenceView::new(target).map_err(app::AppError::from)?;
-        let id = NodeId::parse(&format!("mounted-{index}")).map_err(app::AppError::from)?;
-        nodes.push(CanvasNode::new(
-            id,
-            CanvasNodeData::Reference(reference),
-            position,
-        ));
+        let id = NodeId::parse(&format!("g{index}")).map_err(app::AppError::from)?;
+        layouts.push(NodeLayout::new(id, position));
     }
-    let canvas = CanvasDocumentV2::new("main".to_owned(), "Benchmark".to_owned())
+    let canvas = CanvasDocument::new("main".to_owned(), "Benchmark".to_owned())
         .map_err(app::AppError::from)?
-        .with_nodes(nodes)
+        .with_layout(layouts)
         .map_err(app::AppError::from)?;
     Ok(DenseSemanticFixture {
         canvas,
@@ -328,7 +315,8 @@ mod tests {
     #[test]
     fn dense_canvas_has_expected_size() {
         let fixture = build_dense_semantic_fixture(1000, 3000).expect("fixture");
-        assert_eq!(fixture.canvas.nodes().len(), 1000);
+        assert!(fixture.canvas.nodes().is_empty());
+        assert_eq!(fixture.canvas.layouts().len(), fixture.generation_nodes);
         assert!(fixture.generation_nodes > 0);
         assert!(fixture.lines > 0);
         assert!(fixture.files.len() >= 1000);

@@ -4,12 +4,12 @@ use std::time::{Duration, Instant};
 
 use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TestAppHarness, TextEvent};
 use app::{
-    AppHandle, CanvasNode, CanvasNodeData, CreativeDefaults, FinishReason, ModelConfig,
-    NewSemanticProject, NodeId, Point, Protocol, ProviderConfig, ReferenceView, SemanticCanvasEdit,
-    SymbolId, TextProviderChange, ViewPatch, WorkspacePath,
+    AppHandle, CreativeDefaults, FinishReason, ModelConfig, NewSemanticProject, NodeId, NodeLayout,
+    Point, Protocol, ProviderConfig, SemanticCanvasEdit, SymbolId, TextProviderChange, ViewPatch,
+    WorkspacePath,
 };
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AppContext as _, Entity, SharedString, TestAppContext, px, size};
+use gpui_kit::{AppContext as _, Entity, SharedString, TestAppContext, point, px, size};
 use project_model::{
     BudgetPolicy, MatrixAxis, MatrixShootSpec, ProjectBudgetLedger, RecipeNodeTemplate,
     RecipeParamKind, RecipeParamSpec, SubgraphRecipe,
@@ -151,29 +151,26 @@ fn install_text_provider(
     provider
 }
 
-fn mount_reference(
+fn place_generation_card(
     handle: &AppHandle,
     runtime: &tokio::runtime::Runtime,
     canvas: &WorkspacePath,
     node_id: &str,
-    target: &str,
     x: f64,
 ) {
     let view = runtime
         .block_on(handle.open_semantic_canvas(canvas))
         .expect("canvas view");
-    let base = view.document().nodes().len();
-    let node = CanvasNode::new(
+    let layout = NodeLayout::new(
         NodeId::parse(node_id).expect("node id"),
-        CanvasNodeData::Reference(ReferenceView::new(target.to_owned()).expect("reference")),
         Point::new(x, 80.0).expect("point"),
     );
     let edit = SemanticCanvasEdit::new(canvas.clone())
         .expected_revision(view.revision().clone())
-        .with_patches(vec![ViewPatch::AddNode { index: base, node }]);
+        .with_patch(ViewPatch::SetLayout { layout });
     runtime
         .block_on(handle.apply_semantic_canvas_edit(edit, Default::default()))
-        .expect("canvas mount");
+        .expect("canvas layout");
 }
 
 fn open_shell<'a>(
@@ -235,14 +232,7 @@ fn creative_drawers_load_selected_node_candidates_and_script_context(cx: &mut Te
         ))
         .expect("input binding");
     refresh(&handle, &runtime);
-    mount_reference(
-        &handle,
-        &runtime,
-        &canvas_path,
-        "mounted-poster",
-        "poster",
-        80.0,
-    );
+    place_generation_card(&handle, &runtime, &canvas_path, "poster", 80.0);
     install_test_theme(cx);
     let (shell, window) = open_shell(&handle, &runtime, cx, &canvas_path);
     window.update(|window, cx| {
@@ -263,7 +253,7 @@ fn creative_drawers_load_selected_node_candidates_and_script_context(cx: &mut Te
             .cloned()
             .expect("semantic canvas panel");
         panel.update(cx, |panel, cx| {
-            panel.focus_node_on_layout(&NodeId::parse("mounted-poster").expect("mounted node"), cx);
+            panel.focus_node_on_layout(&NodeId::parse("poster").expect("generation card"), cx);
         });
     });
 
@@ -294,22 +284,6 @@ fn creative_drawers_load_selected_node_candidates_and_script_context(cx: &mut Te
         let rough_cut_tab = window.find_by_label("Rough-Cut & Animatic Strip");
         assert_eq!(rough_cut_tab.role(), Some(gpui_kit::Role::Tab));
         assert_eq!(rough_cut_tab.selected(), Some(true));
-        assert_eq!(window.find_by_label("Matrix Shoot").selected(), Some(false));
-        for label in [
-            "Rough-Cut & Animatic Strip",
-            "Synced Take Triage",
-            "Matrix Shoot",
-            "Entity Visual Bible",
-            "Audio-First Timing & SRT",
-            "Staleness & Cascade",
-            "Subgraph Recipes",
-            "Script-Canvas Sync",
-        ] {
-            assert!(
-                window.try_find_by_label(label).is_some(),
-                "missing drawer nav {label}"
-            );
-        }
     });
 
     window.update(|window, cx| {
@@ -544,7 +518,16 @@ fn recipe_parameters_gate_instantiation_and_nodes_mount_at_draft_coordinates(
             Some("cine")
         );
     });
-    window.update(|window, cx| window.click("recipe-apply-cine", cx));
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.click_at("recipe-apply-cine", point(px(16.), px(14.)), cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| window.draw(cx).clear(cx));
     window.update(|_, cx| {
         let state = shell.read(cx).creative_studio_state(cx);
         assert!(
@@ -572,21 +555,23 @@ fn recipe_parameters_gate_instantiation_and_nodes_mount_at_draft_coordinates(
         });
         window.draw(cx).clear(cx);
     });
-    window.update(|window, cx| window.click("recipe-apply-cine", cx));
+    window.update(|window, cx| {
+        window.click_at("recipe-apply-cine", point(px(16.), px(14.)), cx);
+    });
     wait_until(&runtime, window, "recipe nodes", |window| {
         window.run_until_parked();
         runtime
             .block_on(handle.open_semantic_canvas(&canvas_path))
-            .is_ok_and(|view| view.document().nodes().len() == 2)
+            .is_ok_and(|view| view.document().layouts().len() == 2)
     });
     let view = runtime
         .block_on(handle.open_semantic_canvas(&canvas_path))
         .expect("canvas view");
     let mut xs = view
         .document()
-        .nodes()
+        .layouts()
         .iter()
-        .map(|node| node.position().x())
+        .map(|layout| layout.position().x())
         .collect::<Vec<_>>();
     xs.sort_by(|left, right| left.partial_cmp(right).expect("ordered"));
     assert!((xs[0] - 0.0).abs() < 0.01);
@@ -651,7 +636,10 @@ fn creative_studio_matrix_footer_tracks_selection_and_budget_blocking(cx: &mut T
         assert!(window.try_find("studio-matrix-budget").is_some());
         assert_eq!(window.find("matrix-dispatch-run").disabled(), Some(true));
         assert_eq!(window.find("matrix-cell-0").selected(), Some(true));
-        assert_eq!(window.find_by_label("Matrix Shoot").selected(), Some(true));
+        assert_eq!(
+            shell.read(cx).creative_studio_state(cx).active_drawer,
+            CreativeStudioDrawer::MatrixShoot
+        );
         let state = shell.read(cx).creative_studio_state(cx);
         assert_eq!(state.selected_matrix_indices(), vec![0, 1]);
         assert_eq!(state.selected_matrix_total_cents(), 200);

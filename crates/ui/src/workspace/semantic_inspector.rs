@@ -28,7 +28,7 @@ use rich_text::{EditorEvent, RichTextEditor};
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, FocusRingPlacement, TypographyRole};
 
-use app::{CanvasDocumentV2, CancellationToken, escape_xml_attribute, escape_xml_text};
+use app::{CanvasDocument, CancellationToken, escape_xml_attribute, escape_xml_text};
 
 use crate::canvas::candidate_strip::{
     CandidateStrip, ScratchEntityTarget, ScratchNewVariantTarget,
@@ -597,7 +597,7 @@ pub struct SemanticInspector {
     run_bar: Option<Entity<RunBar>>,
     params_input: Entity<TextareaState>,
     prompt_mention: MentionState,
-    current_canvas: Option<Arc<CanvasDocumentV2>>,
+    current_canvas: Option<Arc<CanvasDocument>>,
     prompt_editor: Option<Entity<RichTextEditor>>,
     prompt_editor_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     prompt_subscription: Option<Subscription>,
@@ -1863,7 +1863,7 @@ impl SemanticInspector {
 
     pub fn set_current_canvas(
         &mut self,
-        canvas: Option<Arc<CanvasDocumentV2>>,
+        canvas: Option<Arc<CanvasDocument>>,
         cx: &mut Context<Self>,
     ) {
         let unchanged = match (&self.current_canvas, &canvas) {
@@ -5413,7 +5413,6 @@ impl SemanticInspector {
         let symbol = impact.key().clone();
         let display_name = impact.display_name().to_owned();
         let reference_count = impact.reference_count();
-        let canvas_card_count = impact.canvas_card_count();
         window.open_app_dialog(cx, move |_, cx| {
             let panel = panel.clone();
             let symbol = symbol.clone();
@@ -5424,7 +5423,6 @@ impl SemanticInspector {
             let title_name = display_name.clone();
             let size = cx.global::<AppTheme>().style.default_size;
             let references = crate::format::integer(reference_count as i64);
-            let cards = crate::format::integer(canvas_card_count as i64);
             AppDialog::new("semantic-inspector-delete-symbol")
                 .variant(DialogVariant::Destructive)
                 .size(DialogSize::Small)
@@ -5446,12 +5444,6 @@ impl SemanticInspector {
                             typography(div(), TypographyRole::Body, size, cx).child(t!(
                                 "workspace.inspector.delete_confirm_references",
                                 count = references
-                            )),
-                        )
-                        .child(
-                            typography(div(), TypographyRole::Body, size, cx).child(t!(
-                                "workspace.inspector.delete_confirm_cards",
-                                count = cards
                             )),
                         )
                         .child(
@@ -16369,8 +16361,8 @@ mod tests {
     use std::sync::Arc;
 
     use app::{
-        CanvasDocumentV2, CanvasNode, CanvasNodeData, MediaContent, MediaNodeKind, NodeId, Point,
-        RunDisposition, SemanticModelParameterType, Target, WorkspacePath,
+        CanvasDocument, CanvasNode, CanvasNodeData, MediaContent, MediaNodeKind, NodeId, Point,
+        GenerationKind, RunDisposition, SemanticModelParameterType, Target, WorkspacePath,
     };
     use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TextEvent};
     use app::{FinishReason, ModelConfig, ProviderConfig, Protocol, TextProviderChange};
@@ -16392,7 +16384,7 @@ mod tests {
         parameter_control, parse_parameter_lines, pending_replacement,
         preview_slot_source_details, resolve_media_label, select_options_changed,
         semantic_thumbnail_presentation, semantic_thumbnail_request, slugify, unique_id,
-        variant_description_for_copy, variant_element_range, variant_insertion,
+        variant_description_for_copy, input_roles_for_generation, variant_element_range, variant_insertion,
         variant_name_attribute, variant_name_error, variant_suggestions, workspace_media_path,
     };
     use crate::canvas::nodes::semantic::CanvasMediaNode;
@@ -19640,7 +19632,7 @@ summary: First episode
                     .expect("source replaced");
             });
         });
-        window.advance_clock(Duration::from_millis(300));
+        window.cx.background_executor.advance_clock(Duration::from_millis(300));
         wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
             matches!(
                 inspector.generation_preview(),
@@ -19765,8 +19757,8 @@ summary: First episode
         )
     }
 
-    fn canvas_with_nodes(nodes: Vec<CanvasNode>) -> CanvasDocumentV2 {
-        CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+    fn canvas_with_nodes(nodes: Vec<CanvasNode>) -> CanvasDocument {
+        CanvasDocument::new("main".to_owned(), "Main".to_owned())
             .expect("canvas")
             .with_nodes(nodes)
             .expect("nodes")
@@ -20070,9 +20062,7 @@ summary: First episode
         assert!(prompt_bounds.size.height > px(0.));
         let expected = window.update(|_, cx| match inspector.read(cx).generation_preview() {
             Some(GenerationPreview::Ready { prompt_text, .. }) => prompt_text.clone(),
-            GenerationPreview::Pending(_) | GenerationPreview::Invalid(_) | None => {
-                panic!("preview should be ready")
-            }
+            _ => panic!("preview should be ready"),
         });
         assert!(expected.contains("Keep *stars*, # hash, _under_, `tick`, [link](x)."));
         window.update(|window, cx| {

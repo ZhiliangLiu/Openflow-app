@@ -983,7 +983,7 @@ fn markdown_view(
 }
 
 fn canvas_view(revision: &str, bytes: &[u8]) -> Vec<Diagnostic> {
-    match CanvasDocumentV2::parse(bytes) {
+    match CanvasDocument::parse(bytes) {
         Ok(_) => Vec::new(),
         Err(error) => vec![
             Diagnostic::new(
@@ -2184,38 +2184,19 @@ impl AppHandle {
         cancel: CancellationToken,
     ) -> Result<SemanticEntityReceipt, AppError> {
         let (mut receipts, _) = self
-            .create_semantic_entities_inner(vec![request], None, cancel)
+            .create_semantic_entities_inner(vec![request], cancel)
             .await?;
         receipts
             .pop()
             .ok_or_else(|| app_error("app.semantic_transaction_invalid"))
     }
 
-    pub async fn create_semantic_entity_on_canvas(
-        &self,
-        request: SemanticEntityRequest,
-        mount: crate::semantic_canvas::SemanticCanvasMount,
-        cancel: CancellationToken,
-    ) -> Result<crate::semantic_canvas::SemanticEntityMountReceipt, AppError> {
-        let (mut receipts, canvas) = self
-            .create_semantic_entities_inner(vec![request], Some(mount), cancel)
-            .await?;
-        let receipt = receipts
-            .pop()
-            .ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
-        let canvas = canvas.ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
-        Ok(crate::semantic_canvas::SemanticEntityMountReceipt::new(
-            receipt, canvas,
-        ))
-    }
-
-    pub(crate) async fn create_semantic_entities_from_images_on_canvas(
+    pub(crate) async fn create_semantic_entities_from_images(
         &self,
         images: Vec<PathBuf>,
         category: &str,
-        mount: crate::semantic_canvas::SemanticCanvasMount,
         cancel: CancellationToken,
-    ) -> Result<crate::semantic_canvas::SemanticImageDropReceipt, AppError> {
+    ) -> Result<(Vec<SemanticEntityReceipt>, TransactionReceipt), AppError> {
         if images.is_empty() {
             return Err(app_error("app.semantic_transaction_invalid"));
         }
@@ -2226,27 +2207,14 @@ impl AppHandle {
                 SemanticEntityRequest::new(name, category).with_image(image)
             })
             .collect();
-        let (entities, canvas) = self
-            .create_semantic_entities_inner(requests, Some(mount), cancel)
-            .await?;
-        let canvas = canvas.ok_or_else(|| app_error("app.semantic_transaction_invalid"))?;
-        Ok(crate::semantic_canvas::SemanticImageDropReceipt::new(
-            canvas, entities,
-        ))
+        self.create_semantic_entities_inner(requests, cancel).await
     }
 
     async fn create_semantic_entities_inner(
         &self,
         requests: Vec<SemanticEntityRequest>,
-        mount: Option<crate::semantic_canvas::SemanticCanvasMount>,
         cancel: CancellationToken,
-    ) -> Result<
-        (
-            Vec<SemanticEntityReceipt>,
-            Option<crate::semantic_canvas::SemanticCanvasReceipt>,
-        ),
-        AppError,
-    > {
+    ) -> Result<(Vec<SemanticEntityReceipt>, TransactionReceipt), AppError> {
         let handle = self.clone();
         self.on_runtime(async move {
             if requests.is_empty() {
@@ -2275,24 +2243,14 @@ impl AppHandle {
                 prepared.push((name, request.category, image));
             }
             let epoch = handle.project_epoch()?;
-            let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
+            let (_project_id, _workspace, semantic) = handle.transaction_target(Some(&epoch))?;
             let lane = semantic.lane.lock().await;
             handle.validate_epoch(&semantic, Some(&epoch))?;
             let snapshot = semantic.snapshot();
             let mut occupied = occupied_root_ids(&snapshot);
             let mut patches = Vec::new();
             let mut receipts = Vec::with_capacity(prepared.len());
-            let mut canvas_mount = None;
-            if let Some(mount) = mount.as_ref() {
-                let content = workspace.read(mount.path(), &cancel).await?;
-                let (bytes, revision) = content.into_parts();
-                let document = CanvasDocumentV2::parse(&bytes)?;
-                let index = mount.index().unwrap_or(document.nodes().len());
-                canvas_mount = Some((mount.path().clone(), revision, index));
-            }
-            let mut canvas_patches = Vec::new();
-            let mut canvas_nodes = Vec::new();
-            for (offset, (name, category, image)) in prepared.into_iter().enumerate() {
+            for (name, category, image) in prepared {
                 let id = project_model::generate_id(&name, &category, &occupied);
                 occupied.insert(id.clone());
                 let path = WorkspacePath::parse(&format!("entities/{}.xml", id.as_str()))?;
@@ -2318,44 +2276,11 @@ impl AppHandle {
                     path,
                     revision,
                 });
-                if let (Some(mount), Some((_, _, index))) = (mount.as_ref(), canvas_mount.as_ref())
-                {
-                    let shift = crate::semantic_canvas::MOUNT_ROW_STEP * offset as f64;
-                    let position = Point::new(mount.position().x() + shift, mount.position().y())?;
-                    let node_id = NodeId::new();
-                    let node = crate::semantic_canvas::mount_node(node_id.clone(), &id, position)?;
-                    canvas_patches.push(canvas::ViewPatch::AddNode {
-                        index: index + offset,
-                        node,
-                    });
-                    canvas_nodes.push(node_id);
-                }
             }
-            let canvas = match canvas_mount {
-                Some((path, revision, _)) => {
-                    patches.push(ProjectPatch::canvas(
-                        path.clone(),
-                        revision.clone(),
-                        canvas_patches,
-                    ));
-                    Some((path, canvas_nodes, revision))
-                }
-                None => None,
-            };
             let transaction = ProjectTransaction::new(epoch).with_patches(patches);
             let receipt = handle.commit_locked(transaction, cancel).await?;
             drop(lane);
-            let canvas = canvas.map(|(path, nodes, expected)| {
-                let revision = semantic.source_revision(&path).unwrap_or(expected);
-                crate::semantic_canvas::SemanticCanvasReceipt::new(
-                    path,
-                    receipt.snapshot_version(),
-                    nodes,
-                    receipt.transaction().clone(),
-                    revision,
-                )
-            });
-            Ok((receipts, canvas))
+            Ok((receipts, receipt))
         })
         .await
     }
@@ -2403,23 +2328,28 @@ impl AppHandle {
                 Some(mount_target) => {
                     let content = workspace.read(mount_target.path(), &cancel).await?;
                     let (bytes, canvas_revision) = content.into_parts();
-                    let document = CanvasDocumentV2::parse(&bytes)?;
-                    let index = mount_target.index().unwrap_or(document.nodes().len());
-                    let node_id = NodeId::new();
-                    let canvas_node = crate::semantic_canvas::mount_node(
-                        node_id.clone(),
-                        &id,
-                        mount_target.position(),
+                    let document = crate::semantic_canvas::parse_semantic_canvas(&bytes)?;
+                    let scope = crate::semantic_canvas::canvas_scope(mount_target.path())
+                        .ok_or_else(|| app_error("app.invalid_path"))?;
+                    let card_id = NodeId::parse(id.as_str()).map_err(AppError::from)?;
+                    let layout =
+                        canvas::NodeLayout::new(card_id.clone(), mount_target.position());
+                    let (canvas_bytes, _) = crate::semantic_canvas::encode_canvas_patches(
+                        &document,
+                        &[canvas::ViewPatch::SetLayout { layout }],
+                        &snapshot,
+                        &scope,
                     )?;
-                    patches.push(ProjectPatch::canvas(
+                    patches.push(ProjectPatch::write(
                         mount_target.path().clone(),
-                        canvas_revision.clone(),
-                        vec![canvas::ViewPatch::AddNode {
-                            index,
-                            node: canvas_node,
-                        }],
+                        canvas_bytes,
+                        Some(canvas_revision.clone()),
                     ));
-                    Some((mount_target.path().clone(), vec![node_id], canvas_revision))
+                    Some((
+                        mount_target.path().clone(),
+                        vec![card_id],
+                        canvas_revision,
+                    ))
                 }
                 None => None,
             };
@@ -3017,7 +2947,7 @@ impl AppHandle {
             ProjectManifest::create(draft, id.clone(), &created_at, env!("CARGO_PKG_VERSION"))
                 .map_err(|_| app_error("project_model.invalid_manifest"))?;
         let manifest_bytes = manifest.to_toml().into_bytes();
-        let canvas = CanvasDocumentV2::new(
+        let canvas = CanvasDocument::new(
             INITIAL_CANVAS_ID.to_owned(),
             initial_canvas_name(request.creative_defaults().language()),
         )
@@ -4032,7 +3962,7 @@ impl AppHandle {
             if semantic.source_revision(&path).as_ref() != Some(&revision) {
                 return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
             }
-            let document = match CanvasDocumentV2::parse(&bytes) {
+            let document = match CanvasDocument::parse(&bytes) {
                 Ok(document) => document,
                 Err(error) => {
                     return Err(AgentEditError::Error(error.into()));
@@ -4147,13 +4077,30 @@ impl AppHandle {
         cancel: &CancellationToken,
         plan: &mut RenamePlanFiles,
     ) -> Result<(), AgentEditError> {
+        if scope.is_global() || member_prefix.is_some() {
+            return Ok(());
+        }
+        let snapshot = semantic.snapshot();
+        let is_generation_node = snapshot
+            .core()
+            .row_in_scope(scope, root.as_str())
+            .is_some_and(|row| {
+                row.category() == project_model::SymbolCategory::GenerationNode
+                    && row.root() == root
+                    && row.members().is_empty()
+            });
+        if !is_generation_node {
+            return Ok(());
+        }
+        let old_id = canvas::NodeId::parse(root.as_str())
+            .map_err(|error| AgentEditError::Error(error.into()))?;
+        let new_id = canvas::NodeId::parse(to.as_str())
+            .map_err(|error| AgentEditError::Error(error.into()))?;
         for path in source_paths(semantic) {
             if source_kind(&path) != Some(SemanticSourceKind::Canvas) {
                 continue;
             }
-            if !scope.is_global()
-                && crate::semantic_canvas::canvas_scope(&path).as_ref() != Some(scope)
-            {
+            if crate::semantic_canvas::canvas_scope(&path).as_ref() != Some(scope) {
                 continue;
             }
             let content = workspace
@@ -4164,69 +4111,52 @@ impl AppHandle {
             if semantic.source_revision(&path).as_ref() != Some(&revision) {
                 return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
             }
-            if let Err(error) = CanvasDocumentV2::parse(&bytes) {
-                return Err(AgentEditError::Error(error.into()));
-            }
-            let tokens = json_value_tokens(&bytes);
-            let mut targets: BTreeMap<usize, String> = BTreeMap::new();
-            for token in &tokens {
-                if token.key.as_deref() == Some("target")
-                    && let Some(object) = token.object
-                {
-                    targets.insert(object, token.value.clone());
-                }
-            }
-            let mut edits = Vec::new();
-            for token in &tokens {
-                match token.key.as_deref() {
-                    Some("target") => {
-                        if let Some(replacement) =
-                            rename_reference_value(&token.value, root, member_prefix, to)
-                        {
-                            edits.push((token.range.clone(), replacement));
-                        }
-                    }
-                    Some("activeVariant") => {
-                        let Some(prefix) = member_prefix else {
-                            continue;
-                        };
-                        let Some(member) = prefix.last() else {
-                            continue;
-                        };
-                        if token.value != member.as_str() {
-                            continue;
-                        }
-                        let data_object = token
-                            .parent_object
-                            .filter(|parent| targets.contains_key(parent))
-                            .or_else(|| token.object.filter(|object| targets.contains_key(object)));
-                        let Some(target) = data_object.and_then(|object| targets.get(&object))
-                        else {
-                            continue;
-                        };
-                        if reference_matches_member(target, root, prefix) {
-                            edits.push((token.range.clone(), to.as_str().to_owned()));
-                        }
-                    }
-                    Some(_) | None => {}
-                }
-            }
-            if edits.is_empty() {
+            let document = match CanvasDocument::parse(&bytes) {
+                Ok(document) => document,
+                Err(error) => return Err(AgentEditError::Error(error.into())),
+            };
+            let Some(old_layout) = document.layout(&old_id) else {
                 continue;
-            }
-            let entry = plan.files.entry(path.as_str().to_owned());
-            match entry {
-                std::collections::btree_map::Entry::Occupied(mut occupied) => {
-                    occupied.get_mut().edits.extend(edits);
-                }
-                std::collections::btree_map::Entry::Vacant(vacant) => {
-                    vacant.insert(PlannedFile {
+            };
+            let layouts = document
+                .layouts()
+                .iter()
+                .map(|entry| {
+                    if entry.id() == &old_id {
+                        let mut renamed =
+                            canvas::NodeLayout::new(new_id.clone(), old_layout.position())
+                                .with_collapsed(old_layout.collapsed());
+                        if let Some(size) = old_layout.size() {
+                            renamed = renamed.with_size(size);
+                        }
+                        renamed
+                    } else {
+                        (**entry).clone()
+                    }
+                })
+                .collect::<Vec<_>>();
+            let updated = document
+                .with_layout(layouts)
+                .map_err(|error| AgentEditError::Error(error.into()))?;
+            let updated_bytes = updated
+                .to_bytes()
+                .map_err(|error| AgentEditError::Error(error.into()))?;
+            let updated_text = String::from_utf8(updated_bytes)
+                .map_err(|_| AgentEditError::Error(app_error("project_model.invalid_schema")))?;
+            let observed: Arc<[u8]> = Arc::from(bytes);
+            let replacement = (0..observed.len(), updated_text);
+            if let Some(planned) = plan.files.get_mut(path.as_str()) {
+                planned.edits = vec![replacement];
+            } else {
+                plan.files.insert(
+                    path.as_str().to_owned(),
+                    PlannedFile {
                         path,
                         revision,
-                        observed: Arc::from(bytes),
-                        edits,
-                    });
-                }
+                        observed,
+                        edits: vec![replacement],
+                    },
+                );
             }
         }
         Ok(())
@@ -4462,7 +4392,7 @@ impl AppHandle {
                 return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
             }
             if kind == SemanticSourceKind::Canvas {
-                if let Err(error) = CanvasDocumentV2::parse(&bytes) {
+                if let Err(error) = CanvasDocument::parse(&bytes) {
                     return Err(AgentEditError::Error(error.into()));
                 }
                 continue;
@@ -4917,7 +4847,6 @@ struct JsonValueToken {
     range: Range<usize>,
     value: String,
     object: Option<usize>,
-    parent_object: Option<usize>,
 }
 
 fn json_value_tokens(bytes: &[u8]) -> Vec<JsonValueToken> {
@@ -4954,7 +4883,6 @@ fn json_value_tokens(bytes: &[u8]) -> Vec<JsonValueToken> {
                         range: index.saturating_add(1)..end.saturating_sub(1),
                         value,
                         object: objects.last().copied(),
-                        parent_object: objects.iter().rev().nth(1).copied(),
                     });
                 }
                 index = end;
@@ -4989,64 +4917,6 @@ fn json_string_end(bytes: &[u8], start: usize) -> Option<usize> {
         }
     }
     None
-}
-
-fn reference_matches_member(value: &str, root: &SymbolId, member_prefix: &[SymbolId]) -> bool {
-    let Some(reference) = project_model::parse_reference(value) else {
-        return false;
-    };
-    let Some(address) = reference.symbol() else {
-        return false;
-    };
-    if address.root().text() != root.as_str() {
-        return false;
-    }
-    let members = address.members();
-    if members.len() < member_prefix.len() {
-        return false;
-    }
-    members
-        .iter()
-        .zip(member_prefix.iter())
-        .all(|(member, expected)| member.text() == expected.as_str())
-}
-
-fn rename_reference_value(
-    value: &str,
-    root: &SymbolId,
-    member_prefix: Option<&[SymbolId]>,
-    to: &SymbolId,
-) -> Option<String> {
-    let reference = project_model::parse_reference(value)?;
-    let address = reference.symbol()?;
-    if address.root().text() != root.as_str() {
-        return None;
-    }
-    let (span, identifier) = match member_prefix {
-        None => (address.root().span(), address.root().text()),
-        Some(prefix) => {
-            let members = address.members();
-            if members.len() < prefix.len() {
-                return None;
-            }
-            for (target, expected) in members.iter().zip(prefix.iter()) {
-                if target.text() != expected.as_str() {
-                    return None;
-                }
-            }
-            let index = prefix.len().checked_sub(1)?;
-            let target = members.get(index)?;
-            (target.span(), target.text())
-        }
-    };
-    if value.get(span.clone())? != identifier {
-        return None;
-    }
-    let mut updated = String::with_capacity(value.len() + to.as_str().len());
-    updated.push_str(value.get(..span.start)?);
-    updated.push_str(to.as_str());
-    updated.push_str(value.get(span.end..)?);
-    Some(updated)
 }
 
 pub(crate) fn root_identity(path: &WorkspacePath, bytes: &[u8]) -> Option<SymbolId> {
@@ -5254,7 +5124,7 @@ pub(crate) async fn validate_semantic_package(
                 continue;
             };
             let (bytes, _) = content.into_parts();
-            if canvas::CanvasDocumentV2::parse(&bytes).is_ok() {
+            if canvas::CanvasDocument::parse(&bytes).is_ok() {
                 return Ok(());
             }
         }

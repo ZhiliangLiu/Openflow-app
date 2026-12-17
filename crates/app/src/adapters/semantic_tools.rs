@@ -9,8 +9,8 @@ use agent::{
     ToolInvocation, ToolOutput, WorkspaceFileEdit,
 };
 use canvas::{
-    CanvasDocumentV2, CanvasNode, CanvasNodeData, CanvasNodeType, MediaContent, NodeId,
-    NoteContent, Point, PrevizContent, ReferenceView, ViewPatch, Viewport,
+    CanvasDocument, CanvasNode, CanvasNodeData, CanvasNodeType, MediaContent, NodeId,
+    NoteContent, Point, PrevizContent, ViewPatch, Viewport,
 };
 use project_model::{
     Diagnostic, RenameSubject, ResolvedTarget, SearchForms, SemanticSnapshot as CoreSemanticSnapshot,
@@ -1577,7 +1577,7 @@ impl Tool for SemanticCanvasQueryTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "getCanvas",
-            "Get a semantic canvas overview and its node layout.",
+            "Get a semantic canvas overview and its cards. Each generation node file under canvases/<canvas>/nodes/ is one card whose id is the node id; media, note, and previz cards come from canvas.json. There are no ref cards, and global entities and documents appear in the reference rail automatically.",
             json!({
                 "type": "object",
                 "properties": { "canvasId": { "type": "string" } }
@@ -1597,9 +1597,12 @@ impl Tool for SemanticCanvasQueryTool {
             let path = resolve_semantic_canvas(&self.run, &call.arguments, &context.cancel).await?;
             let workspace = self.run.workspace()?;
             let observed = self.run.observe(&workspace, &path, &context.cancel).await?;
-            let document = CanvasDocumentV2::parse(&observed.bytes)
+            let document = CanvasDocument::parse(&observed.bytes)
                 .map_err(|_| ToolError::Failed("agent.canvas_invalid".to_owned()))?;
-            let nodes = document
+            let snapshot = self.run.snapshot()?;
+            let scope = crate::semantic_canvas::canvas_scope(&path)
+                .ok_or_else(|| ToolError::Failed("app.invalid_path".to_owned()))?;
+            let mut nodes = document
                 .nodes()
                 .iter()
                 .map(|node| {
@@ -1611,6 +1614,45 @@ impl Tool for SemanticCanvasQueryTool {
                     })
                 })
                 .collect::<Vec<_>>();
+            let mut generation_rows: Vec<&SymbolRow> = snapshot
+                .core()
+                .rows_in_scope(&scope)
+                .filter(|row| {
+                    row.category() == SymbolCategory::GenerationNode && row.members().is_empty()
+                })
+                .collect();
+            generation_rows.sort_by(|left, right| {
+                left.root().as_str().cmp(right.root().as_str())
+            });
+            let mut existing: Vec<(canvas::Point, Option<canvas::Size>)> = document
+                .nodes()
+                .iter()
+                .map(|node| (node.position(), node.size()))
+                .collect();
+            let mut missing = Vec::new();
+            let mut generation_cards = Vec::new();
+            for row in generation_rows {
+                let node_id = NodeId::parse(row.root().as_str())
+                    .map_err(|_| ToolError::Failed("agent.canvas_invalid".to_owned()))?;
+                if let Some(layout) = document.layout(&node_id) {
+                    existing.push((layout.position(), layout.size()));
+                    generation_cards.push((node_id, layout.position()));
+                } else {
+                    missing.push(node_id);
+                }
+            }
+            generation_cards.extend(crate::auto_place_canvas_cards(&existing, &missing));
+            generation_cards.sort_by(|left, right| {
+                left.0.as_str().cmp(right.0.as_str())
+            });
+            for (id, position) in generation_cards {
+                nodes.push(json!({
+                    "id": id.as_str(),
+                    "type": "generation",
+                    "x": position.x(),
+                    "y": position.y(),
+                }));
+            }
             let value = json!({
                 "path": path.as_str(),
                 "revision": observed.revision.as_str(),
@@ -1660,7 +1702,7 @@ impl Tool for SemanticCanvasTool {
                         "id": { "type": "string" },
                         "nodeType": {
                             "type": "string",
-                            "enum": ["ref", "media", "note", "previz"]
+                            "enum": ["media", "note", "previz"]
                         },
                         "x": { "type": "number" },
                         "y": { "type": "number" },
@@ -1678,7 +1720,7 @@ impl Tool for SemanticCanvasTool {
                         "id": { "type": "string" },
                         "nodeType": {
                             "type": "string",
-                            "enum": ["ref", "media", "note", "previz"]
+                            "enum": ["media", "note", "previz"]
                         },
                         "data": { "type": "object" }
                     },
@@ -1734,7 +1776,7 @@ impl Tool for SemanticCanvasTool {
         };
         ToolDefinition::new(
             name,
-            "Apply a layout change to a semantic canvas containing ref, media, note, and previz nodes.",
+            "Apply a layout change to a semantic canvas. Generation node files are cards whose id is the node id and are never added or mounted as ref cards: create a generation node by writing canvases/<canvas>/nodes/<id>.xml, and it appears on the canvas automatically. Global entities and documents appear in the reference rail automatically. addCanvasNode and updateCanvasNode only accept media, note, and previz cards.",
             parameters,
         )
         .with_access(ToolAccess::Mutating)
@@ -1778,60 +1820,114 @@ async fn apply_canvas_patch(
 ) -> Result<ToolOutput, ToolError> {
     let workspace = run.workspace()?;
     let observed = run.observe(&workspace, path, &context.cancel).await?;
-    let document = CanvasDocumentV2::parse(&observed.bytes)
+    let document = CanvasDocument::parse(&observed.bytes)
         .map_err(|_| ToolError::Failed("agent.canvas_invalid".to_owned()))?;
-    let mut patches = Vec::new();
-    match operation {
+    let snapshot = run.snapshot()?;
+    let scope = crate::semantic_canvas::canvas_scope(path)
+        .ok_or_else(|| ToolError::Failed("app.invalid_path".to_owned()))?;
+    if matches!(operation, SemanticCanvasOperation::DeleteNodes) {
+        let items = arguments
+            .get("ids")
+            .and_then(Value::as_array)
+            .ok_or_else(|| ToolError::InvalidArguments("ids".to_owned()))?;
+        let mut generation_ids = Vec::new();
+        let mut freeform_ids = Vec::new();
+        for item in items {
+            let text = item
+                .as_str()
+                .ok_or_else(|| ToolError::InvalidArguments("ids".to_owned()))?;
+            let node = NodeId::parse(text)
+                .map_err(|_| ToolError::InvalidArguments("ids".to_owned()))?;
+            if crate::semantic_canvas::is_generation_node_row(&snapshot, &scope, &node) {
+                generation_ids.push(node);
+            } else {
+                freeform_ids.push(node);
+            }
+        }
+        let handle = run.app_handle()?;
+        handle
+            .delete_canvas_cards(
+                path.clone(),
+                generation_ids.clone(),
+                freeform_ids.clone(),
+                context.cancel.clone(),
+            )
+            .await
+            .map_err(|error| {
+                if error.code().as_str() == "app.cancelled" {
+                    ToolError::Cancelled
+                } else {
+                    ToolError::Failed(error.code().as_str().to_owned())
+                }
+            })?;
+        let deleted = generation_ids
+            .iter()
+            .chain(freeform_ids.iter())
+            .map(NodeId::as_str)
+            .collect::<Vec<_>>();
+        let details = json!({
+            "canvas": path.as_str(),
+            "deleted": deleted,
+        });
+        return Ok(ToolOutput::text(details.to_string()).with_details(details));
+    }
+    let patches = match operation {
         SemanticCanvasOperation::AddNode => {
             let id = canvas_node_id(arguments)?;
             let data = canvas_node_data(arguments)?;
             let position = canvas_point(arguments)?;
             let index = document.nodes().len();
-            patches.push(ViewPatch::AddNode {
+            vec![ViewPatch::AddNode {
                 index,
                 node: CanvasNode::new(id, data, position),
-            });
+            }]
         }
         SemanticCanvasOperation::UpdateNode => {
             let id = canvas_node_id(arguments)?;
             let data = canvas_node_data(arguments)?;
-            patches.push(ViewPatch::SetData { node: id, data });
-        }
-        SemanticCanvasOperation::DeleteNodes => {
-            let items = arguments
-                .get("ids")
-                .and_then(Value::as_array)
-                .ok_or_else(|| ToolError::InvalidArguments("ids".to_owned()))?;
-            for item in items {
-                let text = item
-                    .as_str()
-                    .ok_or_else(|| ToolError::InvalidArguments("ids".to_owned()))?;
-                patches.push(ViewPatch::RemoveNode {
-                    node: NodeId::parse(text)
-                        .map_err(|_| ToolError::InvalidArguments("ids".to_owned()))?,
-                });
-            }
+            vec![ViewPatch::SetData { node: id, data }]
         }
         SemanticCanvasOperation::MoveNodes => {
             let items = arguments
                 .get("moves")
                 .and_then(Value::as_array)
                 .ok_or_else(|| ToolError::InvalidArguments("moves".to_owned()))?;
+            let mut patches = Vec::new();
             for item in items {
                 let id = canvas_node_id(item)?;
                 let position = canvas_point(item)?;
                 patches.push(ViewPatch::MoveNode { node: id, position });
             }
+            patches
         }
-        SemanticCanvasOperation::SetViewport => {}
-    }
-    let snapshot = run.snapshot()?;
-    let scope = crate::semantic_canvas::canvas_scope(&path)
-        .ok_or_else(|| ToolError::Failed("app.invalid_path".to_owned()))?;
-    crate::semantic_canvas::validate_canvas_patches(&snapshot, &scope, &patches)
+        SemanticCanvasOperation::DeleteNodes | SemanticCanvasOperation::SetViewport => Vec::new(),
+    };
+    apply_canvas_file_patches(
+        run, context, path, &observed, &document, &snapshot, &scope, patches,
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "canvas patch application needs the observed base, scope and encoded document pieces"
+)]
+async fn apply_canvas_file_patches(
+    run: &SemanticToolRun,
+    context: &ToolContext,
+    path: &WorkspacePath,
+    observed: &ObservedBase,
+    document: &CanvasDocument,
+    snapshot: &crate::SemanticSnapshot,
+    scope: &project_model::SymbolScope,
+    patches: Vec<ViewPatch>,
+) -> Result<ToolOutput, ToolError> {
+    crate::semantic_canvas::validate_canvas_patches(snapshot, scope, document, &patches)
         .map_err(|error| ToolError::Failed(error.code().as_str().to_owned()))?;
-    let (bytes, _) = crate::semantic_canvas::encode_canvas_patches(&document, &patches)
-        .map_err(|error| ToolError::Failed(error.code().as_str().to_owned()))?;
+    let (bytes, _) = crate::semantic_canvas::encode_canvas_patches(
+        document, &patches, snapshot, scope,
+    )
+    .map_err(|error| ToolError::Failed(error.code().as_str().to_owned()))?;
     let edit = WorkspaceFileEdit::Replace {
         path: path.as_str().to_owned(),
         base: observed.bytes.to_vec(),
@@ -1905,7 +2001,6 @@ async fn resolve_semantic_canvas(
 
 fn canvas_node_type_name(node_type: CanvasNodeType) -> &'static str {
     match node_type {
-        CanvasNodeType::Reference => "ref",
         CanvasNodeType::Media => "media",
         CanvasNodeType::Note => "note",
         CanvasNodeType::Previz => "previz",
@@ -1954,30 +2049,6 @@ fn canvas_node_data(arguments: &Value) -> Result<CanvasNodeData, ToolError> {
         .and_then(Value::as_object)
         .ok_or_else(|| ToolError::InvalidArguments("data".to_owned()))?;
     match node_type {
-        "ref" | "reference" => {
-            let target = required_text(data, "target")?;
-            let mut view = ReferenceView::new(target)
-                .map_err(|_| ToolError::InvalidArguments("data.target".to_owned()))?;
-            if let Some(active_variant) = data
-                .get("view")
-                .and_then(Value::as_object)
-                .and_then(|view| view.get("activeVariant"))
-                .and_then(Value::as_str)
-            {
-                view = view
-                    .with_active_variant(active_variant.to_owned())
-                    .map_err(|_| ToolError::InvalidArguments("data.view".to_owned()))?;
-            }
-            if let Some(collapsed) = data
-                .get("view")
-                .and_then(Value::as_object)
-                .and_then(|view| view.get("collapsed"))
-                .and_then(Value::as_bool)
-            {
-                view = view.with_collapsed(collapsed);
-            }
-            Ok(CanvasNodeData::Reference(view))
-        }
         "media" => {
             let src = required_text(data, "src")?;
             let mut media = MediaContent::new(src)

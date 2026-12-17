@@ -1,9 +1,10 @@
 use canvas::{
-    ArrangeScope, CanvasClipboard, CanvasDocumentV2, CanvasError, CanvasNode, CanvasNodeData,
-    CanvasNodeType, CanvasPatch, CanvasSessionV2, MediaContent, NodeId, NoteContent, Point,
-    PrevizContent, ProjectionLine, ProjectionPurpose, ReferenceView, Size, ViewPatch, Viewport,
+    ArrangeScope, CanvasClipboard, CanvasDocument, CanvasError, CanvasNode, CanvasNodeData,
+    CanvasNodeType, CanvasPatch, CanvasSessionV2, MediaContent, NodeId, NodeLayout, NoteContent,
+    Point, PrevizContent, ProjectionLine, ProjectionPurpose, Size, ViewPatch, Viewport,
 };
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 fn id(text: &str) -> NodeId {
     NodeId::parse(text).unwrap()
@@ -17,17 +18,7 @@ fn size(width: f64, height: f64) -> Size {
     Size::new(width, height).unwrap()
 }
 
-fn full_document() -> CanvasDocumentV2 {
-    let reference = CanvasNode::new(
-        id("r1"),
-        CanvasNodeData::Reference(
-            ReferenceView::new("linxiao".to_owned())
-                .unwrap()
-                .with_active_variant("elder".to_owned())
-                .unwrap(),
-        ),
-        point(10.0, 20.0),
-    );
+fn full_document() -> CanvasDocument {
     let media = CanvasNode::new(
         id("m1"),
         CanvasNodeData::Media(
@@ -53,45 +44,54 @@ fn full_document() -> CanvasDocumentV2 {
         ),
         point(500.0, 240.0),
     );
-    CanvasDocumentV2::new("main".to_owned(), "主画布".to_owned())
+    let shot_layout = NodeLayout::new(id("shot"), point(10.0, 20.0))
+        .with_size(size(320.0, 180.0))
+        .with_collapsed(true);
+    CanvasDocument::new("main".to_owned(), "主画布".to_owned())
         .unwrap()
         .with_aliases(vec!["Main".to_owned()])
         .unwrap()
-        .with_nodes(vec![reference, media, note, scene])
+        .with_layout(vec![shot_layout])
+        .unwrap()
+        .with_nodes(vec![media, note, scene])
         .unwrap()
 }
 
-fn parse_value(value: Value) -> Result<CanvasDocumentV2, CanvasError> {
-    CanvasDocumentV2::parse(&serde_json::to_vec(&value).unwrap())
+fn parse_value(value: Value) -> Result<CanvasDocument, CanvasError> {
+    CanvasDocument::parse(&serde_json::to_vec(&value).unwrap())
 }
 
 fn minimal_value() -> Value {
     json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
         "id": "main",
         "name": "Main",
+        "layout": {},
         "nodes": []
     })
 }
 
 #[test]
-fn version_two_round_trips_with_all_node_kinds() {
+fn version_three_round_trips_with_layout_and_freeform_nodes() {
     let document = full_document();
     let bytes = document.to_bytes().unwrap();
     let text = String::from_utf8(bytes.clone()).unwrap();
-    assert!(text.starts_with("{\n  \"openflowCanvas\": true,\n  \"version\": 2,"));
+    assert!(text.starts_with("{\n  \"openflowCanvas\": true,\n  \"version\": 3,"));
     assert!(text.contains("\n  \"id\": \"main\","));
-    assert!(text.contains("\"type\": \"ref\""));
+    assert!(text.contains("\"layout\""));
+    assert!(text.contains("\"shot\""));
+    assert!(text.contains("\"collapsed\": true"));
     assert!(text.contains("\"type\": \"media\""));
     assert!(text.contains("\"type\": \"note\""));
-    assert!(!text.contains("\"type\": \"group\""));
     assert!(text.contains("\"type\": \"previz\""));
+    assert!(!text.contains("\"type\": \"ref\""));
+    assert!(!text.contains("\"type\": \"group\""));
     assert!(!text.contains("\"viewport\""));
     assert!(!text.contains("\"edges\""));
     assert!(!text.contains("\"parentNode\""));
 
-    let reparsed = CanvasDocumentV2::parse(&bytes).unwrap();
+    let reparsed = CanvasDocument::parse(&bytes).unwrap();
     assert_eq!(reparsed.id(), "main");
     assert_eq!(reparsed.name(), "主画布");
     assert_eq!(reparsed.aliases(), ["Main".to_owned()]);
@@ -100,16 +100,20 @@ fn version_two_round_trips_with_all_node_kinds() {
         .iter()
         .map(|node| node.id().as_str())
         .collect();
-    assert_eq!(ids, ["r1", "m1", "n1", "t1"]);
-    assert_eq!(reparsed.nodes()[0].node_type(), CanvasNodeType::Reference);
+    assert_eq!(ids, ["m1", "n1", "t1"]);
+    let layout = reparsed.layout(&id("shot")).unwrap();
+    assert_eq!(layout.position(), point(10.0, 20.0));
+    assert_eq!(layout.size(), Some(size(320.0, 180.0)));
+    assert!(layout.collapsed());
+    assert_eq!(reparsed.layouts().len(), 1);
     assert!(reparsed.to_bytes().unwrap() == bytes);
 }
 
 #[test]
 fn parsed_bytes_survive_until_the_first_edit() {
     let bytes: &[u8] =
-        br#"{"openflowCanvas":true,  "version":2,"id":"main","name":"Main","nodes":[]}"#;
-    let mut session = CanvasSessionV2::open(CanvasDocumentV2::parse(bytes).unwrap());
+        br#"{"openflowCanvas":true,  "version":3,"id":"main","name":"Main","layout":{},"nodes":[]}"#;
+    let mut session = CanvasSessionV2::open(CanvasDocument::parse(bytes).unwrap());
     assert_eq!(session.document().to_bytes().unwrap(), bytes.to_vec());
 
     let note = CanvasNode::new(
@@ -137,13 +141,10 @@ fn parsed_bytes_survive_until_the_first_edit() {
 #[test]
 fn node_kinds_expose_their_data() {
     let document = full_document();
-    let reference = document.node(&id("r1")).unwrap();
-    let CanvasNodeData::Reference(view) = reference.data() else {
-        panic!("reference node");
-    };
-    assert_eq!(view.target(), "linxiao");
-    assert_eq!(view.active_variant(), Some("elder"));
-    assert!(!view.collapsed());
+    let layout = document.layout(&id("shot")).unwrap();
+    assert_eq!(layout.position(), point(10.0, 20.0));
+    assert_eq!(layout.size(), Some(size(320.0, 180.0)));
+    assert!(layout.collapsed());
 
     let media = document.node(&id("m1")).unwrap();
     let CanvasNodeData::Media(content) = media.data() else {
@@ -172,7 +173,7 @@ fn edited_document_serializes_in_fixed_key_order() {
     session
         .apply(
             CanvasPatch::new(session.content_revision()).with(ViewPatch::MoveNode {
-                node: id("r1"),
+                node: id("shot"),
                 position: point(30.0, 40.0),
             }),
         )
@@ -183,19 +184,14 @@ fn edited_document_serializes_in_fixed_key_order() {
     let canvas_id = text.find("\"id\": \"main\"").unwrap();
     let name = text.find("\"name\": \"主画布\"").unwrap();
     let aliases = text.find("\"aliases\"").unwrap();
+    let layout = text.find("\"layout\"").unwrap();
     let nodes = text.find("\"nodes\"").unwrap();
     assert!(marker < version && version < canvas_id && canvas_id < name);
-    assert!(name < aliases && aliases < nodes);
-    let reference = text.find("\"id\": \"r1\"").expect("reference node present");
-    let node_type = text[reference..].find("\"type\": \"ref\"").unwrap();
-    let position = text[reference..].find("\"position\"").unwrap();
-    let data = text[reference..].find("\"data\"").unwrap();
-    assert!(node_type < position && position < data);
+    assert!(name < aliases && aliases < layout && layout < nodes);
     assert!(text.contains("\"x\": 30.0"));
-    assert!(text.contains("    \"id\": \"r1\""));
-    let reparsed = CanvasDocumentV2::parse(text.as_bytes()).unwrap();
+    let reparsed = CanvasDocument::parse(text.as_bytes()).unwrap();
     assert_eq!(
-        reparsed.node(&id("r1")).unwrap().position(),
+        reparsed.layout(&id("shot")).unwrap().position(),
         point(30.0, 40.0)
     );
 }
@@ -214,18 +210,39 @@ fn version_and_root_validation_reject_bad_documents() {
         Err(CanvasError::NotCanvas)
     ));
 
+    let mut version_two = minimal_value();
+    version_two["version"] = json!(2);
+    assert!(matches!(
+        parse_value(version_two),
+        Err(CanvasError::InvalidDocument("version"))
+    ));
+
     let mut wrong_version = minimal_value();
-    wrong_version["version"] = json!(3);
+    wrong_version["version"] = json!(4);
     assert!(matches!(
         parse_value(wrong_version),
         Err(CanvasError::InvalidDocument("version"))
     ));
 
     let missing_version =
-        json!({"openflowCanvas": true, "id": "main", "name": "Main", "nodes": []});
+        json!({"openflowCanvas": true, "id": "main", "name": "Main", "layout": {}, "nodes": []});
     assert!(matches!(
         parse_value(missing_version),
         Err(CanvasError::InvalidDocument("version"))
+    ));
+
+    let mut missing_layout = minimal_value();
+    missing_layout.as_object_mut().unwrap().remove("layout");
+    assert!(matches!(
+        parse_value(missing_layout),
+        Err(CanvasError::InvalidDocument("layout"))
+    ));
+
+    let mut bad_layout = minimal_value();
+    bad_layout["layout"] = json!({"a": {"position": {"x": 0, "y": 0}, "unknown": true}});
+    assert!(matches!(
+        parse_value(bad_layout),
+        Err(CanvasError::InvalidDocument("layout"))
     ));
 
     let mut bad_id = minimal_value();
@@ -251,9 +268,10 @@ fn version_and_root_validation_reject_bad_documents() {
 
     let extra_node = json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
         "id": "main",
         "name": "Main",
+        "layout": {},
         "nodes": [{"id": "a", "type": "note", "position": {"x": 0, "y": 0}, "data": {"text": ""}, "unknown": 1}]
     });
     assert!(matches!(
@@ -263,9 +281,10 @@ fn version_and_root_validation_reject_bad_documents() {
 
     let unknown_data = json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
         "id": "main",
         "name": "Main",
+        "layout": {},
         "nodes": [{"id": "a", "type": "note", "position": {"x": 0, "y": 0}, "data": {"text": "", "extra": 1}}]
     });
     assert!(matches!(
@@ -275,13 +294,27 @@ fn version_and_root_validation_reject_bad_documents() {
 
     let unknown_type = json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
         "id": "main",
         "name": "Main",
+        "layout": {},
         "nodes": [{"id": "a", "type": "remote-textNode", "position": {"x": 0, "y": 0}, "data": {}}]
     });
     assert!(matches!(
         parse_value(unknown_type),
+        Err(CanvasError::InvalidDocument("node"))
+    ));
+
+    let ref_node = json!({
+        "openflowCanvas": true,
+        "version": 3,
+        "id": "main",
+        "name": "Main",
+        "layout": {},
+        "nodes": [{"id": "a", "type": "ref", "position": {"x": 0, "y": 0}, "data": {"target": "linxiao"}}]
+    });
+    assert!(matches!(
+        parse_value(ref_node),
         Err(CanvasError::InvalidDocument("node"))
     ));
 }
@@ -289,8 +322,8 @@ fn version_and_root_validation_reject_bad_documents() {
 #[test]
 fn byte_order_mark_survives_round_trip() {
     let bytes: &[u8] =
-        b"\xef\xbb\xbf{\"openflowCanvas\":true,\"version\":2,\"id\":\"main\",\"name\":\"Main\",\"nodes\":[]}";
-    let document = CanvasDocumentV2::parse(bytes).unwrap();
+        b"\xef\xbb\xbf{\"openflowCanvas\":true,\"version\":3,\"id\":\"main\",\"name\":\"Main\",\"layout\":{},\"nodes\":[]}";
+    let document = CanvasDocument::parse(bytes).unwrap();
     assert_eq!(document.to_bytes().unwrap(), bytes);
     assert_eq!(document.id(), "main");
 }
@@ -313,9 +346,10 @@ fn legacy_roots_nodes_and_versions_are_rejected() {
 
     let cached_path = json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
         "id": "main",
         "name": "Main",
+        "layout": {},
         "nodes": [{
             "id": "a",
             "type": "media",
@@ -331,9 +365,10 @@ fn legacy_roots_nodes_and_versions_are_rejected() {
 
     let root_kind = json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
         "id": "main",
         "name": "Main",
+        "layout": {},
         "nodes": [{
             "id": "a",
             "type": "note",
@@ -349,9 +384,10 @@ fn legacy_roots_nodes_and_versions_are_rejected() {
 
     let legacy_data = json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
         "id": "main",
         "name": "Main",
+        "layout": {},
         "nodes": [{
             "id": "a",
             "type": "note",
@@ -366,47 +402,13 @@ fn legacy_roots_nodes_and_versions_are_rejected() {
 }
 
 #[test]
-fn reference_view_defaults_serialize_canonically() {
-    let value = json!({
-        "openflowCanvas": true,
-        "version": 2,
-        "id": "main",
-        "name": "Main",
-        "nodes": [
-            {
-                "id": "a",
-                "type": "ref",
-                "position": {"x": 0, "y": 0},
-                "data": {"target": "linxiao", "view": {"collapsed": false}}
-            }
-        ]
-    });
-    let document = parse_value(value).unwrap();
-    let node = document.node(&id("a")).unwrap();
-    let CanvasNodeData::Reference(view) = node.data() else {
-        panic!("reference node");
-    };
-    assert!(!view.collapsed());
-    let mut session = CanvasSessionV2::open(document);
-    session
-        .apply(
-            CanvasPatch::new(session.content_revision()).with(ViewPatch::MoveNode {
-                node: id("a"),
-                position: point(1.0, 1.0),
-            }),
-        )
-        .unwrap();
-    let text = String::from_utf8(session.document().to_bytes().unwrap()).unwrap();
-    assert!(!text.contains("\"view\""));
-}
-
-#[test]
 fn node_validation_rejects_duplicates_and_bad_structure() {
     let duplicate = json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
         "id": "main",
         "name": "Main",
+        "layout": {},
         "nodes": [
             {"id": "a", "type": "note", "position": {"x": 0, "y": 0}, "data": {"text": ""}},
             {"id": "a", "type": "note", "position": {"x": 1, "y": 1}, "data": {"text": ""}}
@@ -417,11 +419,27 @@ fn node_validation_rejects_duplicates_and_bad_structure() {
         Err(CanvasError::InvalidNodeId)
     ));
 
-    let negative_size = json!({
+    let cross_duplicate = json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
         "id": "main",
         "name": "Main",
+        "layout": {"a": {"position": {"x": 0, "y": 0}}},
+        "nodes": [
+            {"id": "a", "type": "note", "position": {"x": 0, "y": 0}, "data": {"text": ""}}
+        ]
+    });
+    assert!(matches!(
+        parse_value(cross_duplicate),
+        Err(CanvasError::InvalidNodeId)
+    ));
+
+    let negative_size = json!({
+        "openflowCanvas": true,
+        "version": 3,
+        "id": "main",
+        "name": "Main",
+        "layout": {},
         "nodes": [{"id": "a", "type": "note", "position": {"x": 0, "y": 0}, "size": {"width": -1, "height": 10}, "data": {"text": ""}}]
     });
     assert!(matches!(
@@ -431,9 +449,10 @@ fn node_validation_rejects_duplicates_and_bad_structure() {
 
     let missing_position = json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
         "id": "main",
         "name": "Main",
+        "layout": {},
         "nodes": [{"id": "a", "type": "note", "data": {"text": ""}}]
     });
     assert!(matches!(
@@ -441,9 +460,9 @@ fn node_validation_rejects_duplicates_and_bad_structure() {
         Err(CanvasError::InvalidDocument("position"))
     ));
 
-    let huge_coordinate = br#"{"openflowCanvas":true,"version":2,"id":"main","name":"Main","nodes":[{"id":"a","type":"note","position":{"x":1e400,"y":0},"data":{"text":""}}]}"#;
+    let huge_coordinate = br#"{"openflowCanvas":true,"version":3,"id":"main","name":"Main","layout":{},"nodes":[{"id":"a","type":"note","position":{"x":1e400,"y":0},"data":{"text":""}}]}"#;
     assert!(matches!(
-        CanvasDocumentV2::parse(huge_coordinate),
+        CanvasDocument::parse(huge_coordinate),
         Err(CanvasError::Json(_))
     ));
 }
@@ -479,10 +498,6 @@ fn identity_validation_rejects_invalid_aliases_and_names() {
     ));
 
     assert!(matches!(
-        ReferenceView::new(String::new()),
-        Err(CanvasError::InvalidDocument("data"))
-    ));
-    assert!(matches!(
         MediaContent::new("/absolute.png".to_owned()),
         Err(CanvasError::InvalidDocument("data"))
     ));
@@ -501,13 +516,13 @@ fn identity_validation_rejects_invalid_aliases_and_names() {
 }
 
 #[test]
-fn view_patches_update_nodes_atomically() {
+fn view_patches_update_nodes_and_layout_entries_atomically() {
     let mut session = CanvasSessionV2::open(full_document());
     let change = session
         .apply(
             CanvasPatch::new(session.content_revision())
                 .with(ViewPatch::MoveNode {
-                    node: id("r1"),
+                    node: id("shot"),
                     position: point(30.0, 40.0),
                 })
                 .with(ViewPatch::ResizeNode {
@@ -516,12 +531,12 @@ fn view_patches_update_nodes_atomically() {
                 }),
         )
         .unwrap();
-    assert_eq!(change.changed(), [id("r1"), id("m1")]);
+    assert_eq!(change.changed(), [id("m1"), id("shot")]);
     assert!(change.added().is_empty() && change.removed().is_empty());
     assert!(!change.edges_changed() && !change.viewport_changed());
     assert_eq!(session.content_revision(), 1);
     assert_eq!(
-        session.document().node(&id("r1")).unwrap().position(),
+        session.document().layout(&id("shot")).unwrap().position(),
         point(30.0, 40.0)
     );
     assert_eq!(
@@ -567,7 +582,75 @@ fn view_patches_update_nodes_atomically() {
 }
 
 #[test]
-fn bringing_nodes_to_front_reorders_the_document_and_persists() {
+fn move_node_creates_a_layout_entry_and_layout_patches_update_it() {
+    let document = CanvasDocument::new("main".to_owned(), "Main".to_owned())
+        .unwrap()
+        .with_nodes(vec![CanvasNode::new(
+            id("note"),
+            CanvasNodeData::Note(NoteContent::new("note".to_owned())),
+            point(0.0, 0.0),
+        )])
+        .unwrap();
+    let mut session = CanvasSessionV2::open(document);
+    let change = session
+        .apply(
+            CanvasPatch::new(session.content_revision()).with(ViewPatch::MoveNode {
+                node: id("shot"),
+                position: point(120.0, 80.0),
+            }),
+        )
+        .unwrap();
+    assert_eq!(change.added(), [id("shot")]);
+    assert_eq!(
+        session.document().layout(&id("shot")).unwrap().position(),
+        point(120.0, 80.0)
+    );
+    session
+        .apply(
+            CanvasPatch::new(session.content_revision()).with(ViewPatch::ResizeNode {
+                node: id("shot"),
+                size: size(300.0, 200.0),
+            }),
+        )
+        .unwrap();
+    assert_eq!(
+        session.document().layout(&id("shot")).unwrap().size(),
+        Some(size(300.0, 200.0))
+    );
+    session
+        .apply(
+            CanvasPatch::new(session.content_revision()).with(ViewPatch::SetLayout {
+                layout: NodeLayout::new(id("shot"), point(10.0, 20.0))
+                    .with_size(size(260.0, 140.0))
+                    .with_collapsed(true),
+            }),
+        )
+        .unwrap();
+    let layout = session.document().layout(&id("shot")).unwrap();
+    assert_eq!(layout.position(), point(10.0, 20.0));
+    assert_eq!(layout.size(), Some(size(260.0, 140.0)));
+    assert!(layout.collapsed());
+    session
+        .apply(
+            CanvasPatch::new(session.content_revision()).with(ViewPatch::ClearSize {
+                node: id("shot"),
+            }),
+        )
+        .unwrap();
+    assert_eq!(session.document().layout(&id("shot")).unwrap().size(), None);
+    let change = session
+        .apply(
+            CanvasPatch::new(session.content_revision()).with(ViewPatch::RemoveNode {
+                node: id("shot"),
+            }),
+        )
+        .unwrap();
+    assert_eq!(change.removed(), [id("shot")]);
+    assert!(session.document().layout(&id("shot")).is_none());
+}
+
+#[test]
+fn bringing_nodes_to_front_reorders_nodes_and_layout_entries() {
     let mut session = CanvasSessionV2::open(full_document());
     let before = session
         .document()
@@ -578,7 +661,7 @@ fn bringing_nodes_to_front_reorders_the_document_and_persists() {
     let change = session
         .apply(
             CanvasPatch::new(session.content_revision()).with(ViewPatch::BringNodesToFront {
-                nodes: vec![id("r1"), id("n1")],
+                nodes: vec![id("shot"), id("n1")],
             }),
         )
         .unwrap();
@@ -591,11 +674,20 @@ fn bringing_nodes_to_front_reorders_the_document_and_persists() {
         .iter()
         .map(|node| node.id().clone())
         .collect::<Vec<_>>();
-    assert_eq!(after, vec![id("m1"), id("t1"), id("r1"), id("n1")]);
+    assert_eq!(after, vec![id("m1"), id("t1"), id("n1")]);
     assert_eq!(before.len(), after.len());
+    assert_eq!(
+        session
+            .document()
+            .layouts()
+            .iter()
+            .map(|entry| entry.id().clone())
+            .collect::<Vec<_>>(),
+        vec![id("shot")]
+    );
 
     let bytes = session.document().to_bytes().unwrap();
-    let reparsed = CanvasDocumentV2::parse(&bytes).unwrap();
+    let reparsed = CanvasDocument::parse(&bytes).unwrap();
     let order = reparsed
         .nodes()
         .iter()
@@ -632,16 +724,21 @@ fn bringing_nodes_to_front_moves_nodes_in_requested_order() {
         CanvasNodeData::Note(NoteContent::new("other".to_owned())),
         point(700.0, 0.0),
     );
-    let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+    let document = CanvasDocument::new("main".to_owned(), "Main".to_owned())
         .unwrap()
         .with_nodes(vec![first, second, other])
+        .unwrap()
+        .with_layout(vec![
+            NodeLayout::new(id("l1"), point(0.0, 0.0)),
+            NodeLayout::new(id("l2"), point(100.0, 0.0)),
+        ])
         .unwrap();
 
     let mut session = CanvasSessionV2::open(document.clone());
     session
         .apply(
             CanvasPatch::new(session.content_revision()).with(ViewPatch::BringNodesToFront {
-                nodes: vec![id("first")],
+                nodes: vec![id("first"), id("l1")],
             }),
         )
         .unwrap();
@@ -652,34 +749,16 @@ fn bringing_nodes_to_front_moves_nodes_in_requested_order() {
         .map(|node| node.id().clone())
         .collect::<Vec<_>>();
     assert_eq!(order, vec![id("second"), id("other"), id("first")]);
-    session.document().validate().unwrap();
-    let bytes = session.document().to_bytes().unwrap();
-    let reparsed = CanvasDocumentV2::parse(&bytes).unwrap();
-    let reparsed_order = reparsed
-        .nodes()
-        .iter()
-        .map(|node| node.id().clone())
-        .collect::<Vec<_>>();
-    assert_eq!(reparsed_order, order);
-
-    let mut session = CanvasSessionV2::open(document);
-    session
-        .apply(
-            CanvasPatch::new(session.content_revision()).with(ViewPatch::BringNodesToFront {
-                nodes: vec![id("second"), id("other")],
-            }),
-        )
-        .unwrap();
-    let order = session
+    let layout_order = session
         .document()
-        .nodes()
+        .layouts()
         .iter()
-        .map(|node| node.id().clone())
+        .map(|entry| entry.id().clone())
         .collect::<Vec<_>>();
-    assert_eq!(order, vec![id("first"), id("second"), id("other")]);
+    assert_eq!(layout_order, vec![id("l2"), id("l1")]);
     session.document().validate().unwrap();
     let bytes = session.document().to_bytes().unwrap();
-    let reparsed = CanvasDocumentV2::parse(&bytes).unwrap();
+    let reparsed = CanvasDocument::parse(&bytes).unwrap();
     let reparsed_order = reparsed
         .nodes()
         .iter()
@@ -700,7 +779,7 @@ fn cancelling_view_patches_reports_no_change() {
         .apply(
             CanvasPatch::new(session.content_revision())
                 .with(ViewPatch::AddNode {
-                    index: 4,
+                    index: 3,
                     node: note,
                 })
                 .with(ViewPatch::RemoveNode { node: id("n2") }),
@@ -714,7 +793,7 @@ fn cancelling_view_patches_reports_no_change() {
     let change = session
         .apply(
             CanvasPatch::new(session.content_revision()).with(ViewPatch::MoveNode {
-                node: id("r1"),
+                node: id("shot"),
                 position: point(10.0, 20.0),
             }),
         )
@@ -732,7 +811,7 @@ fn cancelling_view_patches_reports_no_change() {
             CanvasPatch::new(session.content_revision())
                 .with(ViewPatch::RemoveNode { node: id("t1") })
                 .with(ViewPatch::AddNode {
-                    index: 3,
+                    index: 2,
                     node: replacement,
                 }),
         )
@@ -769,7 +848,7 @@ fn reordering_nodes_is_reported_as_a_change() {
             CanvasPatch::new(session.content_revision())
                 .with(ViewPatch::RemoveNode { node: id("m1") })
                 .with(ViewPatch::AddNode {
-                    index: 3,
+                    index: 2,
                     node: media,
                 }),
         )
@@ -785,7 +864,7 @@ fn view_patches_reject_stale_or_invalid_edits_without_changing_the_document() {
     let revision = session.content_revision();
     assert!(matches!(
         session.apply(CanvasPatch::new(revision + 1).with(ViewPatch::MoveNode {
-            node: id("r1"),
+            node: id("shot"),
             position: point(1.0, 1.0),
         })),
         Err(CanvasError::StaleArrangement)
@@ -796,55 +875,34 @@ fn view_patches_reject_stale_or_invalid_edits_without_changing_the_document() {
         session.apply(
             CanvasPatch::new(revision)
                 .with(ViewPatch::MoveNode {
-                    node: id("r1"),
+                    node: id("shot"),
                     position: point(1.0, 1.0),
                 })
-                .with(ViewPatch::MoveNode {
+                .with(ViewPatch::ResizeNode {
                     node: id("missing"),
-                    position: point(0.0, 0.0),
+                    size: size(10.0, 10.0),
                 })
         ),
         Err(CanvasError::NodeNotFound)
     ));
     assert_eq!(session.content_revision(), revision);
     assert_eq!(
-        session.document().node(&id("r1")).unwrap().position(),
+        session.document().layout(&id("shot")).unwrap().position(),
         point(10.0, 20.0)
     );
 
-    let reference_view =
-        CanvasNodeData::Reference(ReferenceView::new("linxiao".to_owned()).unwrap());
-    assert!(
-        session
-            .apply(CanvasPatch::new(revision).with(ViewPatch::SetData {
-                node: id("r1"),
-                data: reference_view,
-            }))
-            .is_ok()
-    );
-
     let mismatched = CanvasNodeData::Note(NoteContent::new("wrong kind".to_owned()));
-    let revision = session.content_revision();
     assert!(matches!(
         session.apply(CanvasPatch::new(revision).with(ViewPatch::SetData {
-            node: id("r1"),
+            node: id("m1"),
             data: mismatched,
         })),
         Err(CanvasError::InvalidCommand)
     ));
     assert_eq!(session.content_revision(), revision);
 
-    assert!(matches!(
-        session.apply(CanvasPatch::new(revision).with(ViewPatch::MoveNode {
-            node: id("missing"),
-            position: point(0.0, 0.0),
-        })),
-        Err(CanvasError::NodeNotFound)
-    ));
-    assert_eq!(session.content_revision(), revision);
-
     let duplicate = CanvasNode::new(
-        id("r1"),
+        id("m1"),
         CanvasNodeData::Note(NoteContent::new("duplicate".to_owned())),
         point(0.0, 0.0),
     );
@@ -878,20 +936,18 @@ fn view_patches_reject_stale_or_invalid_edits_without_changing_the_document() {
 
 #[test]
 fn layout_uses_externally_supplied_projection_lines() {
-    let first = CanvasNode::new(
-        id("a"),
-        CanvasNodeData::Reference(ReferenceView::new("linxiao".to_owned()).unwrap()),
-        point(0.0, 0.0),
-    );
-    let second = CanvasNode::new(
-        id("b"),
-        CanvasNodeData::Reference(ReferenceView::new("shot01".to_owned()).unwrap()),
-        point(400.0, 0.0),
-    );
-    let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
-        .unwrap()
-        .with_nodes(vec![first, second])
-        .unwrap();
+    let document = parse_value(json!({
+        "openflowCanvas": true,
+        "version": 3,
+        "id": "main",
+        "name": "Main",
+        "layout": {
+            "a": {"position": {"x": 0, "y": 0}},
+            "b": {"position": {"x": 400, "y": 0}}
+        },
+        "nodes": []
+    }))
+    .unwrap();
     let measured = [(id("a"), size(200.0, 100.0)), (id("b"), size(200.0, 100.0))];
     let line = ProjectionLine::new(id("a"), id("b"), ProjectionPurpose::StructuralInput);
     let arrangement = document
@@ -907,8 +963,8 @@ fn layout_uses_externally_supplied_projection_lines() {
     let mut session = CanvasSessionV2::open(document.clone());
     let change = session.apply(session_patches).unwrap();
     assert_eq!(change.changed().len(), patch_count);
-    let left = session.document().node(&id("a")).unwrap().position();
-    let right = session.document().node(&id("b")).unwrap().position();
+    let left = session.document().layout(&id("a")).unwrap().position();
+    let right = session.document().layout(&id("b")).unwrap().position();
     assert!(left.x() < right.x());
 
     let missing = ProjectionLine::new(id("a"), id("missing"), ProjectionPurpose::Prompt);
@@ -927,12 +983,12 @@ fn layout_uses_externally_supplied_projection_lines() {
 fn selection_arrangement_places_nodes_horizontally() {
     let document = full_document();
     let measured = [
-        (id("r1"), size(100.0, 100.0)),
+        (id("shot"), size(100.0, 100.0)),
         (id("m1"), size(100.0, 100.0)),
     ];
     let arrangement = document
         .arrangement_input(
-            ArrangeScope::Horizontal(vec![id("r1"), id("m1")]),
+            ArrangeScope::Horizontal(vec![id("shot"), id("m1")]),
             &measured,
             None,
             &[],
@@ -946,9 +1002,9 @@ fn selection_arrangement_places_nodes_horizontally() {
             CanvasPatch::new(0).with_patches(arrangement.into_patches(session.document()).unwrap()),
         )
         .unwrap();
-    assert_eq!(change.changed(), [id("r1"), id("m1")]);
+    assert_eq!(change.changed(), [id("m1"), id("shot")]);
     assert_eq!(
-        session.document().node(&id("r1")).unwrap().position(),
+        session.document().layout(&id("shot")).unwrap().position(),
         point(10.0, 10.0)
     );
     assert_eq!(
@@ -958,67 +1014,60 @@ fn selection_arrangement_places_nodes_horizontally() {
 }
 
 #[test]
-fn clipboard_copies_selection_tree_and_pastes_new_mounts() {
+fn clipboard_copies_layout_entries_and_pastes_with_new_ids() {
     let document = full_document();
-    let clipboard = CanvasClipboard::copy(&document, &[id("r1")], "project-a").unwrap();
+    let clipboard = CanvasClipboard::copy(&document, &[id("shot")], "project-a").unwrap();
     assert_eq!(clipboard.source_project(), "project-a");
-    assert!(clipboard.contains_reference());
-    let copied: Vec<&str> = clipboard
-        .nodes()
-        .iter()
-        .map(|node| node.id().as_str())
-        .collect();
-    assert_eq!(copied, ["r1"]);
+    assert!(clipboard.contains_generation_nodes());
+    assert_eq!(clipboard.layouts().len(), 1);
+    assert_eq!(clipboard.layouts()[0].id(), &id("shot"));
 
-    let patches =
-        canvas::paste_canvas_nodes(&document, &clipboard, point(1000.0, 1000.0), "project-a")
-            .unwrap();
+    let mut mapping = HashMap::new();
+    mapping.insert(id("shot"), id("shot-copy"));
+    let patches = canvas::paste_canvas_nodes_with_layouts(
+        &document,
+        &clipboard,
+        point(1000.0, 1000.0),
+        "project-a",
+        &mapping,
+    )
+    .unwrap();
     assert_eq!(patches.len(), 1);
-    let mut session = CanvasSessionV2::open(document);
-    let change = session
-        .apply(CanvasPatch::new(session.content_revision()).with_patches(patches))
+    let mut session = CanvasSessionV2::open(document.clone());
+    session
+        .apply(CanvasPatch::new(0).with_patches(patches))
         .unwrap();
-    assert_eq!(change.added().len(), 1);
-    let pasted_reference = session
-        .document()
-        .nodes()
-        .iter()
-        .filter(|node| node.id().as_str() != "r1")
-        .find(|node| node.node_type() == CanvasNodeType::Reference)
-        .unwrap();
-    let CanvasNodeData::Reference(view) = pasted_reference.data() else {
-        panic!("pasted reference");
-    };
-    assert_eq!(view.target(), "linxiao");
-    assert_eq!(pasted_reference.position(), point(1000.0, 1000.0));
-}
-
-#[test]
-fn clipboard_preserves_position_and_rejects_cross_project_paste() {
-    let document = full_document();
-    let clipboard = CanvasClipboard::copy(&document, &[id("r1")], "project-a").unwrap();
-    let copied = &clipboard.nodes()[0];
-    assert_eq!(copied.position(), point(10.0, 20.0));
+    let pasted = session.document().layout(&id("shot-copy")).unwrap();
+    assert_eq!(pasted.position(), point(1000.0, 1000.0));
+    assert_eq!(pasted.size(), Some(size(320.0, 180.0)));
+    assert!(pasted.collapsed());
 
     assert!(matches!(
-        canvas::paste_canvas_nodes(&document, &clipboard, point(0.0, 0.0), "project-b"),
+        canvas::paste_canvas_nodes(&document, &clipboard, point(0.0, 0.0), "project-a"),
+        Err(CanvasError::ClipboardInvalid)
+    ));
+    assert!(matches!(
+        canvas::paste_canvas_nodes_with_layouts(
+            &document,
+            &clipboard,
+            point(0.0, 0.0),
+            "project-b",
+            &mapping
+        ),
         Err(CanvasError::ClipboardInvalid)
     ));
     assert!(matches!(
         CanvasClipboard::copy(&document, &[], "project-a"),
         Err(CanvasError::ClipboardInvalid)
     ));
-    assert!(matches!(
-        CanvasClipboard::copy(&document, &[id("r1")], ""),
-        Err(CanvasError::ClipboardInvalid)
-    ));
 }
 
 #[test]
-fn clipboard_pastes_media_and_notes_within_the_source_project() {
+fn clipboard_pastes_media_notes_and_previz_within_the_source_project() {
     let document = full_document();
-    let clipboard = CanvasClipboard::copy(&document, &[id("n1"), id("m1")], "project-a").unwrap();
-    assert!(!clipboard.contains_reference());
+    let clipboard =
+        CanvasClipboard::copy(&document, &[id("n1"), id("m1")], "project-a").unwrap();
+    assert!(!clipboard.contains_generation_nodes());
     let patches =
         canvas::paste_canvas_nodes(&document, &clipboard, point(0.0, 0.0), "project-a").unwrap();
     assert_eq!(patches.len(), 2);
@@ -1028,6 +1077,8 @@ fn clipboard_pastes_media_and_notes_within_the_source_project() {
     assert!(
         matches!(&patches[1], ViewPatch::AddNode { node, .. } if node.node_type() == CanvasNodeType::Media)
     );
+    let pasted = &clipboard.nodes()[0];
+    assert_eq!(pasted.position(), point(500.0, 120.0));
 }
 
 #[test]

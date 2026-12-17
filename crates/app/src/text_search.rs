@@ -633,7 +633,7 @@ pub fn is_binary_extension(path: &WorkspacePath) -> bool {
 
 fn is_canvas_bytes(path: &WorkspacePath, bytes: &[u8]) -> bool {
     path.as_str().to_ascii_lowercase().ends_with(".json")
-        && canvas::CanvasDocumentV2::parse(bytes).is_ok()
+        && canvas::CanvasDocument::parse(bytes).is_ok()
 }
 
 fn project_is_current(app: &AppHandle, project_id: u64) -> bool {

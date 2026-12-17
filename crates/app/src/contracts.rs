@@ -28,11 +28,11 @@ pub use agent::{
     UserMessageView,
 };
 pub use canvas::{
-    ArrangeScope, Arrangement, ArrangementInput, CanvasChange, CanvasDocumentV2, CanvasNode,
+    ArrangeScope, Arrangement, ArrangementInput, CanvasChange, CanvasDocument, CanvasNode,
     CanvasNodeData, CanvasNodeType, CanvasPatch, CanvasSessionV2, MediaContent, MediaNodeKind,
     NodeId, NodeLayoutHint, NoteContent, Point, PrevizContent,
     ProjectionLine as CanvasProjectionLine, ProjectionPurpose as CanvasProjectionPurpose,
-    ReferenceView, SemanticNodeRole, Size, ViewPatch, Viewport,
+    NodeLayout, SemanticNodeRole, Size, ViewPatch, Viewport,
 };
 pub use connectors::{
     A2aCardSummary, ApprovalDigest, BrowserEvent as ConnectorBrowserViewEvent, BrowserInput,
@@ -89,9 +89,9 @@ pub use crate::semantic::{
     SemanticRelinkRequest, SemanticRelinkScope,
 };
 pub use crate::semantic_canvas::{
-    MOUNT_ROW_STEP, SemanticCanvasCopyReceipt, SemanticCanvasCreation, SemanticCanvasEdit,
+    MOUNT_ROW_STEP, SemanticCanvasCopyReceipt, auto_place_canvas_cards, SemanticCanvasCreation, SemanticCanvasEdit,
     SemanticCanvasMount, SemanticCanvasPaste, SemanticCanvasReceipt, SemanticCanvasView,
-    SemanticEntityMountReceipt, SemanticImageDrop, SemanticImageDropReceipt,
+    SemanticImageDrop, SemanticImageDropReceipt,
     SemanticImagePlacement, SemanticInputBindingRequest, SemanticInputRemoval, SemanticMediaImport,
     SemanticMediaImportReceipt, SemanticMediaMount, SemanticScratchMove, SemanticSymbolDeleteImpact,
 };

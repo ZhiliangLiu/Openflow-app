@@ -12,7 +12,7 @@ use agent::{
 };
 #[cfg(target_os = "macos")]
 use agent::{WorkspaceDirectoryEntry, WorkspaceFileMetadata};
-use canvas::CanvasDocumentV2;
+use canvas::CanvasDocument;
 use project_model::{Diagnostic, Severity};
 use serde_json::{Value, json};
 use types::{CancellationToken, RunId};
@@ -1006,7 +1006,7 @@ async fn is_canvas_file(
     {
         Ok(content) => {
             let (bytes, _) = content.into_parts();
-            Ok(CanvasDocumentV2::parse(&bytes).is_ok())
+            Ok(CanvasDocument::parse(&bytes).is_ok())
         }
         Err(WorkspaceError::Cancelled) => Err(AgentError::Cancelled),
         Err(_) => Ok(false),
