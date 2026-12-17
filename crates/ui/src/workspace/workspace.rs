@@ -3716,23 +3716,23 @@ impl WorkspaceShell {
             let close_all = context_workspace.clone();
             let reopen = context_workspace.clone();
             AppMenu::new()
-                .item(close_item.on_select(move |_, _, cx| {
-                    run_workspace_action(&close, cx, |this, window, cx| {
+                .item(close_item.on_select(move |_, window, cx| {
+                    run_workspace_action(&close, window, cx, |this, window, cx| {
                         this.close_tab(close_target.clone(), window, cx)
                     });
                 }))
                 .item(
                     AppMenuItem::new(t!("workspace.tab.close_others"))
                         .disabled(context_targets.len() <= 1)
-                        .on_select(move |_, _, cx| {
-                            run_workspace_action(&close_others, cx, |this, window, cx| {
+                        .on_select(move |_, window, cx| {
+                            run_workspace_action(&close_others, window, cx, |this, window, cx| {
                                 this.close_others(close_others_target.clone(), window, cx)
                             });
                         }),
                 )
                 .item(
-                    AppMenuItem::new(t!("workspace.tab.close_all")).on_select(move |_, _, cx| {
-                        run_workspace_action(&close_all, cx, |this, window, cx| {
+                    AppMenuItem::new(t!("workspace.tab.close_all")).on_select(move |_, window, cx| {
+                        run_workspace_action(&close_all, window, cx, |this, window, cx| {
                             this.close_all(window, cx)
                         });
                     }),
@@ -3742,8 +3742,8 @@ impl WorkspaceShell {
                     AppMenuItem::new(t!("workspace.tab.reopen"))
                         .action(Box::new(ReopenWorkspaceTab))
                         .disabled(closed_count == 0)
-                        .on_select(move |_, _, cx| {
-                            run_workspace_action(&reopen, cx, |this, window, cx| {
+                        .on_select(move |_, window, cx| {
+                            run_workspace_action(&reopen, window, cx, |this, window, cx| {
                                 this.reopen_closed(window, cx)
                             });
                         }),
@@ -5665,18 +5665,18 @@ fn workspace_more_menu_item(
     let item = AppMenuItem::new(t!(action.label_key())).icon(action.icon());
     let workspace = workspace.clone();
     match action {
-        WorkspaceMoreAction::VersionHistory => item.on_select(move |_, _, cx| {
-            run_workspace_action(&workspace, cx, |workspace, window, cx| {
+        WorkspaceMoreAction::VersionHistory => item.on_select(move |_, window, cx| {
+            run_workspace_action(&workspace, window, cx, |workspace, window, cx| {
                 workspace.open_version_history(window, cx);
             });
         }),
-        WorkspaceMoreAction::Trash => item.on_select(move |_, _, cx| {
-            run_workspace_action(&workspace, cx, |workspace, window, cx| {
+        WorkspaceMoreAction::Trash => item.on_select(move |_, window, cx| {
+            run_workspace_action(&workspace, window, cx, |workspace, window, cx| {
                 workspace.open_trash(window, cx);
             });
         }),
-        WorkspaceMoreAction::CreativeStudio => item.on_select(move |_, _, cx| {
-            run_workspace_action(&workspace, cx, |workspace, window, cx| {
+        WorkspaceMoreAction::CreativeStudio => item.on_select(move |_, window, cx| {
+            run_workspace_action(&workspace, window, cx, |workspace, window, cx| {
                 workspace.open_creative_drawer(CreativeStudioDrawer::RoughCutStrip, window, cx);
             });
         }),
@@ -5685,12 +5685,11 @@ fn workspace_more_menu_item(
 
 fn run_workspace_action(
     workspace: &WeakEntity<WorkspaceShell>,
+    window: &mut Window,
     cx: &mut App,
     action: impl FnOnce(&mut WorkspaceShell, &mut Window, &mut Context<WorkspaceShell>),
 ) {
-    if let Err(error) =
-        workspace.update_in(cx, |workspace, window, cx| action(workspace, window, cx))
-    {
+    if let Err(error) = workspace.update(cx, |workspace, cx| action(workspace, window, cx)) {
         logging::warn!(reason = ?error, "workspace action failed");
     }
 }

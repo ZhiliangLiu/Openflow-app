@@ -9,7 +9,9 @@ use app::{
     WorkspacePath,
 };
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AppContext as _, Entity, SharedString, TestAppContext, point, px, size};
+use gpui_kit::{
+    AppContext as _, Entity, Modifiers, SharedString, TestAppContext, point, px, size,
+};
 use project_model::{
     BudgetPolicy, MatrixAxis, MatrixShootSpec, ProjectBudgetLedger, RecipeNodeTemplate,
     RecipeParamKind, RecipeParamSpec, SubgraphRecipe,
@@ -326,6 +328,41 @@ fn creative_drawers_load_selected_node_candidates_and_script_context(cx: &mut Te
         assert!(state.audio_first.is_some());
     });
 
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn workspace_more_menu_opens_creative_studio_drawer(cx: &mut TestAppContext) {
+    let _locale_guard = ui::i18n::scope_locale(ui::i18n::LocalePreference::En, None);
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    install_test_theme(cx);
+    let canvas_path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
+    let (shell, window) = open_shell(&handle, &runtime, cx, &canvas_path);
+    wait_until(&runtime, window, "workspace canvas", |window| {
+        window.update(|_, cx| shell.read(cx).has_semantic_canvas())
+    });
+    window.update(|window, cx| window.click(SharedString::from("workspace-more"), cx));
+    let bounds = window.update(|window, cx| {
+        window.render_frame(cx);
+        window
+            .within("popup-menu")
+            .find_by_label("Creative Studio")
+            .bounds()
+    });
+    window.simulate_click(bounds.center(), Modifiers::default());
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            shell.read(cx).creative_studio_state(cx).active_drawer,
+            CreativeStudioDrawer::RoughCutStrip
+        );
+        assert!(window.try_find("studio-drawer-close").is_some());
+    });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
