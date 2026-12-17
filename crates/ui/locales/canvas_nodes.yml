@@ -101,9 +101,6 @@ node.run_bar.state.running:
 node.run_bar.state.gate:
   en: 'Waiting after this layer'
   zh-CN: '等待本层确认'
-node.run_bar.state.requote:
-  en: 'Price changed'
-  zh-CN: '报价已变更'
 node.run_bar.state.finished:
   en: 'Finished'
   zh-CN: '已完成'
@@ -161,12 +158,15 @@ node.run_bar.plan:
 node.run_bar.planning:
   en: 'Collecting nodes and prices…'
   zh-CN: '正在收集节点与报价…'
-node.run_bar.automatic:
-  en: 'Automatic cascade'
-  zh-CN: '自动级联'
-node.run_bar.step:
-  en: 'Step with gate'
-  zh-CN: '逐层审批'
+node.run_bar.run:
+  en: 'Run'
+  zh-CN: '运行'
+node.run_bar.pause_after_layer:
+  en: 'Pause after each layer'
+  zh-CN: '每层完成后暂停'
+node.run_bar.pause_after_layer_hint:
+  en: 'Choose results before continuing'
+  zh-CN: '完成后挑选结果再继续'
 node.run_bar.layer:
   en: 'Layer %{layer} · %{count} nodes'
   zh-CN: '第 %{layer} 层 · %{count} 个节点'
@@ -218,15 +218,6 @@ node.run_bar.gate:
 node.run_bar.continue:
   en: 'Continue'
   zh-CN: '继续'
-node.run_bar.requote_title:
-  en: 'The actual price differs from the plan'
-  zh-CN: '实际报价与计划不同'
-node.run_bar.requote_detail:
-  en: 'Confirm to run %{count} nodes with the new price'
-  zh-CN: '确认以新报价运行 %{count} 个节点'
-node.run_bar.requote_confirm:
-  en: 'Accept new price'
-  zh-CN: '接受新报价'
 node.run_bar.outcome.reused:
   en: 'Reused'
   zh-CN: '已复用'
@@ -461,9 +452,21 @@ workspace.inspector.generation.params_reset_set:
 workspace.inspector.generation.params_reset_removed:
   en: '%{parameter} %{old} → removed'
   zh-CN: '%{parameter} %{old} → 已移除'
-workspace.inspector.generation.confirmation_in_run_bar:
-  en: 'Confirmation is waiting in the run bar'
-  zh-CN: '请前往运行栏确认'
+workspace.inspector.generation.locked:
+  en: 'This node is locked; unlock it before generating'
+  zh-CN: '此节点已锁定，请先解锁再生成'
+workspace.inspector.generation.confirm_title:
+  en: 'Confirm before generating'
+  zh-CN: '生成前请确认'
+workspace.inspector.generation.confirm_generate:
+  en: 'Generate anyway'
+  zh-CN: '仍要生成'
+workspace.inspector.generation.upstream_stale:
+  en: 'Upstream “%{name}” is out of date; generation will continue with its current output.'
+  zh-CN: '上游「%{name}」结果已过时，将使用现有结果继续生成。'
+workspace.inspector.generation.upstream_missing:
+  en: 'Upstream “%{name}” has no result yet; generation may fail.'
+  zh-CN: '上游「%{name}」尚无结果，生成可能失败。'
 workspace.inspector.scratch_generation.title:
   en: 'Generate image'
   zh-CN: '生成图片'

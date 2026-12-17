@@ -18,6 +18,6 @@ For the Simplified Chinese edition, see [简体中文用户指南](../zh-CN/READ
 
 ## Conventions Used in This Guide
 
-- **UI labels** appear in inline code or bold text matching the exact English interface strings (for example, `New project…`, `Automatic cascade`, `Version history`).
+- **UI labels** appear in inline code or bold text matching the exact English interface strings (for example, `New project…`, `Pause after each layer`, `Version history`).
 - **Keyboard shortcuts** list the macOS key first and the Windows/Linux key second (for example, `Cmd/Ctrl+K`).
 - **Project paths** are shown relative to your project root folder (for example, `openflow.toml`, `entities/`, `docs/`, `canvases/<canvas>/`, `media/`).

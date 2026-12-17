@@ -516,30 +516,14 @@ pub enum SemanticProviderRequest {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SemanticPriceAuthorization {
-    per_node_maximums: BTreeMap<NodeKey, Option<f64>>,
-    cumulative_cap: Option<f64>,
     expires_at_milliseconds: Option<u64>,
 }
 
 impl SemanticPriceAuthorization {
-    pub(crate) fn new(
-        per_node_maximums: BTreeMap<NodeKey, Option<f64>>,
-        cumulative_cap: Option<f64>,
-        expires_at_milliseconds: Option<u64>,
-    ) -> Self {
+    pub(crate) fn new(expires_at_milliseconds: Option<u64>) -> Self {
         Self {
-            per_node_maximums,
-            cumulative_cap,
             expires_at_milliseconds,
         }
-    }
-
-    pub(crate) fn per_node_maximums(&self) -> &BTreeMap<NodeKey, Option<f64>> {
-        &self.per_node_maximums
-    }
-
-    pub(crate) fn cumulative_cap(&self) -> Option<f64> {
-        self.cumulative_cap
     }
 
     pub(crate) fn expires_at_milliseconds(&self) -> Option<u64> {
@@ -976,10 +960,6 @@ fn quote_state(price: Option<ProviderPrice>) -> RunQuoteState {
     }
 }
 
-fn price_total(state: &RunQuoteState) -> Option<f64> {
-    state.price().and_then(|price| price.total_amount)
-}
-
 fn semantic_price_cache_key(
     identity: &SemanticProviderIdentity,
     request: &PriceRequest,
@@ -1015,30 +995,11 @@ fn semantic_price_cache_key(
     Ok(key)
 }
 
-fn price_authorization(entries: &[RunQuoteEntry]) -> SemanticPriceAuthorization {
-    let mut per_node_maximums = BTreeMap::new();
-    let mut cumulative_cap: Option<f64> = Some(0.0);
-    for entry in entries {
-        if !matches!(entry.reason(), RunQuoteReason::Scheduled { .. }) {
-            continue;
-        }
-        let total = price_total(entry.quote());
-        per_node_maximums.insert(entry.node().clone(), total);
-        match total {
-            Some(total) => {
-                if let Some(cap) = cumulative_cap.as_mut() {
-                    *cap += total;
-                }
-            }
-            None => cumulative_cap = None,
-        }
-    }
+fn price_authorization() -> SemanticPriceAuthorization {
     let authorized_at = now_milliseconds();
-    SemanticPriceAuthorization::new(
-        per_node_maximums,
-        cumulative_cap,
-        Some(authorized_at.saturating_add(SEMANTIC_QUOTE_TTL_MILLIS)),
-    )
+    SemanticPriceAuthorization::new(Some(
+        authorized_at.saturating_add(SEMANTIC_QUOTE_TTL_MILLIS),
+    ))
 }
 
 fn requoted_quote(quote: &RunQuote, node: &NodeKey, state: RunQuoteState) -> RunQuote {
@@ -1059,7 +1020,7 @@ fn requoted_quote(quote: &RunQuote, node: &NodeKey, state: RunQuoteState) -> Run
             }
         })
         .collect::<Vec<_>>();
-    let authorization = price_authorization(&entries);
+    let authorization = price_authorization();
     let binding = quote.binding();
     let binding = RunQuoteBinding::new(
         binding.targets().to_vec(),
@@ -1081,64 +1042,9 @@ fn requoted_quote(quote: &RunQuote, node: &NodeKey, state: RunQuoteState) -> Run
     )
 }
 
-fn within_price_limits(
-    quote: &RunQuote,
-    node: &NodeKey,
-    total: Option<f64>,
-    consumed: f64,
-) -> bool {
-    let Some(authorization) = quote.binding().price_authorization() else {
-        return true;
-    };
-    let Some(total) = total else {
-        return true;
-    };
-    if let Some(Some(maximum)) = authorization.per_node_maximums().get(node)
-        && total > maximum + f64::EPSILON
-    {
-        return false;
-    }
-    if let Some(cap) = authorization.cumulative_cap()
-        && consumed + total > cap + f64::EPSILON
-    {
-        return false;
-    }
-    true
-}
-
 fn failed_outcome(node: &NodeKey, error: &AppError) -> SemanticRunOutcome {
     SemanticRunOutcome::new(node.clone(), RunDisposition::Failed)
         .with_diagnostics(vec![diagnostic_from_error(error)])
-}
-
-struct SemanticPriceApproval<'a> {
-    project_id: u64,
-    project_summary: &'a ProjectSummary,
-    task_id: &'a TaskId,
-    execution_id: u64,
-    cancel: &'a CancellationToken,
-    unknown_authorized: bool,
-    consumed: f64,
-}
-
-impl<'a> SemanticPriceApproval<'a> {
-    fn new(
-        project_id: u64,
-        project_summary: &'a ProjectSummary,
-        task_id: &'a TaskId,
-        execution_id: u64,
-        cancel: &'a CancellationToken,
-    ) -> Self {
-        Self {
-            project_id,
-            project_summary,
-            task_id,
-            execution_id,
-            cancel,
-            unknown_authorized: false,
-            consumed: 0.0,
-        }
-    }
 }
 
 impl AppHandle {
@@ -1472,7 +1378,7 @@ impl AppHandle {
         let output_baselines = self
             .capture_output_baselines(&scope, &closure, &cancel)
             .await?;
-        let authorization = price_authorization(&entries);
+        let authorization = price_authorization();
         let binding = RunQuoteBinding::new(
             targets.clone(),
             closure,
@@ -1549,103 +1455,21 @@ impl AppHandle {
         }
     }
 
-    async fn approve_semantic_requote(
-        &self,
-        project_id: u64,
-        project_summary: &ProjectSummary,
-        task_id: &TaskId,
-        execution_id: u64,
-        cancel: &CancellationToken,
-        quote: &RunQuote,
-    ) -> Result<bool, AppError> {
-        let request = ApprovalRequest::SemanticGenerationRequote {
-            quote: quote.clone(),
-        };
-        match self
-            .request_semantic_approval(
-                project_id,
-                project_summary,
-                task_id,
-                execution_id,
-                cancel,
-                request,
-            )
-            .await
-        {
-            Ok(ApprovalDecision::Approve) => Ok(true),
-            Ok(_) => Ok(false),
-            Err(error) if error.code().as_str() == "app.cancelled" => Err(error),
-            Err(_) => Ok(false),
-        }
-    }
-
-    async fn authorize_semantic_price(
-        &self,
+    fn apply_semantic_price(
         quote: &mut RunQuote,
         node: &NodeKey,
         actual: Option<ProviderPrice>,
-        approval: &mut SemanticPriceApproval<'_>,
-    ) -> Result<bool, AppError> {
+    ) {
         let desired = quote_state(actual);
         let current = quote
             .entries()
             .iter()
             .find(|entry| entry.node() == node)
             .map(|entry| entry.quote().clone());
-        let total = price_total(&desired);
-        if matches!(desired, RunQuoteState::Unknown) {
-            if current == Some(RunQuoteState::Unknown) && approval.unknown_authorized {
-                return Ok(true);
-            }
-            let updated = match current {
-                Some(RunQuoteState::Unknown) => quote.clone(),
-                Some(RunQuoteState::PendingUpstream) | Some(RunQuoteState::Known(_)) | None => {
-                    requoted_quote(quote, node, RunQuoteState::Unknown)
-                }
-            };
-            if self
-                .approve_semantic_requote(
-                    approval.project_id,
-                    approval.project_summary,
-                    approval.task_id,
-                    approval.execution_id,
-                    approval.cancel,
-                    &updated,
-                )
-                .await?
-            {
-                *quote = updated;
-                approval.unknown_authorized = true;
-                return Ok(true);
-            }
-            return Ok(false);
+        if current.as_ref() == Some(&desired) {
+            return;
         }
-        let unchanged = current.as_ref() == Some(&desired);
-        if unchanged && within_price_limits(quote, node, total, approval.consumed) {
-            if let Some(total) = total {
-                approval.consumed += total;
-            }
-            return Ok(true);
-        }
-        let updated = requoted_quote(quote, node, desired);
-        if self
-            .approve_semantic_requote(
-                approval.project_id,
-                approval.project_summary,
-                approval.task_id,
-                approval.execution_id,
-                approval.cancel,
-                &updated,
-            )
-            .await?
-        {
-            *quote = updated;
-            if let Some(total) = total {
-                approval.consumed += total;
-            }
-            return Ok(true);
-        }
-        Ok(false)
+        *quote = requoted_quote(quote, node, desired);
     }
 
     async fn execute_semantic_node(
@@ -1869,13 +1693,6 @@ impl AppHandle {
         }
         let mut blocked: HashSet<NodeKey> = HashSet::new();
         let mut cancelled = false;
-        let mut approval = SemanticPriceApproval::new(
-            project_id,
-            &project_summary,
-            &task_id,
-            execution_id,
-            &cancel,
-        );
         for (layer_index, layer) in quote.layers().iter().enumerate() {
             if cancel.is_cancelled() {
                 cancelled = true;
@@ -1939,13 +1756,7 @@ impl AppHandle {
                 let price = self
                     .price_prepared_request(&client, &prepared, true, &cancel)
                     .await?;
-                let authorized = self
-                    .authorize_semantic_price(&mut current_quote, node, price, &mut approval)
-                    .await?;
-                if !authorized {
-                    cancelled = true;
-                    break;
-                }
+                Self::apply_semantic_price(&mut current_quote, node, price);
                 prepared_nodes.push((node.clone(), prepared));
             }
             if cancelled {
@@ -2174,7 +1985,6 @@ fn plan_layered_nodes(
 
 fn plan_single_node(scope: &SemanticRunScope, targets: &[NodeKey]) -> SemanticLayers {
     let mut layers = Vec::new();
-    let mut reused = Vec::new();
     let mut skipped = Vec::new();
     let target_scope = targets
         .first()
@@ -2190,8 +2000,6 @@ fn plan_single_node(scope: &SemanticRunScope, targets: &[NodeKey]) -> SemanticLa
         };
         if row.generation_locked() {
             skipped.push(SkippedNode::new(node.id().clone(), SkipReason::Locked));
-        } else if scope.snapshot().core().freshness_in(node) == Some(Freshness::Fresh) {
-            reused.push(node.clone());
         } else {
             layers.push(vec![node.clone()]);
         }
@@ -2199,7 +2007,7 @@ fn plan_single_node(scope: &SemanticRunScope, targets: &[NodeKey]) -> SemanticLa
     SemanticLayers {
         scope: target_scope,
         layers,
-        reused,
+        reused: Vec::new(),
         skipped,
     }
 }

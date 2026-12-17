@@ -2892,8 +2892,7 @@ fn approval_activity_detail(approval: &app::PendingApproval) -> String {
                 files
             }
         }
-        ApprovalRequest::SemanticGenerationGate { .. }
-        | ApprovalRequest::SemanticGenerationRequote { .. } => {
+        ApprovalRequest::SemanticGenerationGate { .. } => {
             t!("home.activity.approval_generation").into_owned()
         }
         _ => String::new(),

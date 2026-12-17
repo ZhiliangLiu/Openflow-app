@@ -1014,10 +1014,6 @@ impl PendingQuestion {
 }
 
 #[derive(Clone)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a requote approval carries the complete run quote by design"
-)]
 #[non_exhaustive]
 pub enum ApprovalRequest {
     ProcessLaunch {
@@ -1048,9 +1044,6 @@ pub enum ApprovalRequest {
         quote: TaskId,
         layer: usize,
         candidates: Vec<CandidateTake>,
-    },
-    SemanticGenerationRequote {
-        quote: RunQuote,
     },
 }
 

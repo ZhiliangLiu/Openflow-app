@@ -774,30 +774,6 @@ impl WorkspaceShell {
                     this.reset_columns(cx);
                     cx.notify();
                 }
-                SemanticInspectorEvent::RunGeneration { node } => {
-                    let Ok(symbol) = app::SymbolId::parse(node) else {
-                        return;
-                    };
-                    let Some(canvas) = this.semantic_canvas.clone() else {
-                        Toast::info(t!("workspace.inspector.no_canvas").into_owned())
-                            .push(window, cx);
-                        return;
-                    };
-                    if this.run_active(cx) {
-                        Toast::info(t!("workspace.inspector.run_in_progress").into_owned())
-                            .push(window, cx);
-                        return;
-                    }
-                    if this.mode == CenterMode::Document {
-                        this.set_mode(CenterMode::Canvas, cx);
-                    }
-                    let key = this.app_state.read(cx).node_key(&symbol);
-                    let run_bar = canvas.read(cx).run_bar().clone();
-                    run_bar.update(cx, |bar, cx| {
-                        bar.set_targets(vec![key], cx);
-                        bar.plan(cx);
-                    });
-                }
             },
         );
         shell._subscriptions.push(inspector_subscription);
@@ -3412,7 +3388,6 @@ impl WorkspaceShell {
                 RunBarPhase::Planning
                     | RunBarPhase::Running
                     | RunBarPhase::Gate
-                    | RunBarPhase::Requote
             )
         })
     }

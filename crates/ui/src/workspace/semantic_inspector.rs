@@ -123,9 +123,6 @@ pub enum SemanticInspectorEvent {
         address: Option<String>,
         node: Option<String>,
     },
-    RunGeneration {
-        node: String,
-    },
     OpenInAssistant {
         session: app::SessionFile,
         node: String,
@@ -275,6 +272,13 @@ struct GenerationRunStatus {
     cancellable: bool,
 }
 
+#[derive(Clone, Debug)]
+struct GenerationConfirmation {
+    node: app::SymbolId,
+    quote: app::RunQuote,
+    warnings: Vec<SharedString>,
+}
+
 impl GenerationRunStatus {
     fn label_key(&self) -> &'static str {
         match self.status {
@@ -387,21 +391,44 @@ fn select_options_changed(
     cached != options || selected != (!current.is_empty()).then_some(current)
 }
 
-fn generation_plan_can_run_directly(quote: &app::RunQuote) -> bool {
-    if quote.layers().is_empty() {
-        return false;
-    }
-    quote.entries().iter().all(|entry| {
-        if !entry.diagnostics().is_empty() {
-            return false;
+fn upstream_generation_warnings(
+    snapshot: &app::SemanticSnapshot,
+    node: &app::NodeKey,
+) -> Vec<SharedString> {
+    let core = snapshot.core();
+    let mut warnings = Vec::new();
+    for dependency in core.dependencies_in(node) {
+        let Some(row) = core.row_in_scope(dependency.scope(), dependency.id().as_str()) else {
+            continue;
+        };
+        if row.category() != app::SymbolCategory::GenerationNode {
+            continue;
         }
-        match entry.reason() {
-            app::RunQuoteReason::Scheduled { prerequisite } => {
-                !prerequisite && matches!(entry.quote(), app::RunQuoteState::Known(_))
+        let name = row.display_name().to_owned();
+        match core.freshness_in(dependency) {
+            Some(app::Freshness::Stale | app::Freshness::UnverifiedOutput) => {
+                warnings.push(
+                    t!("workspace.inspector.generation.upstream_stale", name = name)
+                        .into_owned()
+                        .into(),
+                );
             }
-            _ => true,
+            Some(
+                app::Freshness::MissingOutput
+                | app::Freshness::PendingFacts
+                | app::Freshness::Invalid,
+            ) => {
+                warnings.push(
+                    t!("workspace.inspector.generation.upstream_missing", name = name)
+                        .into_owned()
+                        .into(),
+                );
+            }
+            Some(app::Freshness::Fresh) | None => {}
+            _ => {}
         }
-    })
+    }
+    warnings
 }
 
 struct ConflictState {
@@ -636,7 +663,7 @@ pub struct SemanticInspector {
     generation_schema_error: Option<SharedString>,
     generation_busy: bool,
     generation_error: Option<SharedString>,
-    generation_notice: Option<SharedString>,
+    generation_confirmation: Option<GenerationConfirmation>,
     incompatible_params: BTreeSet<String>,
     thumbnails: Entity<ThumbnailCache>,
     extraction: Entity<ExtractionService>,
@@ -980,7 +1007,7 @@ impl SemanticInspector {
             generation_schema_error: None,
             generation_busy: false,
             generation_error: None,
-            generation_notice: None,
+            generation_confirmation: None,
             incompatible_params: BTreeSet::new(),
             thumbnails,
             extraction,
@@ -1852,7 +1879,7 @@ impl SemanticInspector {
         self.generation_schema_error = None;
         self.generation_busy = false;
         self.generation_error = None;
-        self.generation_notice = None;
+        self.generation_confirmation = None;
         self.generation_kind = None;
         self.generation_params_expanded = true;
         self.incompatible_params.clear();
@@ -2611,11 +2638,9 @@ impl SemanticInspector {
                 }
                 return;
             }
-            let quote = crate::state::runtime::run_task(handle.plan_semantic_run(vec![
-                node_key.clone(),
-            ]))
-            .await
-            .unwrap_or_else(|_| Err(crate::state::runtime::runtime_unavailable()));
+            let quote = crate::state::runtime::run_task(handle.plan_semantic_node(node_key.clone()))
+                .await
+                .unwrap_or_else(|_| Err(crate::state::runtime::runtime_unavailable()));
             let quote = match quote {
                 Ok(quote) => quote,
                 Err(error) => {
@@ -2639,7 +2664,7 @@ impl SemanticInspector {
                     return;
                 }
             };
-            let task = match handle.run_semantic_plan(quote, app::CascadeMode::Automatic) {
+            let task = match handle.run_semantic_plan(quote, app::CascadeMode::Single) {
                 Ok(task) => task,
                 Err(error) => {
                     if let Err(report) = this.update_in(cx, |inspector, window, cx| {
@@ -9247,6 +9272,14 @@ impl Render for SemanticInspector {
         body = body.child(identity);
         let footer = is_generation
             .then(|| self.generation_footer(&row, &snapshot, generation_output, window, cx));
+        let current_generation_node = self.generation_node.clone();
+        let confirmation_panel = self
+            .generation_confirmation
+            .clone()
+            .filter(|confirmation| {
+                Some(confirmation.node.as_str()) == current_generation_node.as_deref()
+            })
+            .map(|confirmation| self.generation_confirmation_panel(&confirmation, cx));
         let width_probe = inspector_width_probe(cx.weak_entity(), self.inspector_width);
         v_flex()
             .relative()
@@ -9271,6 +9304,9 @@ impl Render for SemanticInspector {
                         ),
                 ),
             )
+            .when_some(confirmation_panel, |panel, confirmation| {
+                panel.child(confirmation)
+            })
             .when_some(footer, |panel, footer| panel.child(footer))
             .child(self.reference_details.clone())
             .into_any_element()
@@ -9295,7 +9331,11 @@ impl SemanticInspector {
         let configured = self.generation_recipe.as_ref().is_some_and(|recipe| {
             !recipe.provider.trim().is_empty() && !recipe.model.trim().is_empty()
         });
-        let can_generate = !self.saving && !self.generation_busy && !running && configured;
+        let confirming = self.generation_confirmation.as_ref().is_some_and(|confirmation| {
+            Some(confirmation.node.as_str()) == self.generation_node.as_deref()
+        });
+        let can_generate =
+            !self.saving && !self.generation_busy && !running && configured && !confirming;
         let has_image_output = has_output && row.generation_kind() == Some(GenerationKind::Image);
         let preview = action_button(
             "generation-header-preview",
@@ -9350,7 +9390,9 @@ impl SemanticInspector {
         } else if self.saving || self.generation_busy {
             generate = generate.tooltip(t!("workspace.inspector.generation.saving").into_owned());
         }
-        let trailing = if running {
+        let trailing = if confirming {
+            div().into_any_element()
+        } else if running {
             action_button("generation-cancel-run", cancellable, cx)
                 .danger()
                 .label(t!("workspace.inspector.generation.cancel"))
@@ -9877,7 +9919,7 @@ impl SemanticInspector {
             self.generation_preview_expanded = false;
             self.incompatible_params.clear();
             self.generation_error = None;
-            self.generation_notice = None;
+            self.generation_confirmation = None;
             self.inputs_frame_editor = None;
             self.inputs_error = None;
             self.generation_params_expanded = true;
@@ -9901,6 +9943,9 @@ impl SemanticInspector {
                         let text = editor.read(cx).source_text().to_owned();
                         let programmatic = inspector.programmatic_prompt.as_deref()
                             == Some(text.as_str());
+                        if !programmatic {
+                            inspector.generation_confirmation = None;
+                        }
                         if !programmatic
                             && inspector.generation_preview.is_some()
                             && inspector.generation_preview_expanded
@@ -10454,7 +10499,6 @@ impl SemanticInspector {
         self._generation_param_subscriptions.clear();
         self.incompatible_params.clear();
         self.generation_error = None;
-        self.generation_notice = None;
         self.saving = true;
         self.generation_busy = true;
         self.sync_generation_selects(&provider, &model, window, cx);
@@ -10636,10 +10680,11 @@ impl SemanticInspector {
         let edit = generation_recipe_edit(&current, &next);
         let expected = app::FileRevision::from_bytes(source.as_bytes());
         let handle = self.app_state.read(cx).handle().clone();
+        let upstream_warnings = upstream_generation_warnings(&snapshot, &node_key);
         self.generation_busy = true;
         self.saving = true;
         self.generation_error = None;
-        self.generation_notice = None;
+        self.generation_confirmation = None;
         self.app_state.update(cx, |state, cx| {
             state.begin_generation_start(node.clone(), cx);
         });
@@ -10666,11 +10711,9 @@ impl SemanticInspector {
                 }
                 return;
             }
-            let quote = crate::state::runtime::run_task(
-                handle.plan_semantic_run(vec![node_key.clone()]),
-            )
-            .await
-                    .unwrap_or_else(|_| Err(crate::state::runtime::runtime_unavailable()));
+            let quote = crate::state::runtime::run_task(handle.plan_semantic_node(node_key.clone()))
+                .await
+                .unwrap_or_else(|_| Err(crate::state::runtime::runtime_unavailable()));
             let quote = match quote {
                 Ok(quote) => quote,
                 Err(error) => {
@@ -10699,7 +10742,7 @@ impl SemanticInspector {
                         state.end_generation_start(&node, cx);
                     });
                     inspector.sync_from_snapshot(window, cx);
-                    inspector.generation_notice = None;
+                    inspector.generation_confirmation = None;
                     inspector.generation_error = Some(message.clone());
                     Toast::error(message).push(window, cx);
                     window.refresh();
@@ -10709,30 +10752,74 @@ impl SemanticInspector {
                 }
                 return;
             }
-            if !generation_plan_can_run_directly(&quote) {
+            let scheduled = quote
+                .layers()
+                .iter()
+                .flatten()
+                .any(|key| key.id() == &node);
+            if !scheduled {
                 if let Err(report) = this.update_in(cx, |inspector, window, cx| {
                     inspector.generation_busy = false;
                     inspector.saving = false;
                     inspector.app_state.update(cx, |state, cx| {
                         state.end_generation_start(&node, cx);
                     });
-                    inspector.sync_from_snapshot(window, cx);
-                    inspector.generation_error = None;
-                    inspector.generation_notice = Some(
-                        t!("workspace.inspector.generation.confirmation_in_run_bar")
-                            .into_owned()
-                            .into(),
-                    );
-                    cx.emit(SemanticInspectorEvent::RunGeneration {
-                        node: node.as_str().to_owned(),
-                    });
+                    let message: SharedString = t!("workspace.inspector.generation.locked")
+                        .into_owned()
+                        .into();
+                    inspector.generation_error = Some(message.clone());
+                    Toast::error(message).push(window, cx);
+                    window.refresh();
                     cx.notify();
                 }) {
-                    logging::warn!(reason = ?report, "generation handoff update failed");
+                    logging::warn!(reason = ?report, "generation locked update failed");
                 }
                 return;
             }
-            let task = match handle.run_semantic_plan(quote, app::CascadeMode::Automatic) {
+            let warnings = upstream_warnings;
+            if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+                if warnings.is_empty() {
+                    inspector.start_single_generation(node.clone(), quote, window, cx);
+                    cx.notify();
+                    return;
+                }
+                inspector.generation_busy = false;
+                inspector.saving = false;
+                inspector.app_state.update(cx, |state, cx| {
+                    state.end_generation_start(&node, cx);
+                });
+                inspector.generation_confirmation = Some(GenerationConfirmation {
+                    node: node.clone(),
+                    quote,
+                    warnings,
+                });
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?report, "generation confirmation update failed");
+            }
+        })
+        .detach();
+    }
+
+    fn start_single_generation(
+        &mut self,
+        node: app::SymbolId,
+        quote: app::RunQuote,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self.app_state.read(cx).handle().clone();
+        self.generation_busy = true;
+        self.saving = false;
+        self.generation_error = None;
+        self.generation_confirmation = None;
+        self.app_state.update(cx, |state, cx| {
+            state.begin_generation_start(node.clone(), cx);
+        });
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let task = match handle.run_semantic_plan(quote, app::CascadeMode::Single) {
                 Ok(task) => task,
                 Err(error) => {
                     if let Err(report) = this.update_in(cx, |inspector, window, cx| {
@@ -10747,7 +10834,10 @@ impl SemanticInspector {
                         window.refresh();
                         cx.notify();
                     }) {
-                        logging::warn!(reason = ?report, "generation start error update failed");
+                        logging::warn!(
+                            reason = ?report,
+                            "generation start error update failed"
+                        );
                     }
                     return;
                 }
@@ -10796,6 +10886,86 @@ impl SemanticInspector {
             }
         })
         .detach();
+    }
+
+    fn confirm_single_generation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving || self.generation_busy || self.generation_run_active(cx) {
+            return;
+        }
+        let Some(confirmation) = self.generation_confirmation.take() else {
+            return;
+        };
+        self.start_single_generation(confirmation.node, confirmation.quote, window, cx);
+    }
+
+    fn cancel_single_generation(&mut self, cx: &mut Context<Self>) {
+        self.generation_confirmation = None;
+        cx.notify();
+    }
+
+    fn generation_confirmation_panel(
+        &self,
+        confirmation: &GenerationConfirmation,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let warnings = confirmation
+            .warnings
+            .iter()
+            .map(SharedString::to_string)
+            .collect::<Vec<_>>()
+            .join(" ");
+        v_flex()
+            .id("generation-confirmation")
+            .test_support()
+            .w_full()
+            .flex_shrink_0()
+            .gap(theme.style.space.control_gap)
+            .px(theme.style.layout.inspector_padding)
+            .py(theme.style.space.control_gap)
+            .border_t(theme.style.border.divider_width)
+            .border_color(theme.border_hairline())
+            .bg(theme.colors.surface.panel)
+            .child(
+                InlineAlert::new(
+                    "generation-confirmation-alert",
+                    t!("workspace.inspector.generation.confirm_title"),
+                )
+                .tone(StatusTone::Warning)
+                .detail(warnings),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        action_button_sized(
+                            "generation-confirm-cancel",
+                            true,
+                            ComponentSize::Small,
+                            cx,
+                        )
+                        .label(t!("shell.action.cancel"))
+                        .on_click(cx.listener(|inspector, _, _, cx| {
+                            inspector.cancel_single_generation(cx);
+                        })),
+                    )
+                    .child(
+                        action_button_sized(
+                            "generation-confirm-generate",
+                            true,
+                            ComponentSize::Small,
+                            cx,
+                        )
+                        .primary()
+                        .label(t!("workspace.inspector.generation.confirm_generate"))
+                        .on_click(cx.listener(|inspector, _, window, cx| {
+                            inspector.confirm_single_generation(window, cx);
+                        })),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn refresh_generation_references(&mut self, cx: &mut Context<Self>) {
@@ -10916,6 +11086,7 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.generation_confirmation = None;
         let Some(node) = self.generation_node_id() else {
             return;
         };
@@ -10949,7 +11120,6 @@ impl SemanticInspector {
         let handle = self.app_state.read(cx).handle().clone();
         self.generation_busy = true;
         self.generation_error = None;
-        self.generation_notice = None;
         self.saving = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -14445,12 +14615,6 @@ impl SemanticInspector {
                     typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
                         .text_color(theme.colors.text.muted)
                         .child(t!("workspace.inspector.generation.saving")),
-                )
-            })
-            .when_some(self.generation_notice.clone(), |panel, notice| {
-                panel.child(
-                    InlineAlert::new("generation-recipe-notice", notice)
-                        .tone(StatusTone::Info),
                 )
             })
             .when_some(self.generation_error.clone(), |panel, error| {
@@ -21391,15 +21555,8 @@ summary: First episode
 "#,
             cx,
         );
-        let events = Rc::new(RefCell::new(Vec::new()));
         let (inspector, window) = cx.add_window_view(|window, cx| {
             SemanticInspector::new(project.state.clone(), window, cx)
-        });
-        let _subscription = window.update(|_, cx| {
-            let sink = events.clone();
-            cx.subscribe(&inspector, move |_, event: &SemanticInspectorEvent, _| {
-                sink.borrow_mut().push(event.clone());
-            })
         });
         window.simulate_resize(size(px(960.), px(1600.)));
         window.update(|window, cx| {
@@ -21434,89 +21591,8 @@ summary: First episode
             assert!(error.contains("768p"), "{error}");
             assert!(error.contains("1080p"), "{error}");
             assert!(error.contains("Resolution"), "{error}");
-            assert!(inspector.generation_notice.is_none());
             assert!(!inspector.is_saving());
         });
-        assert!(events
-            .borrow()
-            .iter()
-            .all(|event| !matches!(event, SemanticInspectorEvent::RunGeneration { .. })));
-        project
-            .runtime
-            .block_on(project.harness.shutdown())
-            .expect("test shutdown");
-    }
-
-    #[gpui_kit::test]
-    fn inspector_hands_off_confirmation_only_plans_with_a_run_bar_notice(
-        cx: &mut gpui_kit::TestAppContext,
-    ) {
-        let project = start_inspector_project(cx);
-        let mut descriptor = ProviderDescriptor::new("studio", "Studio", "1.0.0");
-        descriptor.requires_secret = false;
-        descriptor.models = vec![ProviderModel::new(
-            "image-preview",
-            "Image Preview",
-            ProviderModelType::Image,
-        )];
-        let provider = Arc::new(
-            ScriptedMediaProvider::new(descriptor).with_enum_parameter(
-                "image-preview",
-                MediaType::Image,
-                "resolution",
-                Some("Resolution"),
-                &["1080p", "720p"],
-                Some("1080p"),
-                true,
-            ),
-        );
-        project.harness.install_media_provider(provider);
-        write_inspector_source(
-            &project,
-            "canvases/main/nodes/confirm.xml",
-            r#"<image-gen id="confirm" name="Confirm">
-  <params provider="studio" model="image-preview" resolution="1080p" />
-  <prompt>paint a doorway</prompt>
-</image-gen>
-"#,
-            cx,
-        );
-        let events = Rc::new(RefCell::new(Vec::new()));
-        let (inspector, window) = cx.add_window_view(|window, cx| {
-            SemanticInspector::new(project.state.clone(), window, cx)
-        });
-        let _subscription = window.update(|_, cx| {
-            let sink = events.clone();
-            cx.subscribe(&inspector, move |_, event: &SemanticInspectorEvent, _| {
-                sink.borrow_mut().push(event.clone());
-            })
-        });
-        window.simulate_resize(size(px(960.), px(1600.)));
-        window.update(|window, cx| {
-            inspector.update(cx, |inspector, cx| inspector.select("confirm", window, cx));
-        });
-        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
-            inspector
-                .generation_schema()
-                .is_some_and(|schema| schema.model() == "image-preview")
-        });
-        window.update(|window, cx| {
-            window.draw(cx).clear(cx);
-            window.click("generation-generate", cx);
-        });
-        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
-            inspector.generation_notice.is_some()
-        });
-        window.update(|_, cx| {
-            let inspector = inspector.read(cx);
-            assert!(inspector.generation_error.is_none());
-            assert!(inspector.generation_notice.is_some());
-            assert!(!inspector.is_saving());
-        });
-        assert!(events.borrow().iter().any(|event| matches!(
-            event,
-            SemanticInspectorEvent::RunGeneration { node } if node == "confirm"
-        )));
         project
             .runtime
             .block_on(project.harness.shutdown())

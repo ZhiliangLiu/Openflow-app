@@ -236,6 +236,58 @@ async fn single_node_plan_skips_a_locked_producer() {
 }
 
 #[tokio::test]
+async fn single_node_plan_reschedules_a_fresh_target() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("fresh");
+    create_node_project(&handle, &directory, "fresh", "fresh NODE_FRESH").await;
+    provider.set_project_directory(directory.clone());
+    provider.push_complete("NODE_FRESH", b"fresh-bytes");
+    provider.push_complete("NODE_FRESH", b"fresh-again");
+    let quote = handle
+        .plan_semantic_node(node_key("fresh"))
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan node");
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary");
+    let take = summary.outcomes()[0].candidates()[0].clone();
+    adopt_candidate(&handle, node_key("fresh"), take)
+        .await
+        .expect("adopt candidate");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    let snapshot = handle.semantic_snapshot().expect("snapshot");
+    assert_eq!(
+        snapshot.core().freshness_in(&node_key("fresh")),
+        Some(app::Freshness::Fresh)
+    );
+    let quote = handle
+        .plan_semantic_node(node_key("fresh"))
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan fresh node");
+    assert_eq!(quote.layers(), &[vec![node_key("fresh")]]);
+    assert_eq!(
+        quote.entries()[0].reason(),
+        RunQuoteReason::Scheduled {
+            prerequisite: false
+        }
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn a_quote_from_another_project_is_stale() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
@@ -757,6 +809,31 @@ async fn create_chain_project(handle: &AppHandle, directory: &Path) -> (ProjectS
 }
 
 #[tokio::test]
+async fn single_node_plan_includes_only_the_target_without_upstream() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("single-only");
+    create_chain_project(&handle, &directory).await;
+    provider.set_project_directory(directory.clone());
+    let quote = handle
+        .plan_semantic_node(node_key("c"))
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan single node");
+    assert_eq!(quote.layers(), &[vec![node_key("c")]]);
+    assert!(
+        quote
+            .entries()
+            .iter()
+            .all(|entry| entry.node_id() == &symbol("c"))
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn automatic_cascade_adopts_each_layer_before_compiling_next() {
     let temp = tempfile::tempdir().expect("temp");
     let facts = Arc::new(TestFacts::new());
@@ -772,21 +849,12 @@ async fn automatic_cascade_adopts_each_layer_before_compiling_next() {
         .await
         .expect("plan cascade");
     assert_eq!(quote.layers().len(), 3);
-    let (_snapshot, mut events) = handle.subscribe();
-    let run = handle
+    let summary = handle
         .run_semantic_plan(quote, CascadeMode::Automatic)
-        .expect("run handle");
-    for _ in 0..2 {
-        let (requote_id, requote) = wait_for_approval(&handle, &mut events, is_requote).await;
-        assert!(matches!(
-            requote,
-            app::ApprovalRequest::SemanticGenerationRequote { .. }
-        ));
-        handle
-            .answer_approval(requote_id, app::ApprovalDecision::Approve)
-            .expect("approve requote");
-    }
-    let summary = run.result().await.expect("run summary");
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary");
     for node in ["a", "b", "c"] {
         let outcome = summary
             .outcomes()
@@ -980,13 +1048,6 @@ fn is_gate(request: &app::ApprovalRequest) -> bool {
     matches!(request, app::ApprovalRequest::SemanticGenerationGate { .. })
 }
 
-fn is_requote(request: &app::ApprovalRequest) -> bool {
-    matches!(
-        request,
-        app::ApprovalRequest::SemanticGenerationRequote { .. }
-    )
-}
-
 async fn wait_for_approval(
     handle: &AppHandle,
     events: &mut app::AppEvents,
@@ -1065,7 +1126,7 @@ async fn create_video_gate_project(handle: &AppHandle, directory: &Path) -> Path
 }
 
 #[tokio::test]
-async fn step_gate_waits_for_adoption_and_requotes_after_marker_changes() {
+async fn step_gate_waits_for_adoption_and_applies_actual_price_after_marker_changes() {
     let temp = tempfile::tempdir().expect("temp");
     let facts = Arc::new(TestFacts::new());
     let provider = Arc::new(TestProvider::new());
@@ -1123,29 +1184,6 @@ async fn step_gate_waits_for_adoption_and_requotes_after_marker_changes() {
     handle
         .answer_approval(gate_id, app::ApprovalDecision::Approve)
         .expect("approve gate");
-    let (requote_id, requote) = wait_for_approval(&handle, &mut events, is_requote).await;
-    assert!(matches!(
-        requote,
-        app::ApprovalRequest::SemanticGenerationRequote { .. }
-    ));
-    let app::ApprovalRequest::SemanticGenerationRequote { quote } = &requote else {
-        return;
-    };
-    let mid_entry = quote
-        .entries()
-        .iter()
-        .find(|entry| entry.node() == &node_key("mid"))
-        .expect("mid entry");
-    assert_eq!(
-        mid_entry
-            .quote()
-            .price()
-            .and_then(|price| price.total_amount),
-        Some(2.0)
-    );
-    handle
-        .answer_approval(requote_id, app::ApprovalDecision::Approve)
-        .expect("approve requote");
     let (mid_gate_id, mid_gate) = wait_for_approval(&handle, &mut events, is_gate).await;
     assert!(matches!(
         mid_gate,
@@ -2016,74 +2054,5 @@ async fn concurrent_run_and_resume_never_submit_a_paid_attempt_twice() {
     assert_eq!(error.code().as_str(), "app.task_not_resumable");
     assert_eq!(provider.generate_calls(), 1);
     assert_eq!(provider.resume_calls(), 0);
-    app.shutdown().await.expect("shutdown");
-}
-
-#[tokio::test]
-async fn denied_requote_keeps_candidates_and_submits_nothing_more() {
-    let temp = tempfile::tempdir().expect("temp");
-    let facts = Arc::new(TestFacts::new());
-    let provider = Arc::new(TestProvider::new());
-    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
-    let directory = temp.path().join("denied");
-    create_video_gate_project(&handle, &directory).await;
-    provider.set_project_directory(directory.clone());
-    provider.push_complete_many("NODE_BASE", &[b"base-take-0", b"base-take-1"]);
-    provider.push_complete("NODE_MID", b"mid-bytes");
-    provider.switch_price_after(2);
-    let quote = plan(&handle, vec![node_key("mid")]).await.expect("plan gate");
-    let (_snapshot, mut events) = handle.subscribe();
-    let run = handle
-        .run_semantic_plan(quote, CascadeMode::StepWithGate)
-        .expect("run handle");
-    let (gate_id, gate) = wait_for_approval(&handle, &mut events, is_gate).await;
-    assert!(matches!(
-        gate,
-        app::ApprovalRequest::SemanticGenerationGate { .. }
-    ));
-    let takes = handle
-        .semantic_candidate_takes(node_key("base"))
-        .expect("candidate handle")
-        .result()
-        .await
-        .expect("base candidates");
-    adopt_candidate(&handle, node_key("base"), takes[1].id().clone())
-        .await
-        .expect("adopt base take");
-    handle
-        .answer_approval(gate_id, app::ApprovalDecision::Approve)
-        .expect("approve gate");
-    let (requote_id, requote) = wait_for_approval(&handle, &mut events, is_requote).await;
-    assert!(matches!(
-        requote,
-        app::ApprovalRequest::SemanticGenerationRequote { .. }
-    ));
-    handle
-        .answer_approval(requote_id, app::ApprovalDecision::Deny)
-        .expect("deny requote");
-    let summary = run.result().await.expect("run summary");
-    assert_eq!(provider.generate_calls(), 1);
-    let base = summary
-        .outcomes()
-        .iter()
-        .find(|outcome| outcome.node() == &node_key("base"))
-        .expect("base outcome");
-    assert_eq!(base.disposition(), RunDisposition::Ready);
-    assert_eq!(base.candidates().len(), 2);
-    let mid = summary
-        .outcomes()
-        .iter()
-        .find(|outcome| outcome.node() == &node_key("mid"))
-        .expect("mid outcome");
-    assert_eq!(mid.disposition(), RunDisposition::Cancelled);
-    assert!(directory.join("canvases/main/results/base.json").is_file());
-    assert!(!directory.join("canvases/main/results/mid.json").exists());
-    let takes = handle
-        .semantic_candidate_takes(node_key("base"))
-        .expect("candidate handle")
-        .result()
-        .await
-        .expect("base candidates");
-    assert_eq!(takes.len(), 2);
     app.shutdown().await.expect("shutdown");
 }

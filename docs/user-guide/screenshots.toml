@@ -175,7 +175,7 @@ shows = "工具栏打开的 Add node 菜单：内容自适应宽度；Media 子�
 id = "semantic-generation"
 route = "semantic-generation"
 chapter = "04-canvas-and-generation.md"
-shows = "选中生成节点的画布：Inspector 中的 generation recipe（typed 参数）、Run Bar 的 plan/gate/outcome 区域限高滚动、Automatic cascade / Step with gate、Candidate takes 条。"
+shows = "选中生成节点的画布：Inspector 中的 generation recipe（typed 参数）、Run Bar 的 plan/gate/outcome 区域限高滚动、Run 按钮与每层完成后暂停选项、Candidate takes 条。"
 
 [[screenshot]]
 id = "canvas-context-menu"

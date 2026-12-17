@@ -113,8 +113,7 @@ enum ApprovalKind {
 
 fn approval_kind(request: &ApprovalRequest) -> ApprovalKind {
     match request {
-        ApprovalRequest::SemanticGenerationGate { .. }
-        | ApprovalRequest::SemanticGenerationRequote { .. } => ApprovalKind::GenerationCost,
+        ApprovalRequest::SemanticGenerationGate { .. } => ApprovalKind::GenerationCost,
         ApprovalRequest::ProcessLaunch { .. }
         | ApprovalRequest::NonLoopbackHttp { .. }
         | ApprovalRequest::BundleInstall { .. }
@@ -1211,8 +1210,7 @@ impl AppHandle {
                 | ApprovalRequest::RuntimeProbe { .. }
                 | ApprovalRequest::AgentCommand { .. }
                 | ApprovalRequest::AgentPatch { .. }
-                | ApprovalRequest::SemanticGenerationGate { .. }
-                | ApprovalRequest::SemanticGenerationRequote { .. } => {
+                | ApprovalRequest::SemanticGenerationGate { .. } => {
                     return Err(app_error("app.invalid_approval_decision"));
                 }
             }

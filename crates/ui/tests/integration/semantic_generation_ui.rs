@@ -136,9 +136,6 @@ fn advance_to(
         if current == phase {
             return;
         }
-        if current == RunBarPhase::Requote {
-            window.update(|_, cx| bar.update(cx, |bar, cx| bar.confirm_requote(cx)));
-        }
         if current == RunBarPhase::Failed {
             let error = window.update(|_, cx| bar.read(cx).last_error().cloned());
             panic!("run failed before {phase:?}: {error:?}");
@@ -602,7 +599,8 @@ fn run_bar_plans_and_runs_an_automatic_cascade_with_a_fake_provider(cx: &mut Tes
             assert_eq!(plan.scheduled_count(), 1);
             assert_eq!(plan.layers.len(), 1);
             assert_eq!(plan.layers[0][0].name.as_ref(), "Line");
-            bar.start_automatic(cx);
+            assert!(!bar.pause_after_each_layer());
+            bar.start_from_plan(cx);
         });
     });
     advance_to(&runtime, window, &bar, RunBarPhase::Finished);
@@ -684,7 +682,12 @@ fn run_bar_step_with_gate_waits_after_the_layer_and_continues(cx: &mut TestAppCo
         });
     });
     advance_to(&runtime, window, &bar, RunBarPhase::Planned);
-    window.update(|_, cx| bar.update(cx, |bar, cx| bar.start_step_gate(cx)));
+    window.update(|_, cx| {
+        bar.update(cx, |bar, cx| {
+            bar.set_pause_after_each_layer(true, cx);
+            bar.start_from_plan(cx);
+        });
+    });
     advance_to(&runtime, window, &bar, RunBarPhase::Gate);
     let gate_strip = window.update(|_, cx| {
         let bar = bar.read(cx);
@@ -762,7 +765,7 @@ fn candidate_strip_reports_running_when_opened_during_an_active_generation(
 }
 
 #[gpui_kit::test]
-fn run_bar_marks_invalid_parameter_entries_blocked_and_disables_run_modes(
+fn run_bar_marks_invalid_parameter_entries_blocked_and_disables_run(
     cx: &mut TestAppContext,
 ) {
     let runtime = start_runtime();
@@ -824,8 +827,7 @@ fn run_bar_marks_invalid_parameter_entries_blocked_and_disables_run_modes(
             assert!(detail.contains("768p"), "{detail}");
             assert!(detail.contains("1080p"), "{detail}");
         });
-        assert_eq!(window.find("run-bar-automatic").disabled(), Some(true));
-        assert_eq!(window.find("run-bar-step").disabled(), Some(true));
+        assert_eq!(window.find("run-bar-run").disabled(), Some(true));
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
@@ -989,7 +991,7 @@ fn a_real_workspace_tab_mounts_inputs_runs_and_adopts_one_revision(cx: &mut Test
     });
     advance_to(&runtime, window, &bar, RunBarPhase::Planned);
     window.update(|_, cx| {
-        bar.update(cx, |bar, cx| bar.start_automatic(cx));
+        bar.update(cx, |bar, cx| bar.start_from_plan(cx));
     });
     advance_to(&runtime, window, &bar, RunBarPhase::Finished);
     let result = WorkspacePath::parse("canvases/main/results/line.md").expect("result path");

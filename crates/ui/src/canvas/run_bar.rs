@@ -4,7 +4,7 @@ use std::rc::Rc;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Icon, Sizable as _, Size as ComponentSize};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size as ComponentSize};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -13,9 +13,10 @@ use theme::{AppTheme, TypographyRole};
 use crate::canvas::candidate_strip::CandidateStrip;
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    IconButton, InlineAlert, RollingNumber, Row, StatusBadge, StatusDot, StatusTone, Surface,
-    SurfaceVariant, TextStateSwap, action_button, action_button_sized, contain_vertical_scroll,
-    format_diagnostic, format_diagnostic_error, persistent_scroll_handle, typography,
+    CheckboxField, IconButton, InlineAlert, RollingNumber, Row, StatusBadge, StatusDot, StatusTone,
+    Surface, SurfaceVariant, TextStateSwap, action_button, action_button_sized,
+    contain_vertical_scroll, format_diagnostic, format_diagnostic_error, persistent_scroll_handle,
+    typography,
 };
 use crate::state::{AppState, AppStateEvent};
 
@@ -29,7 +30,6 @@ pub enum RunBarPhase {
     Planned,
     Running,
     Gate,
-    Requote,
     Finished,
     Failed,
 }
@@ -42,7 +42,6 @@ impl RunBarPhase {
             Self::Planned => "node.run_bar.state.planned",
             Self::Running => "node.run_bar.state.running",
             Self::Gate => "node.run_bar.state.gate",
-            Self::Requote => "node.run_bar.state.requote",
             Self::Finished => "node.run_bar.state.finished",
             Self::Failed => "node.run_bar.state.failed",
         }
@@ -52,7 +51,7 @@ impl RunBarPhase {
         match self {
             Self::Idle | Self::Planning | Self::Planned => StatusTone::Neutral,
             Self::Running => StatusTone::Running,
-            Self::Gate | Self::Requote => StatusTone::Warning,
+            Self::Gate => StatusTone::Warning,
             Self::Finished => StatusTone::Success,
             Self::Failed => StatusTone::Danger,
         }
@@ -336,21 +335,6 @@ impl RunBarGate {
     }
 }
 
-pub struct RunBarRequote {
-    approval: app::ApprovalId,
-    quote: app::RunQuote,
-}
-
-impl RunBarRequote {
-    pub fn approval(&self) -> &app::ApprovalId {
-        &self.approval
-    }
-
-    pub fn quote(&self) -> &app::RunQuote {
-        &self.quote
-    }
-}
-
 type LocateHandler = Rc<dyn Fn(&app::SymbolId, &mut Window, &mut App)>;
 
 pub fn scheduled_for_run(layers: &[Vec<app::NodeKey>], node: &app::SymbolId) -> bool {
@@ -377,12 +361,11 @@ pub struct RunBar {
     plan: Option<RunBarPlan>,
     task: Option<app::TaskId>,
     active_nodes: Vec<app::SymbolId>,
-    paused_nodes: Vec<app::SymbolId>,
     gate: Option<RunBarGate>,
-    requote: Option<RunBarRequote>,
     outcomes: Vec<RunBarOutcome>,
     error: Option<SharedString>,
     last_mode: app::CascadeMode,
+    pause_after_each_layer: bool,
     plan_generation: u64,
     locate: Option<LocateHandler>,
     focus_handle: FocusHandle,
@@ -407,10 +390,9 @@ impl RunBar {
                     this.plan = None;
                     this.outcomes.clear();
                     this.gate = None;
-                    this.requote = None;
                     this.task = None;
                     this.active_nodes.clear();
-                    this.paused_nodes.clear();
+                    this.pause_after_each_layer = false;
                     this.error = None;
                     cx.notify();
                 }
@@ -429,12 +411,11 @@ impl RunBar {
             plan: None,
             task: None,
             active_nodes: Vec::new(),
-            paused_nodes: Vec::new(),
             gate: None,
-            requote: None,
             outcomes: Vec::new(),
             error: None,
             last_mode: app::CascadeMode::Automatic,
+            pause_after_each_layer: false,
             plan_generation: 0,
             locate: None,
             focus_handle: cx.focus_handle().tab_stop(true),
@@ -466,7 +447,7 @@ impl RunBar {
     pub fn node_is_active(&self, node: &app::SymbolId) -> bool {
         match self.phase {
             RunBarPhase::Planning => self.targets.iter().any(|key| key.id() == node),
-            RunBarPhase::Running | RunBarPhase::Gate | RunBarPhase::Requote => self
+            RunBarPhase::Running | RunBarPhase::Gate => self
                 .quote
                 .as_ref()
                 .is_some_and(|quote| scheduled_for_run(quote.layers(), node)),
@@ -479,10 +460,6 @@ impl RunBar {
 
     pub fn gate(&self) -> Option<&RunBarGate> {
         self.gate.as_ref()
-    }
-
-    pub fn requote(&self) -> Option<&RunBarRequote> {
-        self.requote.as_ref()
     }
 
     pub fn outcomes(&self) -> &[RunBarOutcome] {
@@ -521,11 +498,10 @@ impl RunBar {
             self.plan = None;
             self.outcomes.clear();
             self.gate = None;
-            self.requote = None;
             self.task = None;
             self.active_nodes.clear();
-            self.paused_nodes.clear();
             self.phase = RunBarPhase::Idle;
+            self.pause_after_each_layer = false;
             self.error = None;
         }
         cx.notify();
@@ -539,7 +515,6 @@ impl RunBar {
             return;
         }
         self.clear_generation_tasks(cx);
-        self.paused_nodes.clear();
         self.plan_generation = self.plan_generation.wrapping_add(1);
         self.phase = RunBarPhase::Idle;
         self.quote = None;
@@ -547,8 +522,8 @@ impl RunBar {
         self.outcomes.clear();
         self.error = None;
         self.gate = None;
-        self.requote = None;
         self.task = None;
+        self.pause_after_each_layer = false;
         cx.notify();
     }
 
@@ -567,8 +542,8 @@ impl RunBar {
         self.quote = None;
         self.plan = None;
         self.gate = None;
-        self.requote = None;
         self.outcomes.clear();
+        self.pause_after_each_layer = false;
         cx.notify();
         cx.spawn(async move |this, cx| {
             let receiver = crate::state::runtime::run_task(handle.plan_semantic_run(targets));
@@ -608,12 +583,24 @@ impl RunBar {
         self.plan(cx);
     }
 
-    pub fn start_automatic(&mut self, cx: &mut Context<Self>) {
-        self.start(app::CascadeMode::Automatic, cx);
+    pub fn pause_after_each_layer(&self) -> bool {
+        self.pause_after_each_layer
     }
 
-    pub fn start_step_gate(&mut self, cx: &mut Context<Self>) {
-        self.start(app::CascadeMode::StepWithGate, cx);
+    pub fn set_pause_after_each_layer(&mut self, pause: bool, cx: &mut Context<Self>) {
+        if self.pause_after_each_layer != pause {
+            self.pause_after_each_layer = pause;
+            cx.notify();
+        }
+    }
+
+    pub fn start_from_plan(&mut self, cx: &mut Context<Self>) {
+        let mode = if self.pause_after_each_layer {
+            app::CascadeMode::StepWithGate
+        } else {
+            app::CascadeMode::Automatic
+        };
+        self.start(mode, cx);
     }
 
     pub fn start(&mut self, mode: app::CascadeMode, cx: &mut Context<Self>) {
@@ -640,8 +627,6 @@ impl RunBar {
                 self.phase = RunBarPhase::Running;
                 self.outcomes.clear();
                 self.gate = None;
-                self.requote = None;
-                self.paused_nodes.clear();
                 self.error = None;
                 self.register_generation_tasks(scheduled_nodes, cx);
                 cx.notify();
@@ -659,10 +644,8 @@ impl RunBar {
                             Err(error) => {
                                 if error.code().as_str() == "app.cancelled" {
                                     bar.clear_generation_tasks(cx);
-                                    bar.paused_nodes.clear();
                                     bar.error = None;
                                     bar.gate = None;
-                                    bar.requote = None;
                                     bar.phase = RunBarPhase::Idle;
                                 } else {
                                     bar.fail(error, cx);
@@ -728,12 +711,6 @@ impl RunBar {
         self.clear_generation_nodes(&nodes, cx);
     }
 
-    fn pause_generation_tasks(&mut self, cx: &mut Context<Self>) -> Vec<app::SymbolId> {
-        let nodes = std::mem::take(&mut self.active_nodes);
-        self.clear_generation_nodes(&nodes, cx);
-        nodes
-    }
-
     fn nodes_after_layer(&self, layer: usize) -> Vec<app::SymbolId> {
         self.quote.as_ref().map_or_else(Vec::new, |quote| {
             scheduled_after_layer(quote.layers(), layer)
@@ -755,7 +732,6 @@ impl RunBar {
 
     fn finish(&mut self, summary: app::RunSummary, cx: &mut Context<Self>) {
         self.clear_generation_tasks(cx);
-        self.paused_nodes.clear();
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
         self.outcomes = summary
             .outcomes()
@@ -784,16 +760,13 @@ impl RunBar {
             .collect();
         self.phase = RunBarPhase::Finished;
         self.gate = None;
-        self.requote = None;
     }
 
     fn fail(&mut self, error: app::AppError, cx: &mut Context<Self>) {
         self.clear_generation_tasks(cx);
-        self.paused_nodes.clear();
         self.error = Some(error_message(&error));
         self.phase = RunBarPhase::Failed;
         self.gate = None;
-        self.requote = None;
         cx.notify();
     }
 
@@ -821,38 +794,6 @@ impl RunBar {
             self.fail(error, cx);
             return;
         }
-        self.paused_nodes.clear();
-        self.phase = RunBarPhase::Running;
-        cx.notify();
-    }
-
-    pub fn confirm_requote(&mut self, cx: &mut Context<Self>) {
-        let Some(requote) = self.requote.take() else {
-            return;
-        };
-        let handle = self.app_state.read(cx).handle().clone();
-        if let Err(error) = handle.answer_approval(requote.approval, app::ApprovalDecision::Approve)
-        {
-            self.fail(error, cx);
-            return;
-        }
-        self.quote = Some(requote.quote);
-        self.phase = RunBarPhase::Running;
-        let nodes = std::mem::take(&mut self.paused_nodes);
-        self.register_generation_tasks(nodes, cx);
-        cx.notify();
-    }
-
-    pub fn cancel_requote(&mut self, cx: &mut Context<Self>) {
-        let Some(requote) = self.requote.take() else {
-            return;
-        };
-        let handle = self.app_state.read(cx).handle().clone();
-        if let Err(error) = handle.answer_approval(requote.approval, app::ApprovalDecision::Abort) {
-            self.fail(error, cx);
-            return;
-        }
-        self.paused_nodes.clear();
         self.phase = RunBarPhase::Running;
         cx.notify();
     }
@@ -873,16 +814,6 @@ impl RunBar {
                 } if quote == &quote_id => Some((pending.id().clone(), *layer, candidates.clone())),
                 _ => None,
             });
-        let requote = approvals
-            .iter()
-            .find_map(|pending| match pending.request() {
-                app::ApprovalRequest::SemanticGenerationRequote { quote }
-                    if quote.id() == &quote_id =>
-                {
-                    Some((pending.id().clone(), quote.clone()))
-                }
-                _ => None,
-            });
         if let Some((approval, layer, candidates)) = gate {
             if self
                 .gate
@@ -899,7 +830,7 @@ impl RunBar {
                 self.phase = RunBarPhase::Gate;
                 cx.notify();
             }
-        } else if self.gate.is_some() && requote.is_none() {
+        } else if self.gate.is_some() {
             let layer = self.gate.as_ref().map(|gate| gate.layer);
             self.gate = None;
             if self.phase == RunBarPhase::Gate {
@@ -908,31 +839,6 @@ impl RunBar {
                     let next_nodes = self.nodes_after_layer(layer);
                     self.register_generation_tasks(next_nodes, cx);
                 }
-            }
-            cx.notify();
-        }
-        if let Some((approval, quote)) = requote {
-            if self
-                .requote
-                .as_ref()
-                .is_none_or(|requote| requote.approval != approval)
-            {
-                self.requote = Some(RunBarRequote { approval, quote });
-                self.phase = RunBarPhase::Requote;
-                let nodes = self.pause_generation_tasks(cx);
-                if !nodes.is_empty() {
-                    self.paused_nodes = nodes;
-                }
-                cx.notify();
-            }
-        } else if let Some(previous) = self.requote.take() {
-            if self.phase == RunBarPhase::Requote {
-                self.quote = Some(previous.quote);
-                self.phase = RunBarPhase::Running;
-                let nodes = std::mem::take(&mut self.paused_nodes);
-                self.register_generation_tasks(nodes, cx);
-            } else {
-                self.paused_nodes.clear();
             }
             cx.notify();
         }
@@ -1244,10 +1150,6 @@ impl Render for RunBar {
             .is_some_and(|plan| plan.runnable_count() > 0);
         let blocked_hint =
             SharedString::from(t!("node.run_bar.blocked_hint").into_owned());
-        let requote_body = self.requote.as_ref().map(|requote| {
-            let requoted = plan_view(&requote.quote, self.app_state.read(cx));
-            (requoted.scheduled_count(), self.plan_body(&requoted, cx))
-        });
         let progress = self.task_progress(cx);
         let summary = OutcomeSummary::from_outcomes(&self.outcomes);
         let (status_tone, status_key) = match self.phase {
@@ -1306,7 +1208,6 @@ impl Render for RunBar {
                                                             RunBarPhase::Planned,
                                                             RunBarPhase::Running,
                                                             RunBarPhase::Gate,
-                                                            RunBarPhase::Requote,
                                                             RunBarPhase::Finished,
                                                             RunBarPhase::Failed,
                                                         ]
@@ -1402,43 +1303,57 @@ impl Render for RunBar {
                                 bar.child(scrollable_body("run-bar-plan-scroll", body, window, cx))
                             })
                             .when(self.phase == RunBarPhase::Planned, |bar| {
-                                let automatic = action_button_sized(
-                                    "run-bar-automatic",
+                                let multi_layer = self
+                                    .plan
+                                    .as_ref()
+                                    .is_some_and(|plan| plan.layers.len() > 1);
+                                let run_button = action_button_sized(
+                                    "run-bar-run",
                                     planned_can_run,
                                     ComponentSize::Small,
                                     cx,
                                 )
-                                .label(t!("node.run_bar.automatic"))
+                                .primary()
+                                .label(t!("node.run_bar.run"))
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.start_automatic(cx);
+                                    this.start_from_plan(cx);
                                 }));
-                                let automatic = if planned_can_run {
-                                    automatic
+                                let run_button = if planned_can_run {
+                                    run_button
                                 } else {
-                                    automatic.tooltip(blocked_hint.clone())
-                                };
-                                let step = action_button_sized(
-                                    "run-bar-step",
-                                    planned_can_run,
-                                    ComponentSize::Small,
-                                    cx,
-                                )
-                                .label(t!("node.run_bar.step"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.start_step_gate(cx);
-                                }));
-                                let step = if planned_can_run {
-                                    step
-                                } else {
-                                    step.tooltip(blocked_hint.clone())
+                                    run_button.tooltip(blocked_hint.clone())
                                 };
                                 bar.child(
                                     h_flex()
                                         .w_full()
                                         .flex_wrap()
+                                        .items_center()
                                         .gap(theme.style.space.control_gap)
-                                        .child(automatic)
-                                        .child(step),
+                                        .child(run_button)
+                                        .when(multi_layer, |row| {
+                                            row.child(
+                                                CheckboxField::new(
+                                                    "run-bar-pause-after-layer",
+                                                    self.pause_after_each_layer,
+                                                )
+                                                .label(t!("node.run_bar.pause_after_layer"))
+                                                .tooltip(if planned_can_run {
+                                                    t!("node.run_bar.pause_after_layer_hint")
+                                                        .into_owned()
+                                                } else {
+                                                    blocked_hint.to_string()
+                                                })
+                                                .with_size(ComponentSize::Small)
+                                                .disabled(!planned_can_run)
+                                                .on_change(cx.listener(
+                                                    |this, pause, _, cx| {
+                                                        this.set_pause_after_each_layer(
+                                                            *pause, cx,
+                                                        );
+                                                    },
+                                                )),
+                                            )
+                                        }),
                                 )
                             })
                             .when(self.phase == RunBarPhase::Running, |bar| {
@@ -1555,51 +1470,6 @@ impl Render for RunBar {
                                                 .label(t!("node.run_bar.cancel"))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.cancel_gate(cx);
-                                                })),
-                                            ),
-                                    )
-                                })
-                            })
-                            .when(self.phase == RunBarPhase::Requote, |bar| {
-                                bar.when_some(requote_body, |bar, (count, body)| {
-                                    bar.child(
-                                        InlineAlert::new(
-                                            "run-bar-requote",
-                                            t!("node.run_bar.requote_title"),
-                                        )
-                                        .tone(StatusTone::Warning)
-                                        .detail(t!(
-                                            "node.run_bar.requote_detail",
-                                            count = crate::format::integer(count as i64)
-                                        )),
-                                    )
-                                    .child(scrollable_body("run-bar-plan-scroll", body, window, cx))
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .gap(theme.style.space.control_gap)
-                                            .child(
-                                                action_button_sized(
-                                                    "run-bar-requote-confirm",
-                                                    true,
-                                                    ComponentSize::Small,
-                                                    cx,
-                                                )
-                                                .label(t!("node.run_bar.requote_confirm"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.confirm_requote(cx);
-                                                })),
-                                            )
-                                            .child(
-                                                action_button_sized(
-                                                    "run-bar-requote-cancel",
-                                                    true,
-                                                    ComponentSize::Small,
-                                                    cx,
-                                                )
-                                                .label(t!("node.run_bar.cancel"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.cancel_requote(cx);
                                                 })),
                                             ),
                                     )
