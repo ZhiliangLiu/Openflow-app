@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TestAppHarness};
 use app::{
@@ -369,6 +369,44 @@ fn copy_project_directory(from: &Path, to: &Path) {
             std::fs::copy(entry.path(), target).expect("copy file");
         }
     }
+}
+
+fn now_milliseconds() -> i64 {
+    i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time")
+            .as_millis(),
+    )
+    .expect("milliseconds fit")
+}
+
+async fn adopt_candidate(
+    handle: &AppHandle,
+    node: app::NodeKey,
+    take: app::CandidateTakeId,
+) -> app::TransactionReceipt {
+    handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                node,
+                take,
+                handle.semantic_snapshot().expect("snapshot").version(),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("adopt candidate")
+}
+
+async fn candidate_takes(handle: &AppHandle, node: app::NodeKey) -> Vec<app::CandidateTake> {
+    handle
+        .semantic_candidate_takes(node)
+        .expect("candidate task")
+        .result()
+        .await
+        .expect("candidate takes")
 }
 
 fn candidate_path(record: &serde_json::Value) -> String {
@@ -1250,14 +1288,14 @@ async fn uncommitted_superseded_output_enters_trash_and_undo_restores_it() {
     let superseded = takes
         .iter()
         .find(|take| take.id() == first_takes[0].id())
-        .expect("superseded adopted candidate");
-    assert!(superseded.is_adopted());
+        .expect("superseded candidate");
+    assert!(!superseded.is_adopted());
     let superseded_path = superseded
         .media_path()
         .expect("superseded media path");
     assert!(superseded_path.starts_with(".openflow/trash/files/"));
     assert!(directory.join(superseded_path).is_file());
-    assert_eq!(superseded.trash_expires_at_milliseconds(), None);
+    assert!(superseded.trash_expires_at_milliseconds().is_some());
 
     handle
         .undo_project()
@@ -1278,6 +1316,325 @@ async fn uncommitted_superseded_output_enters_trash_and_undo_restores_it() {
         .expect("redo step");
     assert!(!directory.join(&first_source).exists());
     assert!(directory.join(&second_source).is_file());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn adopting_another_take_demotes_the_previous_media_take_and_can_switch_back() {
+    const FIRST: &[u8] = b"first switch take";
+    const SECOND: &[u8] = b"second switch take";
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(FIRST.to_vec()));
+    provider.push_generate(GenerateAction::Complete(SECOND.to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "switch-media").await;
+    write_node(&handle, NODE, "switch prompt").await;
+    let node = node_key(NODE);
+
+    let first_takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
+        .await
+        .expect("first take");
+    adopt_candidate(&handle, node.clone(), first_takes[0].id().clone()).await;
+    let first_task = first_takes[0].id().task().clone();
+    let mut first_record = record_value(&handle, &first_task).await;
+    first_record["candidates"][0]["expiresAtMilliseconds"] = serde_json::json!(1);
+    write_record_value(&handle, &first_task, first_record).await;
+
+    let second_takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
+        .await
+        .expect("second take");
+    let second_task = second_takes[0].id().task().clone();
+    let before_second_adoption = now_milliseconds();
+    adopt_candidate(&handle, node.clone(), second_takes[0].id().clone()).await;
+
+    let takes = candidate_takes(&handle, node.clone()).await;
+    assert_eq!(takes.len(), 2);
+    let adopted = takes
+        .iter()
+        .filter(|take| take.is_adopted())
+        .collect::<Vec<_>>();
+    assert_eq!(adopted.len(), 1);
+    assert_eq!(adopted[0].id(), second_takes[0].id());
+    let first = takes
+        .iter()
+        .find(|take| take.id() == first_takes[0].id())
+        .expect("first take");
+    assert!(!first.is_adopted());
+    let demoted_expiry = first
+        .trash_expires_at_milliseconds()
+        .expect("demoted take has a trash expiry");
+    let expected_expiry = before_second_adoption + 7 * 24 * 60 * 60 * 1000;
+    assert!((demoted_expiry - expected_expiry).abs() < 60_000);
+    let demoted_path = first.media_path().expect("demoted media path");
+    assert!(demoted_path.starts_with(".openflow/trash/files/"));
+    assert_eq!(
+        std::fs::read(directory.join(demoted_path)).expect("demoted media"),
+        FIRST.to_vec()
+    );
+    let first_candidate = format!("{}:0", first_task.as_str());
+    let page = trash_page(&handle).await;
+    assert!(page.entries().iter().any(|entry| {
+        entry.reason() == TrashReason::TakeSuperseded
+            && entry.candidate() == Some(first_candidate.as_str())
+    }));
+
+    adopt_candidate(&handle, node.clone(), first_takes[0].id().clone()).await;
+    let takes = candidate_takes(&handle, node.clone()).await;
+    assert_eq!(takes.len(), 2);
+    let adopted = takes
+        .iter()
+        .filter(|take| take.is_adopted())
+        .collect::<Vec<_>>();
+    assert_eq!(adopted.len(), 1);
+    assert_eq!(adopted[0].id(), first_takes[0].id());
+    assert_eq!(
+        std::fs::read(
+            directory.join(adopted[0].media_path().expect("first adopted media path"))
+        )
+        .expect("first adopted media"),
+        FIRST.to_vec()
+    );
+    let second = takes
+        .iter()
+        .find(|take| take.id() == second_takes[0].id())
+        .expect("second take");
+    assert!(!second.is_adopted());
+    assert!(second.trash_expires_at_milliseconds().is_some());
+    let second_path = second.media_path().expect("second media path");
+    assert!(second_path.starts_with(".openflow/trash/files/"));
+    assert_eq!(
+        std::fs::read(directory.join(second_path)).expect("second demoted media"),
+        SECOND.to_vec()
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn adopting_another_take_preserves_the_demoted_text_take_and_can_switch_back() {
+    let harness = TestAppHarness::start().await.expect("start harness");
+    let handle = harness.handle();
+    let scripted = Arc::new(ScriptedTextProvider::new());
+    scripted.push_step(ScriptedTextStep::events(vec![
+        TextEvent::TextDelta {
+            block_id: "block-1".to_owned(),
+            text: "first line of text".to_owned(),
+        },
+        TextEvent::Finished {
+            reason: FinishReason::Stop,
+        },
+    ]));
+    scripted.push_step(ScriptedTextStep::events(vec![
+        TextEvent::TextDelta {
+            block_id: "block-1".to_owned(),
+            text: "second line of text".to_owned(),
+        },
+        TextEvent::Finished {
+            reason: FinishReason::Stop,
+        },
+    ]));
+    harness.install_text_provider(scripted);
+    let temp = tempfile::tempdir().expect("temp");
+    let (directory, _) = create_project(&handle, &temp, "switch-text").await;
+    write_text_node(&handle, "line").await;
+    let node = node_key("line");
+
+    let first_takes = handle
+        .semantic_generation_execute_text_for_test(
+            node.clone(),
+            TaskId::new(),
+            "write a line".to_owned(),
+            "scripted-text".to_owned(),
+            "text-1".to_owned(),
+        )
+        .await
+        .expect("first text take");
+    assert_eq!(first_takes.len(), 1);
+    adopt_candidate(&handle, node.clone(), first_takes[0].id().clone()).await;
+    assert_eq!(
+        std::fs::read_to_string(directory.join("canvases/main/results/line.md"))
+            .expect("first text result"),
+        "first line of text"
+    );
+    let first_task = first_takes[0].id().task().clone();
+
+    let second_takes = handle
+        .semantic_generation_execute_text_for_test(
+            node.clone(),
+            TaskId::new(),
+            "write another line".to_owned(),
+            "scripted-text".to_owned(),
+            "text-1".to_owned(),
+        )
+        .await
+        .expect("second text take");
+    assert_eq!(second_takes.len(), 1);
+    let second_task = second_takes[0].id().task().clone();
+    adopt_candidate(&handle, node.clone(), second_takes[0].id().clone()).await;
+    assert_eq!(
+        std::fs::read_to_string(directory.join("canvases/main/results/line.md"))
+            .expect("second text result"),
+        "second line of text"
+    );
+    let takes = candidate_takes(&handle, node.clone()).await;
+    assert_eq!(takes.len(), 2);
+    let adopted = takes
+        .iter()
+        .filter(|take| take.is_adopted())
+        .collect::<Vec<_>>();
+    assert_eq!(adopted.len(), 1);
+    assert_eq!(adopted[0].id(), second_takes[0].id());
+    let first = takes
+        .iter()
+        .find(|take| take.id() == first_takes[0].id())
+        .expect("first text take");
+    assert!(!first.is_adopted());
+    assert!(first.trash_expires_at_milliseconds().is_some());
+    let first_candidate = format!("{}:0", first_task.as_str());
+    let page = trash_page(&handle).await;
+    assert!(page.entries().iter().any(|entry| {
+        entry.reason() == TrashReason::TakeSuperseded
+            && entry.candidate() == Some(first_candidate.as_str())
+    }));
+
+    adopt_candidate(&handle, node.clone(), first_takes[0].id().clone()).await;
+    assert_eq!(
+        std::fs::read_to_string(directory.join("canvases/main/results/line.md"))
+            .expect("restored first text"),
+        "first line of text"
+    );
+    let takes = candidate_takes(&handle, node.clone()).await;
+    let adopted = takes
+        .iter()
+        .filter(|take| take.is_adopted())
+        .collect::<Vec<_>>();
+    assert_eq!(adopted.len(), 1);
+    assert_eq!(adopted[0].id(), first_takes[0].id());
+    let second_record = record_value(&handle, &second_task).await;
+    assert_eq!(second_record["candidates"][0]["adopted"].as_bool(), Some(false));
+    let second_path = second_record["candidates"][0]["path"]
+        .as_str()
+        .expect("second text path");
+    assert!(second_path.starts_with(".openflow/trash/files/"));
+    assert_eq!(
+        std::fs::read(directory.join(second_path)).expect("preserved second text"),
+        b"second line of text".to_vec()
+    );
+
+    adopt_candidate(&handle, node.clone(), second_takes[0].id().clone()).await;
+    assert_eq!(
+        std::fs::read_to_string(directory.join("canvases/main/results/line.md"))
+            .expect("restored second text"),
+        "second line of text"
+    );
+    let first_record = record_value(&handle, &first_task).await;
+    assert_eq!(first_record["candidates"][0]["adopted"].as_bool(), Some(false));
+    let first_path = first_record["candidates"][0]["path"]
+        .as_str()
+        .expect("first text path");
+    assert!(first_path.starts_with(".openflow/trash/files/"));
+    assert_eq!(
+        std::fs::read(directory.join(first_path)).expect("preserved first text"),
+        b"first line of text".to_vec()
+    );
+    harness.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn legacy_stale_adopted_media_take_recovers_after_switch() {
+    const FIRST: &[u8] = b"legacy first take";
+    const SECOND: &[u8] = b"legacy second take";
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(FIRST.to_vec()));
+    provider.push_generate(GenerateAction::Complete(SECOND.to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "legacy-switch").await;
+    write_node(&handle, NODE, "legacy switch prompt").await;
+    let node = node_key(NODE);
+
+    let first_takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
+        .await
+        .expect("first take");
+    adopt_candidate(&handle, node.clone(), first_takes[0].id().clone()).await;
+    let first_source = adopted_media_source(
+        &std::fs::read_to_string(directory.join("canvases/main/results/hero.json"))
+            .expect("first result"),
+    );
+    let second_takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
+        .await
+        .expect("second take");
+    adopt_candidate(&handle, node.clone(), second_takes[0].id().clone()).await;
+    let second_source = adopted_media_source(
+        &std::fs::read_to_string(directory.join("canvases/main/results/hero.json"))
+            .expect("second result"),
+    );
+    assert_ne!(first_source, second_source);
+    assert!(!directory.join(&first_source).exists());
+    let first_task = first_takes[0].id().task().clone();
+    let mut legacy_first = record_value(&handle, &first_task).await;
+    legacy_first["candidates"][0]["adopted"] = serde_json::json!(true);
+    legacy_first["candidates"][0]["path"] = serde_json::Value::String(first_source.clone());
+    legacy_first["candidates"][0]["expiresAtMilliseconds"] = serde_json::json!(1);
+    write_record_value(&handle, &first_task, legacy_first).await;
+    let page = trash_page(&handle).await;
+    assert!(page.entries().iter().any(|entry| {
+        entry.reason() == TrashReason::TakeSuperseded
+            && entry.original_path().as_str() == first_source.as_str()
+    }));
+
+    let takes = candidate_takes(&handle, node.clone()).await;
+    assert_eq!(takes.len(), 2);
+    let adopted = takes
+        .iter()
+        .filter(|take| take.is_adopted())
+        .collect::<Vec<_>>();
+    assert_eq!(adopted.len(), 1);
+    assert_eq!(adopted[0].id(), second_takes[0].id());
+    let first = takes
+        .iter()
+        .find(|take| take.id() == first_takes[0].id())
+        .expect("legacy first take");
+    assert!(!first.is_adopted());
+    assert!(first.trash_expires_at_milliseconds().is_some());
+    let legacy_path = first.media_path().expect("legacy trash path");
+    assert!(legacy_path.starts_with(".openflow/trash/files/"));
+    assert_eq!(
+        std::fs::read(directory.join(legacy_path)).expect("legacy media"),
+        FIRST.to_vec()
+    );
+
+    adopt_candidate(&handle, node.clone(), first_takes[0].id().clone()).await;
+    let result = std::fs::read_to_string(directory.join("canvases/main/results/hero.json"))
+        .expect("recovered result");
+    assert!(result.contains(&first_source));
+    assert_eq!(
+        std::fs::read(directory.join(&first_source)).expect("recovered media"),
+        FIRST.to_vec()
+    );
+    let takes = candidate_takes(&handle, node.clone()).await;
+    let adopted = takes
+        .iter()
+        .filter(|take| take.is_adopted())
+        .collect::<Vec<_>>();
+    assert_eq!(adopted.len(), 1);
+    assert_eq!(adopted[0].id(), first_takes[0].id());
+    let second = takes
+        .iter()
+        .find(|take| take.id() == second_takes[0].id())
+        .expect("demoted second take");
+    assert!(!second.is_adopted());
+    assert!(second.trash_expires_at_milliseconds().is_some());
+    let second_path = second.media_path().expect("demoted second path");
+    assert!(second_path.starts_with(".openflow/trash/files/"));
+    assert_eq!(
+        std::fs::read(directory.join(second_path)).expect("demoted second media"),
+        SECOND.to_vec()
+    );
     app.shutdown().await.expect("shutdown");
 }
 

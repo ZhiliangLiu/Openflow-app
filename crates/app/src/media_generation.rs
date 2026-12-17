@@ -728,11 +728,42 @@ struct StoredSemanticCandidate {
 }
 
 impl StoredSemanticCandidate {
-    fn is_expired(&self, now_milliseconds: i64) -> bool {
-        !self.adopted && self.expires_at_milliseconds <= now_milliseconds
+    fn effective_adopted(
+        &self,
+        record: &SemanticTaskRecord,
+        adopted: Option<(&str, u32)>,
+    ) -> bool {
+        adopted == Some((record.task_id.as_str(), self.index))
     }
 
-    fn take(&self, record: &SemanticTaskRecord, project: &ProjectId) -> Option<CandidateTake> {
+    fn effective_expiry(&self, adopted: bool, now_milliseconds: i64) -> i64 {
+        if adopted {
+            self.expires_at_milliseconds
+        } else if self.adopted && self.expires_at_milliseconds <= now_milliseconds {
+            semantic_candidate_expiry(now_milliseconds)
+        } else {
+            self.expires_at_milliseconds
+        }
+    }
+
+    fn is_expired(
+        &self,
+        record: &SemanticTaskRecord,
+        adopted: Option<(&str, u32)>,
+        now_milliseconds: i64,
+    ) -> bool {
+        let effective_adopted = self.effective_adopted(record, adopted);
+        !effective_adopted
+            && self.effective_expiry(effective_adopted, now_milliseconds) <= now_milliseconds
+    }
+
+    fn take(
+        &self,
+        record: &SemanticTaskRecord,
+        project: &ProjectId,
+        adopted: Option<(&str, u32)>,
+        now_milliseconds: i64,
+    ) -> Option<CandidateTake> {
         let task = TaskId::parse(&record.task_id).ok()?;
         let node = record.node_key()?;
         let id = CandidateTakeId::new(task, self.index);
@@ -744,11 +775,12 @@ impl StoredSemanticCandidate {
         };
         let created_at_milliseconds = u64::try_from(self.created_at_milliseconds).unwrap_or(0);
         let is_text = matches!(&preview, CandidateTakePreview::Text { .. });
-        let mut take =
-            CandidateTake::new(id, project.clone(), node, preview, created_at_milliseconds)
-                .with_adopted(self.adopted);
-        if !self.adopted {
-            take = take.with_trash_expiry(self.expires_at_milliseconds);
+        let effective_adopted = self.effective_adopted(record, adopted);
+        let mut take = CandidateTake::new(id, project.clone(), node, preview, created_at_milliseconds)
+            .with_adopted(effective_adopted);
+        if !effective_adopted {
+            take =
+                take.with_trash_expiry(self.effective_expiry(effective_adopted, now_milliseconds));
         }
         if !is_text {
             take = take.with_media_path(self.path.clone());
@@ -1180,7 +1212,7 @@ fn validate_semantic_record(
             && file_name
                 .strip_suffix(".md")
                 .is_some_and(|node| SymbolId::parse(node).is_ok());
-        if candidate.adopted && candidate.path.starts_with(SEMANTIC_OUTPUTS_DIRECTORY) {
+        if candidate.path.starts_with(SEMANTIC_OUTPUTS_DIRECTORY) {
             let expected =
                 WorkspacePath::parse(&format!("{SEMANTIC_OUTPUTS_DIRECTORY}/{file_name}"))?;
             if candidate.path != expected.as_str()
@@ -1208,9 +1240,7 @@ fn validate_semantic_record(
             if semantic_trash_id(&WorkspacePath::parse(&candidate.path)?).is_none() {
                 return Err(app_error("app.task_not_resumable"));
             }
-            let adopted_output_valid =
-                candidate.adopted && (media_output_name_valid || text_output_name_valid);
-            if !candidate_name_valid && !adopted_output_valid {
+            if !candidate_name_valid && !media_output_name_valid && !text_output_name_valid {
                 return Err(app_error("app.task_not_resumable"));
             }
         } else {
@@ -1844,11 +1874,30 @@ impl SemanticTaskStore {
                 "app.semantic_candidate_trash_update_failed"
             );
         }
-        let (takes, node) = {
+        let node = {
             let state = self.inner.lock().await;
-            (
-                stored_candidate_takes(&state.record, now_milliseconds(), &self.project),
-                state.record.node_key(),
+            state.record.node_key()
+        };
+        let binding = match &node {
+            Some(node) => {
+                crate::adoption_binding::read_adoption_binding(
+                    &self.workspace,
+                    &self.project,
+                    node,
+                    cancel,
+                )
+                .await?
+            }
+            None => None,
+        };
+        let adopted = adopted_candidate_target(binding.as_ref().map(|(binding, _)| binding));
+        let takes = {
+            let state = self.inner.lock().await;
+            stored_candidate_takes(
+                &state.record,
+                now_milliseconds(),
+                &self.project,
+                adopted,
             )
         };
         if let Some(node) = node
@@ -2026,9 +2075,31 @@ impl SemanticTaskStore {
         self.inner.lock().await.record.state
     }
 
-    async fn candidates(&self) -> Vec<CandidateTake> {
+    async fn candidates(&self, cancel: &CancellationToken) -> Result<Vec<CandidateTake>, AppError> {
+        let node = {
+            let state = self.inner.lock().await;
+            state.record.node_key()
+        };
+        let binding = match &node {
+            Some(node) => {
+                crate::adoption_binding::read_adoption_binding(
+                    &self.workspace,
+                    &self.project,
+                    node,
+                    cancel,
+                )
+                .await?
+            }
+            None => None,
+        };
+        let adopted = adopted_candidate_target(binding.as_ref().map(|(binding, _)| binding));
         let state = self.inner.lock().await;
-        stored_candidate_takes(&state.record, now_milliseconds(), &self.project)
+        Ok(stored_candidate_takes(
+            &state.record,
+            now_milliseconds(),
+            &self.project,
+            adopted,
+        ))
     }
 }
 
@@ -2100,13 +2171,148 @@ fn stored_candidate_takes(
     record: &SemanticTaskRecord,
     now_milliseconds: i64,
     project: &ProjectId,
+    adopted: Option<(&str, u32)>,
 ) -> Vec<CandidateTake> {
     record
         .candidates
         .iter()
-        .filter(|candidate| !candidate.is_expired(now_milliseconds))
-        .filter_map(|candidate| candidate.take(record, project))
+        .filter(|candidate| !candidate.is_expired(record, adopted, now_milliseconds))
+        .filter_map(|candidate| {
+            candidate.take(record, project, adopted, now_milliseconds)
+        })
         .collect()
+}
+
+fn adopted_candidate_target(
+    binding: Option<&crate::adoption_binding::AdoptedNodeBinding>,
+) -> Option<(&str, u32)> {
+    binding.map(|binding| (binding.task_id.as_str(), binding.output_index))
+}
+
+struct DemotedSemanticTake {
+    record_task_id: String,
+    candidate: StoredSemanticCandidate,
+    new_path: Option<WorkspacePath>,
+}
+
+struct SemanticCandidateDemotion {
+    candidate_index: u32,
+    path: WorkspacePath,
+}
+
+fn collect_demoted_semantic_takes(
+    target: &LoadedSemanticRecord,
+    others: &[(TaskId, LoadedSemanticRecord)],
+    binding: Option<&crate::adoption_binding::AdoptedNodeBinding>,
+    adopted_output_index: u32,
+) -> Vec<DemotedSemanticTake> {
+    let target_task_id = target.record.task_id.as_str();
+    let mut demoted = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut consider = |record: &SemanticTaskRecord, candidate: &StoredSemanticCandidate| {
+        if record.task_id == target_task_id && candidate.index == adopted_output_index {
+            return;
+        }
+        if !seen.insert((record.task_id.clone(), candidate.index)) {
+            return;
+        }
+        demoted.push(DemotedSemanticTake {
+            record_task_id: record.task_id.clone(),
+            candidate: candidate.clone(),
+            new_path: None,
+        });
+    };
+    for record in std::iter::once(&target.record)
+        .chain(others.iter().map(|(_, loaded)| &loaded.record))
+    {
+        for candidate in &record.candidates {
+            if candidate.adopted {
+                consider(record, candidate);
+            }
+        }
+    }
+    if let Some(binding) = binding {
+        for record in std::iter::once(&target.record)
+            .chain(others.iter().map(|(_, loaded)| &loaded.record))
+        {
+            if record.task_id != binding.task_id {
+                continue;
+            }
+            if let Some(candidate) = record
+                .candidates
+                .iter()
+                .find(|candidate| candidate.index == binding.output_index)
+            {
+                consider(record, candidate);
+            }
+            break;
+        }
+    }
+    demoted
+}
+
+fn candidate_owns_output_path(
+    node: &str,
+    candidate: &StoredSemanticCandidate,
+    path: &WorkspacePath,
+) -> bool {
+    if candidate.path == path.as_str() {
+        return true;
+    }
+    if candidate.text_path.is_some() {
+        return false;
+    }
+    semantic_output_path(node, &candidate.hash, extension_for_mime(&candidate.mime_type))
+        .ok()
+        .as_ref()
+        == Some(path)
+}
+
+async fn load_other_semantic_node_records(
+    workspace: &Workspace,
+    project_id: &str,
+    node: &NodeKey,
+    excluded_task_id: &str,
+    cancel: &CancellationToken,
+) -> Result<Vec<(TaskId, LoadedSemanticRecord)>, AppError> {
+    let directory = WorkspacePath::parse(SEMANTIC_TASKS_DIRECTORY)?;
+    let entries = match workspace.list(&directory).await {
+        Ok(entries) => entries,
+        Err(WorkspaceError::NotFound) => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut records = Vec::new();
+    for entry in entries {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        if entry.entry_type() != EntryType::File {
+            continue;
+        }
+        let path = entry.path();
+        let Some(file_name) = path.as_str().rsplit('/').next() else {
+            continue;
+        };
+        let Some(stem) = file_name.strip_suffix(".json") else {
+            continue;
+        };
+        let Ok(task_id) = TaskId::parse(stem) else {
+            continue;
+        };
+        if task_id.as_str() == excluded_task_id {
+            continue;
+        }
+        let Ok(Some(loaded)) = read_semantic_record(workspace, project_id, &task_id).await else {
+            continue;
+        };
+        if loaded.record.node_key().as_ref() != Some(node)
+            || loaded.record.task_id == excluded_task_id
+        {
+            continue;
+        }
+        records.push((task_id, loaded));
+    }
+    Ok(records)
 }
 
 fn record_project_id(scope: &SemanticRunScope) -> String {
@@ -2315,6 +2521,7 @@ fn semantic_record(
 async fn compare_baselines(
     workspace: &Workspace,
     baselines: &[StoredSemanticBaseline],
+    tolerated_mismatches: &[WorkspacePath],
     cancel: &CancellationToken,
 ) -> Result<bool, AppError> {
     for baseline in baselines {
@@ -2335,7 +2542,7 @@ async fn compare_baselines(
                 .is_some_and(|digest| digest.blake3() == expected.as_str()),
             (None, None) => actual.is_none(),
         };
-        if !matches {
+        if !matches && !tolerated_mismatches.contains(&path) {
             return Ok(false);
         }
     }
@@ -2376,6 +2583,49 @@ async fn expected_output_revision(
         Err(WorkspaceError::Cancelled) => Err(app_error("app.cancelled")),
         Err(error) => Err(error.into()),
     }
+}
+
+async fn expected_output_revision_for_adoption(
+    workspace: &Workspace,
+    record: &SemanticTaskRecord,
+    path: &WorkspacePath,
+    managed_revision: Option<&FileRevision>,
+    cancel: &CancellationToken,
+) -> Result<Option<FileRevision>, AppError> {
+    match expected_output_revision(workspace, record, path, cancel).await {
+        Ok(revision) => Ok(revision),
+        Err(error)
+            if error.code().as_str() == "project_model.stale_plan"
+                && managed_revision.is_some() =>
+        {
+            Ok(managed_revision.cloned())
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn managed_text_result_revision(
+    workspace: &Workspace,
+    binding_candidate: Option<&StoredSemanticCandidate>,
+    result_markdown: &WorkspacePath,
+    cancel: &CancellationToken,
+) -> Result<Option<FileRevision>, AppError> {
+    let Some(candidate) = binding_candidate else {
+        return Ok(None);
+    };
+    if candidate.text_path.is_none() {
+        return Ok(None);
+    }
+    let content = match workspace.read(result_markdown, cancel).await {
+        Ok(content) => content,
+        Err(WorkspaceError::NotFound) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let (bytes, revision) = content.into_parts();
+    if verify_candidate_bytes(candidate, &bytes).is_err() {
+        return Ok(None);
+    }
+    Ok(Some(revision))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -2858,7 +3108,7 @@ impl AppHandle {
         )?;
         let state = store.state().await;
         if state.exposes_candidates() {
-            return Ok(store.candidates().await);
+            return Ok(store.candidates(&cancel).await?);
         }
         let checkpoint = store.checkpoint().await;
         let accepted = checkpoint.as_ref().is_some_and(|checkpoint| {
@@ -3170,10 +3420,25 @@ impl AppHandle {
             }
             if existing.record.state.exposes_candidates() {
                 let project = scope.epoch().project().clone();
+                let binding = match existing.record.node_key() {
+                    Some(node) => {
+                        crate::adoption_binding::read_adoption_binding(
+                            scope.workspace(),
+                            &project,
+                            &node,
+                            &cancel,
+                        )
+                        .await?
+                    }
+                    None => None,
+                };
+                let adopted =
+                    adopted_candidate_target(binding.as_ref().map(|(binding, _)| binding));
                 return Ok(stored_candidate_takes(
                     &existing.record,
                     now_milliseconds(),
                     &project,
+                    adopted,
                 ));
             }
             if !definitely_not_submitted(&existing.record) {
@@ -3230,6 +3495,10 @@ impl AppHandle {
             return Err(app_error("app.cancelled"));
         }
         let project = semantic.manifest().id().clone();
+        let binding =
+            crate::adoption_binding::read_adoption_binding(&workspace, &project, &node, &cancel)
+                .await?;
+        let adopted = adopted_candidate_target(binding.as_ref().map(|(binding, _)| binding));
         let directory = WorkspacePath::parse(SEMANTIC_TASKS_DIRECTORY)?;
         let _lane = self.0.media.write_lock.lock().await;
         let entries = match workspace.list(&directory).await {
@@ -3266,6 +3535,7 @@ impl AppHandle {
                 &loaded.record,
                 now_milliseconds(),
                 &project,
+                adopted,
             ));
         }
         takes.sort_by(|left, right| {
@@ -3390,10 +3660,24 @@ impl AppHandle {
             return Err(app_error("app.task_not_resumable"));
         }
         if loaded.record.state.exposes_candidates() {
+            let binding = match loaded.record.node_key() {
+                Some(node) => {
+                    crate::adoption_binding::read_adoption_binding(
+                        scope.workspace(),
+                        &project,
+                        &node,
+                        &cancel,
+                    )
+                    .await?
+                }
+                None => None,
+            };
+            let adopted = adopted_candidate_target(binding.as_ref().map(|(binding, _)| binding));
             return Ok(stored_candidate_takes(
                 &loaded.record,
                 now_milliseconds(),
                 &project,
+                adopted,
             ));
         }
         if matches!(loaded.record.engine, StoredSemanticEngine::Text) {
@@ -3473,6 +3757,13 @@ impl AppHandle {
         }
         let project = semantic.manifest().id().clone();
         let task_id = request.take().task().clone();
+        let current_binding = crate::adoption_binding::read_adoption_binding(
+            &workspace,
+            &project,
+            request.node(),
+            &cancel,
+        )
+        .await?;
         let loaded = {
             let _lane = self.0.media.write_lock.lock().await;
             read_semantic_record(&workspace, project.as_str(), &task_id).await?
@@ -3487,6 +3778,9 @@ impl AppHandle {
             return Err(app_error("app.task_not_resumable"));
         }
         let index = request.take().output_index();
+        let adopted_target = adopted_candidate_target(
+            current_binding.as_ref().map(|(binding, _)| binding),
+        );
         let candidate = loaded
             .record
             .candidates
@@ -3494,8 +3788,81 @@ impl AppHandle {
             .find(|candidate| candidate.index == index)
             .cloned()
             .ok_or_else(|| app_error("project_model.media_purged"))?;
-        if candidate.is_expired(now_milliseconds()) {
+        if candidate.is_expired(&loaded.record, adopted_target, now_milliseconds()) {
             return Err(app_error("project_model.media_purged"));
+        }
+        let node = request.node().id().as_str().to_owned();
+        let other_node_records = {
+            let _lane = self.0.media.write_lock.lock().await;
+            load_other_semantic_node_records(
+                &workspace,
+                project.as_str(),
+                request.node(),
+                &loaded.record.task_id,
+                &cancel,
+            )
+            .await?
+        };
+        let binding_candidate = current_binding.as_ref().and_then(|(binding, _)| {
+            std::iter::once(&loaded.record)
+                .chain(
+                    other_node_records
+                        .iter()
+                        .map(|(_, record)| &record.record),
+                )
+                .find(|record| record.task_id == binding.task_id)
+                .and_then(|record| {
+                    record
+                        .candidates
+                        .iter()
+                        .find(|candidate| candidate.index == binding.output_index)
+                        .cloned()
+                })
+        });
+        let mut demoted_takes = collect_demoted_semantic_takes(
+            &loaded,
+            &other_node_records,
+            current_binding.as_ref().map(|(binding, _)| binding),
+            index,
+        );
+        let result_paths = crate::semantic_canvas::result_paths_in(
+            request.node().scope(),
+            request.node().id(),
+        )?;
+        let result_json = result_paths[0].clone();
+        let result_markdown = result_paths[1].clone();
+        let existing_output = read_output_source(&workspace, &result_json, &cancel).await?;
+        if let Some((_, owner, _)) = &existing_output
+            && owner != &node
+        {
+            return Err(app_error("project_model.output_owner_conflict"));
+        }
+        let managed_result_json_revision = match (&existing_output, &binding_candidate) {
+            (Some((source, owner, revision)), Some(candidate))
+                if owner == &node && candidate.text_path.is_none() =>
+            {
+                WorkspacePath::parse(source)
+                    .ok()
+                    .filter(|source_path| {
+                        candidate_owns_output_path(&node, candidate, source_path)
+                    })
+                    .map(|_| revision.clone())
+            }
+            _ => None,
+        };
+        let managed_result_markdown_revision = managed_text_result_revision(
+            &workspace,
+            binding_candidate.as_ref(),
+            &result_markdown,
+            &cancel,
+        )
+        .await?;
+        let mut managed_output_paths = Vec::new();
+        if managed_result_json_revision.is_some() {
+            managed_output_paths.push(result_json.clone());
+        }
+        if managed_result_markdown_revision.is_some() {
+            managed_output_paths.push(result_markdown.clone());
         }
         let snapshot = semantic.snapshot();
         let stale_confirmed = match request.stale_confirmation() {
@@ -3511,10 +3878,17 @@ impl AppHandle {
         };
         let mut updated_run_fingerprint: Option<String> = None;
         if !stale_confirmed {
-            if !compare_baselines(&workspace, &loaded.record.sources, &cancel).await? {
+            if !compare_baselines(&workspace, &loaded.record.sources, &[], &cancel).await? {
                 return Err(app_error("project_model.stale_plan"));
             }
-            if !compare_baselines(&workspace, &loaded.record.outputs, &cancel).await? {
+            if !compare_baselines(
+                &workspace,
+                &loaded.record.outputs,
+                &managed_output_paths,
+                &cancel,
+            )
+            .await?
+            {
                 return Err(app_error("project_model.stale_plan"));
             }
             if let Some(expected) = loaded.record.dependency_fingerprint.as_deref() {
@@ -3545,22 +3919,8 @@ impl AppHandle {
         if row.generation_locked() {
             return Err(app_error("app.node_locked"));
         }
-        let node = request.node().id().as_str().to_owned();
-        let result_paths = crate::semantic_canvas::result_paths_in(
-            request.node().scope(),
-            request.node().id(),
-        )?;
-        let result_json = result_paths[0].clone();
-        let result_markdown = result_paths[1].clone();
-        let existing_output = read_output_source(&workspace, &result_json, &cancel).await?;
-        if let Some((_, owner, _)) = &existing_output
-            && owner != &node
-        {
-            return Err(app_error("project_model.output_owner_conflict"));
-        }
-        let staged = WorkspacePath::parse(&candidate.path)?;
-        let (candidate_bytes, candidate_revision) =
-            read_candidate_bytes(&workspace, &staged, &candidate, &cancel).await?;
+        let (staged, candidate_bytes, candidate_revision) =
+            read_candidate_bytes(&workspace, &node, &candidate, &cancel).await?;
         let output_revision = candidate_revision.as_str().to_owned();
         let prepared_entity_save = match save_target.as_ref() {
             Some(target) => {
@@ -3588,12 +3948,31 @@ impl AppHandle {
             }
             None => None,
         };
+        let mut demoted_text_bytes = None;
+        if demoted_takes
+            .iter()
+            .any(|demoted| demoted.candidate.text_path.is_some())
+        {
+            match workspace.read(&result_markdown, &cancel).await {
+                Ok(content) => {
+                    let (bytes, _) = content.into_parts();
+                    demoted_text_bytes = Some(bytes);
+                }
+                Err(WorkspaceError::NotFound) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
         let candidate_trash = semantic_trash_id(&staged);
         let mut patches = Vec::new();
         let new_output = if candidate.text_path.is_some() {
-            let expected =
-                expected_output_revision(&workspace, &loaded.record, &result_markdown, &cancel)
-                    .await?;
+            let expected = expected_output_revision_for_adoption(
+                &workspace,
+                &loaded.record,
+                &result_markdown,
+                managed_result_markdown_revision.as_ref(),
+                &cancel,
+            )
+            .await?;
             patches.push(ProjectPatch::write(
                 result_markdown.clone(),
                 candidate_bytes,
@@ -3608,7 +3987,14 @@ impl AppHandle {
             let delete_revision = if stored_output_baseline(&loaded.record, &result_json)
                 .is_some_and(|baseline| baseline.revision.is_some())
             {
-                expected_output_revision(&workspace, &loaded.record, &result_json, &cancel).await?
+                expected_output_revision_for_adoption(
+                    &workspace,
+                    &loaded.record,
+                    &result_json,
+                    managed_result_json_revision.as_ref(),
+                    &cancel,
+                )
+                .await?
             } else {
                 None
             };
@@ -3687,8 +4073,14 @@ impl AppHandle {
                 }
                 Err(error) => return Err(error.into()),
             }
-            let expected =
-                expected_output_revision(&workspace, &loaded.record, &result_json, &cancel).await?;
+            let expected = expected_output_revision_for_adoption(
+                &workspace,
+                &loaded.record,
+                &result_json,
+                managed_result_json_revision.as_ref(),
+                &cancel,
+            )
+            .await?;
             patches.push(ProjectPatch::write(
                 result_json.clone(),
                 output_record_bytes(&node, output_path.as_str())?,
@@ -3697,8 +4089,14 @@ impl AppHandle {
             let delete_revision = if stored_output_baseline(&loaded.record, &result_markdown)
                 .is_some_and(|baseline| baseline.revision.is_some())
             {
-                expected_output_revision(&workspace, &loaded.record, &result_markdown, &cancel)
-                    .await?
+                expected_output_revision_for_adoption(
+                    &workspace,
+                    &loaded.record,
+                    &result_markdown,
+                    managed_result_markdown_revision.as_ref(),
+                    &cancel,
+                )
+                .await?
             } else {
                 None
             };
@@ -3720,9 +4118,91 @@ impl AppHandle {
                 )
                 .await?
             {
-                append_superseded_output_trash(&workspace, &node, &old_path, &cancel, &mut patches)
-                    .await?;
+                let old_output_candidate = demoted_takes
+                    .iter()
+                    .find(|demoted| {
+                        candidate_owns_output_path(&node, &demoted.candidate, &old_path)
+                    })
+                    .map(|demoted| {
+                        format!("{}:{}", demoted.record_task_id, demoted.candidate.index)
+                    });
+                let moved_output = append_superseded_output_trash(
+                    &workspace,
+                    &node,
+                    &old_path,
+                    old_output_candidate,
+                    &cancel,
+                    &mut patches,
+                )
+                .await?;
+                if let Some(trash_file) = moved_output {
+                    for demoted in &mut demoted_takes {
+                        if candidate_owns_output_path(&node, &demoted.candidate, &old_path) {
+                            demoted.new_path = Some(trash_file.clone());
+                        }
+                    }
+                }
             }
+        }
+        if let Some(old_text_bytes) = demoted_text_bytes {
+            let file_name = result_markdown
+                .as_str()
+                .rsplit('/')
+                .next()
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| app_error("app.invalid_path"))?;
+            let removed_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+            let old_text_hash = blake3::hash(&old_text_bytes).to_hex().to_string();
+            let old_text_size = old_text_bytes.len() as u64;
+            for demoted in demoted_takes
+                .iter_mut()
+                .filter(|demoted| demoted.candidate.text_path.is_some())
+            {
+                let trash = TrashId::new();
+                create_semantic_trash_directories(&workspace, &trash).await?;
+                let trash_file = semantic_trash_file_path(&trash, file_name)?;
+                let record = SemanticTrashEntryRecord {
+                    version: 1,
+                    original_path: result_markdown.as_str(),
+                    blake3: old_text_hash.clone(),
+                    size: old_text_size,
+                    reason: TrashReason::TakeSuperseded,
+                    removed_at: removed_at.clone(),
+                    symbol: Some(&node),
+                    candidate: Some(format!(
+                        "{}:{}",
+                        demoted.record_task_id, demoted.candidate.index
+                    )),
+                };
+                let encoded = serde_json::to_vec_pretty(&record)
+                    .map_err(|_| app_error("app.worker_failed"))?;
+                patches.push(ProjectPatch::write(
+                    trash_file.clone(),
+                    old_text_bytes.clone(),
+                    None,
+                ));
+                patches.push(ProjectPatch::write(
+                    trash_entry_path(&trash)?,
+                    encoded,
+                    None,
+                ));
+                demoted.new_path = Some(trash_file);
+            }
+        }
+        let mut demotions_by_record: HashMap<String, Vec<SemanticCandidateDemotion>> =
+            HashMap::new();
+        for demoted in &demoted_takes {
+            let path = match &demoted.new_path {
+                Some(path) => path.clone(),
+                None => WorkspacePath::parse(&demoted.candidate.path)?,
+            };
+            demotions_by_record
+                .entry(demoted.record_task_id.clone())
+                .or_default()
+                .push(SemanticCandidateDemotion {
+                    candidate_index: demoted.candidate.index,
+                    path,
+                });
         }
         let binding_path =
             crate::adoption_binding::AdoptedNodeBinding::path_for_key(request.node())?;
@@ -3783,7 +4263,7 @@ impl AppHandle {
             .commit_project_edit(transaction, cancel.clone())
             .await?;
         let store = SemanticTaskStore::restore(
-            workspace,
+            workspace.clone(),
             runtime_id,
             Arc::clone(&self.0.media),
             project.clone(),
@@ -3795,6 +4275,39 @@ impl AppHandle {
             .clone()
             .unwrap_or_else(|| result_markdown.clone());
         log_semantic_terminal(store.mark_adopted(index, &adopted_output, &cancel).await);
+        let demoted_expires_at_milliseconds = semantic_candidate_expiry(now_milliseconds());
+        for (record_task_id, updates) in &demotions_by_record {
+            if record_task_id == &loaded.record.task_id {
+                log_semantic_terminal(
+                    store
+                        .mark_demoted(updates, demoted_expires_at_milliseconds, &cancel)
+                        .await,
+                );
+                continue;
+            }
+            let Some((demoted_task_id, demoted_loaded)) = other_node_records
+                .iter()
+                .find(|(_, record)| record.record.task_id == record_task_id.as_str())
+            else {
+                continue;
+            };
+            match SemanticTaskStore::restore(
+                workspace.clone(),
+                runtime_id,
+                Arc::clone(&self.0.media),
+                project.clone(),
+                request.epoch().clone(),
+                demoted_task_id.clone(),
+                demoted_loaded.clone(),
+            ) {
+                Ok(demoted_store) => log_semantic_terminal(
+                    demoted_store
+                        .mark_demoted(updates, demoted_expires_at_milliseconds, &cancel)
+                        .await,
+                ),
+                Err(error) => log_semantic_terminal(Err(error)),
+            }
+        }
         if let Ok(current) = self.semantic_project()
             && current.epoch() == request.epoch()
         {
@@ -3809,7 +4322,16 @@ impl AppHandle {
                         error.code = %error.code(),
                         "app.semantic_task_record_skipped"
                     );
-                    store.candidates().await
+                    match store.candidates(&cancel).await {
+                        Ok(candidates) => candidates,
+                        Err(error) => {
+                            logging::warn!(
+                                error.code = %error.code(),
+                                "app.semantic_task_record_skipped"
+                            );
+                            Vec::new()
+                        }
+                    }
                 }
             };
             let mut app_state = self.state();
@@ -3887,6 +4409,15 @@ impl AppHandle {
                 {
                     return Err(app_error("app.task_not_resumable"));
                 }
+                let binding = crate::adoption_binding::read_adoption_binding(
+                    &workspace,
+                    &project,
+                    &node,
+                    &cancel,
+                )
+                .await?;
+                let adopted =
+                    adopted_candidate_target(binding.as_ref().map(|(binding, _)| binding));
                 let index = take.output_index();
                 let candidate = loaded
                     .record
@@ -3895,15 +4426,15 @@ impl AppHandle {
                     .find(|candidate| candidate.index == index)
                     .cloned()
                     .ok_or_else(|| app_error("project_model.media_purged"))?;
-                if candidate.is_expired(now_milliseconds()) {
+                if candidate.is_expired(&loaded.record, adopted, now_milliseconds()) {
                     return Err(app_error("project_model.media_purged"));
                 }
                 if candidate.text_path.is_some() {
                     return Err(app_error("app.entity_media_incompatible_target"));
                 }
-                let staged = WorkspacePath::parse(&candidate.path)?;
-                let (bytes, _) =
-                    read_candidate_bytes(&workspace, &staged, &candidate, &cancel).await?;
+                let (_, bytes, _) =
+                    read_candidate_bytes(&workspace, node.id().as_str(), &candidate, &cancel)
+                        .await?;
                 let verified_extension = detect_verified_image_extension(&bytes)
                     .ok_or_else(|| app_error("project_model.invalid_schema"))?;
                 ValidatedImageBytes {
@@ -4137,10 +4668,11 @@ impl AppHandle {
                     )
                     .await?
                 {
-                    append_superseded_output_trash(
+                    let _moved_output = append_superseded_output_trash(
                         &workspace,
                         &node_name,
                         &old_path,
+                        None,
                         &cancel,
                         &mut patches,
                     )
@@ -4316,8 +4848,15 @@ impl AppHandle {
                 )
                 .await?
             {
-                append_superseded_output_trash(&workspace, node, &old_path, &cancel, &mut patches)
-                    .await?;
+                let _moved_output = append_superseded_output_trash(
+                    &workspace,
+                    node,
+                    &old_path,
+                    None,
+                    &cancel,
+                    &mut patches,
+                )
+                .await?;
             }
         }
         let transaction = ProjectTransaction::new(semantic.epoch().clone()).with_patches(patches);
@@ -4348,25 +4887,71 @@ fn log_semantic_terminal(result: Result<(), AppError>) {
     }
 }
 
-async fn read_candidate_bytes(
+fn verify_candidate_bytes(
+    candidate: &StoredSemanticCandidate,
+    bytes: &[u8],
+) -> Result<(), AppError> {
+    let digest = blake3::hash(bytes).to_hex().to_string();
+    if bytes.len() as u64 != candidate.size || digest != candidate.hash {
+        return Err(app_error("app.conflict"));
+    }
+    Ok(())
+}
+
+async fn read_verified_candidate_path(
     workspace: &Workspace,
     path: &WorkspacePath,
     candidate: &StoredSemanticCandidate,
     cancel: &CancellationToken,
-) -> Result<(Vec<u8>, FileRevision), AppError> {
-    let content = workspace
-        .read(path, cancel)
-        .await
-        .map_err(|error| match error {
-            WorkspaceError::NotFound => app_error("project_model.media_purged"),
-            error => error.into(),
-        })?;
+) -> Result<Option<(Vec<u8>, FileRevision)>, AppError> {
+    let content = match workspace.read(path, cancel).await {
+        Ok(content) => content,
+        Err(WorkspaceError::NotFound) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
     let (bytes, revision) = content.into_parts();
-    let digest = blake3::hash(&bytes).to_hex().to_string();
-    if bytes.len() as u64 != candidate.size || digest != candidate.hash {
-        return Err(app_error("app.conflict"));
+    verify_candidate_bytes(candidate, &bytes)?;
+    Ok(Some((bytes, revision)))
+}
+
+async fn read_candidate_bytes(
+    workspace: &Workspace,
+    node: &str,
+    candidate: &StoredSemanticCandidate,
+    cancel: &CancellationToken,
+) -> Result<(WorkspacePath, Vec<u8>, FileRevision), AppError> {
+    let recorded = WorkspacePath::parse(&candidate.path)?;
+    if let Some((bytes, revision)) =
+        read_verified_candidate_path(workspace, &recorded, candidate, cancel).await?
+    {
+        return Ok((recorded, bytes, revision));
     }
-    Ok((bytes, revision))
+    let output = semantic_output_path(
+        node,
+        &candidate.hash,
+        extension_for_mime(&candidate.mime_type),
+    )?;
+    if let Some((bytes, revision)) =
+        read_verified_candidate_path(workspace, &output, candidate, cancel).await?
+    {
+        return Ok((output, bytes, revision));
+    }
+    for stored in stored_trash_entries(workspace, cancel).await? {
+        let entry = &stored.entry;
+        if entry.symbol() != Some(node)
+            || entry.blake3() != candidate.hash
+            || entry.size() != candidate.size
+        {
+            continue;
+        }
+        let path = entry.file_path()?;
+        if let Some((bytes, revision)) =
+            read_verified_candidate_path(workspace, &path, candidate, cancel).await?
+        {
+            return Ok((path, bytes, revision));
+        }
+    }
+    Err(app_error("project_model.media_purged"))
 }
 
 async fn append_candidate_trash_entry_delete(
@@ -4446,15 +5031,16 @@ async fn append_superseded_output_trash(
     workspace: &Workspace,
     node: &str,
     old_path: &WorkspacePath,
+    candidate: Option<String>,
     cancel: &CancellationToken,
     patches: &mut Vec<ProjectPatch>,
-) -> Result<(), AppError> {
+) -> Result<Option<WorkspacePath>, AppError> {
     if !old_path.as_str().starts_with(SEMANTIC_OUTPUTS_DIRECTORY) {
-        return Ok(());
+        return Ok(None);
     }
     let content = match workspace.read(old_path, cancel).await {
         Ok(content) => content,
-        Err(WorkspaceError::NotFound) => return Ok(()),
+        Err(WorkspaceError::NotFound) => return Ok(None),
         Err(error) => return Err(error.into()),
     };
     let (bytes, revision) = content.into_parts();
@@ -4475,12 +5061,12 @@ async fn append_superseded_output_trash(
         reason: TrashReason::TakeSuperseded,
         removed_at: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
         symbol: Some(node),
-        candidate: None,
+        candidate,
     };
     let encoded = serde_json::to_vec_pretty(&record).map_err(|_| app_error("app.worker_failed"))?;
     patches.push(ProjectPatch::move_file(
         old_path.clone(),
-        trash_file,
+        trash_file.clone(),
         revision,
     ));
     patches.push(ProjectPatch::write(
@@ -4488,7 +5074,7 @@ async fn append_superseded_output_trash(
         encoded,
         None,
     ));
-    Ok(())
+    Ok(Some(trash_file))
 }
 
 async fn current_revision(
@@ -4533,6 +5119,35 @@ impl SemanticTaskStore {
                     candidate.text_path = Some(candidate.path.clone());
                 }
             }
+        }
+        self.persist_locked(&mut state, cancel).await
+    }
+
+    async fn mark_demoted(
+        &self,
+        updates: &[SemanticCandidateDemotion],
+        expires_at_milliseconds: i64,
+        cancel: &CancellationToken,
+    ) -> Result<(), AppError> {
+        let mut state = self.inner.lock().await;
+        let mut changed = false;
+        for candidate in &mut state.record.candidates {
+            let Some(update) = updates
+                .iter()
+                .find(|update| update.candidate_index == candidate.index)
+            else {
+                continue;
+            };
+            candidate.adopted = false;
+            candidate.path = update.path.as_str().to_owned();
+            if candidate.text_path.is_some() {
+                candidate.text_path = Some(candidate.path.clone());
+            }
+            candidate.expires_at_milliseconds = expires_at_milliseconds;
+            changed = true;
+        }
+        if !changed {
+            return Ok(());
         }
         self.persist_locked(&mut state, cancel).await
     }
