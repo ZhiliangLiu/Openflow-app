@@ -127,7 +127,7 @@ The status column and the details pane use the same states:
 | **Schema unavailable** | The model schema could not be loaded, so the model cannot be called. |
 | **Unavailable** | The provider is known but not callable for another reason. |
 
-Disabling, revoking, or uninstalling a plugin removes its providers from new tasks and shows **Source disabled**, while keeping their saved settings and API keys. Reinstalling the same plugin restores them, and **Use {plugin name}** can bind them to another installed plugin that contributes the same provider id. A generation that may already have been submitted remains **result unknown**; Openflow does not submit it again.
+Disabling, revoking, or uninstalling a plugin removes its providers from new tasks and shows **Source disabled**, while keeping their saved settings and API keys. Reinstalling the same plugin restores them, and **Use {plugin name}** can bind them to another installed plugin that contributes the same provider id. A generation that is still polling keeps retrying while its plugin is disabled until the provider returns a terminal result or you cancel it; after the app restarts, a generation that may already have been submitted remains **result unknown** and Openflow does not submit it again.
 
 ### Balance, Cost Reminders, and Duplicate-Charge Protection
 
@@ -136,7 +136,7 @@ Disabling, revoking, or uninstalling a plugin removes its providers from new tas
 
 ![Media provider cost reminder threshold dialog](../assets/screenshots/en/settings-media-cost-reminder.png)
 
-- **Checkpoint Resume and Duplicate-Charge Protection**: During asynchronous generation (`Submitting request…` -> `Generating…` -> `Downloading result…`), Openflow saves a recovery checkpoint (`Saving recovery checkpoint…`). If the app closes mid-generation (`The app closed during generation`) or a response times out (`No result received. The provider may still be generating`), use **Check result** to poll the existing provider job rather than blindly resubmitting and risking a duplicate charge.
+- **Checkpoint Resume and Duplicate-Charge Protection**: During asynchronous generation (`Submitting request…` -> `Generating…` -> `Downloading result…`), Openflow saves a recovery checkpoint (`Saving recovery checkpoint…`). While a submitted job is being polled, a lost connection or failed poll shows `Connection lost, retrying…`; Openflow keeps retrying with backoff until the provider reports completed, failed, or cancelled, or you cancel the task. If the app closes mid-generation (`The app closed during generation`) or a response times out (`No result received. The provider may still be generating`), use **Check result** to poll the existing provider job rather than blindly resubmitting and risking a duplicate charge.
 
 ### Audio Output
 

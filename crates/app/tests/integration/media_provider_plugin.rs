@@ -702,7 +702,7 @@ async fn failed_candidate_delivery_recovers_from_the_result_checkpoint() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn disabling_the_plugin_mid_resume_keeps_the_result_unknown() {
+async fn disabling_the_plugin_mid_resume_keeps_the_task_running() {
     let temp = tempfile::tempdir().expect("temp");
     let credentials = Arc::new(common::MemoryCredentials::default());
     let (mut app, handle) = start_app(&temp, Arc::clone(&credentials)).await;
@@ -713,7 +713,7 @@ async fn disabling_the_plugin_mid_resume_keeps_the_result_unknown() {
     let node = node_key(NODE);
     let task = TaskId::new();
 
-    let execute = tokio::spawn({
+    let mut execute = tokio::spawn({
         let handle = handle.clone();
         let node = node.clone();
         let task = task.clone();
@@ -744,16 +744,18 @@ async fn disabling_the_plugin_mid_resume_keeps_the_result_unknown() {
         .await
         .expect("disable plugin");
     server.release_download();
-    let error = tokio::time::timeout(TEST_TIMEOUT, execute)
-        .await
-        .expect("execute timed out")
-        .expect("join")
-        .expect_err("resume is ambiguous");
-    assert_eq!(error.code().as_str(), "providers.result_unknown");
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_secs(2), &mut execute)
+            .await
+            .is_err(),
+        "disabling the plugin must not end an accepted generation"
+    );
     let after = record_value(&handle, &task).await;
-    assert_eq!(after["state"], "resultUnknown");
+    assert_eq!(after["state"], "running");
     assert_eq!(after["checkpoint"]["providerData"]["remoteId"], "task-1");
     assert_eq!(server.upload_count(), 1);
+    execute.abort();
+    let _ = execute.await;
 
     let refused = handle
         .semantic_generation_execute_media_for_test(

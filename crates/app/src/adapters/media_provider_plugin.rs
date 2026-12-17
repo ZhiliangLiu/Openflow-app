@@ -2561,14 +2561,12 @@ impl providers::MediaProviderPlugin for WasmMediaProvider {
             let output = provider.resume(plugin_data, context.cancel.clone()).await;
             let dispatched = dispatch.started() != 0;
             let output = output.map_err(|error| {
-                let ambiguous = ambiguous_after_accept(&error);
-                if ambiguous || dispatched {
-                    ProviderError::ResultUnknown {
-                        remote_id: remote_id.clone(),
-                    }
-                } else {
-                    classify_call_error(error, false, context.cancel.is_cancelled())
-                }
+                classify_resume_error(
+                    error,
+                    remote_id.clone(),
+                    dispatched,
+                    context.cancel.is_cancelled(),
+                )
             })?;
             match output {
                 ProviderPoll::Waiting(fraction) => Ok(MediaPoll::Pending(fraction)),
@@ -3564,6 +3562,31 @@ fn classify_call_error(
     }
 }
 
+fn classify_resume_error(
+    error: PluginError,
+    remote_id: Option<String>,
+    dispatched: bool,
+    outer_cancelled: bool,
+) -> ProviderError {
+    let detail_key = error.detail_key().map(ToOwned::to_owned);
+    if let Some(domain) = error.domain_code().and_then(domain_error) {
+        let classified = match domain {
+            ProviderError::ResultUnknown { .. } => ProviderError::ResultUnknown {
+                remote_id: remote_id.clone(),
+            },
+            domain => domain,
+        };
+        return attach_detail_key(classified, detail_key);
+    }
+    if outer_cancelled {
+        return ProviderError::Cancelled;
+    }
+    if ambiguous_after_accept(&error) || dispatched {
+        return ProviderError::ResultUnknown { remote_id };
+    }
+    classify_call_error(error, false, outer_cancelled)
+}
+
 fn classify_plugin_error(error: PluginError) -> ProviderError {
     let detail_key = error.detail_key().map(ToOwned::to_owned);
     if let Some(domain) = error.domain_code().and_then(domain_error) {
@@ -3637,7 +3660,7 @@ fn domain_error(code: &str) -> Option<ProviderError> {
 mod tests {
     use super::{
         CONNECTION_KEY_PATH, LEGACY_CONNECTION_KEY_PATH, LoopbackGrant, WasmLimits,
-        canonical_auth_origin, classify_call_error,
+        canonical_auth_origin, classify_call_error, classify_resume_error,
         compress_image_to_fit, decode_base64, deferred_retry_delay, extract_provider_configs,
         extract_secret, generate_parameters, hmac_sha256_hex, infer_mime,
         load_or_create_connection_key, load_template_bytes, media_type_from_url, parse_balance,
@@ -4064,6 +4087,96 @@ mod tests {
                 budget: RequestBudget::Upstream,
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn resume_failures_keep_retryable_domain_errors() {
+        let server = classify_resume_error(
+            PluginError::new(PluginErrorCode::Trap).with_domain_code("providers.server_error"),
+            Some("r1".to_owned()),
+            true,
+            false,
+        );
+        assert!(matches!(server, ProviderError::Server { .. }));
+        assert!(server.retryable());
+        let rate_limited = classify_resume_error(
+            PluginError::new(PluginErrorCode::Trap).with_domain_code("providers.rate_limited"),
+            Some("r1".to_owned()),
+            true,
+            false,
+        );
+        assert!(matches!(rate_limited, ProviderError::RateLimited { .. }));
+        assert!(rate_limited.retryable());
+        let network = classify_resume_error(
+            PluginError::new(PluginErrorCode::Trap).with_domain_code("providers.network"),
+            Some("r1".to_owned()),
+            true,
+            false,
+        );
+        assert!(matches!(network, ProviderError::Network { .. }));
+        assert!(network.retryable());
+        let task_failed = classify_resume_error(
+            PluginError::new(PluginErrorCode::Trap).with_domain_code("providers.task_failed"),
+            Some("r1".to_owned()),
+            true,
+            false,
+        );
+        assert!(task_failed.is_task_failed());
+        assert!(matches!(
+            classify_resume_error(
+                PluginError::new(PluginErrorCode::Trap)
+                    .with_domain_code("providers.result_unknown"),
+                Some("r1".to_owned()),
+                true,
+                false,
+            ),
+            ProviderError::ResultUnknown { remote_id: Some(remote_id) } if remote_id == "r1"
+        ));
+        assert!(matches!(
+            classify_resume_error(
+                PluginError::new(PluginErrorCode::Trap),
+                Some("r1".to_owned()),
+                true,
+                false,
+            ),
+            ProviderError::ResultUnknown { remote_id: Some(remote_id) } if remote_id == "r1"
+        ));
+        assert!(matches!(
+            classify_resume_error(
+                PluginError::new(PluginErrorCode::Timeout),
+                Some("r1".to_owned()),
+                false,
+                false,
+            ),
+            ProviderError::ResultUnknown { remote_id: Some(remote_id) } if remote_id == "r1"
+        ));
+        assert!(matches!(
+            classify_resume_error(
+                PluginError::new(PluginErrorCode::PermissionDenied),
+                Some("r1".to_owned()),
+                false,
+                false,
+            ),
+            ProviderError::InvalidConfig { .. }
+        ));
+        assert!(matches!(
+            classify_resume_error(
+                PluginError::new(PluginErrorCode::PermissionDenied),
+                Some("r1".to_owned()),
+                true,
+                false,
+            ),
+            ProviderError::ResultUnknown { remote_id: Some(remote_id) } if remote_id == "r1"
+        ));
+        assert!(matches!(
+            classify_resume_error(
+                PluginError::new(PluginErrorCode::Trap),
+                Some("r1".to_owned()),
+                false,
+                true,
+            ),
+            ProviderError::Cancelled
         ));
     }
 

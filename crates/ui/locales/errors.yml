@@ -317,6 +317,9 @@ task.stage.providers.polling:
 task.stage.providers.downloading:
   en: 'Downloading result…'
   zh-CN: '正在下载结果…'
+task.stage.providers.reconnecting:
+  en: 'Connection lost, retrying…'
+  zh-CN: '连接中断，正在重试…'
 task.stage.providers.checkpoint_unsaved:
   en: 'Saving recovery checkpoint…'
   zh-CN: '正在保存恢复检查点…'

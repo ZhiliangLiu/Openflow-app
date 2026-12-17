@@ -290,6 +290,7 @@ pub fn localize_palette_error(error: &theme::PaletteError) -> String;
 | `task.stage.providers.submitting` | Submitting request… | 正在提交请求… | — |
 | `task.stage.providers.polling` | Generating… | 正在生成… | — |
 | `task.stage.providers.downloading` | Downloading result… | 正在下载结果… | — |
+| `task.stage.providers.reconnecting` | Connection lost, retrying… | 连接中断，正在重试… | — |
 | `task.stage.providers.checkpoint_unsaved` | Saving recovery checkpoint… | 正在保存恢复检查点… | — |
 | `task.stage.app.text_search` | Searching workspace… | 正在搜索磁盘文件… | 正在搜索磁盘文件… |
 | `task.stage.app.text_replace` | Replacing text… | 正在替换文件… | — |

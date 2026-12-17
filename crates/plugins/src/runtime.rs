@@ -2067,6 +2067,7 @@ impl PluginHandle {
                     operation,
                     generation = self.generation().get(),
                     error.code = error.code().as_str(),
+                    reason = error.domain_code().unwrap_or(""),
                     duration_ms,
                     "plugins.call_failed"
                 );

@@ -14,6 +14,7 @@ const MAX_MEDIA_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const MAX_DOWNLOAD_ATTEMPTS: usize = 3;
 const INITIAL_DOWNLOAD_BACKOFF: Duration = Duration::from_millis(500);
+const MAX_POLL_BACKOFF: Duration = Duration::from_secs(30);
 const MEDIA_EXTENSIONS: [&str; 20] = [
     "image/png",
     "image/jpeg",
@@ -205,7 +206,9 @@ pub(crate) fn generate(
                     logging::warn!(task_id = %task_id, error.code = error.code(), "providers.media_acceptance_checkpoint_write_failed");
                     yield stage_progress(&task_id, PROGRESS_CHECKPOINT_UNSAVED);
                 }
-                let mut stage = PollStage::new(descriptor.timeouts.task, cancel.clone());
+                let mut stage = PollStage::new(cancel.clone());
+                let request_timeout = poll_request_timeout(descriptor.timeouts);
+                let mut retry = PollRetry::new();
                 loop {
                     if cancel.is_cancelled() {
                         yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
@@ -213,12 +216,6 @@ pub(crate) fn generate(
                         });
                         return;
                     }
-                    let Some(remaining) = stage.remaining() else {
-                        yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
-                            remote_id: remote.clone(),
-                        });
-                        return;
-                    };
                     let context = PluginContext::new(Some(task_id.clone()), cancel.clone());
                     let poll_result = tokio::select! {
                         _ = cancel.cancelled() => {
@@ -227,20 +224,19 @@ pub(crate) fn generate(
                             });
                             return;
                         }
-                        result = tokio::time::timeout(remaining, adapter.resume(data.clone(), context)) => {
-                            match result {
-                                Ok(result) => result,
-                                Err(_) => {
-                                    yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
-                                        remote_id: remote.clone(),
-                                    });
-                                    return;
-                                }
-                            }
+                        result = tokio::time::timeout(
+                            request_timeout,
+                            adapter.resume(data.clone(), context),
+                        ) => match result {
+                            Ok(result) => result,
+                            Err(_) => Err(poll_timeout()),
                         }
                     };
                     match poll_result {
                         Ok(MediaPoll::Pending(fraction)) => {
+                            if retry.reset() {
+                                stage.reset_backoff();
+                            }
                             yield polling_progress(&task_id, fraction);
                             if stage.sleep_next().await == PollWait::Cancelled {
                                 yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
@@ -308,21 +304,19 @@ pub(crate) fn generate(
                             }
                             return;
                         }
-                        Err(error) if error.retryable() => {
+                        Err(error) if error.is_task_failed() => {
+                            yield failed(&task_id, started, error);
+                            return;
+                        }
+                        Err(error) => {
+                            retry.record_failure(&task_id, &error);
+                            yield stage_progress(&task_id, PROGRESS_RECONNECTING);
                             if stage.sleep_for(error_retry_after_seconds(&error)).await == PollWait::Cancelled {
                                 yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                                     remote_id: remote.clone(),
                                 });
                                 return;
                             }
-                        }
-                        Err(error) => {
-                            if error.is_task_failed() {
-                                yield failed(&task_id, started, error);
-                            } else {
-                                yield accepted_result_unknown(&task_id, started, error, remote.clone());
-                            }
-                            return;
                         }
                     }
                 }
@@ -440,7 +434,9 @@ pub(crate) fn resume(
             yield result_unknown(&task_id, started, ProviderError::ResultUnknown { remote_id: None });
             return;
         }
-        let mut stage = PollStage::new(descriptor.timeouts.task, cancel.clone());
+        let mut stage = PollStage::new(cancel.clone());
+        let request_timeout = poll_request_timeout(descriptor.timeouts);
+        let mut retry = PollRetry::new();
         loop {
             if cancel.is_cancelled() {
                 yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
@@ -448,12 +444,6 @@ pub(crate) fn resume(
                 });
                 return;
             }
-            let Some(remaining) = stage.remaining() else {
-                yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
-                    remote_id: remote.clone(),
-                });
-                return;
-            };
             let context = PluginContext::new(Some(task_id.clone()), cancel.clone());
             let poll_result = tokio::select! {
                 _ = cancel.cancelled() => {
@@ -462,20 +452,19 @@ pub(crate) fn resume(
                     });
                     return;
                 }
-                result = tokio::time::timeout(remaining, adapter.resume(data.clone(), context)) => {
-                    match result {
-                        Ok(result) => result,
-                        Err(_) => {
-                            yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
-                                remote_id: remote.clone(),
-                            });
-                            return;
-                        }
-                    }
+                result = tokio::time::timeout(
+                    request_timeout,
+                    adapter.resume(data.clone(), context),
+                ) => match result {
+                    Ok(result) => result,
+                    Err(_) => Err(poll_timeout()),
                 }
             };
             match poll_result {
                 Ok(MediaPoll::Pending(fraction)) => {
+                    if retry.reset() {
+                        stage.reset_backoff();
+                    }
                     yield polling_progress(&task_id, fraction);
                     if stage.sleep_next().await == PollWait::Cancelled {
                         yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
@@ -566,21 +555,19 @@ pub(crate) fn resume(
                     }
                     return;
                 }
-                Err(error) if error.retryable() => {
+                Err(error) if error.is_task_failed() => {
+                    yield failed(&task_id, started, error);
+                    return;
+                }
+                Err(error) => {
+                    retry.record_failure(&task_id, &error);
+                    yield stage_progress(&task_id, PROGRESS_RECONNECTING);
                     if stage.sleep_for(error_retry_after_seconds(&error)).await == PollWait::Cancelled {
                         yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
                             remote_id: remote.clone(),
                         });
                         return;
                     }
-                }
-                Err(error) => {
-                    if error.is_task_failed() {
-                        yield failed(&task_id, started, error);
-                    } else {
-                        yield accepted_result_unknown(&task_id, started, error, remote.clone());
-                    }
-                    return;
                 }
             }
         }
@@ -2010,7 +1997,6 @@ pub(crate) fn now_millis() -> i64 {
 }
 
 struct PollStage {
-    deadline: Instant,
     cancel: CancellationToken,
     delay: Duration,
 }
@@ -2022,17 +2008,15 @@ enum PollWait {
 }
 
 impl PollStage {
-    fn new(timeout: Duration, cancel: CancellationToken) -> Self {
+    fn new(cancel: CancellationToken) -> Self {
         Self {
-            deadline: Instant::now() + timeout,
             cancel,
             delay: Duration::from_secs(1),
         }
     }
 
-    fn remaining(&self) -> Option<Duration> {
-        let remaining = self.deadline.saturating_duration_since(Instant::now());
-        (!remaining.is_zero()).then_some(remaining)
+    fn reset_backoff(&mut self) {
+        self.delay = Duration::from_secs(1);
     }
 
     async fn sleep_next(&mut self) -> PollWait {
@@ -2040,21 +2024,54 @@ impl PollStage {
     }
 
     async fn sleep_for(&mut self, retry_after_seconds: Option<u64>) -> PollWait {
-        let Some(remaining) = self.remaining() else {
-            return PollWait::Ready;
-        };
-        let base_delay = self.delay.min(Duration::from_secs(30));
-        let requested_delay = retry_after_seconds
+        let base_delay = self.delay.min(MAX_POLL_BACKOFF);
+        let delay = retry_after_seconds
             .map(Duration::from_secs)
-            .map_or(base_delay, |server_delay| base_delay.max(server_delay));
-        let delay = requested_delay.min(remaining);
+            .map_or(base_delay, |server_delay| base_delay.max(server_delay))
+            .min(MAX_POLL_BACKOFF);
         tokio::select! {
             _ = self.cancel.cancelled() => PollWait::Cancelled,
             _ = sleep(delay) => {
-                self.delay = (base_delay * 2).min(Duration::from_secs(30));
+                self.delay = (base_delay * 2).min(MAX_POLL_BACKOFF);
                 PollWait::Ready
             }
         }
+    }
+}
+
+struct PollRetry {
+    logged: bool,
+}
+
+impl PollRetry {
+    fn new() -> Self {
+        Self { logged: false }
+    }
+
+    fn record_failure(&mut self, task_id: &TaskId, error: &ProviderError) {
+        if !self.logged {
+            self.logged = true;
+            logging::warn!(
+                task_id = %task_id,
+                error.code = error.code(),
+                "providers.media_poll_retrying"
+            );
+        }
+    }
+
+    fn reset(&mut self) -> bool {
+        std::mem::replace(&mut self.logged, false)
+    }
+}
+
+fn poll_request_timeout(timeouts: MediaTimeouts) -> Duration {
+    // A resume call may stage a download within the adapter's download budget.
+    timeouts.task.max(timeouts.download)
+}
+
+fn poll_timeout() -> ProviderError {
+    ProviderError::Network {
+        message: "media poll timed out".to_owned(),
     }
 }
 

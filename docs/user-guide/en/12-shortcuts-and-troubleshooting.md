@@ -185,7 +185,7 @@ Quick Open and the file tree open supported images, videos and audio in the medi
   1. Open **Settings > Plugins**, find the plugin shown as **Plugin ID** in the provider's details, and enable it. An uninstalled or revoked plugin must be installed and approved again.
   2. Return to **Settings > Media models**. The provider returns to **Ready** or **Needs configuration** after the plugin is active and the settings reload.
   3. If the plugin was uninstalled, its contribution is gone; install the package again before the provider can run. Configured values stay in settings until you save the provider again.
-  4. A generation that may already have been submitted before the plugin was disabled stays **result unknown**. Openflow does not resubmit it; check the provider console before starting a new run.
+  4. An active generation that was already submitted keeps retrying while the plugin is disabled until you cancel it; after the app restarts it stays **result unknown**. Openflow does not resubmit it; check the provider console before starting a new run.
 
 ### Local Provider Connection Refused or Not Confirmed
 
