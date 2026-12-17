@@ -12,7 +12,7 @@ For the Simplified Chinese edition, see [简体中文用户指南](../zh-CN/READ
 | [02. Projects and Workspace](02-projects-and-workspace.md) | Project Lifecycle & Safety | Projects directory, V3 folder anatomy, legacy migration, Workspace layout, Undo/Redo, Version history, and Trash |
 | [03. Semantic Library and Entities](03-semantic-library-and-entities.md) | Entities & References | Entity kinds, aliases, variants, media bindings, broken-link relinking, Inspector editing, and `@{...}` syntax |
 | [04. Canvas and Generation](04-canvas-and-generation.md) | Visual Graph & Media Runs | Viewport controls, node types, 14 input roles, Generation recipe editor, Run Bar modes, freshness states, and Inline AI Prompt |
-| [05. Documents and Scripts](05-documents-and-scripts.md) | Writing & References | Rich text / Source / Preview modes, front matter, tables, `@` reference picker, Outline, Workspace search, and document references in generation prompts |
+| [05. Documents and Scripts](05-documents-and-scripts.md) | Writing & References | Rich text / Source / Preview modes, front matter, tables, `@` reference picker, Outline, Workspace search, and document references in text generation prompts |
 | [06. AI Assistant, Skills, and Templates](06-ai-assistant-skills-and-templates.md) | Agentic Collaboration | Assistant panel, reasoning levels, Plan and Goal modes, approvals, Subagents & Teams, Skills, Templates, Memory, Background tasks, and Automations |
 | [07. Creative Studio Workflows](07-creative-studio-workflows.md) | Production Tooling | Matrix Shoot, Synced Take Triage, Rough-Cut & Animatic Strip, Audio-First Timing, Visual Continuity Linter, and Budget Guardrails |
 

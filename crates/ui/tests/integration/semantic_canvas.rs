@@ -30,9 +30,8 @@ use ui::canvas::nodes::semantic::{
     SemanticCanvasArrange, SemanticCanvasDelete, SemanticCanvasEvent, SemanticCanvasPanel,
     SemanticCard, SemanticCardStatus, SemanticGenerationCategory, SemanticRole,
     SemanticInspectorTarget, accepted_image_paths, connection_target, existing_input_roles,
-    generation_prompt,
-    line_for_edge, preview_prompt_drop, project_semantic_canvas, projection_edge_id,
-    role_options, scene_tools,
+    generation_prompt, line_for_edge, preview_prompt_drop, project_semantic_canvas,
+    projection_edge_id, prompt_drop_refusal, role_options, scene_tools,
 };
 use ui::state::AppState;
 
@@ -932,6 +931,88 @@ fn prompt_drop_appends_through_one_text_patch() {
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
+#[test]
+fn prompt_drop_allows_document_references_only_for_text_generation_nodes() {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    seed(&handle, &runtime);
+    write(&handle, &runtime, "docs/script.md", SCRIPT_DOC);
+    write(
+        &handle,
+        &runtime,
+        "canvases/main/nodes/line.xml",
+        "<text-gen id=\"line\" name=\"Line\">\n  <params provider=\"studio\" model=\"text-preview\" />\n  <prompt>Write the opening.</prompt>\n</text-gen>\n",
+    );
+    runtime
+        .block_on(handle.refresh_semantic_snapshot())
+        .expect("snapshot refreshed");
+
+    let snapshot = snapshot(&handle);
+    for kind in [
+        GenerationKind::Image,
+        GenerationKind::Video,
+        GenerationKind::Audio,
+    ] {
+        assert_eq!(
+            prompt_drop_refusal(&snapshot, &app::SymbolScope::Global, Some(kind), "script/s01"),
+            Err(DropRefusal::DocumentReferenceNotAllowed)
+        );
+    }
+    assert_eq!(
+        prompt_drop_refusal(
+            &snapshot,
+            &app::SymbolScope::Global,
+            Some(GenerationKind::Text),
+            "script/s01"
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        prompt_drop_refusal(
+            &snapshot,
+            &app::SymbolScope::Global,
+            Some(GenerationKind::Image),
+            "linxiao"
+        ),
+        Ok(())
+    );
+
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
+    let actions = SemanticCanvasActions::new(handle.clone(), path);
+    let error = runtime
+        .block_on(actions.append_prompt_reference("canvases/main/nodes/shot.xml", "script/s01"))
+        .expect_err("media node rejects document references");
+    assert_eq!(
+        error.code().as_str(),
+        "canvas.semantic.prompt_drop.document_requires_text"
+    );
+    let shot_path = WorkspacePath::parse("canvases/main/nodes/shot.xml").expect("node path");
+    let shot = String::from_utf8(
+        runtime
+            .block_on(handle.read_project_file(&shot_path))
+            .expect("shot read"),
+    )
+    .expect("shot text");
+    assert!(!shot.contains("@{script/s01}"));
+
+    let preview = runtime
+        .block_on(actions.append_prompt_reference("canvases/main/nodes/line.xml", "script/s01"))
+        .expect("text node accepts document references");
+    assert_eq!(preview.reference(), "@{script/s01}");
+    let line_path = WorkspacePath::parse("canvases/main/nodes/line.xml").expect("node path");
+    let line = String::from_utf8(
+        runtime
+            .block_on(handle.read_project_file(&line_path))
+            .expect("line read"),
+    )
+    .expect("line text");
+    assert!(line.contains("Write the opening. @{script/s01}</prompt>"));
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
 #[gpui_kit::test]
 fn the_semantic_panel_hosts_the_run_bar_and_candidate_strip(cx: &mut TestAppContext) {
     let runtime = start_runtime();
@@ -1171,6 +1252,55 @@ fn dropping_a_document_section_on_empty_canvas_creates_a_text_node_with_a_prompt
         !rail_document,
         "document sections are not derived as reference-rail cards"
     );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn dropping_a_document_section_on_a_media_card_does_not_offer_prompt_append(
+    cx: &mut TestAppContext,
+) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    ui::state::runtime::install(runtime.handle().clone());
+    install_test_theme(cx);
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    seed(&handle, &runtime);
+    write(&handle, &runtime, "docs/script.md", SCRIPT_DOC);
+    runtime
+        .block_on(handle.refresh_semantic_snapshot())
+        .expect("snapshot refreshed");
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
+    let view = runtime
+        .block_on(handle.open_semantic_canvas(&path))
+        .expect("canvas view");
+    let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+    let panel = cx.update(|cx| cx.new(|cx| SemanticCanvasPanel::from_view(state, view, cx)));
+    let host = cx.new(|_| LibraryDropTestHost {
+        panel: panel.clone(),
+        drag: SemanticLibraryDrag::single(
+            "script/s01",
+            "Opening",
+            LibraryEntryGroup::Document,
+        ),
+    });
+    let (_, window) = cx.add_window_view(|window, cx| Root::new(host, window, cx));
+    wait_for_projection_cards(window, &runtime, &panel, 3);
+    let source_center = window.update(|window, _| {
+        window.find("test-library-drag-source").bounds().center()
+    });
+    let target = window.update(|window, cx| {
+        window.render_frame(cx);
+        window.find("semantic-card-shot").bounds().center()
+    });
+    window.update(|window, cx| window.drag(source_center, target, cx));
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("semantic-prompt-preview").is_none());
+        assert!(window.try_find("semantic-canvas-notice").is_some());
+    });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

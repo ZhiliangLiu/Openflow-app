@@ -776,6 +776,85 @@ async fn prompt_help_proposals_validate_accept_as_one_undo_step_and_discard() {
 }
 
 #[tokio::test]
+async fn prompt_help_rejects_document_references_in_media_prompts() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![
+        sse_tool_call_response(
+            "call-document",
+            "propose_prompt",
+            json!({"prompt": "@{script/s01} in rain"}),
+        ),
+        sse_text_response("Tried a document reference."),
+    ]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_test_provider(&handle, &server.base_url).await;
+    let (directory, shot) = prepare_project(&handle, &temp).await;
+    let document_path = WorkspacePath::parse("docs/script.md").expect("document path");
+    handle
+        .write_project_file(
+            &document_path,
+            "---\nid: script\nkind: script\nname: Episode\n---\n\n## Opening {#s01}\n\nBeat.\n",
+            None,
+        )
+        .await
+        .expect("write document");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    let node_path = directory.join("canvases/main/nodes/shot.xml");
+    let original_bytes = std::fs::read(&node_path).expect("node bytes");
+    let session = handle
+        .open_prompt_help_session(shot.clone())
+        .await
+        .expect("open prompt help session");
+    let task = handle
+        .send_agent_message(
+            AgentMessage::new(
+                session.clone(),
+                UserMessage::new("Use the opening beat"),
+                RunOptions::new(selection),
+            )
+            .with_prompt_help(PromptHelpTurn::new(
+                shot.clone(),
+                "@{linxiao}".to_owned(),
+                PromptHelpIntent::Refine,
+            )),
+        )
+        .await
+        .expect("send turn");
+    assert_eq!(
+        task.result().await.expect("run").outcome(),
+        &RunOutcome::Completed
+    );
+    let proposals = handle
+        .prompt_help_proposals(&session, &shot)
+        .await
+        .expect("proposals");
+    let proposal = proposals
+        .iter()
+        .find(|proposal| proposal.call_id() == "call-document")
+        .expect("document proposal");
+    assert_eq!(proposal.status(), PromptProposalStatus::Invalid);
+    assert!(proposal
+        .diagnostics()
+        .iter()
+        .any(|diagnostic| diagnostic.code() == "project_model.ref.context_forbidden"));
+    let rejected = handle
+        .accept_prompt_help_proposal(
+            &session,
+            shot.clone(),
+            "call-document".to_owned(),
+            "@{linxiao}".to_owned(),
+        )
+        .await
+        .expect_err("document proposal cannot be accepted");
+    assert_eq!(rejected.code().as_str(), "app.prompt_help_proposal_invalid");
+    assert_eq!(std::fs::read(&node_path).expect("node bytes"), original_bytes);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn prompt_help_context_expands_template_mentions_once() {
     let temp = tempfile::tempdir().expect("temp");
     let server = FakeProviderServer::start(vec![sse_text_response("ok")]);

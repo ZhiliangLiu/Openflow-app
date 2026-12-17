@@ -1,4 +1,3 @@
-use std::ops::Range;
 use std::rc::Rc;
 
 use gpui_kit::base::{h_flex, v_flex};

@@ -1,6 +1,6 @@
 # Documents and Scripts
 
-Openflow stores scripts, shot tables, lore bibles, and production notes as standard Markdown files under `docs/*.md`. The integrated Document Editor combines rich-text editing, live `@{...}` semantic references, complex tables, and document references in generation prompts.
+Openflow stores scripts, shot tables, lore bibles, and production notes as standard Markdown files under `docs/*.md`. The integrated Document Editor combines rich-text editing, live `@{...}` semantic references, complex tables, and document references in text generation prompts.
 
 ## Editor Modes (`Rich text`, `Source`, `Preview`)
 

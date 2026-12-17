@@ -328,7 +328,7 @@ ID, display name and transliteration rules are in [Object identity and display n
   <inputs>
     <ref role="first-frame" target="shot01#first" />
   </inputs>
-  <prompt>延续 @{script/s02}，@{linxiao/elder} 缓缓转身。</prompt>
+  <prompt>@{linxiao/elder} 缓缓转身。</prompt>
   <markers>
     <marker id="turn-end" name="转身定格" t="3.8s" />
   </markers>
@@ -340,7 +340,7 @@ ID, display name and transliteration rules are in [Object identity and display n
 | Root | `text-gen`, `image-gen`, `video-gen` or `audio-gen`; `id` and `name` are required; an optional root-level `alias` child element goes before `params`. Optional `locked`, default false; when locked, cascade runs skip the node and it must be unlocked before adopting a new result. |
 | `params` | Required. `provider` and `model` are either both written on the node or both inherited from the model pair of the same type in the manifest. Attribute names are always lowercase hyphenated; the creative fields `aspect-ratio`, `resolution`, `fps` and `language` can each override the same-named key in the manifest's `creative_defaults` (decision 29). Audio nodes require `mode`, one of `tts`, `music` or `sfx`. Text nodes accept the booleans `vision` and `doc-glossary`, default false. The type, range, unit, enum, default, requiredness and combination conditions of the other attributes are declared by the parameter schema of the selected model and mode. Generation is blocked when the model has no schema, when an unknown key appears or when a combination is invalid; only values that pass schema validation are passed to the provider. |
 | `inputs` | Optional. An ordered list of `ref`, each needing `role` and `target`, where `target` is an address without `@{…}`. Only structured inputs go here. |
-| `prompt` | Required, plain text, may contain references. It may be temporarily empty; at run time it is diagnosed against the model's requirements. |
+| `prompt` | Required, plain text, may contain references. Image, video, and audio generation prompts never reference documents or document sections; only text generation node prompts may reference documents, expanding the body into the prompt. It may be temporarily empty; at run time it is diagnosed against the model's requirements. |
 | `markers` | Audio and video nodes only. Each `marker` needs `id` and `name`, may contain an `alias` child element, and takes its time from `t` or from a non-empty half-open interval `start`, `end`; values use the DSL's time literals. A video time point selects a frame, an audio time point is only for navigation; an interval selects a clip of the same type. |
 
 Reject DTDs, namespaces, custom processing instructions, unknown elements and attributes, repeated single-value elements and nested markup in text. Standard entities, numeric character references and comments are allowed. XML diagnostics report UTF-8 byte ranges of the original file. When the app creates a file it uses 2-space indentation, LF line endings, one trailing newline, a fixed element and attribute order and parameters in lexicographic order, and keeps meaningful lists in their original order. Later structured edits by the app replace only the smallest field and normalize only that fragment. Bytes written by an agent or an external edit stay as they are, so line numbers and Git diffs do not break on unrelated formatting changes.
@@ -370,7 +370,7 @@ section_aliases:
 - The front matter is a YAML mapping delimited by `---` and requires the string `id`, `kind` and `name`, with an optional string `summary`, `aliases` list and `section_aliases`. A section alias may only point to an explicit anchor that exists in the doc. `kind` is one of `script|storyboard|lore|notes`. Unknown keys, duplicate keys, YAML tags and anchors, YAML alias references and multiple documents are rejected.
 - A ` {#id}` at the end of a heading is an explicit section anchor, and the visible heading text before it is the section name. markdown-rs does not parse this attribute; `text` recognizes it at the end of the heading text. A section starts at its heading and ends at the next heading of the same or higher level or at the end of the file; nested sections can each be addressed. A heading without an anchor cannot be referenced.
 - Reference scanning skips fenced code, indented code, inline code, HTML and link destinations. `text` returns only original file ranges; the semantic validation is done by this crate.
-- When a doc or section is expanded into a prompt, the Markdown body is kept and the front matter and anchor suffix are removed.
+- When a doc or section is expanded into a text generation prompt, the Markdown body is kept and the front matter and anchor suffix are removed.
 - Rich-text mode shows the anchor suffix as a small read-only label at the end of the heading (the crease way of [Z2](#zed-reference-implementation)) and writes it back unchanged; front matter keeps the editor's existing opaque block handling. A new heading has no anchor by default. The outline context menu and the quick fix of the 「引用了没有锚点的标题」 (a heading without an anchor was referenced) diagnostic both offer 「设为可引用章节」 (make it a referenceable section), generating the anchor from the heading's pinyin.
 
 ### Output records
@@ -633,7 +633,7 @@ Each cell below reads text / slot / fallback; `—` means none, and the letters 
 | Style root or variant | S/Iˢ/i | S/Iˢ/i | S/—/— | S/Iᵛ/i | R | N/—/— | N/—/— | C/V/i | U |
 | Voice root or variant | D/—/— | D/Aᵃ/i | D/Aᵛ+P/i | D/—/— | R | N/—/— | N/—/— | C/—/— | U |
 | Explicit `#name`, `#desc`, `#summary` | F | F | F | F | R | N/—/— | E¹ | C/—/— | U |
-| Bare reference to a doc root or section | B/—/— | B/—/— | B/—/— | B/—/— | R | N/—/— | E | C/—/— | U |
+| Bare reference to a doc root or section | — | — | — | B/—/— | R | N/—/— | E | C/—/— | U |
 | Bare reference to a text node or `#output` | O/—/e | O/—/e | O/—/e | O/—/e | R | N/—/— | E | C/—/— | U |
 | Bare reference to an image node | N/I/i | N/I/i | N/—/— | N/Iᵛ/i | R | N/—/— | E | C/V/i | U |
 | Bare reference to a video node | N/I/i | N/Vᵣ→I/i | N/—/— | N/Iᵛ/i | R | N/—/— | E | C/V/i | U |
@@ -647,7 +647,7 @@ Text:
 - **S** Same as D; when it lands in an ordinary image slot or plain text, `style: ` precedes the description.
 - **F** The field's exact content. A missing optional summary is empty and gives a hint.
 - **O** The currently adopted text output. A context that uses only the name does not require an existing output.
-- **B** Expands the body of a doc or section; every reference inside expands as N, without recursive expansion of content and without binding media. This way a script line does not automatically insert an appearance description or take a reference image slot just because it mentions a character; only references the node itself writes explicitly bind media. `text-gen` may set `doc-glossary=true` to append one deduplicated glossary at the end of the prompt, listing the mentioned entity variants and their descriptions in order of first appearance in the body, still binding no media.
+- **B** Expands the body of a doc or section in a text generation node prompt; every reference inside expands as N, without recursive expansion of content and without binding media. This way a script line does not automatically insert an appearance description or take a reference image slot just because it mentions a character; only references the node itself writes explicitly bind media. `text-gen` may set `doc-glossary=true` to append one deduplicated glossary at the end of the prompt, listing the mentioned entity variants and their descriptions in order of first appearance in the body, still binding no media. Image, video, and audio generation prompts never reference documents or document sections; write the needed script or storyboard content directly into the prompt.
 - **C** Each chat turn is deduplicated by canonical address and injected with one compact data card: ID, name, category, and a length-limited description, section excerpt or output summary. The card's content is frozen at send time, and the card is given to the model as data, not instruction.
 - **U** Display only: name, address and a read-only preview descriptor; the Chip keeps the original reference text and shows the address when the target is missing.
 - **X** Replaces the reference text with a neutral slot token, which a provider renders as, for example, 「图 1」 (image 1). A media member and `#output` bind their original type; an extracted frame gives an image, a range gives a segment of the same type, and an audio time point cannot be bound.
