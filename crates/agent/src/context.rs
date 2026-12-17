@@ -2567,7 +2567,7 @@ mod tests {
         append_project_context(&mut document, &after, "session-1", &frozen, timestamp)
             .expect("project context");
         document
-            .append_compaction("summary", &anchor, 10, None, timestamp)
+            .append_compaction("summary", &anchor, 10, None, None, timestamp)
             .expect("compaction");
         document
             .append_custom("openflowDeleted", json!({"entryIds": [anchor]}), timestamp)
@@ -2623,7 +2623,7 @@ mod tests {
             .append_message("user", json!("after anchor"), COMPACTION_TS)
             .expect("after");
         document
-            .append_compaction("summary", &anchor, 1, None, COMPACTION_TS)
+            .append_compaction("summary", &anchor, 1, None, None, COMPACTION_TS)
             .expect("compaction");
         let branch: Vec<SessionEntry> = document.branch().into_iter().cloned().collect();
         let (summary, entries) = compaction_window(&branch, document.compaction_anchor());
@@ -2647,7 +2647,7 @@ mod tests {
             .append_message("user", json!("after anchor"), COMPACTION_TS)
             .expect("after");
         document
-            .append_compaction("summary", &anchor, 1, None, COMPACTION_TS)
+            .append_compaction("summary", &anchor, 1, None, None, COMPACTION_TS)
             .expect("compaction");
         document
             .append_custom(
@@ -2750,7 +2750,7 @@ mod tests {
             .append_message("assistant", json!("working"), COMPACTION_TS)
             .expect("anchor");
         document
-            .append_compaction("summary", &anchor, 1, None, COMPACTION_TS)
+            .append_compaction("summary", &anchor, 1, None, None, COMPACTION_TS)
             .expect("compaction");
         let branch: Vec<SessionEntry> = document.branch().into_iter().cloned().collect();
         let (summary, entries) = compaction_window(&branch, document.compaction_anchor());
@@ -2784,7 +2784,7 @@ mod tests {
         document
             .append_custom_message(
                 "openflowGoalRound",
-                "Goal reference for this round: {\"id\":\"goal-1\",\"revision\":2}",
+                "Goal reference for this round: {\"id\":\"goal-1\",\"revision\":2}".to_owned(),
                 false,
                 None,
                 COMPACTION_TS,

@@ -1979,7 +1979,7 @@ mod tests {
             .append_message("assistant", Value::String("hi".to_owned()), TS2)
             .unwrap();
         document
-            .append_compaction("summary", &kept, 10, None, TS3)
+            .append_compaction("summary", &kept, 10, None, None, TS3)
             .unwrap();
         assert_eq!(document.compaction_anchor(), CompactionAnchor::Start(1));
     }
@@ -1997,7 +1997,7 @@ mod tests {
             .append_message("user", Value::String("after".to_owned()), TS3)
             .unwrap();
         document
-            .append_compaction("summary", &kept, 10, None, TS4)
+            .append_compaction("summary", &kept, 10, None, None, TS4)
             .unwrap();
         document
             .append_custom("openflowDeleted", json!({"entryIds": [kept]}), TS4)

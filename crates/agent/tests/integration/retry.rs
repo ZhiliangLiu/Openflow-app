@@ -656,6 +656,10 @@ fn rate_limited(seconds: u64) -> Step {
     })
 }
 
+fn long_prompt(content: &str) -> String {
+    format!("{content} {}", "x".repeat(50_000))
+}
+
 async fn prepared(runtime: &AgentRuntime, session: &SessionHandle, content: &str) -> RunHandle {
     match runtime
         .send(
@@ -989,11 +993,11 @@ async fn context_overflow_compacts_and_retries_without_a_duplicate_assistant() {
     let workspace = workspace();
     let session = runtime.open_session(workspace.clone(), None).await.unwrap();
     for content in ["first", "second"] {
-        let handle = prepared(&runtime, &session, content).await;
+        let handle = prepared(&runtime, &session, &long_prompt(content)).await;
         handle.start().unwrap();
         assert!(matches!(completed(&handle).await, RunOutcome::Completed));
     }
-    let handle = prepared(&runtime, &session, "third").await;
+    let handle = prepared(&runtime, &session, &long_prompt("third")).await;
     handle.start().unwrap();
     assert!(matches!(completed(&handle).await, RunOutcome::Completed));
     assert_eq!(model.calls(), 5);
@@ -1059,11 +1063,11 @@ async fn local_request_too_large_compacts_and_retries_after_stream_error() {
     let workspace = workspace();
     let session = runtime.open_session(workspace.clone(), None).await.unwrap();
     for content in ["first", "second"] {
-        let handle = prepared(&runtime, &session, content).await;
+        let handle = prepared(&runtime, &session, &long_prompt(content)).await;
         handle.start().unwrap();
         assert!(matches!(completed(&handle).await, RunOutcome::Completed));
     }
-    let handle = prepared(&runtime, &session, "third").await;
+    let handle = prepared(&runtime, &session, &long_prompt("third")).await;
     handle.start().unwrap();
     assert!(matches!(completed(&handle).await, RunOutcome::Completed));
     let entries = session_entries(&sessions.bytes(&workspace, session.file()));
@@ -1108,11 +1112,11 @@ async fn local_request_too_large_compacts_and_retries_when_stream_start_fails() 
     let workspace = workspace();
     let session = runtime.open_session(workspace.clone(), None).await.unwrap();
     for content in ["first", "second"] {
-        let handle = prepared(&runtime, &session, content).await;
+        let handle = prepared(&runtime, &session, &long_prompt(content)).await;
         handle.start().unwrap();
         assert!(matches!(completed(&handle).await, RunOutcome::Completed));
     }
-    let handle = prepared(&runtime, &session, "third").await;
+    let handle = prepared(&runtime, &session, &long_prompt("third")).await;
     handle.start().unwrap();
     assert!(matches!(completed(&handle).await, RunOutcome::Completed));
     let entries = session_entries(&sessions.bytes(&workspace, session.file()));
@@ -1305,7 +1309,7 @@ async fn images_request_too_large_after_all_images_offloaded_compacts_and_retrie
     .unwrap();
     let workspace = workspace();
     let session = runtime.open_session(workspace.clone(), None).await.unwrap();
-    let mut first = UserMessage::new("first");
+    let mut first = UserMessage::new(long_prompt("first"));
     first.attachments = vec![Attachment::new("image.png", "image.png", "image/png")];
     let handle = match runtime
         .send(&session, first, RunOptions::new(selection()))
@@ -1318,7 +1322,7 @@ async fn images_request_too_large_after_all_images_offloaded_compacts_and_retrie
     handle.start().unwrap();
     assert!(matches!(completed(&handle).await, RunOutcome::Completed));
     for content in ["second", "third"] {
-        let handle = prepared(&runtime, &session, content).await;
+        let handle = prepared(&runtime, &session, &long_prompt(content)).await;
         handle.start().unwrap();
         assert!(matches!(completed(&handle).await, RunOutcome::Completed));
     }

@@ -689,7 +689,7 @@ struct HugeProtectedTool;
 impl Tool for HugeProtectedTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
-            "update_plan",
+            "requestInput",
             "Return a large protected output",
             json!({"type": "object", "properties": {}, "additionalProperties": false}),
         )
@@ -700,7 +700,7 @@ impl Tool for HugeProtectedTool {
         _call: ToolInvocation,
         _context: ToolContext,
     ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
-        Box::pin(async { Ok(ToolOutput::text("protected output ".repeat(10_000))) })
+        Box::pin(async { Ok(ToolOutput::text("protected output ".repeat(12_000))) })
     }
 }
 
@@ -1042,7 +1042,7 @@ async fn auto_compaction_advances_inside_a_single_user_tool_call_loop() {
             providers::TextEvent::ToolCallStarted {
                 block_id: "call-1".to_owned(),
                 call_id: "call-1".to_owned(),
-                name: "update_plan".to_owned(),
+                name: "requestInput".to_owned(),
             },
             providers::TextEvent::ToolCallFinished {
                 block_id: "call-1".to_owned(),
@@ -1057,7 +1057,7 @@ async fn auto_compaction_advances_inside_a_single_user_tool_call_loop() {
             providers::TextEvent::ToolCallStarted {
                 block_id: "call-2".to_owned(),
                 call_id: "call-2".to_owned(),
-                name: "update_plan".to_owned(),
+                name: "requestInput".to_owned(),
             },
             providers::TextEvent::ToolCallFinished {
                 block_id: "call-2".to_owned(),
@@ -1107,7 +1107,8 @@ async fn auto_compaction_advances_inside_a_single_user_tool_call_loop() {
         _ => panic!("unexpected send outcome"),
     };
     handle.start().unwrap();
-    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let outcome = handle.completion().await;
+    assert!(matches!(outcome, RunOutcome::Completed), "{outcome:?}");
     let requests = model.requests();
     assert_eq!(requests.len(), 4);
     let final_request = requests.last().expect("final request");
@@ -2105,7 +2106,7 @@ async fn frozen_context_is_reused_after_compaction() {
     let handle = match runtime
         .send(
             &session,
-            UserMessage::new("first"),
+            UserMessage::new(format!("first {}", "x".repeat(50_000))),
             RunOptions::new(selection()),
         )
         .await

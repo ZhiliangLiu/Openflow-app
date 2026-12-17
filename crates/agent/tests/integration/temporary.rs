@@ -1046,6 +1046,7 @@ async fn compaction_summarizes_older_turns_and_keeps_the_current_prompt() {
     let model = Arc::new(ScriptedModel::new(vec![
         text_turn("first answer"),
         text_turn("summary text"),
+        text_turn("updated summary"),
         text_turn("second answer"),
     ]));
     let runtime = AgentRuntime::new(dependencies(model.clone(), Vec::new()).0).expect("runtime");
@@ -1087,10 +1088,12 @@ async fn compaction_summarizes_older_turns_and_keeps_the_current_prompt() {
     };
     assert_eq!(text, "second answer");
     let requests = model.requests.lock().unwrap();
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 4);
     assert!(request_text(&requests[1]).contains("HUGE_MARKER"));
-    let second = request_text(&requests[2]);
-    assert!(second.contains("summary text"));
+    let second_chunk = request_text(&requests[2]);
+    assert!(second_chunk.contains("summary text"));
+    let second = request_text(&requests[3]);
+    assert!(second.contains("updated summary"));
     assert!(second.contains("second"));
     assert!(!second.contains("HUGE_MARKER"));
 }

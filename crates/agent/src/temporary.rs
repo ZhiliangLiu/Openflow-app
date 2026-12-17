@@ -1393,9 +1393,11 @@ async fn maybe_compact(
         .saturating_sub(budget.buffer);
     let chunks = crate::compaction::pack_chunks(
         &lines,
-        input_cap.saturating_sub(crate::compaction::text_tokens(
+        crate::compaction::chunk_capacity(
+            input_cap,
             previous.as_deref().unwrap_or_default(),
-        )),
+            summary_out,
+        ),
     );
     if chunks.is_empty() {
         return false;

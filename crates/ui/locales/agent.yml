@@ -231,11 +231,11 @@ agent.context.menu_title:
   en: 'Max context for this session'
   zh-CN: '本会话最大上下文'
 agent.context.auto:
-  en: 'Auto (%{tokens})'
-  zh-CN: '自动（%{tokens}）'
+  en: 'Auto (%{tokens} tokens)'
+  zh-CN: '自动（%{tokens} tokens）'
 agent.context.model_max:
-  en: 'Model maximum (%{tokens})'
-  zh-CN: '模型最大值（%{tokens}）'
+  en: 'Model maximum (%{tokens} tokens)'
+  zh-CN: '模型最大值（%{tokens} tokens）'
 agent.context.no_window:
   en: 'Auto'
   zh-CN: '自动'

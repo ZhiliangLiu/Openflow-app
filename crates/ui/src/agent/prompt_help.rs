@@ -3604,8 +3604,9 @@ mod tests {
         window.update(|window, cx| {
             input.update(cx, |editor, cx| {
                 editor.focus(window, cx);
+                let len = editor.source_text().len();
                 editor
-                    .set_source_text("@", window, cx)
+                    .replace_caret_source_range(0..len, "@", window, cx)
                     .expect("mention trigger");
             });
         });

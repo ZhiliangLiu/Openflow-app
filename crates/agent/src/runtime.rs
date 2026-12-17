@@ -3025,26 +3025,28 @@ impl RuntimeInner {
                         Err(error) => return error_outcome(error),
                     }
                 }
-                let mut failures = state
-                    .compaction_failures
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let compaction_paused = estimated >= budget.compact_at
-                    && failures.paused(
-                        &selection.provider_id,
-                        &selection.model_id,
-                        budget.context_window,
-                    );
-                if compaction_paused && !failures.pause_logged {
-                    failures.pause_logged = true;
-                    logging::warn!(
-                        provider_id = %selection.provider_id,
-                        model_id = %selection.model_id,
-                        context_window = budget.context_window,
-                        "agent.compaction_paused"
-                    );
-                }
-                drop(failures);
+                let compaction_paused = {
+                    let mut failures = state
+                        .compaction_failures
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let paused = estimated >= budget.compact_at
+                        && failures.paused(
+                            &selection.provider_id,
+                            &selection.model_id,
+                            budget.context_window,
+                        );
+                    if paused && !failures.pause_logged {
+                        failures.pause_logged = true;
+                        logging::warn!(
+                            provider_id = %selection.provider_id,
+                            model_id = %selection.model_id,
+                            context_window = budget.context_window,
+                            "agent.compaction_paused"
+                        );
+                    }
+                    paused
+                };
                 let cooling = compaction_cooldown.is_some_and(|(tokens, index)| {
                     turn_index < index.saturating_add(COMPACTION_COOLDOWN_TURNS)
                         && estimated < tokens.saturating_mul(110) / 100
@@ -4770,9 +4772,11 @@ impl RuntimeInner {
             .saturating_sub(budget.buffer);
         let chunks = compaction::pack_chunks(
             &plan.lines,
-            input_cap.saturating_sub(compaction::text_tokens(
+            compaction::chunk_capacity(
+                input_cap,
                 plan.previous_summary.as_deref().unwrap_or_default(),
-            )),
+                summary_out,
+            ),
         );
         if chunks.is_empty() {
             logging::warn!(
@@ -5060,10 +5064,26 @@ fn estimate_entry_tokens_projected(entry: &SessionEntry, pruned: &HashSet<String
 }
 
 fn estimate_active_tokens(branch: &[&SessionEntry], pruned: &HashSet<String>) -> u64 {
+    let latest_compaction = branch
+        .iter()
+        .rposition(|entry| entry.entry_type == "compaction");
     branch
         .iter()
-        .map(|entry| estimate_entry_tokens_projected(entry, pruned))
+        .enumerate()
+        .map(|(index, entry)| estimate_active_entry_tokens(entry, index, latest_compaction, pruned))
         .sum()
+}
+
+fn estimate_active_entry_tokens(
+    entry: &SessionEntry,
+    index: usize,
+    latest_compaction: Option<usize>,
+    pruned: &HashSet<String>,
+) -> u64 {
+    if entry.entry_type == "compaction" && Some(index) != latest_compaction {
+        return 0;
+    }
+    estimate_entry_tokens_projected(entry, pruned)
 }
 
 fn protected_tail_start(
@@ -5072,12 +5092,20 @@ fn protected_tail_start(
     budget: &ContextBudget,
 ) -> usize {
     let total = estimate_active_tokens(branch, pruned);
+    let latest_compaction = branch
+        .iter()
+        .rposition(|entry| entry.entry_type == "compaction");
     let protect = budget.protect_tokens(total);
     let mut start = branch.len();
     let mut tokens = 0u64;
     while start > 0 && tokens < protect {
-        tokens = tokens.saturating_add(estimate_entry_tokens_projected(branch[start - 1], pruned));
         start -= 1;
+        tokens = tokens.saturating_add(estimate_active_entry_tokens(
+            branch[start],
+            start,
+            latest_compaction,
+            pruned,
+        ));
     }
     let users = branch
         .iter()
@@ -5088,7 +5116,10 @@ fn protected_tail_start(
     let suffix = |index: usize| -> u64 {
         branch[index..]
             .iter()
-            .map(|entry| estimate_entry_tokens_projected(entry, pruned))
+            .enumerate()
+            .map(|(offset, entry)| {
+                estimate_active_entry_tokens(entry, index + offset, latest_compaction, pruned)
+            })
             .sum()
     };
     if let Some(&last) = users.last() {
@@ -6505,7 +6536,7 @@ mod compaction_tests {
             )
             .expect("normal");
         document
-            .append_compaction("summary", &user_id, 10, None, timestamp)
+            .append_compaction("summary", &user_id, 10, None, None, timestamp)
             .expect("compaction");
 
         let branch = document.branch();
@@ -6537,7 +6568,7 @@ mod compaction_tests {
             .append_message("user", Value::String("after".to_owned()), timestamp)
             .expect("after");
         document
-            .append_compaction("summary", &kept, 10, None, timestamp)
+            .append_compaction("summary", &kept, 10, None, None, timestamp)
             .expect("compaction");
         document
             .append_custom("openflowDeleted", json!({"entryIds": [kept]}), timestamp)
@@ -6570,6 +6601,54 @@ mod compaction_tests {
             .expect("legacy compaction");
         let branch = legacy.branch();
         assert!(active_branch_slice(&legacy, &branch).is_empty());
+    }
+
+    #[test]
+    fn active_token_estimate_counts_only_the_latest_compaction_summary() {
+        let mut document = SessionDocument::new(
+            "session".to_owned(),
+            "2026-01-01T00:00:00.000Z".to_owned(),
+            "workspace".to_owned(),
+        );
+        let timestamp = "2026-01-01T00:00:00.000Z";
+        let user = document
+            .append_message("user", Value::String("kept".to_owned()), timestamp)
+            .expect("user");
+        document
+            .append_compaction("early summary", &user, 10, None, None, timestamp)
+            .expect("first compaction");
+        document
+            .append_compaction(
+                "latest summary with more detail",
+                &user,
+                20,
+                None,
+                None,
+                timestamp,
+            )
+            .expect("second compaction");
+        let branch = document.branch();
+        let active = active_branch_slice(&document, &branch);
+        assert_eq!(
+            active
+                .iter()
+                .filter(|entry| entry.entry_type == "compaction")
+                .count(),
+            2
+        );
+        let pruned = pruned_entry_ids(&branch);
+        let latest_compaction = branch
+            .iter()
+            .rev()
+            .find(|entry| entry.entry_type == "compaction")
+            .expect("latest compaction");
+        let expected = branch
+            .iter()
+            .filter(|entry| entry.entry_type != "compaction")
+            .map(|entry| estimate_entry_tokens(entry))
+            .sum::<u64>()
+            + estimate_entry_tokens(latest_compaction);
+        assert_eq!(estimate_active_tokens(active, &pruned), expected);
     }
 }
 
@@ -7684,7 +7763,7 @@ mod session_lifecycle_tests {
                 .append_message("user", Value::String("after".to_owned()), timestamp)
                 .expect("after");
             document
-                .append_compaction("summary", &anchor, 10, None, timestamp)
+                .append_compaction("summary", &anchor, 10, None, None, timestamp)
                 .expect("compaction");
             document
                 .append_custom(
@@ -7747,7 +7826,7 @@ mod session_lifecycle_tests {
             "provider",
             providers::Protocol::OpenAiCompletions,
             "model",
-            10_000,
+            20_000,
             2_000,
         )
         .with_connection_revision("revision-1")
@@ -7863,7 +7942,7 @@ mod session_lifecycle_tests {
             "## Goal\ncontinue the task",
             providers::FinishReason::Stop,
         ));
-        let (runtime, session) = compaction_session(model.clone(), 2).await;
+        let (runtime, session) = compaction_session(model.clone(), 4).await;
         let outcome = run_compaction(&runtime, &session, None).await;
         assert!(
             matches!(&outcome, RunOutcome::Completed),

@@ -373,6 +373,10 @@ pub(crate) fn final_summary(
     summary
 }
 
+pub(crate) fn chunk_capacity(input_cap: u64, previous_summary: &str, summary_out: u64) -> u64 {
+    input_cap.saturating_sub(text_tokens(previous_summary).max(summary_out))
+}
+
 pub(crate) fn pack_chunks(lines: &[String], capacity: u64) -> Vec<String> {
     let mut chunks = pack_all(lines, capacity);
     if chunks.len() > MAX_SUMMARY_CHUNKS {
@@ -667,7 +671,10 @@ mod tests {
             .iter()
             .find(|line| line.starts_with("[Assistant tool call]"))
             .expect("tool call");
-        assert!(call_line.ends_with(" characters omitted]"), "{call_line}");
+        assert!(
+            call_line.ends_with("[... 510 characters omitted])"),
+            "{call_line}"
+        );
         assert!(call_line.contains("[... "), "{call_line}");
         let result_line = lines
             .iter()
@@ -700,6 +707,15 @@ mod tests {
         );
         assert!(lines[0].contains("first line"), "{lines:?}");
         assert!(!lines[0].contains("rest"), "{lines:?}");
+    }
+
+    #[test]
+    fn chunk_capacity_reserves_at_least_the_summary_output_budget() {
+        assert_eq!(chunk_capacity(10_000, "", 2_000), 8_000);
+        assert_eq!(chunk_capacity(10_000, "short", 2_000), 8_000);
+        let longer_than_budget = "x".repeat(12_000);
+        assert_eq!(chunk_capacity(10_000, &longer_than_budget, 2_000), 7_000);
+        assert_eq!(chunk_capacity(1_000, "", 2_000), 0);
     }
 
     #[test]
