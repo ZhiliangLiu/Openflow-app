@@ -2284,6 +2284,19 @@ mod tests {
     }
 
     #[test]
+    fn typing_in_an_empty_document_does_not_add_leading_blank_lines() {
+        let mut document = open("");
+        let selection = Selection::caret(position(&document, 0, 0, 0));
+        run(
+            &mut document,
+            selection,
+            None,
+            EditOperation::InsertText("hi".to_string()),
+        );
+        assert_eq!(serialize(&document).expect("serialize"), "hi");
+    }
+
+    #[test]
     fn backspace_deletes_whole_grapheme_cluster() {
         let mut document = open("a👍🏽e\u{301}\n");
         let selection = Selection::caret(position(&document, 0, 0, first_leaf(&document).len()));

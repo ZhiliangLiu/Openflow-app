@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui_kit::base::{TestSupportExt as _, h_flex, v_flex};
+use gpui_kit::base::{TestSupportExt as _, TestTextExt as _, h_flex, v_flex};
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -647,7 +647,8 @@ impl Render for MigrationResultContent {
             )
             .child(
                 typography(div(), TypographyRole::PanelTitle, size, cx)
-                    .child(self.status_label.clone()),
+                    .child(self.status_label.clone())
+                    .test_text(self.status_label.clone()),
             );
         let project_surface = Surface::new()
             .variant(SurfaceVariant::Inset)
@@ -667,7 +668,8 @@ impl Render for MigrationResultContent {
                     .child(
                         typography(div(), TypographyRole::Control, size, cx)
                             .font_weight(FontWeight::MEDIUM)
-                            .child(self.project_name.clone()),
+                            .child(self.project_name.clone())
+                            .test_text(self.project_name.clone()),
                     )
                     .child(
                         div()
@@ -773,7 +775,8 @@ impl Render for MigrationResultContent {
                     typography(div(), TypographyRole::FieldLabel, size, cx)
                         .id("migration-adoptions-title")
                         .text_color(theme.colors.text.primary)
-                        .child(t!("projects.legacy.adoptions_title").into_owned()),
+                        .child(t!("projects.legacy.adoptions_title").into_owned())
+                        .test_text(t!("projects.legacy.adoptions_title").into_owned()),
                 )
                 .child(
                     Surface::new()
@@ -871,7 +874,8 @@ impl Render for MigrationResultContent {
                     .summary(
                         typography(div(), TypographyRole::Caption, size, cx)
                             .text_color(theme.colors.text.secondary)
-                            .child(t!("projects.legacy.raw_report").into_owned()),
+                            .child(t!("projects.legacy.raw_report").into_owned())
+                            .test_text(t!("projects.legacy.raw_report").into_owned()),
                     )
                     .on_change(cx.listener(|this, expanded, _, cx| {
                         this.report_expanded = *expanded;

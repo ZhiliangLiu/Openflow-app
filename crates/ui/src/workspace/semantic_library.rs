@@ -3035,14 +3035,18 @@ mod tests {
             window.render_frame(cx);
             let mut menu = window.within("popup-menu");
             assert!(
-                menu.try_find_by_label("Add to canvas").is_some(),
-                "context menu missing add-to-canvas for hero"
+                menu.try_find_by_label("Add to canvas").is_none(),
+                "context menu must not offer add-to-canvas for hero"
             );
             assert!(
                 menu.try_find_by_label("Delete from library…").is_some(),
                 "context menu missing delete for hero"
             );
             menu.press("escape", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.hover("semantic-library-card-hero", cx);
         });
         window.run_until_parked();
         window.update(|window, cx| {

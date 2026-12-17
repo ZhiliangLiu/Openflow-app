@@ -412,7 +412,7 @@ mod tests {
 
     impl Render for CoverHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().w(px(240.)).child(
+            div().w(px(240.)).h(px(180.)).child(
                 CoverArt::new("cover-regression", SharedString::from("Night Courier"))
                     .image(Some(ImageSource::Custom(Arc::new(
                         |_: &mut Window, _: &mut App| {
@@ -444,7 +444,7 @@ mod tests {
             window.update(|window, cx| window.render_frame(cx));
 
             let scale = window.update(|window, _| window.scale_factor());
-            let quads = window.update(|window, _| window.painted_quads());
+            let quads = window.update(|window, _| crate::design::painted_quads(window));
             let radius = (theme.style.radius.card - theme.style.border.width)
                 .max(px(0.))
                 .scale(scale);

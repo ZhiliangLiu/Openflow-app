@@ -608,6 +608,21 @@ fn raised_surface<T: Styled>(element: T, cx: &App) -> T {
 }
 
 #[cfg(test)]
+pub(crate) fn painted_quads(window: &gpui_kit::Window) -> Vec<gpui_kit::Quad> {
+    fn collect(scene: &gpui_kit::Scene, quads: &mut Vec<gpui_kit::Quad>) {
+        quads.extend_from_slice(&scene.quads);
+        for frame in &scene.layers.frames {
+            if let Some(child) = frame.content.scene() {
+                collect(child, quads);
+            }
+        }
+    }
+    let mut quads = Vec::new();
+    collect(window.painted_scene(), &mut quads);
+    quads
+}
+
+#[cfg(test)]
 mod tests {
     extern crate gpui_kit as gpui;
 

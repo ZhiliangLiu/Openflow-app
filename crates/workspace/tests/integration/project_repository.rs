@@ -259,7 +259,7 @@ async fn external_index_lock_blocks_the_checkpoint() {
     let entries = managed_entries(&["openflow.toml"]);
     let initial = initialize(&workspace, &entries).await;
 
-    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 4\n");
     std::fs::write(directory.path().join(".git/index.lock"), b"").expect("index lock");
     let error = workspace
         .checkpoint_tree(
@@ -367,7 +367,7 @@ async fn history_pages_from_the_head_cursor() {
         write_disk(
             &directory,
             "openflow.toml",
-            format!("schema_version = {}\n", index + 3).as_bytes(),
+            format!("schema_version = {}\n", index + 4).as_bytes(),
         );
         let summary = checkpoint(
             &workspace,
@@ -474,6 +474,7 @@ async fn conflict_states_are_reported_before_writing() {
     assert!(matches!(error, WorkspaceError::Conflict), "{error:?}");
     std::fs::remove_dir_all(directory.path().join(".openflow/journal")).expect("remove journal");
 
+    write_disk(&directory, "openflow.toml", b"schema_version = 4\n");
     let committed = checkpoint(
         &workspace,
         "Checkpoint: clean",
@@ -831,7 +832,7 @@ async fn interrupted_index_update_is_repaired() {
     let initial = initialize(&workspace, &entries).await;
     let index_before = std::fs::read(directory.path().join(".git/index")).expect("index");
 
-    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 4\n");
     let committed = checkpoint(
         &workspace,
         "Checkpoint: committed",
@@ -862,7 +863,7 @@ async fn interrupted_index_update_is_repaired() {
     let repository =
         gix::open_opts(directory.path(), gix::open::Options::isolated()).expect("open repository");
     let expected = repository
-        .write_blob(b"schema_version = 3\n")
+        .write_blob(b"schema_version = 4\n")
         .expect("expected blob")
         .detach()
         .to_string();
@@ -880,7 +881,7 @@ async fn a_stat_refresh_after_an_interrupted_checkpoint_is_repaired() {
     let initial = initialize(&workspace, &entries).await;
     let index_before = std::fs::read(directory.path().join(".git/index")).expect("index");
 
-    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 4\n");
     let committed = checkpoint(
         &workspace,
         "Checkpoint: committed",
@@ -925,7 +926,7 @@ async fn a_stat_refresh_after_an_interrupted_checkpoint_is_repaired() {
     let repository =
         gix::open_opts(directory.path(), gix::open::Options::isolated()).expect("open repository");
     let expected = repository
-        .write_blob(b"schema_version = 3\n")
+        .write_blob(b"schema_version = 4\n")
         .expect("expected blob")
         .detach()
         .to_string();
@@ -943,7 +944,7 @@ async fn staged_changes_after_an_interrupted_checkpoint_are_preserved() {
     let initial = initialize(&workspace, &entries).await;
     let index_before = std::fs::read(directory.path().join(".git/index")).expect("index");
 
-    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 4\n");
     let committed = checkpoint(
         &workspace,
         "Checkpoint: committed",
@@ -1067,7 +1068,7 @@ async fn history_pages_stay_on_the_pinned_head() {
     write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
     let entries = managed_entries(&["openflow.toml"]);
     let initial = initialize(&workspace, &entries).await;
-    write_disk(&directory, "openflow.toml", b"schema_version = 3\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 4\n");
     let first = checkpoint(
         &workspace,
         "Checkpoint: 0",
@@ -1076,7 +1077,7 @@ async fn history_pages_stay_on_the_pinned_head() {
     )
     .await
     .expect("first checkpoint");
-    write_disk(&directory, "openflow.toml", b"schema_version = 4\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 5\n");
     let second = checkpoint(
         &workspace,
         "Checkpoint: 1",
@@ -1085,7 +1086,7 @@ async fn history_pages_stay_on_the_pinned_head() {
     )
     .await
     .expect("second checkpoint");
-    write_disk(&directory, "openflow.toml", b"schema_version = 5\n");
+    write_disk(&directory, "openflow.toml", b"schema_version = 6\n");
     checkpoint(
         &workspace,
         "Checkpoint: 2",

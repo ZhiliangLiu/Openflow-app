@@ -5693,7 +5693,10 @@ fn select_first_kept_entry(
         Some("user") | Some("assistant") => true,
         _ => false,
     };
-    let candidates = (1..branch.len())
+    let first_message = branch
+        .iter()
+        .position(|entry| matches!(entry.role(), Some("user") | Some("assistant")))?;
+    let candidates = (first_message + 1..branch.len())
         .filter(|&index| valid_cut(index))
         .collect::<Vec<_>>();
     let within_half = candidates

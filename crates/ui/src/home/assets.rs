@@ -4171,8 +4171,8 @@ mod tests {
     use app::{CreativeDefaults, NewSemanticProject};
     use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
     use gpui_kit::{
-        Context, FocusHandle, IntoElement, MouseButton, Render, TestAppContext, Window, div, px,
-        size,
+        Context, FocusHandle, IntoElement, MouseButton, Render, ScrollDelta, TestAppContext, Window,
+        div, point, px, size,
     };
     use serde_json::{Map, Value};
     use theme::{ThemePreference, ThemeRegistry};
@@ -5208,6 +5208,20 @@ mod tests {
         });
         window.update(|window, cx| {
             view.update(cx, |view, cx| view.open_details(window, cx));
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let delete = window.find("assets-detail-delete").bounds();
+            let scroll = window.find("asset-details-scroll").bounds();
+            let delta = scroll.center().y - delete.center().y;
+            if delta != px(0.) {
+                window.scroll(
+                    "asset-details-scroll",
+                    ScrollDelta::Pixels(point(px(0.), delta)),
+                    cx,
+                );
+            }
+            window.render_frame(cx);
         });
         window.update(|window, cx| window.click("assets-detail-delete", cx));
         wait_for_dialog(&runtime, window);

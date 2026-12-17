@@ -689,7 +689,7 @@ struct HugeProtectedTool;
 impl Tool for HugeProtectedTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
-            "update_plan",
+            "requestInput",
             "Return a large protected output",
             json!({"type": "object", "properties": {}, "additionalProperties": false}),
         )
@@ -1042,7 +1042,7 @@ async fn auto_compaction_advances_inside_a_single_user_tool_call_loop() {
             providers::TextEvent::ToolCallStarted {
                 block_id: "call-1".to_owned(),
                 call_id: "call-1".to_owned(),
-                name: "update_plan".to_owned(),
+                name: "requestInput".to_owned(),
             },
             providers::TextEvent::ToolCallFinished {
                 block_id: "call-1".to_owned(),
@@ -1057,7 +1057,7 @@ async fn auto_compaction_advances_inside_a_single_user_tool_call_loop() {
             providers::TextEvent::ToolCallStarted {
                 block_id: "call-2".to_owned(),
                 call_id: "call-2".to_owned(),
-                name: "update_plan".to_owned(),
+                name: "requestInput".to_owned(),
             },
             providers::TextEvent::ToolCallFinished {
                 block_id: "call-2".to_owned(),
