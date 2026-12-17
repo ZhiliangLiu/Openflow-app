@@ -56,6 +56,28 @@ fn context_limit_presets(model_context_window: u64) -> Vec<u64> {
         .collect()
 }
 
+fn model_max_context_available(model_context_window: u64) -> bool {
+    model_context_window > app::AUTO_CONTEXT_LIMIT
+}
+
+fn auto_context_limit_checked(
+    selected: app::ContextLimit,
+    model_context_window: u64,
+) -> bool {
+    match selected {
+        app::ContextLimit::Auto => true,
+        app::ContextLimit::ModelMax => !model_max_context_available(model_context_window),
+        app::ContextLimit::Custom(_) => false,
+    }
+}
+
+fn custom_context_limit_value(selected: app::ContextLimit) -> Option<u64> {
+    match selected {
+        app::ContextLimit::Auto | app::ContextLimit::ModelMax => None,
+        app::ContextLimit::Custom(value) => Some(value),
+    }
+}
+
 fn parse_context_limit_input(text: &str) -> Option<u64> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -200,7 +222,7 @@ pub enum ComposerEvent {
         level: Option<app::ThinkingLevel>,
     },
     ApprovalPolicyChanged(app::AgentApprovalPolicy),
-    ContextLimitChanged(Option<u64>),
+    ContextLimitChanged(app::ContextLimit),
     Compact,
     Stop,
     PreviewTemplate {
@@ -867,7 +889,7 @@ pub struct Composer {
     default_thinking_level: Option<app::ThinkingLevel>,
     approval_policy: app::AgentApprovalPolicy,
     context_usage: Option<app::ContextUsage>,
-    session_context_limit: Option<u64>,
+    session_context_limit: app::ContextLimit,
     input_height: Option<Pixels>,
     input_scroll: ScrollHandle,
     _input_subscription: Option<Subscription>,
@@ -953,7 +975,7 @@ impl Composer {
             default_thinking_level: None,
             approval_policy: app::AgentApprovalPolicy::AskForApproval,
             context_usage: None,
-            session_context_limit: None,
+            session_context_limit: app::ContextLimit::Auto,
             input_height: None,
             input_scroll,
             _input_subscription: input_subscription,
@@ -1850,7 +1872,11 @@ impl Composer {
         cx.notify();
     }
 
-    pub fn set_session_context_limit(&mut self, limit: Option<u64>, cx: &mut Context<Self>) {
+    pub fn set_session_context_limit(
+        &mut self,
+        limit: app::ContextLimit,
+        cx: &mut Context<Self>,
+    ) {
         if self.session_context_limit == limit {
             self.recalculate_context_usage(cx);
             return;
@@ -1897,7 +1923,7 @@ impl Composer {
         }
     }
 
-    fn select_context_limit(&mut self, limit: Option<u64>, cx: &mut Context<Self>) {
+    fn select_context_limit(&mut self, limit: app::ContextLimit, cx: &mut Context<Self>) {
         if self.session_context_limit == limit {
             return;
         }
@@ -2264,26 +2290,28 @@ impl Composer {
             )
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, window, cx| {
                 let composer = composer.clone();
-                let default_label = if model_window > 0 {
-                    let tokens = format::tokens(model_window);
+                let model_max_available = model_max_context_available(model_window);
+                let auto_label = if model_window > 0 {
+                    let tokens =
+                        format::tokens(app::ContextLimit::Auto.effective_window(model_window));
                     SharedString::from(
-                        t!("agent.context.model_default", tokens = tokens.as_str()).into_owned(),
+                        t!("agent.context.auto", tokens = tokens.as_str()).into_owned(),
                     )
                 } else {
                     SharedString::from(t!("agent.context.no_window").into_owned())
                 };
-                let model_default_composer = composer.clone();
+                let auto_composer = composer.clone();
                 let mut app_menu = AppMenu::new()
                     .item(
                         AppMenuItem::new(t!("agent.context.menu_title").into_owned())
                             .disabled(true),
                     )
                     .item(
-                        AppMenuItem::new(default_label)
-                            .checked(selected_limit.is_none())
+                        AppMenuItem::new(auto_label)
+                            .checked(auto_context_limit_checked(selected_limit, model_window))
                             .on_select(move |_, _, cx| {
-                                if let Err(error) = model_default_composer.update(cx, |composer, cx| {
-                                    composer.select_context_limit(None, cx)
+                                if let Err(error) = auto_composer.update(cx, |composer, cx| {
+                                    composer.select_context_limit(app::ContextLimit::Auto, cx)
                                 }) {
                                     logging::warn!(
                                         reason = %error,
@@ -2292,6 +2320,30 @@ impl Composer {
                                 }
                             }),
                     );
+                if model_max_available {
+                    let tokens = format::tokens(model_window);
+                    let label = SharedString::from(
+                        t!("agent.context.model_max", tokens = tokens.as_str()).into_owned(),
+                    );
+                    let model_max_composer = composer.clone();
+                    app_menu = app_menu.item(
+                        AppMenuItem::new(label)
+                            .checked(selected_limit == app::ContextLimit::ModelMax)
+                            .on_select(move |_, _, cx| {
+                                if let Err(error) = model_max_composer.update(cx, |composer, cx| {
+                                    composer.select_context_limit(
+                                        app::ContextLimit::ModelMax,
+                                        cx,
+                                    )
+                                }) {
+                                    logging::warn!(
+                                        reason = %error,
+                                        "composer closed before the context limit was applied"
+                                    );
+                                }
+                            }),
+                    );
+                }
                 let presets = context_limit_presets(model_window);
                 for preset in &presets {
                     let preset = *preset;
@@ -2302,10 +2354,13 @@ impl Composer {
                     let preset_composer = composer.clone();
                     app_menu = app_menu.item(
                         AppMenuItem::new(label)
-                            .checked(selected_limit == Some(preset))
+                            .checked(custom_context_limit_value(selected_limit) == Some(preset))
                             .on_select(move |_, _, cx| {
                                 if let Err(error) = preset_composer.update(cx, |composer, cx| {
-                                    composer.select_context_limit(Some(preset), cx)
+                                    composer.select_context_limit(
+                                        app::ContextLimit::Custom(preset),
+                                        cx,
+                                    )
                                 }) {
                                     logging::warn!(
                                         reason = %error,
@@ -2315,7 +2370,8 @@ impl Composer {
                             }),
                     );
                 }
-                let custom_checked = selected_limit.is_some_and(|limit| !presets.contains(&limit));
+                let custom_checked = custom_context_limit_value(selected_limit)
+                    .is_some_and(|limit| !presets.contains(&limit));
                 let custom_enabled =
                     model_window == 0 || model_window >= app::MIN_SESSION_CONTEXT_LIMIT;
                 let custom_composer = composer.clone();
@@ -2689,13 +2745,14 @@ fn context_usage_summary(usage: &app::ContextUsage) -> ContextUsageSummary {
     };
     let percent = format::percentage(percent_value.round() as u32);
     let used = format::tokens(usage.tokens);
-    let window = format::tokens(usage.context_window);
+    let effective_window = usage
+        .session_context_limit
+        .effective_window(usage.model_context_window);
+    let window = format::tokens(effective_window);
     let model_window = format::tokens(usage.model_context_window);
     let remaining = format::tokens(usage.context_window.saturating_sub(usage.tokens));
     let compact_at = format::tokens(usage.compact_at);
-    let max_value = if usage.session_context_limit.is_some()
-        && usage.context_window < usage.model_context_window
-    {
+    let max_value = if effective_window < usage.model_context_window {
         t!(
             "agent.context.limit_override_value",
             limit = window.as_str(),
@@ -2878,7 +2935,7 @@ fn open_custom_context_limit_dialog(
                     return false;
                 };
                 if let Err(error) = composer.update(cx, |composer, cx| {
-                    composer.select_context_limit(Some(limit), cx)
+                    composer.select_context_limit(app::ContextLimit::Custom(limit), cx)
                 }) {
                     logging::warn!(
                         reason = %error,
@@ -3015,8 +3072,9 @@ mod tests {
     use super::{
         AtTrigger, AtTriggerKind, COMPOSER_MAX_ROWS, Composer, ComposerEvent, ComposerModel,
         EnterAction, MentionContext, PendingMention, RemoteMentionRequest, SendButtonStyle,
-        context_limit_in_range, context_limit_presets, context_usage_summary, context_warning,
-        enter_action, has_real_input, matches_skill, outgoing_text, parse_at_trigger,
+        auto_context_limit_checked, context_limit_in_range, context_limit_presets,
+        context_usage_summary, context_warning, custom_context_limit_value, enter_action,
+        has_real_input, matches_skill, model_max_context_available, outgoing_text, parse_at_trigger,
         parse_context_limit_input, parse_slash_trigger, permission_color, permission_icon_concept,
         push_pending_mention, refinement_acceptance, send_button_style, unified_candidates,
         MentionSurface,
@@ -3027,7 +3085,7 @@ mod tests {
             tokens,
             context_window,
             model_context_window: context_window,
-            session_context_limit: None,
+            session_context_limit: app::ContextLimit::Auto,
             input_budget: context_window * 85 / 100,
             compact_at,
             percent,
@@ -3044,20 +3102,21 @@ mod tests {
 
     #[test]
     fn context_usage_summary_reports_consistent_max_used_remaining_and_compact() {
-        let usage = usage(124_000, 1_000_000, 765_000, 12.4);
+        let mut usage = usage(124_000, 400_000, 352_000, 31.);
+        usage.model_context_window = 1_000_000;
         let _english = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         let summary = context_usage_summary(&usage);
         assert_eq!(summary.max_title.as_ref(), "Max context");
-        assert_eq!(summary.max_value.as_ref(), "1M tokens");
+        assert_eq!(summary.max_value.as_ref(), "400k / 1M tokens");
         assert_eq!(summary.compact_title.as_ref(), "Auto-compact at");
-        assert_eq!(summary.compact_value.as_ref(), "765k tokens");
+        assert_eq!(summary.compact_value.as_ref(), "352k tokens");
         assert_eq!(summary.used_title.as_ref(), "Used");
-        assert_eq!(summary.used_value.as_ref(), "124k tokens (12%)");
+        assert_eq!(summary.used_value.as_ref(), "124k tokens (31%)");
         assert_eq!(summary.remaining_title.as_ref(), "Remaining");
-        assert_eq!(summary.remaining_value.as_ref(), "876k tokens");
+        assert_eq!(summary.remaining_value.as_ref(), "276k tokens");
         assert_eq!(
             summary.accessibility_label.as_ref(),
-            "Context 12% of 124k/1M tokens"
+            "Context 31% of 124k/400k tokens"
         );
         let _chinese = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
         let summary = context_usage_summary(&usage);
@@ -3065,22 +3124,77 @@ mod tests {
         assert_eq!(summary.compact_title.as_ref(), "自动压缩阈值");
         assert_eq!(summary.used_title.as_ref(), "已使用");
         assert_eq!(summary.remaining_title.as_ref(), "剩余");
-        assert_eq!(summary.max_value.as_ref(), "1M tokens");
-        assert_eq!(summary.used_value.as_ref(), "124k tokens（12%）");
-        assert_eq!(summary.remaining_value.as_ref(), "876k tokens");
-        assert_eq!(summary.compact_value.as_ref(), "765k tokens");
+        assert_eq!(summary.max_value.as_ref(), "400k / 1M tokens");
+        assert_eq!(summary.used_value.as_ref(), "124k tokens（31%）");
+        assert_eq!(summary.remaining_value.as_ref(), "276k tokens");
+        assert_eq!(summary.compact_value.as_ref(), "352k tokens");
     }
 
     #[test]
     fn context_usage_summary_shows_session_override_against_the_model_window() {
         let mut usage = usage(13_000, 64_000, 43_200, 20.3);
         usage.model_context_window = 1_000_000;
-        usage.session_context_limit = Some(64_000);
+        usage.session_context_limit = app::ContextLimit::Custom(64_000);
         let _english = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         let summary = context_usage_summary(&usage);
         assert_eq!(summary.max_value.as_ref(), "64k / 1M tokens");
         assert_eq!(summary.used_value.as_ref(), "13k tokens (20%)");
         assert_eq!(summary.remaining_value.as_ref(), "51k tokens");
+    }
+
+    #[test]
+    fn context_usage_summary_reports_the_effective_window_for_each_limit_mode() {
+        let _english = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let mut usage = usage(10_000, 400_000, 352_000, 2.5);
+        usage.model_context_window = 1_000_000;
+        assert_eq!(
+            context_usage_summary(&usage).max_value.as_ref(),
+            "400k / 1M tokens"
+        );
+        usage.session_context_limit = app::ContextLimit::ModelMax;
+        usage.context_window = 1_000_000;
+        assert_eq!(
+            context_usage_summary(&usage).max_value.as_ref(),
+            "1M tokens"
+        );
+        usage.session_context_limit = app::ContextLimit::Custom(64_000);
+        usage.context_window = 64_000;
+        assert_eq!(
+            context_usage_summary(&usage).max_value.as_ref(),
+            "64k / 1M tokens"
+        );
+    }
+
+    #[test]
+    fn context_limit_menu_checks_follow_the_model_window() {
+        assert!(model_max_context_available(1_000_000));
+        assert!(!model_max_context_available(app::AUTO_CONTEXT_LIMIT));
+        assert!(!model_max_context_available(200_000));
+        assert!(auto_context_limit_checked(
+            app::ContextLimit::Auto,
+            1_000_000
+        ));
+        assert!(auto_context_limit_checked(
+            app::ContextLimit::ModelMax,
+            200_000
+        ));
+        assert!(!auto_context_limit_checked(
+            app::ContextLimit::ModelMax,
+            1_000_000
+        ));
+        assert!(!auto_context_limit_checked(
+            app::ContextLimit::Custom(64_000),
+            1_000_000
+        ));
+        assert_eq!(
+            custom_context_limit_value(app::ContextLimit::Custom(64_000)),
+            Some(64_000)
+        );
+        assert_eq!(
+            custom_context_limit_value(app::ContextLimit::ModelMax),
+            None
+        );
+        assert_eq!(custom_context_limit_value(app::ContextLimit::Auto), None);
     }
 
     #[test]
@@ -3173,12 +3287,12 @@ mod tests {
             composer.set_context_usage(
                 Some(app::ContextUsage {
                     tokens: 124_000,
-                    context_window: 1_000_000,
+                    context_window: 400_000,
                     model_context_window: 1_000_000,
-                    session_context_limit: None,
-                    input_budget: 850_000,
-                    compact_at: 765_000,
-                    percent: 12.4,
+                    session_context_limit: app::ContextLimit::Auto,
+                    input_budget: 368_000,
+                    compact_at: 352_000,
+                    percent: 31.,
                 }),
                 cx,
             );
@@ -3198,13 +3312,19 @@ mod tests {
         });
         window.simulate_click(preset_center, Default::default());
         window.run_until_parked();
-        assert_eq!(*changes.borrow(), vec![Some(64_000)]);
+        assert_eq!(
+            *changes.borrow(),
+            vec![app::ContextLimit::Custom(64_000)]
+        );
         let updated = composer
             .read_with(window, |composer, _| composer.context_usage.clone())
             .expect("context usage");
         assert_eq!(updated.context_window, 64_000);
         assert_eq!(updated.model_context_window, 1_000_000);
-        assert_eq!(updated.session_context_limit, Some(64_000));
+        assert_eq!(
+            updated.session_context_limit,
+            app::ContextLimit::Custom(64_000)
+        );
         assert_eq!(updated.tokens, 124_000);
         assert_eq!(updated.percent, 100.);
 
@@ -3248,6 +3368,145 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn context_limit_menu_offers_model_maximum_only_above_the_auto_limit(cx: &mut TestAppContext) {
+        let _english = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        install_test_theme(cx);
+        let changes = Rc::new(RefCell::new(Vec::new()));
+        let composer_slot: Rc<RefCell<Option<Entity<Composer>>>> = Rc::new(RefCell::new(None));
+        let changes_for_host = changes.clone();
+        let slot = composer_slot.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let composer = cx.new(|cx| Composer::new(window, cx));
+            *slot.borrow_mut() = Some(composer.clone());
+            let subscription = cx.subscribe(&composer, {
+                let changes = changes_for_host.clone();
+                move |_: &mut Root, _, event: &ComposerEvent, _| {
+                    if let ComposerEvent::ContextLimitChanged(limit) = event {
+                        changes.borrow_mut().push(*limit);
+                    }
+                }
+            });
+            Root::new(
+                cx.new(|_| ContextGaugeHost {
+                    composer,
+                    _subscription: subscription,
+                }),
+                window,
+                cx,
+            )
+        });
+        let composer = composer_slot
+            .borrow()
+            .clone()
+            .expect("composer created");
+        composer.update_in(window, |composer, _window, cx| {
+            let large = app::ModelSelection::new(
+                "local-test",
+                app::Protocol::OpenAiCompletions,
+                "large",
+                1_000_000,
+                128_000,
+            )
+            .with_connection_revision("test-revision");
+            let small = app::ModelSelection::new(
+                "local-test",
+                app::Protocol::OpenAiCompletions,
+                "small",
+                200_000,
+                64_000,
+            )
+            .with_connection_revision("test-revision");
+            composer.set_models(
+                vec![
+                    ComposerModel::new("Large", large, Vec::new()),
+                    ComposerModel::new("Small", small, Vec::new()),
+                ],
+                None,
+                &BTreeMap::new(),
+                cx,
+            );
+            composer.set_context_usage(
+                Some(app::ContextUsage {
+                    tokens: 10_000,
+                    context_window: 400_000,
+                    model_context_window: 1_000_000,
+                    session_context_limit: app::ContextLimit::Auto,
+                    input_budget: 368_000,
+                    compact_at: 352_000,
+                    percent: 2.5,
+                }),
+                cx,
+            );
+        });
+        settle(window);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("agent-context-usage", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let menu = window.within("popup-menu");
+            assert!(menu.try_find_by_label("Auto (400k tokens)").is_some());
+            assert!(
+                menu.try_find_by_label("Model maximum (1M tokens)")
+                    .is_some()
+            );
+        });
+        let model_max_center = window.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .within("popup-menu")
+                .find_by_label("Model maximum (1M tokens)")
+                .bounds()
+                .center()
+        });
+        window.simulate_click(model_max_center, Default::default());
+        window.run_until_parked();
+        assert_eq!(*changes.borrow(), vec![app::ContextLimit::ModelMax]);
+        let updated = composer
+            .read_with(window, |composer, _| composer.context_usage.clone())
+            .expect("context usage");
+        assert_eq!(updated.context_window, 1_000_000);
+        assert_eq!(updated.session_context_limit, app::ContextLimit::ModelMax);
+
+        composer.update_in(window, |composer, _window, cx| composer.select_model(1, cx));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("agent-context-usage", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let menu = window.within("popup-menu");
+            assert!(menu.try_find_by_label("Auto (200k tokens)").is_some());
+            assert!(
+                menu.try_find_by_label("Model maximum (200k tokens)")
+                    .is_none()
+            );
+        });
+        let auto_center = window.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .within("popup-menu")
+                .find_by_label("Auto (200k tokens)")
+                .bounds()
+                .center()
+        });
+        window.simulate_click(auto_center, Default::default());
+        window.run_until_parked();
+        assert_eq!(
+            *changes.borrow(),
+            vec![app::ContextLimit::ModelMax, app::ContextLimit::Auto]
+        );
+        let updated = composer
+            .read_with(window, |composer, _| composer.context_usage.clone())
+            .expect("context usage");
+        assert_eq!(updated.context_window, 200_000);
+        assert_eq!(updated.session_context_limit, app::ContextLimit::Auto);
+    }
+
+    #[gpui_kit::test]
     fn switching_models_recalculates_context_usage_with_the_session_limit(
         cx: &mut TestAppContext,
     ) {
@@ -3279,16 +3538,22 @@ mod tests {
                 &BTreeMap::new(),
                 cx,
             );
-            composer.set_context_usage(Some(usage(16_000, 1_000_000, 765_000, 1.6)), cx);
-            composer.select_context_limit(Some(64_000), cx);
+            composer.set_context_usage(Some(usage(16_000, 400_000, 352_000, 4.)), cx);
+            composer.select_context_limit(app::ContextLimit::Custom(64_000), cx);
             let limited = composer.context_usage.clone().expect("context usage");
             assert_eq!(limited.context_window, 64_000);
-            assert_eq!(limited.session_context_limit, Some(64_000));
+            assert_eq!(
+                limited.session_context_limit,
+                app::ContextLimit::Custom(64_000)
+            );
             composer.select_model(1, cx);
             let switched = composer.context_usage.clone().expect("context usage");
             assert_eq!(switched.context_window, 32_000);
             assert_eq!(switched.model_context_window, 32_000);
-            assert_eq!(switched.session_context_limit, Some(64_000));
+            assert_eq!(
+                switched.session_context_limit,
+                app::ContextLimit::Custom(64_000)
+            );
             assert_eq!(switched.tokens, 16_000);
             assert!((switched.percent - 50.0).abs() < 1e-9);
         });
@@ -4348,7 +4613,7 @@ mod tests {
                     tokens: 0,
                     context_window: 1_000_000,
                     model_context_window: 1_000_000,
-                    session_context_limit: None,
+                    session_context_limit: app::ContextLimit::Auto,
                     input_budget: 850_000,
                     compact_at: 765_000,
                     percent: 0.,
