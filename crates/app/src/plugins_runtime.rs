@@ -2897,7 +2897,7 @@ impl PluginCoordinator {
             logging::info!(
                 target: "plugins",
                 plugin_id = %plugin,
-                generation = generation.get(),
+                generation = generation.value(),
                 "plugins.installed"
             );
         }
@@ -3178,7 +3178,7 @@ impl PluginCoordinator {
         logging::info!(
             target: "plugins",
             plugin_id = %request.plugin(),
-            generation = generation.get(),
+            generation = generation.value(),
             "plugins.uninstalled"
         );
         Ok(PluginUninstallReport::new(
