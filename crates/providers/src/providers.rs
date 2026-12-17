@@ -20,6 +20,7 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "providers.media_asset_urls_refreshed",
     "providers.media_checkpoint_identity_differs_resuming_saved_state_without_resubmitting",
     "providers.media_inline_asset_delivery_failed",
+    "providers.media_poll_retrying",
     "providers.media_prepared_checkpoint_write_failed",
     "providers.media_request_validation_failed",
     "providers.media_result_checkpoint_write_failed",

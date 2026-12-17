@@ -71,7 +71,7 @@ struct FakeAdapter {
     descriptor: ProviderDescriptor,
     identity: String,
     mode: GenerateMode,
-    polls: Mutex<VecDeque<MediaPoll>>,
+    polls: Mutex<VecDeque<Result<MediaPoll, ProviderError>>>,
     received: Mutex<Vec<ProviderTaskData>>,
     legacy: Mutex<Option<ProviderTaskData>>,
     cancel_result: MediaCancel,
@@ -85,16 +85,23 @@ enum GenerateMode {
 
 impl FakeAdapter {
     fn new(mode: GenerateMode) -> Arc<Self> {
+        Self::new_with_timeouts(
+            mode,
+            MediaTimeouts::new(
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+                Duration::from_secs(1),
+            ),
+        )
+    }
+
+    fn new_with_timeouts(mode: GenerateMode, timeouts: MediaTimeouts) -> Arc<Self> {
         let mut descriptor = ProviderDescriptor::new("fake", "Fake", "1");
         descriptor.models = vec![
             ProviderModel::new("image", "Image", ProviderModelType::Image),
             ProviderModel::new("video", "Video", ProviderModelType::Video),
         ];
-        descriptor.timeouts = MediaTimeouts::new(
-            Duration::from_secs(1),
-            Duration::from_secs(1),
-            Duration::from_secs(1),
-        );
+        descriptor.timeouts = timeouts;
         Arc::new(Self {
             descriptor,
             identity: "fake-1".to_owned(),
@@ -108,6 +115,13 @@ impl FakeAdapter {
     }
 
     fn with_polls(self: &Arc<Self>, polls: Vec<MediaPoll>) -> Arc<Self> {
+        self.with_poll_results(polls.into_iter().map(Ok).collect())
+    }
+
+    fn with_poll_results(
+        self: &Arc<Self>,
+        polls: Vec<Result<MediaPoll, ProviderError>>,
+    ) -> Arc<Self> {
         *self.polls.lock().unwrap() = polls.into();
         self.clone()
     }
@@ -183,8 +197,8 @@ impl MediaProviderPlugin for FakeAdapter {
             .lock()
             .unwrap()
             .pop_front()
-            .unwrap_or(MediaPoll::Pending(None));
-        Box::pin(async move { Ok(poll) })
+            .unwrap_or(Ok(MediaPoll::Pending(None)));
+        Box::pin(async move { poll })
     }
 
     fn cancel(
@@ -708,32 +722,195 @@ async fn legacy_provider_data_is_mapped_by_the_adapter() {
     );
 }
 
-#[tokio::test]
-async fn task_timeout_reports_result_unknown() {
+#[tokio::test(start_paused = true)]
+async fn pending_polls_continue_past_the_task_timeout() {
     let sink = Sink::new();
-    let adapter = FakeAdapter::new(GenerateMode::Async);
-    let descriptor = {
-        let mut descriptor = adapter.descriptor.clone();
-        descriptor.timeouts.task = Duration::from_millis(1);
-        descriptor
-    };
-    let adapter = Arc::new(FakeAdapter {
-        descriptor,
-        identity: adapter.identity.clone(),
-        mode: GenerateMode::Async,
-        polls: Mutex::new(VecDeque::new()),
-        received: Mutex::new(Vec::new()),
-        legacy: Mutex::new(None),
-        cancel_result: MediaCancel::Confirmed,
-        calls: adapter.calls.clone(),
-    });
+    let adapter = FakeAdapter::new_with_timeouts(
+        GenerateMode::Async,
+        MediaTimeouts::new(
+            Duration::from_secs(2),
+            Duration::from_millis(1),
+            Duration::from_secs(2),
+        ),
+    )
+    .with_polls(vec![
+        MediaPoll::Pending(Some(0.1)),
+        MediaPoll::Pending(Some(0.2)),
+        MediaPoll::Pending(Some(0.3)),
+        MediaPoll::Complete(vec![byte_asset(
+            0,
+            MediaType::Video,
+            &[1],
+            "video/mp4",
+        )]),
+    ]);
+    let calls = adapter.calls.clone();
     let client = media_client(adapter, sink);
     let events =
         collect(client.generate(TaskId::new(), video_request(), CancellationToken::new())).await;
     assert!(matches!(
         events.last(),
-        Some(TaskEvent::ResultUnknown { error, .. }) if error.code().as_str() == "providers.result_unknown"
+        Some(TaskEvent::Succeeded { output, .. }) if output.len() == 1
     ));
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| *call == "resume")
+            .count(),
+        4
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, TaskEvent::ResultUnknown { .. }))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn retryable_poll_errors_are_retried_until_the_job_completes() {
+    let adapter = FakeAdapter::new(GenerateMode::Async).with_poll_results(vec![
+        Err(ProviderError::Server { status: 503 }),
+        Err(ProviderError::Server { status: 503 }),
+        Err(ProviderError::Server { status: 503 }),
+        Ok(MediaPoll::Pending(Some(0.5))),
+        Ok(MediaPoll::Complete(vec![byte_asset(
+            0,
+            MediaType::Video,
+            &[1],
+            "video/mp4",
+        )])),
+    ]);
+    let calls = adapter.calls.clone();
+    let client = media_client(adapter, Sink::new());
+    let events =
+        collect(client.generate(TaskId::new(), video_request(), CancellationToken::new())).await;
+    assert!(matches!(
+        events.last(),
+        Some(TaskEvent::Succeeded { output, .. }) if output.len() == 1
+    ));
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| *call == "resume")
+            .count(),
+        5
+    );
+    let stages = progress_stages(&events);
+    assert!(stages.iter().any(|stage| stage == PROGRESS_RECONNECTING));
+    let reconnecting = stages
+        .iter()
+        .rposition(|stage| stage == PROGRESS_RECONNECTING)
+        .unwrap();
+    let polling = stages
+        .iter()
+        .rposition(|stage| stage == "providers.polling")
+        .unwrap();
+    assert!(reconnecting < polling);
+}
+
+#[tokio::test(start_paused = true)]
+async fn non_retryable_poll_errors_are_retried_until_the_job_completes() {
+    let adapter = FakeAdapter::new(GenerateMode::Async).with_poll_results(vec![
+        Err(ProviderError::Unauthorized { status: 401 }),
+        Err(ProviderError::ResultUnknown {
+            remote_id: Some("job-1".to_owned()),
+        }),
+        Ok(MediaPoll::Complete(vec![byte_asset(
+            0,
+            MediaType::Video,
+            &[1],
+            "video/mp4",
+        )])),
+    ]);
+    let calls = adapter.calls.clone();
+    let client = media_client(adapter, Sink::new());
+    let events =
+        collect(client.generate(TaskId::new(), video_request(), CancellationToken::new())).await;
+    assert!(matches!(
+        events.last(),
+        Some(TaskEvent::Succeeded { output, .. }) if output.len() == 1
+    ));
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| *call == "resume")
+            .count(),
+        3
+    );
+}
+
+#[tokio::test]
+async fn task_failed_poll_errors_end_the_task() {
+    let adapter = FakeAdapter::new(GenerateMode::Async).with_poll_results(vec![
+        Err(ProviderError::task_failed("remote failure")),
+        Ok(MediaPoll::Complete(vec![byte_asset(
+            0,
+            MediaType::Video,
+            &[1],
+            "video/mp4",
+        )])),
+    ]);
+    let calls = adapter.calls.clone();
+    let client = media_client(adapter, Sink::new());
+    let events =
+        collect(client.generate(TaskId::new(), video_request(), CancellationToken::new())).await;
+    assert!(matches!(
+        events.last(),
+        Some(TaskEvent::Failed { error, .. }) if error.code().as_str() == "providers.task_failed"
+    ));
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| *call == "resume")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn local_cancel_during_poll_retry_ends_the_loop() {
+    let adapter = FakeAdapter::new(GenerateMode::Async)
+        .with_poll_results(vec![Err(ProviderError::Server { status: 503 })]);
+    let calls = adapter.calls.clone();
+    let client = media_client(adapter, Sink::new());
+    let cancel = CancellationToken::new();
+    let mut stream = client.generate(TaskId::new(), video_request(), cancel.clone());
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        let reconnecting = matches!(
+            &event,
+            TaskEvent::Progress(progress)
+                if progress
+                    .stage()
+                    .is_some_and(|stage| stage.as_str() == PROGRESS_RECONNECTING)
+        );
+        events.push(event);
+        if reconnecting {
+            cancel.cancel();
+        }
+    }
+    assert!(matches!(
+        events.last(),
+        Some(TaskEvent::ResultUnknown { error, .. })
+            if error.code().as_str() == "providers.result_unknown"
+    ));
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| *call == "resume")
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]

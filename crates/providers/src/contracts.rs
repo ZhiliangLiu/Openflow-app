@@ -14,6 +14,7 @@ pub use types::CancellationToken;
 
 pub const PROGRESS_SUBMITTING: &str = "providers.submitting";
 pub const PROGRESS_DOWNLOADING: &str = "providers.downloading";
+pub const PROGRESS_RECONNECTING: &str = "providers.reconnecting";
 pub const PROGRESS_CHECKPOINT_UNSAVED: &str = "providers.checkpoint_unsaved";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
