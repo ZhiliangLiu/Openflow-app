@@ -7,9 +7,9 @@ use app::{
 use project_model::{
     AdoptedDigestRecord, AnnotationCategory, BudgetStatus, CanvasSelectionPrompt, ContinuityReport,
     EntityContactSheet, LightboxTake, MatrixAxis, MatrixModelOption, MatrixShootSpec, NodeKey,
-    NormalizedRect, ProjectBudgetLedger, RoughCutTimeline, ScriptCanvasLinkIndex, SemanticSnapshot,
-    ShotMediaOverlay, StalenessExplanation, SubgraphRecipe, SymbolCategory, SymbolId,
-    TakeAnnotation, TakeDecision, TakeLightboxSession, TriageCommand,
+    NormalizedRect, ProjectBudgetLedger, RoughCutTimeline, SemanticSnapshot, ShotMediaOverlay,
+    StalenessExplanation, SubgraphRecipe, SymbolCategory, SymbolId, TakeAnnotation, TakeDecision,
+    TakeLightboxSession, TriageCommand,
 };
 use rust_i18n::t;
 
@@ -30,7 +30,6 @@ pub enum CreativeStudioDrawer {
     AudioFirstPlanner,
     StalenessInspector,
     RecipeLibrary,
-    ScriptCanvasSync,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -104,8 +103,6 @@ pub struct CreativeStudioState {
     pub pin_to_fix_category: Option<AnnotationCategory>,
     pub contact_sheet: Option<EntityContactSheet>,
     pub audio_first: Option<AudioFirstPlan>,
-    pub script_canvas_index: ScriptCanvasLinkIndex,
-    pub highlighted_canvas_nodes: Vec<String>,
     pub staleness_by_node: BTreeMap<String, StalenessExplanation>,
     pub continuity_by_take: BTreeMap<String, ContinuityReport>,
     pub continuity_context: ContinuityContext,
@@ -381,15 +378,6 @@ impl CreativeStudioState {
         selected.or_else(|| timeline.cut_points.first().map(|cut| cut.cut_index))
     }
 
-    pub fn sync_from_script_cursor(&mut self, doc_path: &str, byte_offset: usize) {
-        self.highlighted_canvas_nodes = self
-            .script_canvas_index
-            .nodes_for_cursor(doc_path, byte_offset)
-            .into_iter()
-            .map(|node| node.id().as_str().to_owned())
-            .collect();
-    }
-
     pub fn open_contact_sheet(
         &mut self,
         snapshot: &SemanticSnapshot,
@@ -644,7 +632,7 @@ pub fn default_matrix_spec(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use project_model::{DocumentShotAnchor, NodeKey, SymbolId};
+    use project_model::SymbolId;
 
     fn lightbox_takes() -> Vec<LightboxTake> {
         vec![
@@ -810,30 +798,6 @@ mod tests {
         assert_eq!(parse_aspect_ratio("1080p"), None);
         assert_eq!(parse_aspect_ratio("0:9"), None);
         assert_eq!(parse_aspect_ratio("16"), None);
-    }
-
-    #[test]
-    fn script_cursor_sync_highlights_linked_nodes() {
-        let node = |id: &str| NodeKey::global(SymbolId::parse(id).expect("node id"));
-        let mut studio = CreativeStudioState::new();
-        studio.script_canvas_index = ScriptCanvasLinkIndex::from_anchors(vec![
-            DocumentShotAnchor {
-                doc_path: "docs/ep01.md".to_owned(),
-                heading: "Shot 1".to_owned(),
-                byte_range: 0..30,
-                linked_nodes: vec![node("shot_01")],
-            },
-            DocumentShotAnchor {
-                doc_path: "docs/ep01.md".to_owned(),
-                heading: "Shot 2".to_owned(),
-                byte_range: 30..59,
-                linked_nodes: vec![node("shot_02")],
-            },
-        ]);
-        studio.sync_from_script_cursor("docs/ep01.md", 2);
-        assert_eq!(studio.highlighted_canvas_nodes, vec!["shot_01"]);
-        studio.sync_from_script_cursor("docs/ep01.md", 30);
-        assert_eq!(studio.highlighted_canvas_nodes, vec!["shot_02"]);
     }
 
     #[test]

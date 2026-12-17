@@ -77,6 +77,7 @@ pub use mention_picker::{
     reference_chips, reference_preview, reference_source_address,
     reopen_closed_chip_for_refinement,
     reopen_closed_chip_for_refinement_in_scope, with_description_only,
+    without_document_references,
 };
 pub use menu::{AppMenu, AppMenuItem};
 pub use overlay_panel::{OverlayHeader, OverlayPanel};

@@ -35,7 +35,7 @@ One XML file is one generation node and one canvas card. Canvas nodes live under
 
 ## Prompt references
 
-Write references only as semantic `@{...}`. The compiler expands them and renders model-native markers automatically; see [protocol/mentions](../mentions/SKILL.md) for addresses and selectors. A referenced upstream node needs no adopted output yet: the dependency is projected automatically, cascade runs execute upstream layers first, and preview shows pending upstream slots. A single-node run with a pending upstream reference stops with `upstream_output_pending`.
+Write references only as semantic `@{...}`. The compiler expands them and renders model-native markers automatically; see [protocol/mentions](../mentions/SKILL.md) for addresses and selectors. Image, video, and audio generation prompts never reference documents or document sections; write the needed script or storyboard content directly in `<prompt>`. Document references belong in text generation nodes only, where `@{<doc-id>}` or `@{<doc-id>/<anchor>}` expands the document or section body. A referenced upstream node needs no adopted output yet: the dependency is projected automatically, cascade runs execute upstream layers first, and preview shows pending upstream slots. A single-node run with a pending upstream reference stops with `upstream_output_pending`.
 
 Saving a generated result back to an entity is always an explicit user action (Save to entity); never add a delivery element or entity-writeback edge to a node.
 
@@ -58,7 +58,7 @@ Saving a generated result back to an entity is always an explicit user action (S
   <inputs>
     <ref role="first-frame" target="shot01-keyframe" />
   </inputs>
-  <prompt>Follow @{script/s02}; @{linxiao/elder} turns slowly &amp; looks back.</prompt>
+  <prompt>@{linxiao/elder} turns slowly &amp; looks back.</prompt>
   <markers>
     <marker id="turn-end" name="Turn hold" t="3800ms" />
     <marker id="turn-clip" name="Turn span" start="500ms" end="2000ms" />

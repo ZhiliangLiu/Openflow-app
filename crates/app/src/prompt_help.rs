@@ -2514,6 +2514,8 @@ pub(crate) async fn validate_proposed_prompt(
     let Some(node_key) = prompt_help_node_key(snapshot.core(), node) else {
         return Err(app_error("app.prompt_help_target_missing"));
     };
+    let documents_allowed = prompt_help_row(snapshot.core(), node)
+        .is_some_and(|row| row.generation_kind() == Some(GenerationKind::Text));
     if let Err(diagnostics) = validate_generation_prompt_edit(snapshot.core(), &node_key, prompt) {
         for diagnostic in diagnostics {
             push_unique_diagnostic(&mut blocking, proposal_diagnostic_from(&diagnostic));
@@ -2538,18 +2540,38 @@ pub(crate) async fn validate_proposed_prompt(
         let Ok(target) = parse_target(reference.text()) else {
             continue;
         };
-        if let Err(diagnostic) =
-            project_model::resolve_in_scope(snapshot.core(), node_key.scope(), &target)
-        {
-            let converted = PromptProposalDiagnostic::new(
-                diagnostic.code().as_str(),
-                diagnostic.severity().as_str(),
-                diagnostic_message(&diagnostic),
-                diagnostic.field().map(str::to_owned),
-                diagnostic.expected().map(str::to_owned),
-                Some(reference.span()),
-            );
-            push_unique_diagnostic(&mut blocking, converted);
+        match project_model::resolve_in_scope(snapshot.core(), node_key.scope(), &target) {
+            Ok(resolved) => {
+                if !documents_allowed
+                    && matches!(
+                        resolved.category(),
+                        SymbolCategory::Document | SymbolCategory::Section
+                    )
+                {
+                    push_unique_diagnostic(
+                        &mut blocking,
+                        PromptProposalDiagnostic::new(
+                            "project_model.ref.context_forbidden",
+                            "error",
+                            "field prompt: documents and sections are only allowed in text generation node prompts",
+                            Some("prompt".to_owned()),
+                            Some("a prompt that writes the needed content directly".to_owned()),
+                            Some(reference.span()),
+                        ),
+                    );
+                }
+            }
+            Err(diagnostic) => {
+                let converted = PromptProposalDiagnostic::new(
+                    diagnostic.code().as_str(),
+                    diagnostic.severity().as_str(),
+                    diagnostic_message(&diagnostic),
+                    diagnostic.field().map(str::to_owned),
+                    diagnostic.expected().map(str::to_owned),
+                    Some(reference.span()),
+                );
+                push_unique_diagnostic(&mut blocking, converted);
+            }
         }
     }
     let compile_result = handle

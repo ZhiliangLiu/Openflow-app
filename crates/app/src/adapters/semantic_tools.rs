@@ -1534,7 +1534,7 @@ impl Tool for SemanticQueryTool {
         )
         .with_access(ToolAccess::ReadOnly)
         .with_execution_mode(ExecutionMode::Parallel)
-        .with_guideline("The file and revision returned by semantic_query are the current baseline for that file and can be passed directly to edit for a unique substring replacement; do not read the whole file again just to get a revision. Replacing a whole file still requires read followed by write. address is the local address that can be used directly as an @{...} reference inside its scope; qualifiedAddress and scope distinguish same-named nodes in different canvases. References resolve upward only: a canvas node can reference global entities/docs and nodes from its own canvas, never a node from another canvas. Pass canvas to semantic_query and semantic_rename when working with a canvas node, and promote cross-canvas outputs into an entity variant before referencing them.")
+        .with_guideline("The file and revision returned by semantic_query are the current baseline for that file and can be passed directly to edit for a unique substring replacement; do not read the whole file again just to get a revision. Replacing a whole file still requires read followed by write. address is the local address that can be used directly as an @{...} reference inside its scope; qualifiedAddress and scope distinguish same-named nodes in different canvases. References resolve upward only: a canvas node can reference global entities and nodes from its own canvas, never a node from another canvas; only text generation node prompts may reference global documents or document sections, while image, video, and audio generation prompts never reference documents. Pass canvas to semantic_query and semantic_rename when working with a canvas node, and promote cross-canvas outputs into an entity variant before referencing them.")
     }
 
     fn execute(
@@ -1577,7 +1577,7 @@ impl Tool for SemanticCanvasQueryTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "getCanvas",
-            "Get a semantic canvas overview and its cards. Each generation node file under canvases/<canvas>/nodes/ is one card whose id is the node id; media, note, and previz cards come from canvas.json. There are no ref cards, and global entities and documents appear in the reference rail automatically.",
+            "Get a semantic canvas overview and its cards. Each generation node file under canvases/<canvas>/nodes/ is one card whose id is the node id; media, note, and previz cards come from canvas.json. There are no ref cards, and global entities used by generation nodes appear in the reference rail automatically; documents and document sections do not become rail cards.",
             json!({
                 "type": "object",
                 "properties": { "canvasId": { "type": "string" } }
@@ -1776,7 +1776,7 @@ impl Tool for SemanticCanvasTool {
         };
         ToolDefinition::new(
             name,
-            "Apply a layout change to a semantic canvas. Generation node files are cards whose id is the node id and are never added or mounted as ref cards: create a generation node by writing canvases/<canvas>/nodes/<id>.xml, and it appears on the canvas automatically. Global entities and documents appear in the reference rail automatically. addCanvasNode and updateCanvasNode only accept media, note, and previz cards.",
+            "Apply a layout change to a semantic canvas. Generation node files are cards whose id is the node id and are never added or mounted as ref cards: create a generation node by writing canvases/<canvas>/nodes/<id>.xml, and it appears on the canvas automatically. Global entities used by generation nodes appear in the reference rail automatically; documents and document sections do not become rail cards. addCanvasNode and updateCanvasNode only accept media, note, and previz cards.",
             parameters,
         )
         .with_access(ToolAccess::Mutating)

@@ -75,7 +75,7 @@ const PRODUCTION_DRAWERS: [DrawerNavEntry; 3] = [
     },
 ];
 
-const REVIEW_DRAWERS: [DrawerNavEntry; 5] = [
+const REVIEW_DRAWERS: [DrawerNavEntry; 4] = [
     DrawerNavEntry {
         drawer: CreativeStudioDrawer::EntityContactSheet,
         icon: Concept::AssetLibrary,
@@ -95,11 +95,6 @@ const REVIEW_DRAWERS: [DrawerNavEntry; 5] = [
         drawer: CreativeStudioDrawer::RecipeLibrary,
         icon: Concept::Canvas,
         label: "studio.recipes.title",
-    },
-    DrawerNavEntry {
-        drawer: CreativeStudioDrawer::ScriptCanvasSync,
-        icon: Concept::Document,
-        label: "studio.script_sync.title",
     },
 ];
 
@@ -3135,121 +3130,6 @@ impl CreativeStudioPanel {
         }
         form.into_any_element()
     }
-
-    fn render_script_canvas_sync(&self, cx: &mut Context<Self>) -> AnyElement {
-        let space = cx.global::<AppTheme>().style.space.clone();
-        let anchors = self.state.script_canvas_index.anchors();
-        if anchors.is_empty() {
-            return EmptyState::new(
-                "studio-script-sync-empty",
-                concept(Concept::Document),
-                t!("studio.script_sync.empty").to_string(),
-            )
-            .variant(EmptyStateVariant::Inline)
-            .into_any_element();
-        }
-
-        let mut list = v_flex().w_full().gap(space.control_gap);
-        for (idx, anchor) in anchors.iter().enumerate() {
-            let mut chips = h_flex()
-                .w_full()
-                .flex_wrap()
-                .items_center()
-                .gap(space.control_gap);
-            for node in &anchor.linked_nodes {
-                let node_id = node.id().as_str().to_owned();
-                let target = node.qualified_address();
-                let highlighted = self.state.highlighted_canvas_nodes.contains(&node_id);
-                let (display_name, is_generation_node) = self
-                    .app_state
-                    .read(cx)
-                    .semantic_snapshot()
-                    .and_then(|snapshot| {
-                        snapshot
-                            .core()
-                            .row_in_scope(node.scope(), node.id().as_str())
-                            .or_else(|| snapshot.resolve_row(node.id().as_str()))
-                    })
-                    .map(|row| {
-                        let name = row.display_name().trim();
-                        (
-                            if name.is_empty() {
-                                humanize_identifier(node_id.as_str())
-                            } else {
-                                name.to_owned()
-                            },
-                            row.category() == SymbolCategory::GenerationNode,
-                        )
-                    })
-                    .unwrap_or_else(|| (humanize_identifier(node_id.as_str()), false));
-                let label = if is_generation_node {
-                    t!(
-                        "studio.script_sync.focus_shot",
-                        name = display_name
-                    )
-                } else {
-                    t!(
-                        "studio.script_sync.focus_entity",
-                        name = display_name
-                    )
-                }
-                .to_string();
-                let tooltip = t!(
-                    "studio.script_sync.locate_tooltip",
-                    name = display_name,
-                    id = target
-                )
-                .to_string();
-                chips = chips.child(
-                    ToggleChip::new(
-                        SharedString::from(format!("sync-anchor-{idx}-{target}")),
-                        label,
-                    )
-                    .icon(concept(Concept::Focus))
-                    .selected(highlighted)
-                    .tooltip(tooltip)
-                    .on_change(cx.processor(move |_, _: bool, _, cx| {
-                        cx.emit(CreativeStudioEvent::SelectCanvasNode(node_id.clone()));
-                    })),
-                );
-            }
-            list = list.child(
-                Surface::new()
-                    .variant(SurfaceVariant::Card)
-                    .padding(space.control_gap)
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap(space.control_gap)
-                            .child(typography(
-                                div().child(anchor.heading.clone()),
-                                TypographyRole::Body,
-                                ControlSize::Medium,
-                                cx,
-                            ))
-                            .child(typography(
-                                div().child(anchor.doc_path.clone()),
-                                TypographyRole::Caption,
-                                ControlSize::Small,
-                                cx,
-                            ))
-                            .child(chips),
-                    ),
-            );
-        }
-
-        v_flex()
-            .w_full()
-            .gap(space.section_gap)
-            .child(typography(
-                div().child(t!("studio.script_sync.summary", count = anchors.len())),
-                TypographyRole::SectionTitle,
-                ControlSize::Small,
-                cx,
-            ))
-            .child(list)
-            .into_any_element()
-    }
 }
 
 fn studio_media_source(path: Option<&str>) -> MediaSource {
@@ -4016,10 +3896,6 @@ impl Render for CreativeStudioPanel {
                 t!("studio.recipes.title").to_string(),
                 self.render_recipe_library(cx),
             ),
-            CreativeStudioDrawer::ScriptCanvasSync => (
-                t!("studio.script_sync.title").to_string(),
-                self.render_script_canvas_sync(cx),
-            ),
         };
 
         let body = match self.state.active_drawer {
@@ -4030,8 +3906,7 @@ impl Render for CreativeStudioPanel {
             | CreativeStudioDrawer::EntityContactSheet
             | CreativeStudioDrawer::AudioFirstPlanner
             | CreativeStudioDrawer::StalenessInspector
-            | CreativeStudioDrawer::RecipeLibrary
-            | CreativeStudioDrawer::ScriptCanvasSync => ScrollRegion::new("creative-studio-scroll")
+            | CreativeStudioDrawer::RecipeLibrary => ScrollRegion::new("creative-studio-scroll")
                 .child(body)
                 .into_any_element(),
         };
@@ -4257,21 +4132,21 @@ mod tests {
     }
 
     #[test]
-    fn drawer_nav_groups_keep_eight_unique_drawers() {
+    fn drawer_nav_groups_keep_seven_unique_drawers() {
         let groups = drawer_nav_groups();
         assert_eq!(groups.len(), 2);
         let drawers = groups
             .iter()
             .flat_map(|group| group.iter().map(|entry| entry.drawer))
             .collect::<Vec<_>>();
-        assert_eq!(drawers.len(), 8);
+        assert_eq!(drawers.len(), 7);
         assert_eq!(drawers.first().copied(), Some(CreativeStudioDrawer::RoughCutStrip));
-        assert_eq!(drawers.last().copied(), Some(CreativeStudioDrawer::ScriptCanvasSync));
+        assert_eq!(drawers.last().copied(), Some(CreativeStudioDrawer::RecipeLibrary));
         let unique = drawers
             .iter()
             .filter(|drawer| drawers.iter().filter(|other| other == drawer).count() == 1)
             .count();
-        assert_eq!(unique, 8);
+        assert_eq!(unique, 7);
     }
 
     #[test]

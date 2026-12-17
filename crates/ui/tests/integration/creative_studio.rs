@@ -326,22 +326,6 @@ fn creative_drawers_load_selected_node_candidates_and_script_context(cx: &mut Te
         assert!(state.audio_first.is_some());
     });
 
-    window.update(|window, cx| {
-        shell.update(cx, |shell, cx| {
-            shell.open_creative_drawer(CreativeStudioDrawer::ScriptCanvasSync, window, cx);
-        });
-    });
-    window.update(|_, cx| {
-        let state = shell.read(cx).creative_studio_state(cx);
-        assert!(
-            state
-                .highlighted_canvas_nodes
-                .iter()
-                .any(|node| node == "poster"),
-            "the script cursor highlights the anchored node"
-        );
-    });
-
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

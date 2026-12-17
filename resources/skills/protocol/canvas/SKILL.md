@@ -11,7 +11,7 @@ metadata:
 
 One canvas is one production unit (for example one episode or sequence). Its directory contains `canvas.json` (identity, layout, free-form nodes), `nodes/<id>.xml` (one generation card per node), and `results/` (adopted outputs managed by the app).
 
-Global Library objects live in `entities/**/*.xml` and `docs/**/*.md`; they are visible from every canvas and are never copied onto a canvas as cards. A global object used by a canvas generation node appears automatically in that canvas's derived reference rail.
+Global Library objects live in `entities/**/*.xml` and `docs/**/*.md`; they are visible from every canvas and are never copied onto a canvas as cards. A global entity used by a canvas generation node appears automatically in that canvas's derived reference rail; document references in text generation nodes expand into the prompt and do not add rail cards.
 
 ## Pure-view document
 
@@ -25,7 +25,7 @@ Global Library objects live in `entities/**/*.xml` and `docs/**/*.md`; they are 
 - Node IDs are unique across `layout` and `nodes`. The canvas stores no edges, viewport, selection, or generation recipes.
 - One XML file `nodes/<id>.xml` is one generation card, derived from its semantic node and paired with the `layout` entry keyed by the same ID. A generation node without a layout entry is auto-placed. Stale layout entries are ignored by projection and pruned when the canvas is saved.
 - Creating a generation node writes its XML file; it appears as a card automatically, and moving it creates or updates its layout entry. Deleting a generation card trashes the node file and its results; deleting a free-form card removes it from `nodes`. Pasting a generation card clones the node file with a new scoped ID and layout entry. A node ID rename updates layout keys in every canvas that stores the node.
-- Viewport is app-local project state, not canvas JSON. Dependency lines are projected from node XML `<inputs>` and prompt `@{...}` references; see [protocol/mentions](../mentions/SKILL.md) and [protocol/gen-node](../gen-node/SKILL.md).
+- Viewport is app-local project state, not canvas JSON. Dependency lines for entities and upstream nodes are projected from node XML `<inputs>` and prompt `@{...}` references; document references in text generation nodes expand into the prompt and have no projection line. See [protocol/mentions](../mentions/SKILL.md) and [protocol/gen-node](../gen-node/SKILL.md).
 
 ## Canvas tools
 

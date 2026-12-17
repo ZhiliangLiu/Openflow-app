@@ -152,6 +152,8 @@ Open the `Skills` tab in the Workspace left panel to inspect the skills availabl
 | `Project migration guide` | `project-migration` | Guides supervised migration from a read-only legacy V1 project into a validated V3 semantic project |
 | `Create template` | `template-authoring` | Turns a repeated writing or prompting pattern into a project template saved under `.agents/templates` |
 
+When the Assistant writes image, video, or audio generation nodes, it writes the needed script, storyboard, dialogue, and action content directly into each prompt and never links prompts to documents or document sections. Document references belong in text generation nodes only.
+
 The `workflow` skill also governs how image prompts use the project style. Asset image prompts carry only the style lines the image type needs: a character sheet or portrait takes identity and material lines, a scene takes space and light, a prop takes structure and material, and retouching takes none. The complete style stays frozen in the project `AGENTS.md`, one axis per line.
 
 Openflow also supports **Protocol skills**—standardized skill packages stored in your workspace or global configuration that extend the Assistant with custom workflows and references. Each skill row shows a concept icon and its full wrapped description (hover for the same localized description); built-in skill names follow the app language, and custom skills always show their own name and description. Clicking a skill opens the Assistant panel and inserts `/skill:<id> ` at the cursor so you can add details before sending.

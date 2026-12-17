@@ -30,7 +30,7 @@ metadata:
 | `#f=<index>` | Frame at a zero-based frame index (`#f=24`) |
 | `#at=<ratio>` | Frame at a relative position: `#at=0.5` (or `#at=50%`) |
 
-Examples: `@{linxiao}` (default variant), `@{linxiao/elder#desc}`, `@{shot01#last}`, `@{shot01#t=2.5s}`, `@{script/s02}`, `@{media:imports/ref.mp4#t=3800ms}`.
+Examples: `@{linxiao}` (default variant), `@{linxiao/elder#desc}`, `@{shot01#last}`, `@{shot01#t=2.5s}`, `@{script/s02}` (document section, valid in a text generation node prompt), `@{media:imports/ref.mp4#t=3800ms}`.
 
 ## Scope rules
 
@@ -38,8 +38,8 @@ Examples: `@{linxiao}` (default variant), `@{linxiao/elder#desc}`, `@{shot01#las
 - **Canvas scope:** `canvases/<canvas>/canvas.json`, `canvases/<canvas>/nodes/<id>.xml`, and `canvases/<canvas>/results/`. One canvas is one production unit (for example one episode or sequence). A node ID lives in its canvas scope; the same node ID may exist in different canvases.
 - **Scratch scope:** `.openflow/scratch/<session>/` belongs to temporary Inspector generation on an entity. It is never in Git, the Library, a canvas, or search. Agents must not write there.
 - **References look upward only.** A canvas or scratch source resolves a root in its own scope first, then in Global. It can never resolve a node defined only in another canvas or scratch session.
-- **Global sources never reference generation nodes.** Entities and documents live in Global and cannot reference any generation node. Documents never reference shots.
-- **Script ↔ shot.** Shot generation nodes reference script documents and sections, for example `@{ep01-script}` or `@{ep01-script/s02}`; the heading must carry an explicit `{#s02}` anchor. Scripts do not reference shots; to link a section to a shot, add the section reference to the shot's `<prompt>`.
+- **Global sources never reference generation nodes.** Entities and documents live in Global and cannot reference any generation node. Documents never reference generation nodes.
+- **Documents in prompts.** Only text generation nodes may reference documents and document sections, for example `@{ep01-script}` or `@{ep01-script/s02}`; a referenced heading must carry an explicit `{#s02}` anchor. Image, video, and audio generation prompts never reference documents or document sections: write the needed script, storyboard, dialogue, or action text directly into the prompt.
 - **Sharing is promotion.** To reuse a generated result outside its canvas, save it into an entity variant (Save to entity or Save as new variant), then reference the entity. Never copy node IDs or node files across canvases.
 - **Shadowing.** A local node with the same ID as a global entity or document shadows that global root inside its own canvas; the reference resolves to the local node and emits a warning.
 
@@ -47,7 +47,7 @@ Examples: `@{linxiao}` (default variant), `@{linxiao/elder#desc}`, `@{shot01#las
 
 | Diagnostic | When it appears | Fix |
 | --- | --- | --- |
-| `project_model.ref.scope_violation` (error) | A reference names a root defined only in another canvas/scratch scope, or a global document/entity references a generation node. Other definitions are attached as related locations. | For cross-canvas output reuse, save the output into an entity variant (Save to entity), then reference `@{<entity>}`. For a document referencing a shot, remove the document reference and append `@{<doc>}` or `@{<doc>/<anchor>}` to the shot node's `<prompt>`; add the heading anchor if missing. Remove references to nodes in other scopes. The app also returns the hint `promote the output into an entity variant, then reference the entity`. |
+| `project_model.ref.scope_violation` (error) | A reference names a root defined only in another canvas/scratch scope, or a global document/entity references a generation node. Other definitions are attached as related locations. | For cross-canvas output reuse, save the output into an entity variant (Save to entity), then reference `@{<entity>}`. Remove references to nodes in other scopes, and remove any document or entity reference to a generation node. The app also returns the hint `promote the output into an entity variant, then reference the entity`. |
 | `project_model.ref.shadowed` (warning) | A canvas node references a node ID that also exists as a global entity or document; the local node wins in that canvas. The global definition is attached as a related location. | Rename the local node to a distinct ID with `semantic_rename` and `canvas` set to that canvas (the rename stays inside that canvas), or rename the global symbol if the local ID is the intended global one. The warning does not block use. |
 
 ## Tools

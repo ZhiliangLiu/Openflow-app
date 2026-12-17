@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use app::{
     AppError, AppHandle, ArrangeScope, CanvasDocument, CanvasNode, CanvasNodeData, CanvasPatch,
-    CanvasSessionV2, ErrorCode, Freshness, MediaNodeKind, NodeId, NodeKey, NodeLayoutHint, Point,
-    ProjectPatch, ProjectTransaction, SemanticNodeRole, SemanticSnapshot, SymbolCategory, SymbolId,
-    SymbolRow, SymbolScope, Target, ViewPatch, WorkspacePath,
+    CanvasSessionV2, ErrorCode, Freshness, GenerationKind, MediaNodeKind, NodeId, NodeKey,
+    NodeLayoutHint, Point, ProjectPatch, ProjectTransaction, SemanticNodeRole, SemanticSnapshot,
+    SymbolCategory, SymbolId, SymbolRow, SymbolScope, Target, ViewPatch, WorkspacePath,
 };
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Disableable as _;
@@ -891,10 +891,7 @@ fn rail_address_for_resolved(resolved: &app::ResolvedTarget) -> Option<String> {
         return None;
     }
     match resolved.category() {
-        SymbolCategory::Entity
-        | SymbolCategory::Variant
-        | SymbolCategory::Document
-        | SymbolCategory::Section => Some(resolved.address().to_owned()),
+        SymbolCategory::Entity | SymbolCategory::Variant => Some(resolved.address().to_owned()),
         SymbolCategory::Media => {
             let root = resolved.target().root()?;
             let variant = resolved.target().members().first()?;
@@ -905,6 +902,8 @@ fn rail_address_for_resolved(resolved: &app::ResolvedTarget) -> Option<String> {
             }
         }
         SymbolCategory::Project
+        | SymbolCategory::Document
+        | SymbolCategory::Section
         | SymbolCategory::GenerationNode
         | SymbolCategory::TimeMarker => None,
         _ => None,
@@ -1708,12 +1707,16 @@ struct CanvasClipboardPayload {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DropRefusal {
     InvalidReference,
+    DocumentReferenceNotAllowed,
 }
 
 impl DropRefusal {
     pub fn message_key(&self) -> &'static str {
         match self {
             Self::InvalidReference => "canvas.semantic.drop.invalid",
+            Self::DocumentReferenceNotAllowed => {
+                "canvas.semantic.prompt_drop.document_requires_text"
+            }
         }
     }
 }
@@ -1936,6 +1939,30 @@ pub fn preview_prompt_drop(prompt: &str, address: &str) -> Result<PromptDropPrev
         reference,
         after,
     })
+}
+
+pub fn prompt_drop_refusal(
+    snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
+    target_generation: Option<GenerationKind>,
+    address: &str,
+) -> Result<(), DropRefusal> {
+    Target::parse(address).map_err(|_| DropRefusal::InvalidReference)?;
+    if target_generation == Some(GenerationKind::Text) {
+        return Ok(());
+    }
+    let is_document = snapshot
+        .resolve_row_in_scope(scope, address)
+        .is_some_and(|row| {
+            matches!(
+                row.category(),
+                SymbolCategory::Document | SymbolCategory::Section
+            )
+        });
+    if is_document {
+        return Err(DropRefusal::DocumentReferenceNotAllowed);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2227,6 +2254,16 @@ impl SemanticCanvasActions {
         address: &str,
     ) -> Result<PromptDropPreview, AppError> {
         let path = WorkspacePath::parse(file)?;
+        let snapshot = self.handle.semantic_snapshot()?;
+        let target = snapshot.symbols().find(|row| {
+            row.file() == path.as_str() && row.category() == SymbolCategory::GenerationNode
+        });
+        let target_generation = target.and_then(|row| row.generation_kind());
+        let target_scope = target
+            .map(|row| row.scope().clone())
+            .unwrap_or(SymbolScope::Global);
+        prompt_drop_refusal(&snapshot, &target_scope, target_generation, address)
+            .map_err(|refusal| app_error(refusal.message_key()))?;
         let bytes = self.handle.read_project_file(&path).await?;
         let source = String::from_utf8(bytes).map_err(|_| app_error("canvas.invalid_document"))?;
         let range =
@@ -5486,6 +5523,13 @@ impl SemanticCanvasPanel {
         let Some(row) = snapshot.core().row_in_scope(&scope, target) else {
             return;
         };
+        if let Err(refusal) =
+            prompt_drop_refusal(&snapshot, row.scope(), row.generation_kind(), &address)
+        {
+            self.notice = Some(t!(refusal.message_key()).into());
+            cx.notify();
+            return;
+        }
         let prompt = generation_prompt(&snapshot, row).unwrap_or_default();
         match preview_prompt_drop(&prompt, &address) {
             Ok(preview) => {

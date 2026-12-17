@@ -17,10 +17,9 @@ use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use project_model::{
-    AdoptedDigestRecord, BudgetPolicy, ContinuityReport, DocumentShotAnchor, LightboxTake,
-    MatrixAxis, MatrixModelOption, MatrixShootSpec, NodeKey, ProjectBudgetLedger,
-    RecipeEdgeTemplate, RecipeNodeTemplate, RecipeParamKind, RecipeParamSpec,
-    ScriptCanvasLinkIndex, ShotMediaOverlay, SubgraphRecipe, SymbolId, SymbolScope, TakeDecision,
+    AdoptedDigestRecord, BudgetPolicy, ContinuityReport, LightboxTake, MatrixAxis, MatrixModelOption,
+    MatrixShootSpec, ProjectBudgetLedger, RecipeEdgeTemplate, RecipeNodeTemplate, RecipeParamKind,
+    RecipeParamSpec, ShotMediaOverlay, SubgraphRecipe, SymbolId, TakeDecision,
 };
 use rust_i18n::t;
 use theme::{AppTheme, SharedAppTheme, TypographyRole};
@@ -364,9 +363,6 @@ pub struct WorkspaceShell {
     recipe_instantiate_in_flight: bool,
     recipe_instance_counter: u64,
     mini_player_visible: bool,
-    script_canvas_index: app::IncrementalScriptCanvasIndex,
-    script_index_snapshot_version: Option<u64>,
-    script_index_drawer_synced: bool,
     status_nodes_edges_cache: Option<StatusNodesEdgesCache>,
     _new_project_dialog: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -474,9 +470,6 @@ impl WorkspaceShell {
             recipe_instantiate_in_flight: false,
             recipe_instance_counter: 0,
             mini_player_visible,
-            script_canvas_index: app::IncrementalScriptCanvasIndex::new(),
-            script_index_snapshot_version: None,
-            script_index_drawer_synced: false,
             status_nodes_edges_cache: None,
             _new_project_dialog: None,
             _subscriptions: Vec::new(),
@@ -926,7 +919,6 @@ impl WorkspaceShell {
             self.canvas_restore_attempted = false;
             self.pending_canvas_focus = None;
             self.clear_document_cache();
-            self.reset_script_canvas_index();
             self.status_nodes_edges_cache = None;
             self.tabs = TabStripModel::new();
             self.mode = CenterMode::Canvas;
@@ -974,24 +966,12 @@ impl WorkspaceShell {
             };
             let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
             let digests = local.adopted_digests();
-            self.sync_incremental_script_index(cx);
-            let sync_drawer = self.creative_studio.read(cx).state().active_drawer
-                == CreativeStudioDrawer::ScriptCanvasSync;
-            let drawer_index = if sync_drawer && !self.script_index_drawer_synced {
-                self.script_index_drawer_synced = true;
-                Some(self.script_canvas_index.to_link_index())
-            } else {
-                None
-            };
             self.creative_studio.update(cx, |panel, cx| {
                 panel.set_project_studio_state(local.budget_ledger(), recipes, cx);
                 if let Some(snapshot) = snapshot.as_ref() {
                     panel
                         .state_mut()
                         .refresh_staleness_from_snapshot(snapshot.core(), &digests);
-                }
-                if let Some(index) = drawer_index {
-                    panel.state_mut().script_canvas_index = index;
                 }
             });
         }
@@ -1013,7 +993,6 @@ impl WorkspaceShell {
             self.canvas_restore_attempted = false;
             self.pending_canvas_focus = None;
             self.clear_document_cache();
-            self.reset_script_canvas_index();
             self.status_nodes_edges_cache = None;
             self.tabs = TabStripModel::new();
             self.template_preview_open = false;
@@ -1533,12 +1512,6 @@ impl WorkspaceShell {
         self.document_cache.clear();
         self.document_lru.clear();
         self.document_subscriptions.clear();
-    }
-
-    fn reset_script_canvas_index(&mut self) {
-        self.script_canvas_index = app::IncrementalScriptCanvasIndex::new();
-        self.script_index_snapshot_version = None;
-        self.script_index_drawer_synced = false;
     }
 
     fn compute_status_nodes_edges(&self, cx: &App) -> Option<StatusNodesEdgesCache> {
@@ -2274,47 +2247,6 @@ impl WorkspaceShell {
                 cx.notify();
                 Ok(true)
             }
-            SnapshotFixture::CreativeStudioScriptSync => {
-                let zh = rust_i18n::locale().starts_with("zh");
-                let (first_heading, second_heading) = if zh {
-                    ("第一幕 · 雨夜推门", "第二幕 · 门轴轻响")
-                } else {
-                    ("Act 1 · Rainy Doorway", "Act 2 · Door Creaks Open")
-                };
-                let first_heading = format!("# {first_heading}");
-                let second_heading = format!("# {second_heading}");
-                let script = format!(
-                    "{first_heading}\ncontent\n\n{second_heading}\ncontent\n"
-                );
-                let second_start = script.find(&second_heading).expect("second heading");
-                let node_key = |id: &str| {
-                    NodeKey::global(SymbolId::parse(id).expect("fixture node id"))
-                };
-                let index = ScriptCanvasLinkIndex::from_anchors(vec![
-                    DocumentShotAnchor {
-                        doc_path: "docs/script.md".to_owned(),
-                        heading: first_heading.trim_start_matches("# ").to_owned(),
-                        byte_range: 0..second_start,
-                        linked_nodes: vec![node_key("shot")],
-                    },
-                    DocumentShotAnchor {
-                        doc_path: "docs/script.md".to_owned(),
-                        heading: second_heading.trim_start_matches("# ").to_owned(),
-                        byte_range: second_start..script.len(),
-                        linked_nodes: vec![node_key("shot01")],
-                    },
-                ]);
-                self.creative_studio.update(cx, |panel, cx| {
-                    panel.state_mut().script_canvas_index = index;
-                    panel
-                        .state_mut()
-                        .sync_from_script_cursor("docs/script.md", 16);
-                    panel.state_mut().active_drawer = CreativeStudioDrawer::ScriptCanvasSync;
-                    cx.notify();
-                });
-                cx.notify();
-                Ok(true)
-            }
         }
     }
 
@@ -2346,8 +2278,7 @@ impl WorkspaceShell {
             | SnapshotFixture::CreativeStudioAudioFirst
             | SnapshotFixture::CreativeStudioContactSheet
             | SnapshotFixture::CreativeStudioStaleness
-            | SnapshotFixture::CreativeStudioRecipes
-            | SnapshotFixture::CreativeStudioScriptSync => {
+            | SnapshotFixture::CreativeStudioRecipes => {
                 self.creative_studio.read(cx).is_drawer_open()
             }
         }
@@ -3134,7 +3065,6 @@ impl WorkspaceShell {
         if self.document_cache.contains_key(&path) {
             self.active_document_path = Some(path.clone());
             self.touch_document_lru(&path);
-            self.sync_creative_script_cursor(cx);
             cx.notify();
             return;
         }
@@ -3164,7 +3094,6 @@ impl WorkspaceShell {
         self.active_document_path = Some(path.clone());
         self.touch_document_lru(&path);
         self.evict_document_cache_if_needed(cx);
-        self.sync_creative_script_cursor(cx);
         cx.notify();
     }
 
@@ -5156,9 +5085,6 @@ impl WorkspaceShell {
                         crate::workspace::creative_studio::AUDIO_FIRST_MIN_SHOT_MS,
                         crate::workspace::creative_studio::AUDIO_FIRST_MAX_SHOT_MS,
                     );
-                    if let Some(path) = script_path.as_deref() {
-                        panel.state_mut().sync_from_script_cursor(path, 0);
-                    }
                     cx.notify();
                 });
             }
@@ -5176,120 +5102,7 @@ impl WorkspaceShell {
                 });
             }
             CreativeStudioDrawer::RecipeLibrary => {}
-            CreativeStudioDrawer::ScriptCanvasSync => {
-                self.sync_creative_script_cursor(cx);
-            }
         }
-    }
-
-    fn sync_incremental_script_index(&mut self, cx: &App) -> bool {
-        let state = self.app_state.read(cx);
-        let version = state.semantic_snapshot_version();
-        if version.is_some() && version == self.script_index_snapshot_version {
-            return false;
-        }
-        let Some(snapshot) = state.semantic_snapshot() else {
-            if self.script_index_snapshot_version.is_some() {
-                self.reset_script_canvas_index();
-                return true;
-            }
-            return false;
-        };
-        let changed = self.script_canvas_index.update_snapshot(snapshot.core());
-        self.script_index_snapshot_version = version;
-        if changed {
-            self.script_index_drawer_synced = false;
-        }
-        changed
-    }
-
-    fn sync_creative_script_cursor(&mut self, cx: &mut Context<Self>) {
-        let (document_path, offset) = match self.active_document() {
-            Some(document) => {
-                let panel = document.read(cx);
-                (
-                    Some(panel.path().as_str().to_owned()),
-                    panel.caret_source(cx).map_or(0, |caret| caret.offset()),
-                )
-            }
-            None => (None, 0),
-        };
-        self.sync_incremental_script_index(cx);
-        let drawer_open = self.creative_studio.read(cx).state().active_drawer
-            == CreativeStudioDrawer::ScriptCanvasSync;
-        let drawer_index = if drawer_open && !self.script_index_drawer_synced {
-            self.script_index_drawer_synced = true;
-            Some(self.script_canvas_index.to_link_index())
-        } else {
-            None
-        };
-        let from_document = document_path.is_some();
-        let path = document_path.or_else(|| {
-            self.script_canvas_index
-                .first_document_path()
-                .map(str::to_owned)
-        });
-        let Some(path) = path else {
-            if let Some(index) = drawer_index {
-                self.creative_studio.update(cx, |panel, cx| {
-                    panel.state_mut().script_canvas_index = index;
-                    cx.notify();
-                });
-            }
-            return;
-        };
-        let offset = if !from_document {
-            self.script_canvas_index
-                .first_anchor_for_document(&path)
-                .map_or(offset, |anchor| anchor.byte_range.start)
-        } else {
-            offset
-        };
-        let canvas_filter = self.semantic_canvas.as_ref().and_then(|canvas| {
-            let panel = canvas.read(cx);
-            let document = panel.shared_document()?;
-            let canvas_id = SymbolId::parse(document.id()).ok()?;
-            let mounted = panel
-                .projection()
-                .cards()
-                .iter()
-                .filter_map(|card| card.address())
-                .filter_map(|address| project_model::Target::parse(address).ok())
-                .filter_map(|target| target.root().cloned())
-                .collect::<BTreeSet<_>>();
-            Some((SymbolScope::Canvas(canvas_id), mounted))
-        });
-        let highlighted: Vec<String> = self
-            .script_canvas_index
-            .nodes_for_cursor(&path, offset)
-            .into_iter()
-            .filter(|node| {
-                canvas_filter
-                    .as_ref()
-                    .is_some_and(|(scope, mounted)| {
-                        if node.scope().is_global() {
-                            mounted.contains(node.id())
-                        } else {
-                            node.scope() == scope
-                        }
-                    })
-            })
-            .map(|node| node.id().as_str().to_owned())
-            .collect();
-        self.creative_studio.update(cx, |panel, cx| {
-            let mut changed = false;
-            if let Some(index) = drawer_index {
-                panel.state_mut().script_canvas_index = index;
-                changed = true;
-            }
-            if panel.state().highlighted_canvas_nodes != highlighted {
-                panel.state_mut().highlighted_canvas_nodes = highlighted;
-                changed = true;
-            }
-            if changed {
-                cx.notify();
-            }
-        });
     }
 
     fn recipe_origin(&self, cx: &App) -> (f32, f32) {

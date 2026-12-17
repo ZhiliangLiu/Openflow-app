@@ -8,7 +8,7 @@ Prompt templates and slots for asset images (character sheets, scene images, pro
 |---|---|
 | Style | Start the prompt with the semantic style reference — `@{<style-id>}`, or `@{<style-id>/<variant>}` for an image-type variant — that this image needs ([style selection](#style-selection-by-image-type)); the compiler expands the style entity's description and binds its style image when available. Never paste the style text or use a canvas style node. When a file holds several images, every image repeats its own semantic reference, and do not write "same as above" |
 | Placeholders | `{…}` is required; for lines marked "fill only when there is a real reference", delete the entire line when there is no reference |
-| References | Semantic `@{...}` references to Library entities, variants, documents, or same-canvas nodes; write only references that actually exist. Never hand-write model-native markers |
+| References | Semantic `@{...}` references to Library entities, variants, or same-canvas nodes; never documents or document sections. Write only references that actually exist. Never hand-write model-native markers |
 | Generation parameters | Model, ratio, and resolution are set on the platform; choose reference mode according to actual capability |
 | Text and annotations | Apart from actual text or patterns the story needs to keep, write no explanatory text, watermarks, or dimension annotations |
 | Numbers in the image | Write phone numbers, license plates, house numbers, building numbers, and tracking numbers according to the story, in the same form as the asset table and script |

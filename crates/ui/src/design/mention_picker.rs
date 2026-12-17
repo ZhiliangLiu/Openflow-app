@@ -995,6 +995,18 @@ pub fn with_description_only(
     expanded
 }
 
+pub fn without_document_references(candidates: Vec<MentionCandidate>) -> Vec<MentionCandidate> {
+    candidates
+        .into_iter()
+        .filter(|candidate| {
+            !matches!(
+                candidate.kind(),
+                MentionCandidateKind::Symbol(SymbolCategory::Document | SymbolCategory::Section)
+            )
+        })
+        .collect()
+}
+
 pub fn completion(
     snapshot: &project_model::SemanticSnapshot,
     source: &str,
@@ -2676,9 +2688,8 @@ mod tests {
         candidate_group_label, completion, diagnostic_key, diagnostic_message, format_diagnostic,
         format_diagnostic_error, mention_hint_actions, reopen_closed_chip_for_refinement,
         reopen_closed_chip_for_refinement_in_scope, reference_addresses, reference_at_offset,
-        reference_catalog_for,
-        reference_catalog_for_canvas, reference_display_name,
-        rewrite_reference_selector, with_description_only,
+        reference_catalog_for, reference_catalog_for_canvas, reference_display_name,
+        rewrite_reference_selector, with_description_only, without_document_references,
     };
 
     const LINXIAO: &str = r#"<entity id="linxiao" kind="character" name="林霄">
@@ -3025,6 +3036,47 @@ mod tests {
             result.breadcrumb().cloned(),
             Some(SharedString::from("林霄 · #"))
         );
+    }
+
+    #[test]
+    fn without_document_references_keeps_entities_and_templates() {
+        let entity = MentionCandidate::symbol_fixture("Hero", "hero");
+        let document = MentionCandidate {
+            label: "Script".to_owned(),
+            address: "script".to_owned(),
+            insert_text: "@{script}".to_owned(),
+            preview: String::new(),
+            category: SymbolCategory::Document,
+            kind: MentionCandidateKind::Symbol(SymbolCategory::Document),
+            child_count: 1,
+            has_selectors: true,
+            parent_label: None,
+            is_selector: false,
+            match_ranges: Vec::new(),
+            pinyin_only: false,
+        };
+        let section = MentionCandidate {
+            label: "#s01".to_owned(),
+            address: "script/s01".to_owned(),
+            insert_text: "@{script/s01}".to_owned(),
+            preview: String::new(),
+            category: SymbolCategory::Section,
+            kind: MentionCandidateKind::Symbol(SymbolCategory::Section),
+            child_count: 0,
+            has_selectors: true,
+            parent_label: Some("Script".to_owned()),
+            is_selector: false,
+            match_ranges: Vec::new(),
+            pinyin_only: false,
+        };
+        let template = MentionCandidate::template_fixture(
+            "character/profile",
+            app::TemplateKind::Drafting,
+            app::TemplateScope::Builtin,
+        );
+        let filtered =
+            without_document_references(vec![entity.clone(), document, section, template.clone()]);
+        assert_eq!(filtered, vec![entity, template]);
     }
 
     #[test]

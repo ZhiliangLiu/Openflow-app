@@ -377,7 +377,6 @@ enum FixtureState {
     CreativeStudioContactSheet,
     CreativeStudioStaleness,
     CreativeStudioRecipes,
-    CreativeStudioScriptSync,
     PluginsInstalled,
     MediaAddProvider,
 }
@@ -440,7 +439,6 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
         }
         FixtureState::CreativeStudioStaleness => Some(SnapshotFixture::CreativeStudioStaleness),
         FixtureState::CreativeStudioRecipes => Some(SnapshotFixture::CreativeStudioRecipes),
-        FixtureState::CreativeStudioScriptSync => Some(SnapshotFixture::CreativeStudioScriptSync),
         FixtureState::Plain
         | FixtureState::DeveloperUnlocked
         | FixtureState::LogsSeeded
@@ -847,13 +845,6 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
         slug: "creative-studio-recipes",
         aliases: &[],
         fixture: FixtureState::CreativeStudioRecipes,
-        window_height: None,
-    },
-    RouteSpec {
-        route: Route::Workspace,
-        slug: "creative-studio-script-sync",
-        aliases: &[],
-        fixture: FixtureState::CreativeStudioScriptSync,
         window_height: None,
     },
 ];
@@ -2387,7 +2378,6 @@ fn capture_route_inner(
                     | FixtureState::CreativeStudioContactSheet
                     | FixtureState::CreativeStudioStaleness
                     | FixtureState::CreativeStudioRecipes
-                    | FixtureState::CreativeStudioScriptSync
                     | FixtureState::MediaAddProvider => {}
                 }
             });

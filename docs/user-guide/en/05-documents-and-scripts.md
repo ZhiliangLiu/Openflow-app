@@ -1,6 +1,6 @@
 # Documents and Scripts
 
-Openflow stores scripts, shot tables, lore bibles, and production notes as standard Markdown files under `docs/*.md`. The integrated Document Editor combines rich-text editing, live `@{...}` semantic references, complex tables, and shot-to-script sync with the Canvas.
+Openflow stores scripts, shot tables, lore bibles, and production notes as standard Markdown files under `docs/*.md`. The integrated Document Editor combines rich-text editing, live `@{...}` semantic references, complex tables, and document references in text generation prompts.
 
 ## Editor Modes (`Rich text`, `Source`, `Preview`)
 
@@ -102,14 +102,13 @@ Click the magnifying glass in the title bar and enter literal text. Optionally s
 
 Review the matches grouped by file. Enter the replacement text or leave it empty to delete the matches. Uncheck files you want to skip, then verify the match and file counts on the replace button before clicking it. Files that exceed the match display limit are excluded.
 
-## Script-Canvas Sync
+## Documents in Generation Prompts
 
-Script-to-canvas links point from shots to scripts. A generation node references a script section or document root in its `<prompt>` or `<inputs>` with the standard `@{...}` syntax, for example `@{ep01-script/s01}` for an anchored section or `@{ep01-script}` for the whole document. **Script-Canvas Sync** reverse-indexes those links from the semantic snapshot:
+Image, video, and audio generation prompts are written from the script by the author or AI and never reference script or storyboard documents or document sections; write the needed dialogue, action, and setting content directly into the prompt. Document references belong in text generation nodes only: a text generation node prompt can use `@{ep01-script}` for a whole document or `@{ep01-script/s01}` for an anchored section, and the referenced body is expanded into the text prompt.
 
-- In `Split` mode or via Creative Studio's `Script-Canvas Sync` panel, Openflow indexes every document root and anchored section that a shot references (`N linked segments`). Headings without an explicit `{#anchor}` cannot be targeted by a section reference.
-- Moving the cursor through a script highlights the shot nodes on the currently open canvas that reference the current section. Click a `Focus shot · <name>` chip (hover to see the raw node ID) to pan and focus the corresponding shot on the Canvas.
-- A document-side `@{shot}` reference is not a link. It is diagnosed as outside the current scope (or missing after the node moves), and clicking its reference chip offers `Link from the shot instead` in the reference popover: Openflow removes the reference from the document and appends the matching section reference to the shot's `<prompt>` unless the shot already references that section.
-- A document or section used by a canvas generation node also appears as a derived card in the left reference rail; clicking it opens the document in the Inspector. Dragging a document or section from the `Library` onto empty canvas creates a text generation node with a prompt reference `@{<address>}`.
+- Headings are addressable only when they end with an explicit `{#anchor}`; keep referenced anchors stable.
+- When the text of a referenced document or section changes, a text generation node whose compiled prompt includes that body is marked stale by ordinary input freshness.
+- Dragging a document or section from the `Library` onto empty canvas opens `New text node with this` and creates a text generation node with the prompt reference `@{<address>}`. Clicking the document in the `Library` or a reference chip's `Jump to definition` opens the document in the Inspector. Document roots and sections do not appear as reference-rail cards.
 
 ---
 

@@ -13,7 +13,6 @@ pub struct WorkloadSnapshot {
     pub file_tree_full_flattens: u64,
     pub file_tree_global_sorts: u64,
     pub file_tree_path_index_rebuilds: u64,
-    pub script_index_full_rebuilds: u64,
 }
 
 #[derive(Default)]
@@ -28,7 +27,6 @@ pub struct WorkloadCounters {
     file_tree_full_flattens: AtomicU64,
     file_tree_global_sorts: AtomicU64,
     file_tree_path_index_rebuilds: AtomicU64,
-    script_index_full_rebuilds: AtomicU64,
 }
 
 impl WorkloadCounters {
@@ -50,7 +48,6 @@ impl WorkloadCounters {
             file_tree_path_index_rebuilds: self
                 .file_tree_path_index_rebuilds
                 .load(Ordering::Relaxed),
-            script_index_full_rebuilds: self.script_index_full_rebuilds.load(Ordering::Relaxed),
         }
     }
 
@@ -66,7 +63,6 @@ impl WorkloadCounters {
         self.file_tree_global_sorts.store(0, Ordering::Relaxed);
         self.file_tree_path_index_rebuilds
             .store(0, Ordering::Relaxed);
-        self.script_index_full_rebuilds.store(0, Ordering::Relaxed);
     }
 
     pub fn diff(&self, since: WorkloadSnapshot) -> WorkloadSnapshot {
@@ -102,9 +98,6 @@ impl WorkloadCounters {
             file_tree_path_index_rebuilds: current
                 .file_tree_path_index_rebuilds
                 .saturating_sub(since.file_tree_path_index_rebuilds),
-            script_index_full_rebuilds: current
-                .script_index_full_rebuilds
-                .saturating_sub(since.script_index_full_rebuilds),
         }
     }
 
@@ -152,11 +145,6 @@ impl WorkloadCounters {
             .fetch_add(1, Ordering::Relaxed);
     }
 
-    pub fn script_index_full_rebuilt(&self) {
-        self.script_index_full_rebuilds
-            .fetch_add(1, Ordering::Relaxed);
-    }
-
     pub fn file_tree_full_flattens(&self) -> u64 {
         self.file_tree_full_flattens.load(Ordering::Relaxed)
     }
@@ -167,10 +155,6 @@ impl WorkloadCounters {
 
     pub fn file_tree_path_index_rebuilds(&self) -> u64 {
         self.file_tree_path_index_rebuilds.load(Ordering::Relaxed)
-    }
-
-    pub fn script_index_full_rebuilds(&self) -> u64 {
-        self.script_index_full_rebuilds.load(Ordering::Relaxed)
     }
 }
 
@@ -295,7 +279,6 @@ mod tests {
         counters.file_tree_full_flattened();
         counters.file_tree_global_sorted();
         counters.file_tree_path_index_rebuilt();
-        counters.script_index_full_rebuilt();
         let diff = counters.diff(base);
         assert_eq!(diff.node_view_models_rebuilt, 1);
         assert_eq!(diff.projection_runs, 1);
@@ -303,11 +286,9 @@ mod tests {
         assert_eq!(diff.file_tree_full_flattens, 1);
         assert_eq!(diff.file_tree_global_sorts, 1);
         assert_eq!(diff.file_tree_path_index_rebuilds, 1);
-        assert_eq!(diff.script_index_full_rebuilds, 1);
         counters.reset();
         assert_eq!(counters.file_tree_full_flattens(), 0);
         assert_eq!(counters.file_tree_global_sorts(), 0);
         assert_eq!(counters.file_tree_path_index_rebuilds(), 0);
-        assert_eq!(counters.script_index_full_rebuilds(), 0);
     }
 }

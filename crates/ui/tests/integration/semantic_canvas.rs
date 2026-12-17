@@ -30,9 +30,8 @@ use ui::canvas::nodes::semantic::{
     SemanticCanvasArrange, SemanticCanvasDelete, SemanticCanvasEvent, SemanticCanvasPanel,
     SemanticCard, SemanticCardStatus, SemanticGenerationCategory, SemanticRole,
     SemanticInspectorTarget, accepted_image_paths, connection_target, existing_input_roles,
-    generation_prompt,
-    line_for_edge, preview_prompt_drop, project_semantic_canvas, projection_edge_id,
-    role_options, scene_tools,
+    generation_prompt, line_for_edge, preview_prompt_drop, project_semantic_canvas,
+    projection_edge_id, prompt_drop_refusal, role_options, scene_tools,
 };
 use ui::state::AppState;
 
@@ -274,7 +273,7 @@ fn rail_cards_are_absent_from_saved_bytes_and_cannot_be_deleted(cx: &mut TestApp
         panel: panel.clone(),
     });
     let (_, window) = cx.add_window_view(|window, cx| Root::new(host, window, cx));
-    wait_for_projection_cards(window, &runtime, &panel, 4);
+    wait_for_projection_cards(window, &runtime, &panel, 3);
     let rail_entity = app::NodeId::parse("rail:linxiao").expect("rail node id");
     window.update(|window, cx| {
         panel.update(cx, |panel, cx| panel.focus_node(&rail_entity, window, cx));
@@ -329,7 +328,10 @@ fn rail_cards_are_absent_from_saved_bytes_and_cannot_be_deleted(cx: &mut TestApp
                 .iter()
                 .any(|card| card.id() == &expected_bottom && !card.derived()));
             let rail_cards: Vec<_> = cards.iter().filter(|card| card.derived()).collect();
-            assert_eq!(rail_cards.len(), 2);
+            assert_eq!(rail_cards.len(), 1);
+            assert!(rail_cards
+                .iter()
+                .all(|card| card.address() != Some("script/s01")));
             let leftmost = cards
                 .iter()
                 .filter(|card| !card.derived())
@@ -374,21 +376,22 @@ fn reference_rail_derives_global_objects_in_first_use_order_with_lines() {
         .iter()
         .filter(|card| card.derived())
         .collect();
-    assert_eq!(rail_cards.len(), 2);
+    assert_eq!(rail_cards.len(), 1);
     assert_eq!(rail_cards[0].address(), Some("linxiao"));
     assert_eq!(rail_cards[0].title().as_ref(), "林霄");
     assert_eq!(rail_cards[0].id().as_str(), "rail:linxiao");
     assert_eq!(rail_cards[0].thumbnail(), Some("media/imports/linxiao.png"));
-    assert_eq!(rail_cards[1].address(), Some("script/s01"));
-    assert_eq!(rail_cards[1].title().as_ref(), "Opening");
-    assert_eq!(rail_cards[1].id().as_str(), "rail:script~s01");
     assert_eq!(projection.cards().first().map(SemanticCard::derived), Some(true));
-    assert!(rail_cards[1].thumbnail().is_none());
     assert!(rail_cards[0].position().x() < 420.0);
-    assert!(rail_cards[0].position().y() < rail_cards[1].position().y());
+    assert!(projection.cards().iter().all(|card| {
+        !matches!(card.address(), Some("script") | Some("script/s01"))
+    }));
+    assert!(projection
+        .lines()
+        .iter()
+        .all(|line| line.address() != "script/s01"));
 
     let rail_entity = rail_cards[0].id().as_str();
-    let rail_section = rail_cards[1].id().as_str();
     let lines: Vec<(String, String, ProjectionPurpose, String)> = projection
         .lines()
         .iter()
@@ -417,12 +420,6 @@ fn reference_rail_derives_global_objects_in_first_use_order_with_lines() {
         }),
         "missing rail entity input line: {lines:?}"
     );
-    assert!(lines.contains(&(
-        rail_section.to_owned(),
-        "rail-bottom".to_owned(),
-        ProjectionPurpose::Prompt,
-        "script/s01".to_owned(),
-    )));
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
@@ -457,7 +454,7 @@ fn projection_ignores_stale_layout_entries_and_creates_cards_without_layout() {
         .iter()
         .filter(|card| card.derived())
         .collect();
-    assert_eq!(rail_cards.len(), 2);
+    assert_eq!(rail_cards.len(), 1);
     assert!(projection.lines().iter().any(|line| {
         line.source().as_str() == "rail:linxiao"
             && line.target().as_str() == "rail-top"
@@ -934,6 +931,88 @@ fn prompt_drop_appends_through_one_text_patch() {
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
+#[test]
+fn prompt_drop_allows_document_references_only_for_text_generation_nodes() {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    seed(&handle, &runtime);
+    write(&handle, &runtime, "docs/script.md", SCRIPT_DOC);
+    write(
+        &handle,
+        &runtime,
+        "canvases/main/nodes/line.xml",
+        "<text-gen id=\"line\" name=\"Line\">\n  <params provider=\"studio\" model=\"text-preview\" />\n  <prompt>Write the opening.</prompt>\n</text-gen>\n",
+    );
+    runtime
+        .block_on(handle.refresh_semantic_snapshot())
+        .expect("snapshot refreshed");
+
+    let snapshot = snapshot(&handle);
+    for kind in [
+        GenerationKind::Image,
+        GenerationKind::Video,
+        GenerationKind::Audio,
+    ] {
+        assert_eq!(
+            prompt_drop_refusal(&snapshot, &app::SymbolScope::Global, Some(kind), "script/s01"),
+            Err(DropRefusal::DocumentReferenceNotAllowed)
+        );
+    }
+    assert_eq!(
+        prompt_drop_refusal(
+            &snapshot,
+            &app::SymbolScope::Global,
+            Some(GenerationKind::Text),
+            "script/s01"
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        prompt_drop_refusal(
+            &snapshot,
+            &app::SymbolScope::Global,
+            Some(GenerationKind::Image),
+            "linxiao"
+        ),
+        Ok(())
+    );
+
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
+    let actions = SemanticCanvasActions::new(handle.clone(), path);
+    let error = runtime
+        .block_on(actions.append_prompt_reference("canvases/main/nodes/shot.xml", "script/s01"))
+        .expect_err("media node rejects document references");
+    assert_eq!(
+        error.code().as_str(),
+        "canvas.semantic.prompt_drop.document_requires_text"
+    );
+    let shot_path = WorkspacePath::parse("canvases/main/nodes/shot.xml").expect("node path");
+    let shot = String::from_utf8(
+        runtime
+            .block_on(handle.read_project_file(&shot_path))
+            .expect("shot read"),
+    )
+    .expect("shot text");
+    assert!(!shot.contains("@{script/s01}"));
+
+    let preview = runtime
+        .block_on(actions.append_prompt_reference("canvases/main/nodes/line.xml", "script/s01"))
+        .expect("text node accepts document references");
+    assert_eq!(preview.reference(), "@{script/s01}");
+    let line_path = WorkspacePath::parse("canvases/main/nodes/line.xml").expect("node path");
+    let line = String::from_utf8(
+        runtime
+            .block_on(handle.read_project_file(&line_path))
+            .expect("line read"),
+    )
+    .expect("line text");
+    assert!(line.contains("Write the opening. @{script/s01}</prompt>"));
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
 #[gpui_kit::test]
 fn the_semantic_panel_hosts_the_run_bar_and_candidate_strip(cx: &mut TestAppContext) {
     let runtime = start_runtime();
@@ -1035,7 +1114,7 @@ fn rail_cards_focus_before_stored_cards_and_enter_opens_the_inspector(cx: &mut T
         panel: panel.clone(),
     });
     let (_, window) = cx.add_window_view(|window, cx| Root::new(host, window, cx));
-    wait_for_projection_cards(window, &runtime, &panel, 4);
+    wait_for_projection_cards(window, &runtime, &panel, 3);
     let events = Rc::new(RefCell::new(Vec::new()));
     let sink = events.clone();
     let _subscription = window.update(|_, cx| {
@@ -1051,10 +1130,6 @@ fn rail_cards_focus_before_stored_cards_and_enter_opens_the_inspector(cx: &mut T
     });
     let expected = [
         ("linxiao", SemanticInspectorTarget::Address("linxiao".to_owned())),
-        (
-            "script/s01",
-            SemanticInspectorTarget::Address("script/s01".to_owned()),
-        ),
         (
             "rail-top",
             SemanticInspectorTarget::Address("rail-top".to_owned()),
@@ -1168,12 +1243,64 @@ fn dropping_a_document_section_on_empty_canvas_creates_a_text_node_with_a_prompt
     let node_text = String::from_utf8(node_bytes).expect("node text");
     assert!(node_text.contains("<text-gen"), "{node_text}");
     assert!(node_text.contains("@{script/s01}"), "{node_text}");
-    let rail = window.update(|_, cx| {
+    let rail_document = window.update(|_, cx| {
         panel.read(cx).projection().cards().iter().any(|card| {
             card.derived() && card.address() == Some("script/s01")
         })
     });
-    assert!(rail, "the referenced document section appears in the rail");
+    assert!(
+        !rail_document,
+        "document sections are not derived as reference-rail cards"
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn dropping_a_document_section_on_a_media_card_does_not_offer_prompt_append(
+    cx: &mut TestAppContext,
+) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    ui::state::runtime::install(runtime.handle().clone());
+    install_test_theme(cx);
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    seed(&handle, &runtime);
+    write(&handle, &runtime, "docs/script.md", SCRIPT_DOC);
+    runtime
+        .block_on(handle.refresh_semantic_snapshot())
+        .expect("snapshot refreshed");
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
+    let view = runtime
+        .block_on(handle.open_semantic_canvas(&path))
+        .expect("canvas view");
+    let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+    let panel = cx.update(|cx| cx.new(|cx| SemanticCanvasPanel::from_view(state, view, cx)));
+    let host = cx.new(|_| LibraryDropTestHost {
+        panel: panel.clone(),
+        drag: SemanticLibraryDrag::single(
+            "script/s01",
+            "Opening",
+            LibraryEntryGroup::Document,
+        ),
+    });
+    let (_, window) = cx.add_window_view(|window, cx| Root::new(host, window, cx));
+    wait_for_projection_cards(window, &runtime, &panel, 3);
+    let source_center = window.update(|window, _| {
+        window.find("test-library-drag-source").bounds().center()
+    });
+    let target = window.update(|window, cx| {
+        window.render_frame(cx);
+        window.find("semantic-card-shot").bounds().center()
+    });
+    window.update(|window, cx| window.drag(source_center, target, cx));
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("semantic-prompt-preview").is_none());
+        assert!(window.try_find("semantic-canvas-notice").is_some());
+    });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

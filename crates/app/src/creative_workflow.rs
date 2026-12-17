@@ -8,10 +8,10 @@ use media::probe::{
 use project_model::{
     AdoptedDigestRecord, BudgetStatus, CanvasSelectionPrompt, CascadeImpactSummary,
     ContinuityProbeMetrics, ContinuityReport, ContinuityThresholds, Diagnostic, DialogueLine,
-    EntityContactSheet, GenerationKind, IncrementalScriptCanvasIndex, InstantiatedSubgraph,
-    MatrixCell, MatrixShootPlan, MatrixShootSpec, ProjectBudgetLedger, RoughCutTimeline, RunLayers,
-    ScriptCanvasLinkIndex, SemanticSnapshot, ShotDurationEstimate, ShotMediaOverlay,
-    ShotSourceKind, SpendCategory, SpendEntry, StalenessExplanation, SubgraphRecipe,
+    EntityContactSheet, GenerationKind, InstantiatedSubgraph, MatrixCell, MatrixShootPlan,
+    MatrixShootSpec, ProjectBudgetLedger, RoughCutTimeline, RunLayers, SemanticSnapshot,
+    ShotDurationEstimate, ShotMediaOverlay, ShotSourceKind, SpendCategory, SpendEntry,
+    StalenessExplanation, SubgraphRecipe,
     SymbolCategory, SymbolId, TakeAnnotation, TimedCaption, VoiceBinding,
     build_entity_contact_sheet, build_patch_prompt_hint, content_digest_hex, escape_xml_attribute,
     escape_xml_text, estimate_line_speech_ms, estimate_shot_durations, evaluate_continuity,
@@ -178,16 +178,6 @@ impl CreativeWorkflowService {
         origin_y: f32,
     ) -> Result<InstantiatedSubgraph, Vec<Diagnostic>> {
         recipe.instantiate(instance_prefix, provided_params, origin_x, origin_y)
-    }
-
-    pub fn build_script_canvas_index(snapshot: &SemanticSnapshot) -> ScriptCanvasLinkIndex {
-        ScriptCanvasLinkIndex::build(snapshot)
-    }
-
-    pub fn build_incremental_script_canvas_index(
-        snapshot: &SemanticSnapshot,
-    ) -> IncrementalScriptCanvasIndex {
-        IncrementalScriptCanvasIndex::from_snapshot(snapshot)
     }
 
     pub fn plan_audio_first(

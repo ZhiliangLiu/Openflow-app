@@ -68,6 +68,7 @@ use crate::design::{
     persistent_scroll_handle, recent_mentions, record_recent_mention, canvas_image_candidates,
     reference_addresses, reference_at_offset, reference_catalog_in_scope,
     reopen_closed_chip_for_refinement_in_scope, typography, with_description_only,
+    without_document_references,
 };
 use crate::settings::{SettingsChoice, choice_select, is_select_confirm};
 use crate::state::{AppState, ErrorCenter, UiPreferences};
@@ -700,7 +701,6 @@ impl SemanticInspector {
                     inspector.restore_reference_focus_without_reveal(source.clone(), window, cx);
                     inspector.clear_tracked_reference(cx);
                 }
-                ReferenceDetailsEvent::ReverseLink { .. } => {}
             },
         );
         let name_input = cx.new(|cx| {
@@ -11015,8 +11015,12 @@ impl SemanticInspector {
             &recency,
         );
         let context = completion_context(caret.text(), caret.offset());
-        let mut candidates =
-            with_description_only(snapshot.core(), result.candidates().to_vec());
+        let candidates = if self.generation_kind == Some(GenerationKind::Text) {
+            result.candidates().to_vec()
+        } else {
+            without_document_references(result.candidates().to_vec())
+        };
+        let mut candidates = with_description_only(snapshot.core(), candidates);
         if let Some(context) = context.as_ref()
             && !context.body().contains('/')
             && !context.body().contains('#')
@@ -20024,6 +20028,88 @@ summary: First episode
                 window
                     .try_find("generation-prompt-mention-overlay")
                     .is_some()
+            );
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn media_prompt_mention_picker_omits_documents_that_text_prompt_offers(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        write_inspector_source(&project, "docs/script.md", SCRIPT_DOCUMENT, cx);
+        add_preview_text_node(&project, cx);
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("shot", window, cx));
+            window.draw(cx).clear(cx);
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            inspector.generation_kind == Some(GenerationKind::Image)
+                && inspector.prompt_editor.is_some()
+        });
+        let editor = window.update(|_, cx| {
+            inspector
+                .read(cx)
+                .prompt_editor
+                .clone()
+                .expect("generation prompt editor")
+        });
+        window.update(|window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.focus(window, cx);
+                let len = editor.source_text().len();
+                editor
+                    .replace_caret_source_range(0..len, "@script", window, cx)
+                    .expect("mention trigger");
+            });
+        });
+        window.run_until_parked();
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            assert!(!inspector.prompt_mention.is_active());
+            assert!(inspector.prompt_mention.candidates().is_empty());
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("line", window, cx));
+            window.draw(cx).clear(cx);
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            inspector.generation_kind == Some(GenerationKind::Text)
+                && inspector.prompt_editor.is_some()
+        });
+        let text_editor = window.update(|_, cx| {
+            inspector
+                .read(cx)
+                .prompt_editor
+                .clone()
+                .expect("text prompt editor")
+        });
+        window.update(|window, cx| {
+            text_editor.update(cx, |editor, cx| {
+                editor.focus(window, cx);
+                let len = editor.source_text().len();
+                editor
+                    .replace_caret_source_range(0..len, "@script", window, cx)
+                    .expect("mention trigger");
+            });
+        });
+        window.run_until_parked();
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            assert!(inspector.prompt_mention.is_active());
+            assert!(
+                inspector
+                    .prompt_mention
+                    .candidates()
+                    .iter()
+                    .any(|candidate| candidate.address() == "script")
             );
         });
         project
