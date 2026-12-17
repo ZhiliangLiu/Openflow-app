@@ -363,6 +363,10 @@ fn source_disabled(source: &app::MediaProviderSource) -> bool {
     )
 }
 
+fn plugin_provider_source(source: &app::MediaProviderSource) -> bool {
+    matches!(source, app::MediaProviderSource::Plugin { .. }) || source_disabled(source)
+}
+
 fn source_plugin_id(source: &app::MediaProviderSource) -> Option<&str> {
     match source {
         app::MediaProviderSource::Plugin { plugin, .. } => Some(plugin.as_str()),
@@ -3091,9 +3095,40 @@ impl Render for AddProviderDialog {
     }
 }
 
+#[derive(Clone)]
+struct PluginRebindChoice {
+    provider_id: String,
+    plugin: app::PluginId,
+    plugin_name: String,
+    package_digest: String,
+}
+
+async fn load_plugin_rebind_choices(
+    handle: &app::AppHandle,
+) -> Result<Vec<PluginRebindChoice>, app::AppError> {
+    let choices = handle.plugin_media_provider_choices().await?;
+    let inventory = handle.plugin_inventory()?;
+    Ok(choices
+        .into_iter()
+        .filter_map(|choice| {
+            let installed = inventory
+                .plugins()
+                .iter()
+                .find(|installed| installed.plugin() == choice.plugin())?;
+            Some(PluginRebindChoice {
+                provider_id: choice.provider_id().to_owned(),
+                plugin: choice.plugin().clone(),
+                plugin_name: choice.plugin_name().to_owned(),
+                package_digest: installed.digest().to_hex(),
+            })
+        })
+        .collect())
+}
+
 pub struct MediaModelsPage {
     app_state: Entity<AppState>,
     settings: Option<app::MediaProviderSettings>,
+    plugin_rebind_choices: Vec<PluginRebindChoice>,
     selected_provider: Option<String>,
     media_type: Option<app::MediaType>,
     selected_model: Option<(String, String)>,
@@ -3324,6 +3359,7 @@ impl MediaModelsPage {
         let mut page = Self {
             app_state: app_state.clone(),
             settings: None,
+            plugin_rebind_choices: Vec::new(),
             selected_provider: None,
             media_type: None,
             selected_model: None,
@@ -3351,7 +3387,18 @@ impl MediaModelsPage {
         let provider_select = self.provider_select.clone();
         let window_handle = self.window_handle;
         cx.spawn(async move |this, cx| {
-            let result = handle.media_provider_settings().await;
+            let settings_result = handle.media_provider_settings().await;
+            let needs_rebind_choices = settings_result.as_ref().is_ok_and(|settings| {
+                settings
+                    .providers()
+                    .iter()
+                    .any(|entry| source_disabled(entry.source()))
+            });
+            let choices_result = if needs_rebind_choices {
+                Some(load_plugin_rebind_choices(&handle).await)
+            } else {
+                None
+            };
             let Some(this) = this.upgrade() else {
                 return;
             };
@@ -3359,12 +3406,22 @@ impl MediaModelsPage {
                 if page.reload_generation != generation {
                     return false;
                 }
-                match result {
+                match settings_result {
                     Ok(settings) => {
                         page.settings = Some(settings);
                         page.error = None;
                     }
                     Err(error) => page.error = Some(error),
+                }
+                match choices_result {
+                    Some(Ok(plugin_rebind_choices)) => {
+                        page.plugin_rebind_choices = plugin_rebind_choices;
+                    }
+                    Some(Err(error)) => {
+                        page.plugin_rebind_choices = Vec::new();
+                        page.error = Some(error);
+                    }
+                    None => page.plugin_rebind_choices = Vec::new(),
                 }
                 let had_detail = page.selected_model.is_some();
                 page.sync_selection();
@@ -3733,6 +3790,161 @@ impl MediaModelsPage {
             }
         })
         .detach();
+    }
+
+    fn rebind_provider(
+        &mut self,
+        provider: String,
+        choice: PluginRebindChoice,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snapshot) = self.settings.as_ref() else {
+            return;
+        };
+        let revision = snapshot.revision().clone();
+        let handle = self.app_state.read(cx).handle().clone();
+        let plugin_name = choice.plugin_name.clone();
+        let rebound_provider = provider.clone();
+        cx.spawn(async move |this, cx| {
+            let result = handle
+                .apply_media_provider_settings(
+                    revision,
+                    app::MediaProviderChange::RebindPlugin {
+                        provider,
+                        plugin: choice.plugin,
+                        package_digest: choice.package_digest,
+                    },
+                )
+                .await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |page, cx| {
+                    match result {
+                        Ok(settings) => {
+                            page.settings = Some(settings);
+                            page.notice = Some(
+                                t!("models.media.rebound", plugin = plugin_name).into_owned(),
+                            );
+                            page.error = None;
+                            page.clear_balance_for(&rebound_provider);
+                            page.sync_selection();
+                        }
+                        Err(error) => {
+                            page.error = Some(error.clone());
+                            ErrorCenter::report("settings.models", error, cx);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn open_rebind_provider(
+        &mut self,
+        provider: String,
+        provider_label: String,
+        choice: PluginRebindChoice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let page = cx.entity();
+        window.open_app_dialog(cx, move |_, _| {
+            let page = page.clone();
+            let provider = provider.clone();
+            let choice = choice.clone();
+            AppDialog::new("media-provider-rebind")
+                .variant(DialogVariant::Confirm)
+                .size(DialogSize::Medium)
+                .title(t!(
+                    "models.media.rebind_title",
+                    plugin = choice.plugin_name.clone(),
+                    provider = provider_label.clone()
+                ))
+                .subtitle(t!(
+                    "models.media.rebind_body",
+                    plugin = choice.plugin_name.clone(),
+                    provider = provider_label.clone()
+                ))
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel"))
+                        .primary(t!("models.media.rebind_confirm")),
+                )
+                .on_confirm(move |_, _, cx| {
+                    let provider = provider.clone();
+                    let choice = choice.clone();
+                    page.update(cx, |page, cx| {
+                        page.rebind_provider(provider, choice, cx);
+                    });
+                    true
+                })
+        });
+    }
+
+    fn delete_provider(&mut self, provider: String, cx: &mut Context<Self>) {
+        let Some(snapshot) = self.settings.as_ref() else {
+            return;
+        };
+        let revision = snapshot.revision().clone();
+        let handle = self.app_state.read(cx).handle().clone();
+        let deleted_provider = provider.clone();
+        cx.spawn(async move |this, cx| {
+            let result = handle
+                .apply_media_provider_settings(
+                    revision,
+                    app::MediaProviderChange::Clear { provider },
+                )
+                .await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |page, cx| {
+                    match result {
+                        Ok(settings) => {
+                            page.settings = Some(settings);
+                            page.notice = Some(t!("models.media.deleted").into_owned());
+                            page.error = None;
+                            page.clear_balance_for(&deleted_provider);
+                            page.sync_selection();
+                        }
+                        Err(error) => {
+                            page.error = Some(error.clone());
+                            ErrorCenter::report("settings.models", error, cx);
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn open_delete_provider(
+        &mut self,
+        provider: String,
+        label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let page = cx.entity();
+        window.open_app_dialog(cx, move |_, _| {
+            let page = page.clone();
+            let provider = provider.clone();
+            AppDialog::new("media-provider-delete")
+                .variant(DialogVariant::Destructive)
+                .size(DialogSize::Medium)
+                .title(t!("models.media.delete_title", provider = label.clone()))
+                .subtitle(t!("models.media.delete_body", provider = label.clone()))
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel"))
+                        .primary(t!("models.media.delete_confirm")),
+                )
+                .on_confirm(move |_, _, cx| {
+                    let provider = provider.clone();
+                    page.update(cx, |page, cx| page.delete_provider(provider, cx));
+                    true
+                })
+        });
     }
 
     fn open_clear_credential(
@@ -4159,6 +4371,7 @@ impl MediaModelsPage {
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let provider = entry.descriptor().id.clone();
+        let provider_label = entry.descriptor().label.clone();
         let ready = entry.is_ready();
         let supports_balance = entry.descriptor().supports_balance;
         let supports_price = entry.descriptor().supports_price;
@@ -4171,6 +4384,38 @@ impl MediaModelsPage {
         } else {
             None
         };
+        let rebind_actions = if source_disabled(entry.source()) {
+            self.plugin_rebind_choices
+                .iter()
+                .filter(|choice| choice.provider_id.as_str() == provider.as_str())
+                .cloned()
+                .map(|choice| {
+                    let provider = provider.clone();
+                    let provider_label = provider_label.clone();
+                    action_button(
+                        format!("media-rebind-{}-{}", provider, choice.plugin.as_str()),
+                        true,
+                        cx,
+                    )
+                    .label(t!(
+                        "models.media.rebind_action",
+                        plugin = choice.plugin_name.clone()
+                    ))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_rebind_provider(
+                            provider.clone(),
+                            provider_label.clone(),
+                            choice.clone(),
+                            window,
+                            cx,
+                        );
+                    }))
+                    .into_any_element()
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let clear = (requires_secret && has_api_key).then(|| {
             let provider = provider.clone();
             let label = entry.descriptor().label.clone();
@@ -4180,6 +4425,17 @@ impl MediaModelsPage {
                 .label(t!("models.media.clear_credential"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_clear_credential(provider.clone(), label.clone(), window, cx);
+                }))
+        });
+        let delete = plugin_provider_source(entry.source()).then(|| {
+            let provider = provider.clone();
+            let label = provider_label.clone();
+            action_button("media-delete-provider", true, cx)
+                .outline()
+                .danger()
+                .label(t!("models.media.delete_action"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_delete_provider(provider.clone(), label.clone(), window, cx);
                 }))
         });
         div()
@@ -4196,6 +4452,7 @@ impl MediaModelsPage {
                             h_flex()
                                 .gap(theme.style.space.control_gap)
                                 .flex_wrap()
+                                .children(rebind_actions)
                                 .child(
                                     action_button("media-configure", true, cx)
                                         .label(t!("models.media.configure"))
@@ -4244,7 +4501,8 @@ impl MediaModelsPage {
                                             }
                                         })),
                                 )
-                                .when_some(clear, |actions, clear| actions.child(clear)),
+                                .when_some(clear, |actions, clear| actions.child(clear))
+                                .when_some(delete, |actions, delete| actions.child(delete)),
                         ),
                     )
                     .when(!supports_balance, |actions| {
@@ -4605,10 +4863,11 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        AddProviderBody, HeaderProblem, MediaAvailability, RuleNumberError, TextModelsPage,
-        add_provider_body, format_legacy_config_keys, media_availability, model_availability,
-        parse_request_headers, parse_rule_number, reserved_rule_field, selected_discovered_count,
-        short_digest, source_disabled, truncate_sha256, valid_api_key_header,
+        AddProviderBody, HeaderProblem, MediaAvailability, MediaModelsPage, RuleNumberError,
+        TextModelsPage, add_provider_body, format_legacy_config_keys, media_availability,
+        model_availability, parse_request_headers, parse_rule_number, plugin_provider_source,
+        reserved_rule_field, selected_discovered_count, short_digest, source_disabled,
+        truncate_sha256, valid_api_key_header,
     };
     use crate::state::AppState;
 
@@ -4706,6 +4965,253 @@ mod tests {
                 "page still lists the deleted provider"
             );
         });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn media_provider_delete_confirms_before_clearing(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        runtime.block_on(async {
+            let installed = harness
+                .install_plugin_fixture("example.media")
+                .await
+                .expect("plugin");
+            let media = handle
+                .media_provider_settings()
+                .await
+                .expect("media providers");
+            handle
+                .apply_media_provider_settings(
+                    media.revision().clone(),
+                    app::MediaProviderChange::SelectPlugin {
+                        provider: "example-media".to_owned(),
+                        plugin: installed.plugin().clone(),
+                        package_digest: installed.digest().to_hex(),
+                    },
+                )
+                .await
+                .expect("select plugin");
+            let media = handle
+                .media_provider_settings()
+                .await
+                .expect("media providers");
+            handle
+                .apply_media_provider_settings(
+                    media.revision().clone(),
+                    app::MediaProviderChange::Configure {
+                        provider: "example-media".to_owned(),
+                        settings: serde_json::Map::new(),
+                        api_key: Some("sk-ui-delete".to_owned()),
+                        confirm_loopback: false,
+                    },
+                )
+                .await
+                .expect("configure provider");
+        });
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let mut page_slot = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let page = cx.new(|cx| MediaModelsPage::new(app_state, window, cx));
+            page_slot = Some(page.clone());
+            Root::new(page, window, cx)
+        });
+        let page = page_slot.expect("media models page");
+        pump(&runtime, window, 10);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("media-model-row-example-media-example-image", cx);
+        });
+        pump(&runtime, window, 5);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("media-delete-provider", cx);
+        });
+        pump(&runtime, window, 10);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx), "delete confirmation is open");
+            window.click("media-provider-delete-cancel", cx);
+        });
+        pump(&runtime, window, 10);
+        let stored = runtime
+            .block_on(handle.media_provider_settings())
+            .expect("media providers");
+        assert!(
+            stored
+                .providers()
+                .iter()
+                .any(|entry| entry.descriptor().id == "example-media")
+        );
+        assert_eq!(
+            harness.credentials().value("media-provider:example-media"),
+            Some("sk-ui-delete".to_owned())
+        );
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("media-delete-provider", cx);
+        });
+        pump(&runtime, window, 10);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx), "delete confirmation is open");
+            window.click("media-provider-delete-primary", cx);
+        });
+        pump(&runtime, window, 40);
+        let stored = runtime
+            .block_on(handle.media_provider_settings())
+            .expect("media providers");
+        assert!(
+            stored
+                .providers()
+                .iter()
+                .all(|entry| entry.descriptor().id != "example-media")
+        );
+        assert_eq!(
+            harness.credentials().value("media-provider:example-media"),
+            None
+        );
+        window.update(|_, cx| {
+            let settings = page.read(cx).settings.as_ref().expect("page settings");
+            assert!(
+                settings
+                    .providers()
+                    .iter()
+                    .all(|entry| entry.descriptor().id != "example-media")
+            );
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn media_provider_rebind_confirmation_switches_the_plugin_source(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let installed = runtime.block_on(async {
+            let installed = harness
+                .install_plugin_fixture("example.media")
+                .await
+                .expect("plugin");
+            let settings = handle.settings().await.expect("settings");
+            let patch = app::SettingsPatch::default().with_path(
+                vec![
+                    "settings".to_owned(),
+                    "mediaProviderConfigs".to_owned(),
+                    "example-media".to_owned(),
+                ],
+                json!({
+                    "source": {
+                        "kind": "plugin",
+                        "plugin": "example.ghost",
+                        "provider": "example-media",
+                        "digest": "0".repeat(64)
+                    },
+                    "region": "global",
+                    "apiKeyRef": "media-provider:example-media"
+                }),
+            );
+            handle
+                .update_settings(settings.revision().clone(), patch)
+                .await
+                .expect("seed disabled source");
+            installed
+        });
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let mut page_slot = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let page = cx.new(|cx| MediaModelsPage::new(app_state, window, cx));
+            page_slot = Some(page.clone());
+            Root::new(page, window, cx)
+        });
+        let _page = page_slot.expect("media models page");
+        pump(&runtime, window, 20);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("media-provider-row-example-media", cx);
+        });
+        pump(&runtime, window, 5);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("media-rebind-example-media-example.media", cx);
+        });
+        pump(&runtime, window, 10);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx), "rebind confirmation is open");
+            window.click("media-provider-rebind-cancel", cx);
+        });
+        pump(&runtime, window, 10);
+        let stored_settings = || -> serde_json::Value {
+            serde_json::from_str(
+                &std::fs::read_to_string(handle.storage_paths().data().join("settings.json"))
+                    .expect("settings file"),
+            )
+            .expect("settings json")
+        };
+        let unchanged = stored_settings();
+        assert_eq!(
+            unchanged["settings"]["mediaProviderConfigs"]["example-media"]["source"]["plugin"],
+            json!("example.ghost")
+        );
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("media-rebind-example-media-example.media", cx);
+        });
+        pump(&runtime, window, 10);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx), "rebind confirmation is open");
+            window.click("media-provider-rebind-primary", cx);
+        });
+        pump(&runtime, window, 40);
+        let stored = stored_settings();
+        let config = &stored["settings"]["mediaProviderConfigs"]["example-media"];
+        assert_eq!(config["source"]["plugin"], json!("example.media"));
+        assert_eq!(
+            config["source"]["digest"],
+            json!(installed.digest().to_hex())
+        );
+        assert_eq!(config["region"], json!("global"));
+        assert_eq!(
+            config["apiKeyRef"],
+            json!("media-provider:example-media")
+        );
+        let media = runtime
+            .block_on(handle.media_provider_settings())
+            .expect("media providers");
+        let entry = media
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "example-media")
+            .expect("rebound provider");
+        assert!(matches!(
+            entry.source(),
+            app::MediaProviderSource::Plugin { .. }
+        ));
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
@@ -4888,6 +5394,9 @@ mod tests {
         };
         assert!(!source_disabled(&failed));
         assert!(!source_disabled(&app::MediaProviderSource::Builtin));
+        assert!(plugin_provider_source(&disabled));
+        assert!(!plugin_provider_source(&failed));
+        assert!(!plugin_provider_source(&app::MediaProviderSource::Builtin));
     }
 
     #[test]

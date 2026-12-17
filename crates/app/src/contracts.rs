@@ -3403,6 +3403,11 @@ pub enum MediaProviderChange {
         plugin: plugins::PluginId,
         package_digest: String,
     },
+    RebindPlugin {
+        provider: String,
+        plugin: plugins::PluginId,
+        package_digest: String,
+    },
     Clear {
         provider: String,
     },
@@ -3437,6 +3442,16 @@ impl std::fmt::Debug for MediaProviderChange {
                 package_digest,
             } => f
                 .debug_struct("SelectPlugin")
+                .field("provider", provider)
+                .field("plugin", plugin)
+                .field("package_digest", package_digest)
+                .finish(),
+            Self::RebindPlugin {
+                provider,
+                plugin,
+                package_digest,
+            } => f
+                .debug_struct("RebindPlugin")
                 .field("provider", provider)
                 .field("plugin", plugin)
                 .field("package_digest", package_digest)

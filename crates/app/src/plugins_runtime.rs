@@ -714,6 +714,10 @@ impl PluginCoordinator {
         Ok(PluginInventory::new(state.generation, plugins))
     }
 
+    pub(crate) fn plugin_installed(&self, plugin: &plugins::PluginId) -> bool {
+        self.state().plugins.contains_key(plugin)
+    }
+
     pub(crate) fn media_provider_instances(&self) -> Vec<MediaProviderInstance> {
         let state = self.state();
         let mut instances = Vec::new();

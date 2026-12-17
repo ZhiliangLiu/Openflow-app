@@ -438,6 +438,36 @@ models.media.clear_credential_action:
 models.media.clear_credential_done:
   en: 'Stored key cleared'
   zh-CN: '已清除保存的密钥'
+models.media.rebind_action:
+  en: 'Use %{plugin}'
+  zh-CN: '使用 %{plugin}'
+models.media.rebind_title:
+  en: 'Use "%{plugin}" for "%{provider}"?'
+  zh-CN: '为“%{provider}”使用“%{plugin}”？'
+models.media.rebind_body:
+  en: 'Saved settings and the API key for "%{provider}" will be passed to "%{plugin}".'
+  zh-CN: '“%{provider}”已保存的设置和 API 密钥将传递给“%{plugin}”。'
+models.media.rebind_confirm:
+  en: 'Use provider'
+  zh-CN: '使用供应商'
+models.media.rebound:
+  en: 'Media provider now uses %{plugin}'
+  zh-CN: '媒体供应商现在使用 %{plugin}'
+models.media.delete_action:
+  en: 'Delete provider'
+  zh-CN: '删除供应商'
+models.media.delete_title:
+  en: 'Delete media provider "%{provider}"?'
+  zh-CN: '删除媒体供应商“%{provider}”？'
+models.media.delete_body:
+  en: 'This removes the saved settings and API key for "%{provider}". Canvases and nodes that reference it show the provider as unavailable.'
+  zh-CN: '将删除“%{provider}”已保存的设置和 API 密钥。引用它的画布和节点会显示供应商不可用。'
+models.media.delete_confirm:
+  en: 'Delete provider'
+  zh-CN: '删除供应商'
+models.media.deleted:
+  en: 'Provider deleted'
+  zh-CN: '已删除供应商'
 models.media.audio_wav_only:
   en: 'Audio results can be WAV or MP3. MP3 output needs FFmpeg with the libmp3lame encoder.'
   zh-CN: '音频结果支持 WAV 或 MP3。MP3 输出需要带 libmp3lame 编码器的 FFmpeg。'

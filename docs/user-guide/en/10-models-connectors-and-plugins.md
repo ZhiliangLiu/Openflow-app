@@ -74,9 +74,29 @@ Plugin packages can contribute media providers. Install and enable the package o
 3. If no plugin provides a media provider, the empty state explains why and offers **Open plugin settings**, which closes the dialog and opens **Settings > Plugins**.
 4. If loading the list fails, the dialog shows the localized error with **Retry**; a load failure does not change any setting.
 
-The provider's **Source** badge in the details pane is read-only: **Built-in**, **Template · {digest}**, **Plugin · {name} {version}**, **Source disabled**, or **Unavailable** when the provider cannot be used for another reason. For plugin sources, the details pane also shows the configured **Plugin ID**. Switching a provider between sources is not available on this page.
+The provider's **Source** badge in the details pane is read-only: **Built-in**, **Template · {digest}**, **Plugin · {name} {version}**, **Source disabled**, or **Unavailable** when the provider cannot be used for another reason. For plugin sources, the details pane also shows the configured **Plugin ID**.
 
 ![Add provider dialog listing a plugin media provider](../assets/screenshots/en/settings-media-add-provider.png)
+
+### Switching a Provider to Another Plugin
+
+Uninstalling or disabling a plugin keeps the saved settings and API key of its media providers. When the source is disabled and another installed, enabled media-provider plugin contributes the same provider id, the details pane shows a **Use {plugin name}** action for each such plugin.
+
+1. Select the provider whose source is disabled.
+2. Click **Use {plugin name}**. The confirmation dialog names the new plugin and explains that the saved settings and API key will be passed to it.
+3. Confirm with **Use provider**. Openflow switches the provider's source plugin and package digest to the new plugin, keeps its saved settings, API key, local service confirmation, and cost reminder, and makes the provider usable immediately without restarting Openflow.
+
+Openflow never switches a provider to another plugin automatically when you install a plugin. If the current plugin is still installed and active, Openflow keeps its provider and rejects an unconfirmed switch.
+
+### Deleting a Provider
+
+Every configured plugin media provider, including one whose source is disabled, has a **Delete provider** action in the details pane.
+
+1. Select the provider and click **Delete provider**.
+2. Review the destructive confirmation. It names the provider and explains that its saved settings and API key are removed and that canvases and nodes referencing it show it as unavailable.
+3. Confirm with **Delete provider**. The provider entry disappears and its stored API key is deleted. Canvases and nodes that reference the provider id remain intact and show the normal provider-unavailable state.
+
+Uninstalling a plugin does not delete its media provider configurations; use **Delete provider** to remove them permanently.
 
 ### Configuring a Provider
 
@@ -103,11 +123,11 @@ The status column and the details pane use the same states:
 | :--- | :--- |
 | **Ready** | The source is available, the configuration is complete, and the provider can run its models. |
 | **Needs configuration** | A required field or the host key is missing. Hover over the status or open the details pane to see missing fields, then open the configure dialog to fill them. |
-| **Source disabled** | The selected plugin is disabled, revoked, uninstalled, or its contribution is gone. The details pane shows the reason and keeps the configured values. |
+| **Source disabled** | The selected plugin is disabled, revoked, uninstalled, or its contribution is gone. The details pane shows the reason, keeps the configured values, and offers **Use {plugin name}** for each installed plugin that contributes the same provider id, plus **Delete provider**. |
 | **Schema unavailable** | The model schema could not be loaded, so the model cannot be called. |
 | **Unavailable** | The provider is known but not callable for another reason. |
 
-Disabling, revoking, or uninstalling a plugin removes its providers from new tasks and shows **Source disabled**. A generation that may already have been submitted remains **result unknown**; Openflow does not submit it again.
+Disabling, revoking, or uninstalling a plugin removes its providers from new tasks and shows **Source disabled**, while keeping their saved settings and API keys. Reinstalling the same plugin restores them, and **Use {plugin name}** can bind them to another installed plugin that contributes the same provider id. A generation that may already have been submitted remains **result unknown**; Openflow does not submit it again.
 
 ### Balance, Cost Reminders, and Duplicate-Charge Protection
 
@@ -215,7 +235,7 @@ The same installed plugin list is also accessible under **Settings > Plugins**, 
 
 - Use the card switch to disable or enable a plugin. A disabled plugin keeps its approved permissions and can be enabled again without another confirmation.
 - Open **Configure…** to load the plugin's own settings page in **Settings > Plugins**. The page comes from the plugin's declarative tree, so it contains only host-rendered headings, text, callouts, badges, buttons, switches, inputs and progress bars. **All plugins** returns to the installed list.
-- Open the card overflow menu and choose **Uninstall…** to stop the plugin and revoke its permissions. Configuration, credentials and project content are kept. The uninstall dialog also offers **Delete local data…**, which opens a second confirmation before removing the installed package copy, configuration and credentials. Project content and published media are never deleted by either dialog.
+- Open the card overflow menu and choose **Uninstall…** to stop the plugin and revoke its permissions. Configuration, credentials and project content are kept. Media providers contributed by the plugin keep their saved settings and API key; recover them with **Use {plugin name}** or remove them with **Delete provider** under **Settings > Media models**. The uninstall dialog also offers **Delete local data…**, which opens a second confirmation before removing the installed package copy, configuration and credentials. Project content and published media are never deleted by either dialog.
 
 ![Plugin uninstall confirmation dialog](../assets/screenshots/en/plugin-uninstall.png)
 
