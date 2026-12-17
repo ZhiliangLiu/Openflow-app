@@ -12,6 +12,8 @@ Deleting a canvas generation card (`Delete`/`Backspace` or context menu `Delete`
 
 ### Navigation Controls
 
+At desktop window widths the left and right side panels float over the full-width canvas and each has a draggable handle on its inner edge. Opening, closing or resizing a panel only changes the overlay, so cards stay where they are on screen. The canvas toolbar, minimap, notices, context menus, inline prompt bar, empty-state panel and Creative Studio drawer inset stay within the uncovered canvas area, and `Fit view`, `Locate on Canvas` and other centering actions center on that uncovered area.
+
 | Interaction | Behavior |
 | :--- | :--- |
 | Select / Marquee | Click a card to select it; generation cards, `Previz` cards, populated `Media` cards and derived reference-rail cards also show their details in the `Inspector` (a closed right panel opens), while empty `Media` placeholders and `Note` cards only select. `Shift`+click adds or removes a card from the selection; `Shift`+drag across empty canvas space to marquee-select multiple cards (`N selected`). |

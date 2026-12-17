@@ -4,14 +4,16 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::base::{
-    ResizablePanel, ResizableState, Side, StyledExt as _, h_flex, h_resizable, resizable_panel,
-    v_flex, v_resizable,
+    InteractiveElementExt as _, ResizablePanel, ResizableState, Side, StyledExt as _, h_flex,
+    h_resizable, resizable_panel, v_flex, v_resizable,
 };
+use gpui_kit::component::resizable::resize_handle;
 use gpui_kit::{
-    AnyElement, App, Axis, Bounds, Div, Element, ElementId, Entity, GlobalElementId, Hsla,
-    InspectorElementId, InteractiveElement as _, IntoElement, LayoutId, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, Point, Position, RenderOnce, SharedString, Style,
-    StyleRefinement, Styled, Window, div, px, relative,
+    AnyElement, App, AppContext as _, Axis, Bounds, Context, Div, Element, ElementId, Entity,
+    GlobalElementId, Hsla, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
+    Position, Render, RenderOnce, SharedString, Style, StyleRefinement, Styled, Window, div, px,
+    relative,
 };
 use theme::AppTheme;
 
@@ -99,12 +101,12 @@ impl Styled for SplitPanel {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct PanelFit {
-    width: f32,
-    min: f32,
-    max: f32,
-    priority: u8,
-    collapsed: bool,
+pub(crate) struct PanelFit {
+    pub(crate) width: f32,
+    pub(crate) min: f32,
+    pub(crate) max: f32,
+    pub(crate) priority: u8,
+    pub(crate) collapsed: bool,
 }
 
 #[derive(IntoElement)]
@@ -116,6 +118,8 @@ pub struct AppSplit {
     panels: Vec<SplitPanel>,
     available: Option<Pixels>,
     persist: Option<Rc<PersistHandler>>,
+    live_resize: Option<Rc<PersistHandler>>,
+    overlay: bool,
     style: StyleRefinement,
 }
 
@@ -137,6 +141,8 @@ impl AppSplit {
             panels: Vec::new(),
             available: None,
             persist: None,
+            live_resize: None,
+            overlay: false,
             style: StyleRefinement::default(),
         }
     }
@@ -158,6 +164,19 @@ impl AppSplit {
 
     pub fn on_persist(mut self, handler: impl Fn(&[Pixels], &mut App) + 'static) -> Self {
         self.persist = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_overlay_resize(
+        mut self,
+        handler: impl Fn(&[Pixels], &mut App) + 'static,
+    ) -> Self {
+        self.live_resize = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn overlay(mut self, overlay: bool) -> Self {
+        self.overlay = overlay;
         self
     }
 }
@@ -187,6 +206,302 @@ enum PanelTransition {
     SettledVisible,
     Entering,
     Exiting,
+}
+
+#[derive(Clone, Copy)]
+struct ActiveOverlayDrag {
+    panel_index: usize,
+    axis: Axis,
+    side: Side,
+    start_pointer: Pixels,
+    start_width: Pixels,
+    min_width: Pixels,
+    max_width: Pixels,
+}
+
+#[derive(Clone, Copy, Default)]
+struct OverlayDragMemory {
+    pressed: Option<Point<Pixels>>,
+    active: Option<ActiveOverlayDrag>,
+}
+
+#[derive(Clone)]
+struct OverlayResizeDrag;
+
+struct OverlayResizeGhost;
+
+impl Render for OverlayResizeGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+fn overlay_panel_width(
+    index: usize,
+    width_states: &[Entity<PanelWidth>],
+    visible: &[bool],
+    cx: &App,
+) -> Pixels {
+    if !visible.get(index).copied().unwrap_or(false) {
+        return px(0.);
+    }
+    width_states
+        .get(index)
+        .map_or(px(0.), |state| state.read(cx).remembered)
+}
+
+fn overlay_sizes(
+    width_states: &[Entity<PanelWidth>],
+    visible: &[bool],
+    leading: &[usize],
+    trailing: &[usize],
+    available: Pixels,
+    cx: &App,
+) -> Vec<Pixels> {
+    let mut sizes = Vec::with_capacity(leading.len() + trailing.len() + 1);
+    for &index in leading {
+        sizes.push(overlay_panel_width(index, width_states, visible, cx));
+    }
+    let used = leading
+        .iter()
+        .chain(trailing.iter())
+        .map(|&index| f32::from(overlay_panel_width(index, width_states, visible, cx)))
+        .sum::<f32>();
+    sizes.push((available - px(used)).max(px(0.)));
+    for &index in trailing {
+        sizes.push(overlay_panel_width(index, width_states, visible, cx));
+    }
+    sizes
+}
+
+fn overlay_remembered(width_states: &[Entity<PanelWidth>], cx: &App) -> Vec<Pixels> {
+    width_states
+        .iter()
+        .map(|state| state.read(cx).remembered)
+        .collect()
+}
+
+fn schedule_overlay_persist(
+    sizes: Vec<Pixels>,
+    remembered: Vec<Pixels>,
+    width_states: Vec<Entity<PanelWidth>>,
+    persist: Rc<PersistHandler>,
+    delay: Duration,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(delay).await;
+        let unchanged = cx.update(|cx| {
+            width_states
+                .iter()
+                .zip(remembered.iter())
+                .all(|(state, expected)| state.read(cx).remembered == *expected)
+        });
+        if unchanged {
+            cx.update(|cx| persist(&sizes, cx));
+        }
+    })
+    .detach();
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Overlay drag applies split geometry and resize persistence context."
+)]
+fn apply_overlay_drag(
+    drag: ActiveOverlayDrag,
+    pointer: Pixels,
+    width_states: &[Entity<PanelWidth>],
+    visible: &[bool],
+    leading: &[usize],
+    trailing: &[usize],
+    available: Pixels,
+    live_resize: Option<&PersistHandler>,
+    cx: &mut App,
+) {
+    let delta = pointer - drag.start_pointer;
+    let desired = match drag.side {
+        Side::Left => drag.start_width + delta,
+        Side::Right => drag.start_width - delta,
+    };
+    let width = desired.clamp(drag.min_width, drag.max_width);
+    let Some(state) = width_states.get(drag.panel_index) else {
+        return;
+    };
+    let mut changed = false;
+    state.update(cx, |memory, context| {
+        if memory.remembered != width {
+            memory.remembered = width;
+            context.notify();
+            changed = true;
+        }
+    });
+    if changed && let Some(live_resize) = live_resize {
+        let sizes = overlay_sizes(width_states, visible, leading, trailing, available, cx);
+        live_resize(&sizes, cx);
+    }
+}
+
+struct OverlayResizeTracker {
+    active: Entity<OverlayDragMemory>,
+    width_states: Vec<Entity<PanelWidth>>,
+    visible: Vec<bool>,
+    leading: Vec<usize>,
+    trailing: Vec<usize>,
+    available: Pixels,
+    live_resize: Option<Rc<PersistHandler>>,
+    persist: Option<Rc<PersistHandler>>,
+    delay: Duration,
+}
+
+impl Element for OverlayResizeTracker {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        (window.request_layout(Style::default(), None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Self::PrepaintState {
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        _: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.active.read(cx).active.is_some() && !cx.has_active_drag() {
+            let active = self.active.clone();
+            let width_states = self.width_states.clone();
+            let visible = self.visible.clone();
+            let leading = self.leading.clone();
+            let trailing = self.trailing.clone();
+            let available = self.available;
+            let persist = self.persist.clone();
+            let delay = self.delay;
+            window.defer(cx, move |_, cx| {
+                if active.read(cx).active.is_none() || cx.has_active_drag() {
+                    return;
+                }
+                active.update(cx, |memory, _| memory.active = None);
+                if let Some(persist) = persist {
+                    let remembered = overlay_remembered(&width_states, cx);
+                    let sizes =
+                        overlay_sizes(&width_states, &visible, &leading, &trailing, available, cx);
+                    schedule_overlay_persist(
+                        sizes,
+                        remembered,
+                        width_states,
+                        persist,
+                        delay,
+                        cx,
+                    );
+                }
+            });
+        }
+        let active = self.active.clone();
+        let width_states = self.width_states.clone();
+        let visible = self.visible.clone();
+        let leading = self.leading.clone();
+        let trailing = self.trailing.clone();
+        let available = self.available;
+        let live_resize = self.live_resize.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
+            if !phase.bubble() || !cx.has_active_drag() {
+                return;
+            }
+            let Some(drag) = active.read(cx).active else {
+                return;
+            };
+            let pointer = match drag.axis {
+                Axis::Horizontal => event.position.x,
+                Axis::Vertical => event.position.y,
+            };
+            apply_overlay_drag(
+                drag,
+                pointer,
+                &width_states,
+                &visible,
+                &leading,
+                &trailing,
+                available,
+                live_resize.as_deref(),
+                cx,
+            );
+        });
+        let active = self.active.clone();
+        let width_states = self.width_states.clone();
+        let visible = self.visible.clone();
+        let leading = self.leading.clone();
+        let trailing = self.trailing.clone();
+        let available = self.available;
+        let live_resize = self.live_resize.clone();
+        let persist = self.persist.clone();
+        let delay = self.delay;
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
+            if !phase.bubble() {
+                return;
+            }
+            let Some(drag) = active.update(cx, |memory, _| memory.active.take()) else {
+                return;
+            };
+            let pointer = match drag.axis {
+                Axis::Horizontal => event.position.x,
+                Axis::Vertical => event.position.y,
+            };
+            apply_overlay_drag(
+                drag,
+                pointer,
+                &width_states,
+                &visible,
+                &leading,
+                &trailing,
+                available,
+                live_resize.as_deref(),
+                cx,
+            );
+            if let Some(persist) = persist.clone() {
+                let remembered = overlay_remembered(&width_states, cx);
+                let sizes =
+                    overlay_sizes(&width_states, &visible, &leading, &trailing, available, cx);
+                schedule_overlay_persist(
+                    sizes,
+                    remembered,
+                    width_states.clone(),
+                    persist,
+                    delay,
+                    cx,
+                );
+            }
+        });
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -232,12 +547,17 @@ fn panel_motion_spec(
     }
 }
 
-fn overlay_present(transition: PanelTransition, progress: f32) -> bool {
+fn panel_slot_present(transition: PanelTransition, progress: f32, include_settled: bool) -> bool {
     match transition {
-        PanelTransition::SettledHidden | PanelTransition::SettledVisible => false,
+        PanelTransition::SettledHidden => false,
+        PanelTransition::SettledVisible => include_settled,
         PanelTransition::Entering => true,
         PanelTransition::Exiting => progress > SETTLED_THRESHOLD,
     }
+}
+
+fn overlay_present(transition: PanelTransition, progress: f32) -> bool {
+    panel_slot_present(transition, progress, false)
 }
 
 fn slot_extent(extent: Pixels, progress: f32) -> Pixels {
@@ -289,8 +609,9 @@ fn transition_slot(
     motion: PanelMotion,
     panel_gap: Pixels,
     overlay_style: PanelOverlayStyle,
+    include_settled: bool,
 ) -> Option<Div> {
-    if !overlay_present(transition, motion.progress) {
+    if !panel_slot_present(transition, motion.progress, include_settled) {
         return None;
     }
     let content_extent = (motion.full_width - panel_gap).max(px(0.));
@@ -328,11 +649,98 @@ fn transition_slot(
         (Axis::Vertical, true) => outer.justify_end().pb(gap),
         (Axis::Vertical, false) => outer.justify_start().pt(gap),
     };
-    Some(
-        outer
-            .child(inner)
-            .child(overlay_hairline(axis, panel.side, overlay_style)),
-    )
+    if transition == PanelTransition::SettledVisible {
+        Some(outer.child(inner))
+    } else {
+        Some(
+            outer
+                .child(inner)
+                .child(overlay_hairline(axis, panel.side, overlay_style)),
+        )
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Overlay resize handles carry the edge geometry, range and drag state."
+)]
+fn overlay_resize_handle(
+    axis: Axis,
+    side: Side,
+    boundary: Pixels,
+    start_width: Pixels,
+    min_width: Pixels,
+    max_width: Pixels,
+    panel_index: usize,
+    split_id: &SharedString,
+    panel_key: &SharedString,
+    active_drag: &Entity<OverlayDragMemory>,
+    reset: Rc<dyn Fn(&mut App)>,
+) -> Div {
+    let press_state = active_drag.clone();
+    let drag_state = active_drag.clone();
+    let handle_id = ElementId::Name(
+        format!("{}:{}:overlay-resize", split_id, panel_key).into(),
+    );
+    let handle = resize_handle::<OverlayResizeDrag, OverlayResizeGhost>(handle_id, axis)
+        .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+            press_state.update(cx, |memory, _| memory.pressed = Some(event.position));
+        })
+        .on_drag(OverlayResizeDrag, move |_, _, window, cx| {
+            cx.stop_propagation();
+            let pointer = window.mouse_position();
+            drag_state.update(cx, |memory, _| {
+                let pressed = memory.pressed.take().unwrap_or(pointer);
+                let start_pointer = match axis {
+                    Axis::Horizontal => pressed.x,
+                    Axis::Vertical => pressed.y,
+                };
+                memory.active = Some(ActiveOverlayDrag {
+                    panel_index,
+                    axis,
+                    side,
+                    start_pointer,
+                    start_width,
+                    min_width,
+                    max_width,
+                });
+            });
+            cx.new(|_| OverlayResizeGhost)
+        })
+        .on_double_click(move |_, _, cx| {
+            cx.stop_propagation();
+            reset(cx);
+        });
+    match (axis, side.is_left()) {
+        (Axis::Horizontal, true) => div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(boundary)
+            .w(px(0.))
+            .child(handle),
+        (Axis::Horizontal, false) => div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right(boundary)
+            .w(px(0.))
+            .child(handle),
+        (Axis::Vertical, true) => div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(boundary)
+            .h(px(0.))
+            .child(handle),
+        (Axis::Vertical, false) => div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(boundary)
+            .h(px(0.))
+            .child(handle),
+    }
 }
 
 impl RenderOnce for AppSplit {
@@ -345,6 +753,8 @@ impl RenderOnce for AppSplit {
             border_color: theme.colors.border.subtle,
         };
         let axis = self.axis;
+        let overlay = self.overlay;
+        let split_id = self.id.clone();
         let mut panels = self.panels;
         let main = self.main;
         let available = self.available.unwrap_or(match axis {
@@ -407,7 +817,11 @@ impl RenderOnce for AppSplit {
             width_states.push(state);
         }
         let widths = fit_panels(f32::from(available), f32::from(center_min), &fits);
-        let live_sizes = self.state.read(cx).sizes().clone();
+        let live_sizes = if overlay {
+            Vec::new()
+        } else {
+            self.state.read(cx).sizes().clone()
+        };
         let window_active = window.is_window_active();
         let reduce_motion = cx.reduce_motion();
         let mut motions = Vec::with_capacity(panels.len());
@@ -432,15 +846,25 @@ impl RenderOnce for AppSplit {
             let remembered = remembered_widths[index];
             let previous = previous_transitions[index];
             let live = if previous == PanelTransition::SettledVisible {
-                kit_indices[index]
-                    .and_then(|kit_index| live_sizes.get(kit_index))
-                    .copied()
-                    .and_then(|size| live_panel_width(size, &panel.range))
+                if overlay {
+                    Some(remembered)
+                } else {
+                    kit_indices[index]
+                        .and_then(|kit_index| live_sizes.get(kit_index))
+                        .copied()
+                        .and_then(|size| live_panel_width(size, &panel.range))
+                }
             } else {
                 None
             };
             let full_width = match current {
-                PanelTransition::SettledVisible => live.or(target).unwrap_or(remembered),
+                PanelTransition::SettledVisible => {
+                    if overlay {
+                        target.or(live).unwrap_or(remembered)
+                    } else {
+                        live.or(target).unwrap_or(remembered)
+                    }
+                }
                 PanelTransition::Entering => target.unwrap_or(remembered),
                 PanelTransition::Exiting => live.unwrap_or(remembered),
                 PanelTransition::SettledHidden => remembered,
@@ -451,7 +875,8 @@ impl RenderOnce for AppSplit {
                 | PanelTransition::Entering
                 | PanelTransition::Exiting => full_width,
             };
-            if current == PanelTransition::SettledVisible
+            if !overlay
+                && current == PanelTransition::SettledVisible
                 && previous != PanelTransition::SettledVisible
             {
                 rebuild_kit_state = true;
@@ -475,7 +900,134 @@ impl RenderOnce for AppSplit {
             self.state.update(cx, |state, _| state.clear());
         }
         let persist = self.persist.clone();
+        let live_resize = self.live_resize.clone();
         let style = self.style;
+        if overlay {
+            let active_drag: Entity<OverlayDragMemory> = window.use_keyed_state(
+                format!("{}:overlay-resize-drag", self.id),
+                cx,
+                |_, _| OverlayDragMemory::default(),
+            );
+            let visible: Vec<bool> = widths.iter().map(Option::is_some).collect();
+            let mut max_widths = Vec::with_capacity(panels.len());
+            for (index, panel) in panels.iter().enumerate() {
+                let other_width: f32 = widths
+                    .iter()
+                    .enumerate()
+                    .filter(|(other_index, _)| *other_index != index)
+                    .filter_map(|(_, width)| *width)
+                    .sum();
+                let budget = (f32::from(available) - f32::from(center_min) - other_width)
+                    .max(f32::from(panel.range.start));
+                max_widths.push(px(
+                    f32::from(panel.range.end)
+                        .min(budget)
+                        .max(f32::from(panel.range.start)),
+                ));
+            }
+            let mut container = div().relative().size_full().min_w_0().min_h_0();
+            if let Some((_, content)) = main {
+                container = container.child(content);
+            }
+            for (index, panel) in panels.iter_mut().enumerate() {
+                if let Some(slot) = transition_slot(
+                    axis,
+                    panel,
+                    transitions[index],
+                    motions[index],
+                    panel_gap,
+                    overlay_style,
+                    true,
+                ) {
+                    container = container.child(slot);
+                }
+            }
+            for (index, panel) in panels.iter().enumerate() {
+                if transitions[index] != PanelTransition::SettledVisible {
+                    continue;
+                }
+                let full_width = motions[index].full_width;
+                let max_width = max_widths.get(index).copied().unwrap_or(Pixels::MAX);
+                let reset_width = panel.width().clamp(panel.range.start, max_width);
+                let reset_states = width_states.clone();
+                let reset_visible = visible.clone();
+                let reset_leading = leading.clone();
+                let reset_trailing = trailing.clone();
+                let reset_live = live_resize.clone();
+                let reset_persist = persist.clone();
+                let reset: Rc<dyn Fn(&mut App)> = Rc::new(move |cx: &mut App| {
+                    let Some(state) = reset_states.get(index) else {
+                        return;
+                    };
+                    let mut changed = false;
+                    state.update(cx, |memory, context| {
+                        if memory.remembered != reset_width {
+                            memory.remembered = reset_width;
+                            context.notify();
+                            changed = true;
+                        }
+                    });
+                    if !changed {
+                        return;
+                    }
+                    if let Some(live) = reset_live.as_deref() {
+                        let sizes = overlay_sizes(
+                            &reset_states,
+                            &reset_visible,
+                            &reset_leading,
+                            &reset_trailing,
+                            available,
+                            cx,
+                        );
+                        live(&sizes, cx);
+                    }
+                    if let Some(persist) = reset_persist.clone() {
+                        let remembered = overlay_remembered(&reset_states, cx);
+                        let sizes = overlay_sizes(
+                            &reset_states,
+                            &reset_visible,
+                            &reset_leading,
+                            &reset_trailing,
+                            available,
+                            cx,
+                        );
+                        schedule_overlay_persist(
+                            sizes,
+                            remembered,
+                            reset_states.clone(),
+                            persist,
+                            PERSIST_DEBOUNCE,
+                            cx,
+                        );
+                    }
+                });
+                container = container.child(overlay_resize_handle(
+                    axis,
+                    panel.side,
+                    full_width,
+                    full_width,
+                    panel.range.start,
+                    max_width,
+                    index,
+                    &split_id,
+                    &panel.key,
+                    &active_drag,
+                    reset,
+                ));
+            }
+            container = container.child(OverlayResizeTracker {
+                active: active_drag,
+                width_states: width_states.clone(),
+                visible,
+                leading,
+                trailing,
+                available,
+                live_resize,
+                persist,
+                delay: PERSIST_DEBOUNCE,
+            });
+            return container.refine_style(&style);
+        }
         let mut defaults: Vec<Option<f32>> = Vec::with_capacity(panels.len() + 1);
         let mut kit_panels: Vec<ResizablePanel> = Vec::with_capacity(panels.len() + 1);
         for &index in &leading {
@@ -539,6 +1091,7 @@ impl RenderOnce for AppSplit {
                 motions[index],
                 panel_gap,
                 overlay_style,
+                false,
             ) {
                 container = container.child(slot);
             }
@@ -632,7 +1185,11 @@ fn reset_target(defaults: &[Option<f32>], left: usize, right: usize) -> Option<(
         .map(|width| (right, width))
 }
 
-fn fit_panels(available: f32, center_min: f32, panels: &[PanelFit]) -> Vec<Option<f32>> {
+pub(crate) fn fit_panels(
+    available: f32,
+    center_min: f32,
+    panels: &[PanelFit],
+) -> Vec<Option<f32>> {
     let budget = (available - center_min).max(0.);
     let mut order: Vec<usize> = panels
         .iter()
@@ -975,6 +1532,7 @@ mod tests {
         state: Entity<ResizableState>,
         left_visible: bool,
         right_visible: bool,
+        overlay: bool,
     }
 
     impl Render for SplitHarness {
@@ -985,6 +1543,7 @@ mod tests {
                 .child(
                     AppSplit::horizontal("split-render-test", &self.state)
                         .available(px(800.))
+                        .overlay(self.overlay)
                         .main(
                             px(200.),
                             div()
@@ -1061,6 +1620,7 @@ mod tests {
                 state,
                 left_visible: false,
                 right_visible: false,
+                overlay: false,
             }
         });
         window.update(|window, cx| {
@@ -1180,6 +1740,83 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn overlay_panels_keep_the_main_bounds_when_they_toggle(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+            cx.set_reduce_motion(true);
+        });
+        let state = cx.update(|cx| cx.new(|_| ResizableState::default()));
+        let (view, window) = cx.add_window_view({
+            let state = state.clone();
+            move |_, _| SplitHarness {
+                state,
+                left_visible: true,
+                right_visible: true,
+                overlay: true,
+            }
+        });
+        window.update(|window, cx| {
+            window.resize(size(px(800.), px(600.)));
+            window.bounds_changed(cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+        });
+        window.run_until_parked();
+        assert_eq!(
+            window
+                .debug_bounds("split-test-main")
+                .expect("main stays mounted")
+                .size
+                .width,
+            px(800.)
+        );
+        assert_eq!(
+            window
+                .debug_bounds("split-test-left-content")
+                .expect("left panel is drawn")
+                .size
+                .width,
+            px(200.)
+        );
+        assert_eq!(
+            window
+                .debug_bounds("split-test-right-content")
+                .expect("right panel is drawn")
+                .size
+                .width,
+            px(160.)
+        );
+
+        set_panel_open(window, &view, Some(false), None);
+        render_frame(window);
+        assert_eq!(
+            window
+                .debug_bounds("split-test-main")
+                .expect("main stays mounted")
+                .size
+                .width,
+            px(800.)
+        );
+        assert!(window.debug_bounds("split-test-left-content").is_none());
+
+        set_panel_open(window, &view, None, Some(false));
+        render_frame(window);
+        assert_eq!(
+            window
+                .debug_bounds("split-test-main")
+                .expect("main stays mounted")
+                .size
+                .width,
+            px(800.)
+        );
+        assert!(window.debug_bounds("split-test-right-content").is_none());
+    }
+
+    #[gpui_kit::test]
     fn remembered_dragged_width_survives_collapse_after_columns_reset(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -1196,6 +1833,7 @@ mod tests {
                 state,
                 left_visible: true,
                 right_visible: false,
+                overlay: false,
             }
         });
         window.update(|window, cx| {

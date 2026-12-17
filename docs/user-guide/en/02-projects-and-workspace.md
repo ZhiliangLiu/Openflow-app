@@ -109,12 +109,12 @@ The borderless badge in the center of the titlebar shows the save state. Use the
 
 - **Home button**: the home icon at the far left of the titlebar returns to `Home`.
 - **Project switcher**: the current project name to the right of the left-sidebar toggle opens a menu listing recent projects (the active project is checked), `New project…`, and `All projects`. Selecting another project opens it in the Workspace; selecting `All projects` opens the `Projects` directory. When `Split` mode is active or more than one tab is open, the active file name appears after the project name separated by `/`.
-- **Sidebar toggles**: the panel buttons near the left edge and at the far right of the titlebar collapse and expand the left and right sidebars. Collapsing and expanding animate smoothly, so the canvas or document reclaims the full width instead of jumping.
+- **Sidebar toggles**: the panel buttons near the left edge and at the far right of the titlebar collapse and expand the left and right sidebars. In `Canvas` mode at desktop window widths, the left and right side panels float over the full-width canvas, each with a drag handle on its inner edge; opening, closing or resizing either panel only shows, hides or resizes the overlay, so the canvas content stays exactly where it is on screen. In `Document` and `Split` modes, and in the compact layout, the panels sit beside the center, which animates smoothly to reclaim their width.
 - Open `More` for `Version history`, `Trash` or `Creative Studio`.
 - **`Share`**: Triggers project export/sharing options.
 - **`Run` / `Stop`**: Starts or halts active generation runs.
 - **Center modes**
-  - `Canvas`: Full-width infinite semantic canvas.
+  - `Canvas`: Full-width infinite semantic canvas. At desktop window widths the side panels float over it instead of shrinking it.
   - `Document`: Full-width rich-text / Markdown document editor.
   - `Split`: Side-by-side canvas and document editors for simultaneous writing and visual assembly. Each pane header shows the name of its open canvas or document. Drag the divider to resize the panes. Double-click it to restore equal widths.
 
@@ -138,7 +138,7 @@ Each canvas or document you open — from the file tree, search results, templat
 
 ### Left Panel (6 Tabs)
 
-Toggle the left panel with `Cmd/Ctrl+B` (when focus is outside the Rich Text Editor) or with the `Collapse left sidebar` / `Expand left sidebar` button near the left edge of the titlebar. The panel slides and fades to give the canvas or document the full width. It houses six tabs:
+Toggle the left panel with `Cmd/Ctrl+B` (when focus is outside the Rich Text Editor) or with the `Collapse left sidebar` / `Expand left sidebar` button near the left edge of the titlebar. In `Canvas` mode at desktop window widths the panel floats over the canvas and dragging its inner handle resizes it without moving the canvas; in other center modes and the compact layout it slides and fades to give the document the full width. It houses six tabs:
 
 | Tab | Role |
 | :--- | :--- |
@@ -165,7 +165,7 @@ Switching to the `Assets` tab in the left sidebar shows the project-level assets
 
 ### Right Panel (2 Tabs)
 
-Toggle the right panel with `Cmd/Ctrl+J` or with the `Collapse right sidebar` / `Expand right sidebar` button at the far right of the titlebar. It slides and fades in or out, and switches between:
+Toggle the right panel with `Cmd/Ctrl+J` or with the `Collapse right sidebar` / `Expand right sidebar` button at the far right of the titlebar. In `Canvas` mode at desktop window widths it floats over the right edge of the canvas with a drag handle on its inner edge; toggling or resizing it never moves the canvas content. In other center modes and the compact layout it slides and fades in or out, and switches between:
 
 - **`Inspector`**: Context-sensitive editor for the selected entity, generation node recipe, document reference, or broken links. Its sticky header starts with `Back` and `Forward` history buttons (`Cmd/Ctrl+[` and `Cmd/Ctrl+]`), then keeps `Name`, `Locate on Canvas`, and `Send to Assistant` visible, while identity and advanced controls collapse below the primary content. Generation nodes also show a `For: <entity>` link when their source can be identified.
 - **`Assistant`**: The embedded AI Assistant conversation panel with `@` mentions, `/` skills, Plan Mode, and approval cards.

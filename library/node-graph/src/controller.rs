@@ -21,6 +21,7 @@ use crate::interaction;
 use crate::interaction::FrameInputs;
 use crate::interaction::event_count;
 use crate::interaction::event_name;
+use crate::viewport::ViewportInsets;
 use crate::viewport::ZoomRange;
 use crate::viewport::center_viewport;
 use crate::viewport::fit_viewport;
@@ -40,6 +41,7 @@ struct ControllerState {
     frame_pending: bool,
     transition: Option<ViewportTransition>,
     glow: Option<(NodeId, Instant)>,
+    viewport_insets: ViewportInsets,
 }
 
 enum ViewportRequest {
@@ -57,10 +59,16 @@ struct ViewportTransition {
     started_at: Instant,
     duration: Duration,
     easing: Easing,
+    insets: ViewportInsets,
 }
 
 impl ViewportTransition {
-    fn new(request: ViewportRequest, inputs: &FrameInputs, cx: &App) -> Option<Self> {
+    fn new(
+        request: ViewportRequest,
+        inputs: &FrameInputs,
+        cx: &App,
+        insets: ViewportInsets,
+    ) -> Option<Self> {
         let from = inputs.viewport;
         let view = view_size(inputs.bounds.size);
         let range = ZoomRange::from_config(&inputs.config);
@@ -68,19 +76,29 @@ impl ViewportTransition {
         let to = match request {
             ViewportRequest::Fit(ids, padding, max_zoom) => {
                 let bounds = inputs.graph.read(cx).content_bounds(ids.as_deref())?;
-                fit_viewport(bounds, view, padding, range.with_max_zoom(max_zoom))
+                fit_viewport(
+                    bounds,
+                    view,
+                    padding,
+                    range.with_max_zoom(max_zoom),
+                    insets,
+                )
             }
-            ViewportRequest::Center(point, zoom) => {
-                center_viewport(point, zoom.unwrap_or(from.zoom), view, range)
-            }
+            ViewportRequest::Center(point, zoom) => center_viewport(
+                point,
+                zoom.unwrap_or(from.zoom),
+                view,
+                range,
+                insets,
+            ),
             ViewportRequest::Reset => {
-                let center = screen_to_world(from, Point::new(view.width / 2., view.height / 2.));
-                center_viewport(center, 1., view, range)
+                let center = screen_to_world(from, insets.visible_center(view));
+                center_viewport(center, 1., view, range, insets)
             }
             ViewportRequest::Node(id) => {
                 let center = inputs.graph.read(cx).node_rect(&id)?.center();
                 node = Some(id);
-                center_viewport(center, from.zoom, view, range)
+                center_viewport(center, from.zoom, view, range, insets)
             }
         };
         let curve = inputs.config.viewport_easing;
@@ -94,6 +112,7 @@ impl ViewportTransition {
             started_at: cx.background_executor().now(),
             duration: inputs.config.viewport_duration,
             easing,
+            insets,
         })
     }
 
@@ -103,7 +122,7 @@ impl ViewportTransition {
         }
         let fraction = elapsed.as_secs_f32() / self.duration.as_secs_f32();
         let progress = self.easing.sample(fraction);
-        let center = Point::new(view.width / 2., view.height / 2.);
+        let center = self.insets.visible_center(view);
         let start = screen_to_world(self.from, center);
         let end = screen_to_world(self.to, center);
         let mix = |a: f32, b: f32| a + (b - a) * progress;
@@ -112,6 +131,7 @@ impl ViewportTransition {
             mix(self.from.zoom.ln(), self.to.zoom.ln()).exp(),
             view,
             range,
+            self.insets,
         )
     }
 }
@@ -119,6 +139,14 @@ impl ViewportTransition {
 impl GraphController {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn set_viewport_insets(&self, left: f32, right: f32) {
+        self.state.borrow_mut().viewport_insets = ViewportInsets::new(left, right);
+    }
+
+    pub(crate) fn viewport_insets(&self) -> ViewportInsets {
+        self.state.borrow().viewport_insets
     }
 
     pub(crate) fn attach(&self, inputs: Rc<FrameInputs>, window: &Window, cx: &mut App) {
@@ -219,8 +247,9 @@ impl GraphController {
         };
         let mut state = self.state.borrow_mut();
         state.frame_pending = false;
+        let insets = state.viewport_insets;
         if let Some(request) = state.pending.take()
-            && let Some(transition) = ViewportTransition::new(request, &inputs, cx)
+            && let Some(transition) = ViewportTransition::new(request, &inputs, cx, insets)
         {
             state.transition = Some(transition);
             state.glow = None;
@@ -233,7 +262,13 @@ impl GraphController {
         if let Some(id) = &transition.node
             && let Some(bounds) = inputs.graph.read(cx).node_rect(id)
         {
-            transition.to = center_viewport(bounds.center(), transition.to.zoom, view, range);
+            transition.to = center_viewport(
+                bounds.center(),
+                transition.to.zoom,
+                view,
+                range,
+                transition.insets,
+            );
         }
         let now = cx.background_executor().now();
         let elapsed = now.saturating_duration_since(transition.started_at);
