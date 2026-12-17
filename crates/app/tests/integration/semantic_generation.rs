@@ -1852,11 +1852,11 @@ async fn adoption_accepts_legacy_dependency_fingerprint() {
         serde_json::from_str(&std::fs::read_to_string(&binding_path).expect("adoption binding"))
             .expect("adoption binding json");
     assert_eq!(
-        binding["runFingerprint"].as_str(),
+        binding["run_fingerprint"].as_str(),
         Some(current_fingerprint.as_str())
     );
     assert_ne!(
-        binding["runFingerprint"].as_str(),
+        binding["run_fingerprint"].as_str(),
         Some(legacy_fingerprint.as_str())
     );
     app.shutdown().await.expect("shutdown");
