@@ -2565,21 +2565,27 @@ pub(crate) fn format_diagnostic_parts(
     expected: Option<&str>,
 ) -> String {
     let key = diagnostic_key(code);
-    let field = label
-        .filter(|value| !value.is_empty())
-        .or_else(|| field.filter(|value| !value.is_empty()))
-        .unwrap_or("%{field}");
+    let explicit_label = label.filter(|value| !value.is_empty());
+    let field = match explicit_label.or_else(|| field.filter(|value| !value.is_empty())) {
+        Some(value) if explicit_label.is_some() || !code.starts_with("providers.") => {
+            value.to_owned()
+        }
+        Some(value) => crate::i18n::parameter_label(value).unwrap_or_else(|| value.to_owned()),
+        None => "%{field}".to_owned(),
+    };
     let value = value
         .filter(|value| !value.is_empty())
-        .unwrap_or("%{value}");
+        .unwrap_or("%{value}")
+        .to_owned();
     let expected = expected
         .filter(|value| !value.is_empty())
-        .unwrap_or("%{expected}");
+        .unwrap_or("%{expected}")
+        .to_owned();
     let message = t!(
         &key,
-        field = field,
-        value = value,
-        expected = expected
+        field = field.as_str(),
+        value = value.as_str(),
+        expected = expected.as_str()
     )
     .into_owned();
     if message == key || message.contains("translation missing") {
@@ -3542,6 +3548,59 @@ mod tests {
         assert_eq!(
             format_diagnostic(&range),
             "steps \"99\" is not supported by the current model; allowed: 1–10"
+        );
+    }
+
+    #[test]
+    fn unlabelled_provider_parameter_fields_use_localized_parameter_names() {
+        let diagnostic = Diagnostic::new(
+            DiagnosticCode::new("providers.parameter_invalid"),
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("resolution")
+        .with_value("768p")
+        .with_allowed_values(vec!["1080p".to_owned(), "720p".to_owned()]);
+        {
+            let _locale_guard =
+                crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+            assert_eq!(
+                format_diagnostic(&diagnostic),
+                "分辨率 768p 当前模型不支持，可选：1080p、720p"
+            );
+        }
+        {
+            let _locale_guard =
+                crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+            assert_eq!(
+                format_diagnostic(&diagnostic),
+                "Resolution \"768p\" is not supported by the current model; allowed: 1080p, 720p"
+            );
+        }
+        let error = app::AppError::builder(app::ErrorCode::from_static(
+            "providers.parameter_invalid",
+        ))
+        .param("parameter", "resolution")
+        .param("value", "768p")
+        .param("allowed_values", "1080p, 720p")
+        .build();
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        assert_eq!(
+            format_diagnostic_error(&error),
+            "分辨率 768p 当前模型不支持，可选：1080p、720p"
+        );
+        let fallback = Diagnostic::new(
+            DiagnosticCode::new("providers.parameter_unknown"),
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("custom-param");
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        assert_eq!(
+            format_diagnostic(&fallback),
+            "Unknown parameter \"custom-param\""
         );
     }
 

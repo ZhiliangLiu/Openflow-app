@@ -1191,10 +1191,6 @@ impl SemanticModelParameter {
         self.label.as_deref()
     }
 
-    pub fn display_name(&self) -> &str {
-        self.label().filter(|label| !label.trim().is_empty()).unwrap_or(&self.key)
-    }
-
     pub fn value_type(&self) -> SemanticModelParameterType {
         self.value_type
     }

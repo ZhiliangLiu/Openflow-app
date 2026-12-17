@@ -618,6 +618,7 @@ pub struct SemanticInspector {
     preview_timer: Option<Task<()>>,
     generation_schema: Option<app::SemanticModelSchema>,
     generation_param_inputs: BTreeMap<String, Entity<InputState>>,
+    _generation_param_subscriptions: Vec<Subscription>,
     inputs_time_input: Entity<InputState>,
     inputs_frame_input: Entity<InputState>,
     inputs_frame_editor: Option<InputFrameEditor>,
@@ -962,6 +963,7 @@ impl SemanticInspector {
             preview_timer: None,
             generation_schema: None,
             generation_param_inputs: BTreeMap::new(),
+            _generation_param_subscriptions: Vec::new(),
             inputs_time_input,
             inputs_frame_input,
             inputs_frame_editor: None,
@@ -1829,6 +1831,7 @@ impl SemanticInspector {
         self.prompt_editor_expanded = false;
         self.generation_schema = None;
         self.generation_param_inputs.clear();
+        self._generation_param_subscriptions.clear();
         self.generation_schema_loading = false;
         self.generation_schema_error = None;
         self.generation_busy = false;
@@ -9968,6 +9971,7 @@ impl SemanticInspector {
         if self.generation_schema.is_some() {
             self.generation_schema = None;
             self.generation_param_inputs.clear();
+            self._generation_param_subscriptions.clear();
             self.incompatible_params.clear();
         }
         let node_key = self.app_state.read(cx).node_key(&node);
@@ -10003,6 +10007,7 @@ impl SemanticInspector {
                     Err(error) => {
                         inspector.generation_schema = None;
                         inspector.generation_param_inputs.clear();
+                        inspector._generation_param_subscriptions.clear();
                         inspector.generation_schema_error = Some(generation_error_text(&error));
                     }
                 }
@@ -10027,6 +10032,7 @@ impl SemanticInspector {
             self.generation_params_expanded = true;
         }
         let mut inputs = BTreeMap::new();
+        let mut subscriptions = Vec::new();
         let mut incompatible = BTreeSet::new();
         for field in schema.parameters() {
             let current = recipe
@@ -10045,6 +10051,16 @@ impl SemanticInspector {
                 input.set_value(current.clone(), window, cx);
                 input
             });
+            let subscription = cx.subscribe_in(
+                &input,
+                window,
+                |_inspector, _, event, _window, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        cx.notify();
+                    }
+                },
+            );
+            subscriptions.push(subscription);
             inputs.insert(field.key().to_owned(), input);
         }
         for (name, _) in &recipe.params {
@@ -10056,6 +10072,7 @@ impl SemanticInspector {
             }
         }
         self.generation_param_inputs = inputs;
+        self._generation_param_subscriptions = subscriptions;
         self.incompatible_params = incompatible;
     }
 
@@ -10344,6 +10361,7 @@ impl SemanticInspector {
         self.generation_schema = None;
         self.generation_schema_error = None;
         self.generation_param_inputs.clear();
+        self._generation_param_subscriptions.clear();
         self.incompatible_params.clear();
         self.generation_error = None;
         self.generation_notice = None;
@@ -11575,7 +11593,29 @@ fn parameter_expected_text(field: &app::SemanticModelParameter) -> Option<String
     })
 }
 
+fn parameter_display_label(label: Option<&str>, key: &str) -> String {
+    label
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .map(str::to_owned)
+        .or_else(|| crate::i18n::parameter_label(key))
+        .unwrap_or_else(|| key.to_owned())
+}
+
 fn parameter_invalid_message(field: &app::SemanticModelParameter, value: &str) -> String {
+    let value = value.trim();
+    let label = parameter_display_label(field.label(), field.key());
+    if value.is_empty() && field.required() {
+        let diagnostic = Diagnostic::new(
+            DiagnosticCode::new("providers.parameter_missing"),
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field(field.key())
+        .with_label(label);
+        return format_diagnostic(&diagnostic);
+    }
     let mut diagnostic = Diagnostic::new(
         DiagnosticCode::new("providers.parameter_invalid"),
         Severity::Error,
@@ -11583,10 +11623,8 @@ fn parameter_invalid_message(field: &app::SemanticModelParameter, value: &str) -
         String::new(),
     )
     .with_field(field.key())
-    .with_value(value.trim());
-    if let Some(label) = field.label() {
-        diagnostic = diagnostic.with_label(label);
-    }
+    .with_label(label)
+    .with_value(value);
     if !field.allowed_values().is_empty() {
         diagnostic = diagnostic.with_allowed_values(field.allowed_values().to_vec());
     }
@@ -11632,7 +11670,7 @@ fn reset_parameters_for_schema(
             if default != value {
                 params.push((key.clone(), default.to_owned()));
                 changes.push(ParameterReset::Changed {
-                    parameter: field.display_name().to_owned(),
+                    parameter: parameter_display_label(field.label(), field.key()),
                     old_value: value.clone(),
                     new_value: default.to_owned(),
                 });
@@ -11641,7 +11679,7 @@ fn reset_parameters_for_schema(
             }
         } else {
             changes.push(ParameterReset::Removed {
-                parameter: field.display_name().to_owned(),
+                parameter: parameter_display_label(field.label(), field.key()),
                 old_value: value.clone(),
             });
         }
@@ -13545,7 +13583,10 @@ impl SemanticInspector {
                         ComponentSize::Small,
                         cx,
                     )
-                    .child(SharedString::from(field.display_name().to_owned()));
+                    .child(SharedString::from(parameter_display_label(
+                        field.label(),
+                        field.key(),
+                    )));
                     let details_view = (!details.is_empty()).then(|| {
                         typography(
                             div(),
@@ -20619,6 +20660,34 @@ summary: First episode
             assert_eq!(
                 notice.as_ref(),
                 "Adjusted unsupported parameters: 分辨率 768p → 720p · seed 99 → removed"
+            );
+        }
+    }
+
+    #[test]
+    fn parameter_display_labels_prefer_schema_labels_then_localized_keys() {
+        {
+            let _locale_guard =
+                crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+            assert_eq!(
+                super::parameter_display_label(None, "resolution"),
+                "分辨率"
+            );
+            assert_eq!(
+                super::parameter_display_label(Some("Resolution"), "resolution"),
+                "Resolution"
+            );
+            assert_eq!(
+                super::parameter_display_label(None, "custom-param"),
+                "custom-param"
+            );
+        }
+        {
+            let _locale_guard =
+                crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+            assert_eq!(
+                super::parameter_display_label(None, "resolution"),
+                "Resolution"
             );
         }
     }

@@ -1942,7 +1942,9 @@ impl ModelParameterSchema {
                     allowed_values.push("true".to_owned());
                     allowed_values.push("false".to_owned());
                 }
-                ParameterValueType::Text { .. } => {}
+                ParameterValueType::Text { maximum_characters } => {
+                    maximum = maximum_characters.map(|limit| limit.to_string());
+                }
             }
         }
         SchemaDiagnostic {
@@ -2336,15 +2338,20 @@ impl SchemaDiagnostic {
     }
 
     pub fn expected_text(&self) -> Option<String> {
-        if !self.allowed_values.is_empty() {
-            return Some(self.allowed_values.join(", "));
-        }
-        match (&self.minimum, &self.maximum) {
-            (Some(minimum), Some(maximum)) => Some(format!("{minimum}–{maximum}")),
-            (Some(minimum), None) => Some(format!("≥{minimum}")),
-            (None, Some(maximum)) => Some(format!("≤{maximum}")),
-            (None, None) => None,
-        }
+        let expected = if !self.allowed_values.is_empty() {
+            self.allowed_values.join(", ")
+        } else {
+            match (&self.minimum, &self.maximum) {
+                (Some(minimum), Some(maximum)) => format!("{minimum}–{maximum}"),
+                (Some(minimum), None) => format!("≥{minimum}"),
+                (None, Some(maximum)) => format!("≤{maximum}"),
+                (None, None) => return None,
+            }
+        };
+        Some(bounded_schema_detail_text(
+            &expected,
+            MAX_SCHEMA_DIAGNOSTIC_VALUE_CHARS,
+        ))
     }
 }
 

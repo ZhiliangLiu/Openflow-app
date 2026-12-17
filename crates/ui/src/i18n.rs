@@ -130,6 +130,20 @@ pub fn localize_key(key: &str) -> String {
     rust_i18n::t!(key).into_owned()
 }
 
+pub fn parameter_label(key: &str) -> Option<String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    let lookup = format!(
+        "workspace.inspector.generation.parameter.{}",
+        key.replace('-', "_")
+    );
+    let label = rust_i18n::t!(&lookup).into_owned();
+    (label != lookup && !label.contains("translation missing") && !label.trim().is_empty())
+        .then_some(label)
+}
+
 pub fn localize_count<T: PartialEq + From<u8> + Display>(key: &str, count: T) -> String {
     rust_i18n::t!(&count_key(key, &count), count = count).into_owned()
 }

@@ -899,6 +899,83 @@ async fn automatic_cascade_keeps_independent_branches_and_blocks_failed_descenda
     app.shutdown().await.expect("shutdown");
 }
 
+#[tokio::test]
+async fn automatic_cascade_fails_a_schema_blocked_node_with_its_diagnostic() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("blocked-schema");
+    create_chain_project(&handle, &directory).await;
+    write_text(
+        &handle,
+        "canvases/main/nodes/side.xml",
+        r#"<image-gen id="side" name="Side">
+  <params provider="studio" model="image-preview" />
+  <prompt>side NODE_SIDE</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    write_text(
+        &handle,
+        "canvases/main/nodes/bad.xml",
+        r#"<image-gen id="bad" name="Bad">
+  <params provider="studio" model="image-preview" resolution="768p" />
+  <prompt>bad NODE_BAD</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    write_text(
+        &handle,
+        "canvases/main/nodes/child.xml",
+        r#"<image-gen id="child" name="Child">
+  <params provider="studio" model="image-preview" />
+  <prompt>child @{bad} NODE_CHILD</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    provider.set_project_directory(directory.clone());
+    provider.push_complete("NODE_SIDE", b"side-bytes");
+    provider.push_complete("NODE_CHILD", b"child-bytes");
+    let quote = plan(&handle, vec![node_key("side"), node_key("child")])
+        .await
+        .expect("plan blocked branch");
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Automatic)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary");
+    let outcome = |node: &str| {
+        summary
+            .outcomes()
+            .iter()
+            .find(|outcome| outcome.node() == &node_key(node))
+            .cloned()
+            .expect("outcome")
+    };
+    assert_eq!(outcome("side").disposition(), RunDisposition::Adopted);
+    let bad = outcome("bad");
+    assert_eq!(bad.disposition(), RunDisposition::Failed);
+    assert_eq!(bad.diagnostics().len(), 1);
+    assert_eq!(
+        bad.diagnostics()[0].code().as_str(),
+        "providers.parameter_invalid"
+    );
+    assert_eq!(bad.diagnostics()[0].field(), Some("resolution"));
+    assert_eq!(bad.diagnostics()[0].value(), Some("768p"));
+    assert_eq!(outcome("child").disposition(), RunDisposition::Blocked);
+    assert_eq!(provider.generate_calls(), 1);
+    app.shutdown().await.expect("shutdown");
+}
+
 fn is_gate(request: &app::ApprovalRequest) -> bool {
     matches!(request, app::ApprovalRequest::SemanticGenerationGate { .. })
 }

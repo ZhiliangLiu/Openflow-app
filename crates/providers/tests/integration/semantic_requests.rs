@@ -320,6 +320,7 @@ fn schema_diagnostics_carry_labels_ranges_and_bounded_values() {
         .find(|diagnostic| diagnostic.parameter == "note")
         .expect("note diagnostic");
     assert_eq!(note.label.as_deref(), Some("Note"));
+    assert_eq!(note.expected_text().as_deref(), Some("≤3"));
     assert!(
         note.value
             .as_deref()

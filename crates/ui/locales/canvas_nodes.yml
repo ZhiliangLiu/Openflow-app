@@ -290,6 +290,42 @@ workspace.inspector.id_details:
 workspace.inspector.generation.params:
   en: 'Parameters'
   zh-CN: '参数'
+workspace.inspector.generation.parameter.resolution:
+  en: 'Resolution'
+  zh-CN: '分辨率'
+workspace.inspector.generation.parameter.aspect_ratio:
+  en: 'Aspect ratio'
+  zh-CN: '画幅'
+workspace.inspector.generation.parameter.duration:
+  en: 'Duration'
+  zh-CN: '时长'
+workspace.inspector.generation.parameter.fps:
+  en: 'Frame rate'
+  zh-CN: '帧率'
+workspace.inspector.generation.parameter.language:
+  en: 'Language'
+  zh-CN: '语言'
+workspace.inspector.generation.parameter.generate_audio:
+  en: 'Generate audio'
+  zh-CN: '生成音频'
+workspace.inspector.generation.parameter.watermark:
+  en: 'Watermark'
+  zh-CN: '水印'
+workspace.inspector.generation.parameter.output_format:
+  en: 'Output format'
+  zh-CN: '输出格式'
+workspace.inspector.generation.parameter.image_count:
+  en: 'Image count'
+  zh-CN: '图片数量'
+workspace.inspector.generation.parameter.response_format:
+  en: 'Response format'
+  zh-CN: '响应格式'
+workspace.inspector.generation.parameter.vision:
+  en: 'Vision'
+  zh-CN: '视觉'
+workspace.inspector.generation.parameter.doc_glossary:
+  en: 'Document glossary'
+  zh-CN: '文档术语表'
 workspace.inspector.generation.fixed_value:
   en: 'Fixed to %{value}'
   zh-CN: '固定为 %{value}'

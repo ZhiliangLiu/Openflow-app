@@ -126,7 +126,7 @@ impl RunBarPlan {
         self.layers
             .iter()
             .flatten()
-            .filter(|entry| !matches!(entry.reason, RunBarReason::Blocked))
+            .filter(|entry| matches!(entry.reason, RunBarReason::Scheduled { .. }))
             .count()
     }
 }
@@ -1797,8 +1797,8 @@ pub(crate) fn outcome_reason(
 #[cfg(test)]
 mod tests {
     use super::{
-        OutcomeSummary, RunBarOutcome, error_message, outcome_reason, retryable_targets,
-        scheduled_after_layer, scheduled_for_run,
+        OutcomeSummary, RunBarEntry, RunBarOutcome, RunBarPlan, RunBarReason, error_message,
+        outcome_reason, retryable_targets, scheduled_after_layer, scheduled_for_run,
     };
     use crate::design::StatusTone;
     use app::{NodeKey, RunDisposition, SymbolId};
@@ -1814,6 +1814,36 @@ mod tests {
             adopted: false,
             reason: None,
         }
+    }
+
+    #[test]
+    fn runnable_count_counts_only_scheduled_entries() {
+        let entry = |name: &str, reason: RunBarReason| RunBarEntry {
+            node: SymbolId::parse(name).expect("symbol"),
+            name: SharedString::from(name.to_owned()),
+            reason,
+            price: None,
+            price_amount: None,
+            waiting_for_upstream: false,
+            detail: None,
+            diagnostics: 0,
+        };
+        let plan = RunBarPlan {
+            layers: vec![vec![
+                entry(
+                    "ready",
+                    RunBarReason::Scheduled { prerequisite: false },
+                ),
+                entry("blocked", RunBarReason::Blocked),
+                entry("waiting", RunBarReason::WaitingUpstream),
+            ]],
+            skipped: Vec::new(),
+            quoted: 0,
+            unknown: 0,
+            unavailable: 0,
+        };
+        assert_eq!(plan.scheduled_count(), 3);
+        assert_eq!(plan.runnable_count(), 1);
     }
 
     #[test]
