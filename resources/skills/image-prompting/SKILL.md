@@ -2,7 +2,7 @@
 name: image-prompting
 description: 'Write and minimally edit image generation prompts with Openflow @{...} references, model-specific phrasing, and composition vocabulary.'
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
   displayName: Image prompt writing
   author: Openflow
 ---
@@ -20,7 +20,7 @@ Write or minimally edit the prompt of one generation node. The node kind, provid
 
 ## Openflow reference rules
 
-Keep the neutral `@{...}` DSL in the source prompt. The compiler translates references into model-native markers; never hand-write native tokens or paste resolved reference descriptions as plain text.
+Keep the neutral `@{...}` DSL in the source prompt. The compiler translates references into model-native markers; never hand-write native tokens or paste resolved reference descriptions as plain text. References resolve in the node's canvas scope: same-canvas nodes and Global Library entities/documents; never reference a node in another canvas. To reuse a result elsewhere, save it into an entity variant and reference the entity (see `protocol/mentions`).
 
 | Form | Prompt text | Media binding |
 |---|---|---|

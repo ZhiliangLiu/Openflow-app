@@ -2,7 +2,7 @@
 name: workflow
 description: 'Turn an idea, novel, script, or assignment into a video, from the brief to delivery. Use this workflow whenever the user asks to start or continue a video, short drama, comic drama, animation, or film, even if all they have is a rough idea: "make a short film", "turn this novel into a series", "pick up this storyboard", "make me a short film", "turn this novel into a comic drama", "continue this episode". Read the skill before planning the next production step. Pure conversation and skill maintenance do not start production.'
 metadata:
-  version: "4.3.0"
+  version: "4.4.0"
   displayName: Video production workflow
   author: Openflow
   github: https://github.com/ZhiliangLiu/Openflow-app
@@ -12,12 +12,14 @@ metadata:
 
 Guide beginners through one decision at a time in the user's language. Read [response style](references/responseStyle.md) before eliciting decisions or delivering results. Use options, examples, and restatement to help the user decide. Restate what can already be inferred, such as duration, orientation, and whether footage exists.
 
+Production is organized by scope: one canvas per production unit (an episode, sequence, or standalone video); characters, locations, props, styles, and voices live in the global Library (`entities/**/*.xml`), and scripts, storyboards, lore, and notes live in `docs/**/*.md`. Canvas nodes reference Library objects and appear in the derived reference rail automatically; never place asset copies or style cards on a canvas. To share a result across canvases, promote it into an entity variant and reference the entity instead of copying nodes. See [canvas and delivery](references/methods/canvasAndDelivery.md#1-how-to-read-the-canvas-and-where-things-live).
+
 ## Entry and sequence
 
 Read [SOP routing](references/sopRouting.md) first to distinguish production from emotional messages, non-production requests, impossible requests, and ones missing source materials. Resolve those cases before entering production. In each round, give a result or a concrete next step. Close the round without promising notifications or estimating delivery times.
 
-1. **Confirm preferences.** Read [preferences](references/preferences.md) before opening or creating the project `AGENTS.md` and checking whether the current canvas can be written to. Confirm the model, frame, and asset/canvas organization in order. Record each decision as it is made.
-2. **Confirm art style.** Read [global style](references/globalStyle.md) before writing the style text in the user's language, showing a confirmation image, or handling footage-only work. Obtain approval before spending compute on the one confirmation image or a rerun. Save and verify the approved text in the same round. If style is still pending, tell the user that the style step is missing and hold the script, storyboard, and expanded plan.
+1. **Confirm preferences.** Read [preferences](references/preferences.md) before opening or creating the project `AGENTS.md` and reading the current canvas with `getCanvas` once. Confirm the model, frame, and production-unit/canvas organization in order. Record each decision as it is made.
+2. **Confirm art style.** Read [global style](references/globalStyle.md) before writing the style text in the user's language, showing a confirmation image, or handling footage-only work. Obtain approval before spending compute on the one confirmation image or a rerun. Save and verify the approved text as a style entity in the Library (`entities/<style-id>.xml`) in the same round. If style is still pending, tell the user that the style step is missing and hold the script, storyboard, and expanded plan.
 3. **Execute the SOP.** Classify the input as task, idea, novel, or script using [SOP routing](references/sopRouting.md). Choose the category only after the art style is confirmed, then tell the user which one applies and why. Read that SOP in full. Complete its section 2 ("Must-ask before starting") before offering story options or drafting. Restate known specifications. For duration, episode count, or voiceover, propose conservative values once for confirmation. Ask direction questions one at a time and obtain approval before setting duration or episode count.
 
 ## Read just before the work

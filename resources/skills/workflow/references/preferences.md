@@ -2,27 +2,33 @@
 
 This file provides **recommended values and field descriptions**, not preferences already in effect; a specific project's habits are written into the project directory's `AGENTS.md` only after the user confirms them item by item. General rules are in `SKILL.md` and `references/sop/`.
 
+## Project organization and scope
+
+- **One canvas per production unit.** A production unit is one episode, sequence, or standalone video; each gets its own canvas `canvases/<canvas>/` (for example `canvases/ep01/`). Do not put several episodes, asset areas, or style areas in one canvas.
+- **Characters, locations, props, styles, voices, and scripts live in the Library.** Entities live in `entities/**/*.xml` and documents in `docs/**/*.md`; both are global and visible from every canvas. Do not create asset copies or style cards on a canvas.
+- **Canvas contents:** the production unit's shot generation nodes (`canvases/<canvas>/nodes/<id>.xml`) and free-form `media`, `note`, and `previz` cards only. Canvas has no `ref` or `group` cards; Library objects used by nodes appear in the derived reference rail automatically.
+- **Sharing is promotion.** To reuse a generated result in another canvas, save it into an entity variant (Save to entity or Save as new variant), then reference the entity with `@{...}`. Never copy node IDs or node files between canvases.
+- **Scripts and shots:** script documents live in `docs/`. A shot references the script section it adapts (`@{<script-id>}` or `@{<script-id>/<anchor>}`); scripts never reference shots.
+
 ## Confirming preferences at project entry
 
-1. Read the project directory's `AGENTS.md`. If none exists, create the template below and leave suggested values unset. In the same round, read the current canvas overview once and note whether nodes can be written.
-2. Confirm one item per turn in this order: image and video models, orientation and main ratio, then [asset and canvas organization](#1-assets-and-canvases). Restate choices already clear and count that as asking. Record each confirmed value immediately and mark undecided values as pending confirmation (`TBD` in the template). Other preferences such as the library, naming, or review stay pending if never asked.
+1. Read the project directory's `AGENTS.md`. If none exists, create the template below and leave suggested values unset. In the same round, call `getCanvas` once for the current canvas and note its identity and layout state.
+2. Confirm one item per turn in this order: image and video models, orientation and main ratio, then production units and Library organization. Restate choices already clear and count that as asking. Record each confirmed value immediately and mark undecided values as pending confirmation (`TBD` in the template). Other preferences such as naming or review stay pending if never asked.
 3. When the user says "you decide", apply the suggested value only for the current item and explain the choice and that it can be overridden. Ask the next item as usual.
-4. After the three items are confirmed, tell the user that preferences are set and art style is next.
+4. After the items are confirmed, tell the user that preferences are set and art style is next.
 
-- When this piece generates no imagery at all (only editing real footage, with generation used solely for title cards and packaging), record the model as "this film does not generate", and still place one canvas as default.
+- When this piece generates no imagery at all (only editing real footage, with generation used solely for title cards and packaging), record the model as "this film does not generate", and still use one production-unit canvas as the default.
 - When the user says "don't generate this time", it means no generation in this round, not that this piece has no generation: ask about the model in order as usual; if they do not want to decide, record "pending confirmation" and ask again before writing the first generation prompt.
 
 ## Where they live
 
-This file contains **recommended values and field descriptions**. A specific project's preferences are written into the **project directory's `AGENTS.md`** (at the same level as the canvas), not back into this file.
-
-AGENTS.md has four fixed sections: Art style, Model, Aspect ratio, Production preferences.
+This file contains **recommended values and field descriptions**. A specific project's preferences are written into the **project directory's `AGENTS.md`** (at the project root), not back into this file. The art style itself lives in a Library style entity (`entities/<style-id>.xml`); `AGENTS.md` only records its ID and workflow preferences.
 
 ```markdown
 # AGENTS
 
-## Art style
-(finalized art-style text in the user's language, one axis per line with the axis name at the start; do not include confirmation images)
+## Style
+- Style entity: (TBD; global Library entity under entities/)
 
 ## Model
 - Image: (TBD)
@@ -34,8 +40,8 @@ AGENTS.md has four fixed sections: Art style, Model, Aspect ratio, Production pr
 - Variants: (TBD)
 
 ## Production preferences
-- Canvas organization: (TBD)
-- Asset library: (TBD)
+- Canvas organization: one canvas per production unit (episode or sequence)
+- Asset library: Library entities under entities/, shared by reference; promote results into variants instead of copying nodes
 - Naming: (TBD)
 - Review: (TBD)
 - Video audio: generated audio on by default (generated in the same pass when the model supports it)
@@ -77,39 +83,42 @@ Common formats (starting values, not rules): vertical 9:16 and 6:7, horizontal 1
 
 ## 1. Assets and canvases
 
-**Default: put everything in one canvas.** Assets, the art-style node, and each episode's (or each clip's) shot cards and video nodes all live in the same canvas, separated by area. Propose this first when asking about canvas organization; if the user says "whatever" or "use your judgment", apply it.
+One canvas per production unit: each episode, sequence, or standalone video has its own canvas. Assets are not placed on a canvas: characters, locations, props, styles, and voices live in the global Library (`entities/**/*.xml`) and are visible from every canvas; scripts, storyboards, lore, and notes live in `docs/**/*.md`. If the user explicitly asks for a different canvas split, follow the user; otherwise use one canvas per production unit.
 
-| Approach | How to place | When to use |
+| Item | Where it lives | How it is used |
 |---|---|---|
-| All in one canvas (default) | Asset area, art-style node, and each episode's area in the same canvas | Most projects; single videos and series too |
-| One asset canvas + one canvas per episode | Assets in one canvas, each episode in its own canvas, episode canvases reference assets | Only when the user chooses it, for example with many episodes and a wish to manage them separately |
+| Production-unit canvas | `canvases/<canvas>/canvas.json`, `canvases/<canvas>/nodes/<id>.xml` | Holds that unit's shot generation nodes and local notes/previz/media |
+| Characters, locations, props, styles, voices | `entities/**/*.xml` (Library) | Global; referenced with `@{...}` in prompts and inputs |
+| Scripts, storyboards, lore, notes | `docs/**/*.md` (Library) | Global; shot nodes reference document roots or anchored sections |
 
-Asset library: put assets into the library first and keep one copy; the canvas keeps references, not multiple copies.
+- **Do not create asset areas or style areas on the canvas.** Global entities and documents used by generation nodes appear automatically in the canvas reference rail; never create `ref` or `group` cards.
+- **Promote results instead of sharing nodes.** To reuse a shot result in another production unit, save it into the entity variant that should own it (Save to entity or Save as new variant) and reference the entity. Never copy node IDs between canvases.
+- Asset library: keep one copy of each character, scene, prop, and style as a Library entity; adopt chosen results into its variants. The canvas keeps references, not duplicated copies.
 
 ## 2. Canvas layout
 
-- The art-style note node at the top, the asset area below it; one area per episode, arranged from left to right by episode number, with shot cards on the left and video nodes on the right inside the area. When split across multiple canvases, the episode canvas likewise has shot cards on the left and video nodes on the right.
-- Place each shot card beside its video node in sequence. Keep shot cards and the style node available for review. Wire only inputs the generation actually uses, since connected text can be appended to the generation prompt.
-- When content grows, separate it by area and zoom out to view; do not split the canvas yourself; split only when the user says so.
-- Create one shot card per finalized prompt by saving the generation node XML under `canvases/<canvas>/nodes/` and its layout entry; when the card also needs readable prompt text, add a `note` node with the complete text in `data.text`. The generation recipe under `canvases/<canvas>/nodes/` is the source of truth. Follow [saving finalized work](methods/canvasAndDelivery.md#6-saving-finalized-work) for saving, timing, and verification.
+- Each production-unit canvas arranges its own shot generation nodes from left to right in story order; use `<ref role="sequence" target="..." />` for ordering when shots share a flow. The style entity, character entities, and other Library objects do not occupy cards on the canvas; reference them so they appear in the derived reference rail.
+- Place each shot card beside its downstream video node in sequence. Wire only inputs the generation actually uses, since connected text and media are passed into the generation prompt.
+- When content grows, separate it by shot order and zoom out to view; do not split a production-unit canvas into asset areas. Create another canvas only for another production unit or when the user asks.
+- Create one generation node per finalized prompt by writing `canvases/<canvas>/nodes/<id>.xml`; the node file itself is the card. Use `moveCanvasNodes` when an explicit layout position is needed. When the canvas also needs a readable copy, add a `note` node with the complete text in `data.text`; the node XML is the source of truth. Follow [saving finalized work](methods/canvasAndDelivery.md#6-saving-finalized-work) for saving, timing, and verification.
 
 ## 3. Naming
 
-- Canvas: one by default, named after the project; the asset area is called `Assets` and episode areas are called `Episode N` (or their equivalent in the project language). When the user chooses splitting, the canvases are called `<project name>-Assets` and `<project name>-Episode N` (using the project language equivalents).
-- Nodes: use the character name for characters, the scene name for scenes, and the shot number for shot cards.
+- Canvas: named after the production unit (for example `Episode 1` or `Episode 2`), one canvas per episode or sequence.
+- Nodes: use the shot number or descriptive shot name for generation nodes; entity IDs use character, scene, prop, style, or voice names.
 - Assets: `character-state-version`; give a new state a new name and do not overwrite old files.
 - Versions: v1, v2; do not write final, latest, or fixed.
 
 ## 4. Asset library and references
 
-- Assets enter the library after ten tests; those that fail do not.
-- Use references in the canvas, do not copy nodes; maintain only one copy of each asset.
-- In prompts, use the library's number or name, consistent with the library.
-- When a library asset is revised, redo the affected episodes by impact scope, not the whole film.
+- Library entities are the single source for characters, locations, props, styles, and voices; each has one base variant plus state variants.
+- Use references in prompts and `<inputs>` (`@{...}`); do not copy nodes or duplicate entity files onto a canvas.
+- Promote a chosen result into the owning entity variant rather than copying a node to another canvas; then reference the entity from any canvas.
+- When a Library entity is revised, redo only the affected shots or episodes by impact scope, not the whole film.
 
 ## 5. Prompts and generation
 
-- The project `AGENTS.md` is the source for the canvas art-style note node. If they differ, synchronize the note to that section. Read [global style](globalStyle.md#10-landing-it-write-into-the-project-directorys-agentsmd) before copying the paragraph into prompts.
+- The style entity in the Library (`kind="style"`) is the source of the art style text and any style reference image. Reference it with `@{<style-id>}` (or a variant for a selected axis subset); never copy its text into AGENTS.md or a canvas note. Read [global style](globalStyle.md#10-landing-it-save-the-style-in-the-library) before writing or updating the style.
 - Assets: take them by reference; do not re-describe appearance.
 - Generation model: per "Model and prompt rules"; TTS voice and music source: TBD, write them when decided.
 - **Generate audio for video: on by default** (generate sound in the same pass when the model supports it). In prompts, still write background noise, timed sound events, and "do not write music"; do not omit the sound block just because it is on by default. Turn it off only temporarily for singing shots, and that is failure handling, not the default: record the track first, then lock lip sync — see `references/methods/sound.md` section 1.
@@ -124,26 +133,29 @@ Asset library: put assets into the library first and keep one copy; the canvas k
 
 The following are only suggestions, not yet in effect; ask about them one by one, and write them into AGENTS.md only after the user agrees:
 
-1. Put everything in one canvas: the art-style node on top, the asset area grouped by character, scene, and prop, and one area per episode.
-2. After assets are finished, put them into the asset library first, and keep references in the canvas.
-3. Each episode area contains only the episode's shot cards and video nodes.
-4. Do not copy asset nodes between episodes; reference them, to avoid two versions of the same character.
-5. Only when the user wants to manage assets and episodes separately, switch to "one asset canvas + one canvas per episode".
+1. Use one canvas per episode (the episode is the production unit); a standalone short video uses one canvas.
+2. Keep characters, locations, props, styles, and voices as Library entities under `entities/`; keep scripts and storyboards in `docs/`.
+3. Each episode canvas contains only that episode's shot generation nodes and local notes/previz; no asset areas or style cards.
+4. Share across episodes by promoting adopted results into entity variants and referencing the entities; never copy node IDs between episode canvases.
+5. Use canvas notes only for local director remarks; styles, scripts, and assets live in the Library, visible from every canvas.
 
 ## 8. Pending confirmation
 
 When unsure, ask first; do not decide for the user without permission:
 
-- Whether the asset library allows the same asset to be referenced by multiple episodes at once
-- Whether episode areas are named by episode number or title
+- Whether a single production unit should be split into more than one canvas (follow the user's explicit instruction)
+- Whether episode canvases are named by episode number or title
 - TTS voice and music source
-- Maximum review rounds and delivery archive location
+- Maximum revision rounds and delivery archive location
 
 ## 9. Record format
 
 In AGENTS.md, use short lines, not long tables. When something changes, append the date after the entry:
 
 ```markdown
+## Style
+- Style entity: ink-style (confirmed 2026-11-26)
+
 ## Model
 - Image: OpenFlow latest all-purpose image, lowest resolution
 - Video: OpenFlow latest Seedance, lowest resolution
@@ -154,7 +166,7 @@ In AGENTS.md, use short lines, not long tables. When something changes, append t
 - Variants: whether separate cutdown ratios are needed
 
 ## Production preferences
-- Canvas organization: all in one canvas, asset area grouped by character/scene/prop, one area per episode (confirmed 2026-11-26)
+- Canvas organization: one canvas per production unit, Library entities shared by reference (confirmed 2026-11-26)
 - Generated video audio: on by default (confirmed 2026-11-26)
 ```
 

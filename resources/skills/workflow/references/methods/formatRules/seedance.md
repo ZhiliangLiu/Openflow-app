@@ -2,7 +2,7 @@
 
 The format of a Seedance video prompt: block order, labels, reference binding, shot markers, lock sentences, capacity and multi-segment joining. This document covers format only, not how each shot's picture is decided.
 
-Inside Openflow `canvases/<canvas>/nodes/*.xml`, always write `@{...}` semantic references in `<prompt>` (never hand-write `{{ref N}}`); Openflow compiles them to the `{{ref N}}` markers shown in the compiled prompt. For multi-segment long takes beyond 15 seconds, clean handover frames and brick-by-brick continuity, read [long-video-chaining](../../../../long-video-chaining/SKILL.md).
+Inside a generation node XML file under `canvases/<canvas>/nodes/<id>.xml`, always write `@{...}` semantic references in `<prompt>` (never hand-write `{{ref N}}`); Openflow compiles them to the `{{ref N}}` markers shown in the compiled prompt. For multi-segment long takes beyond 15 seconds, clean handover frames and brick-by-brick continuity, read [long-video-chaining](../../../../long-video-chaining/SKILL.md).
 
 The default Seedance prompt body is written in Chinese. The examples in this document are English equivalents for readability; when the project content language is Chinese, write the full prompt body, labels and fixed sentences in Chinese, and keep the same block order and rules. An existing English template may keep English labels and body text, but one film uses only one kind.
 
@@ -12,7 +12,7 @@ The default Seedance prompt body is written in Chinese. The examples in this doc
 |---|---|
 | Body language | Chinese for the default Seedance format; an existing English template may keep English. This document shows English equivalents |
 | Block labels | Wrapped in 【】 and written in the project content language; the block names below are the English equivalents. Keep one label language throughout. If the project already has an English template, English labels may be kept, but one film uses only one kind |
-| Style | Not written. The visual style comes in through reference images (asset images are already produced to the style and fixed); only when this clip has no reference images at all, add a `【Style】` block at the very front, with the body being the style text from `AGENTS.md` verbatim, not counted among the 13 blocks below |
+| Style | Not written. The visual style comes in through reference images (asset images are already produced to the style and fixed); only when this clip has no reference images at all, reference the Library style entity (`@{<style-id>}`) in the first block or add a `【Style】` block when model rules require literal placement, using the style entity description, not counted among the 13 blocks below |
 | Dialogue, lyrics, on-screen text | Keep the original language and text; do not translate |
 | Numbers, times, ratios | Write them as they are: `47°`, `0:00–0:03`, `2.39:1` |
 | Generation parameters | Resolution and model are set on the platform and do not go into the body |
@@ -197,9 +197,9 @@ Shot 1 | Opening: he sits astride the bike, face toward frame left, phone agains
 Shot 2 | Opening: the phone already rests on his left thigh | First beat 4.5 s: he looks up toward frame right (the phone no longer moves)
 ```
 
-- [ ] The complete prompt text is saved: as a shot-card note node on the canvas, or as a working-draft file in the project directory; not only in the conversation
+- [ ] The complete prompt text is saved: in the generation node XML under `canvases/<canvas>/nodes/`, or in a working-draft file in the project directory; not only in the conversation
 - [ ] When one file holds several clips, each is a complete text that can be used on its own: do not write "same as the previous clip", "same responsibilities" or "same place as the previous clip"
-- [ ] There is no 【Style】 block and the body does not restate the style (the reference images already carry it); add a 【Style】 block only when this clip has no reference images at all, and it must match `## Art style` (or the equivalent heading in the project language) in `AGENTS.md` character for character (read AGENTS.md this turn before comparing)
+- [ ] There is no 【Style】 block and the body does not restate the style (the reference images already carry it); add a 【Style】 block only when this clip has no reference images at all, and its text must match the Library style entity's approved description (read the entity this turn before comparing)
 - [ ] The body has no negative main clauses; the negative block opens only when the same symptom repeats across three or more shots
 - [ ] Write one "opening | first beat" comparison line per shot: the opening is the state before the action starts, and the first beat is the first change starting from that state; an action already completed in the opening (the phone already resting on the leg) is not performed again in the timeline
 - [ ] Dialogue matches the script character for character, covering exactly the dialogue this clip should cover, no more and no less; do not add dialogue that is not in the script

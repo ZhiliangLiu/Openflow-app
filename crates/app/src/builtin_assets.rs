@@ -29,7 +29,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "protocol/entity",
         display_name: "Entity XML protocol",
-        description: "Openflow V3 entity XML schema under entities/*.xml: kinds, variants, media bindings, aliases, and validation rules.",
+        description: "Openflow V3 entity XML schema in the global Library under entities/**/*.xml: kinds, variants, media bindings, aliases, and validation rules.",
         category: BuiltinSkillCategory::Protocol,
         location: "builtin://skills/protocol/entity/SKILL.md",
         content: include_str!("../../../resources/skills/protocol/entity/SKILL.md"),
@@ -37,7 +37,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "protocol/gen-node",
         display_name: "Generation node XML protocol",
-        description: "Openflow V3 generation node XML schema under canvases/<canvas>/nodes/*.xml and .openflow/scratch/<session>/nodes/*.xml: text-gen, image-gen, video-gen, audio-gen, params, inputs, prompt, and markers.",
+        description: "Openflow V3 generation node XML schema for canvases/<canvas>/nodes/<id>.xml and Inspector scratch nodes: text-gen, image-gen, video-gen, audio-gen, params, inputs, prompt, and markers.",
         category: BuiltinSkillCategory::Protocol,
         location: "builtin://skills/protocol/gen-node/SKILL.md",
         content: include_str!("../../../resources/skills/protocol/gen-node/SKILL.md"),
@@ -45,7 +45,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "protocol/doc",
         display_name: "Document Markdown protocol",
-        description: "Openflow V3 document format under docs/*.md: YAML front matter, symbol IDs, heading anchors, and cross-references.",
+        description: "Openflow V3 document format under docs/**/*.md: YAML front matter, symbol IDs, heading anchors, and scope-aware references.",
         category: BuiltinSkillCategory::Protocol,
         location: "builtin://skills/protocol/doc/SKILL.md",
         content: include_str!("../../../resources/skills/protocol/doc/SKILL.md"),
@@ -53,15 +53,15 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "protocol/mentions",
         display_name: "Mentions and selectors protocol",
-        description: "Openflow V3 semantic reference syntax @{...}: symbol addresses, media paths, and #selectors.",
+        description: "Openflow V3 semantic reference syntax @{...}, selectors, scope rules, and fixes for scope diagnostics.",
         category: BuiltinSkillCategory::Protocol,
         location: "builtin://skills/protocol/mentions/SKILL.md",
         content: include_str!("../../../resources/skills/protocol/mentions/SKILL.md"),
     },
     BuiltinSkill {
         name: "protocol/canvas",
-        display_name: "Canvas V2 view protocol",
-        description: "Openflow V3 pure-view canvas model under canvases/<canvas>/canvas.json: node types, layout tools, and separation from semantic data.",
+        display_name: "Canvas V3 view protocol",
+        description: "Openflow V3 pure-view canvas under canvases/<canvas>/canvas.json: layout entries, free-form nodes, canvas tools, and derived generation cards.",
         category: BuiltinSkillCategory::Protocol,
         location: "builtin://skills/protocol/canvas/SKILL.md",
         content: include_str!("../../../resources/skills/protocol/canvas/SKILL.md"),
@@ -85,7 +85,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "asset-design",
         display_name: "Asset design",
-        description: "Extract, define, and maintain reusable project entities (character, location, prop, style, voice) and their variants in Openflow V3.",
+        description: "Extract, define, and maintain reusable Library entities (character, location, prop, style, voice) under entities/**/*.xml and their canvas reference-sheet generation nodes in Openflow V3.",
         category: BuiltinSkillCategory::Creative,
         location: "builtin://skills/asset-design/SKILL.md",
         content: include_str!("../../../resources/skills/asset-design/SKILL.md"),
@@ -93,7 +93,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "storyboard-shot",
         display_name: "Storyboard and shot design",
-        description: "Break scripts into shot tables, define framing, camera movement, and continuity, and materialize shot generation nodes.",
+        description: "Break scripts into shot tables in docs/ and materialize approved shots as generation nodes on a canvas.",
         category: BuiltinSkillCategory::Creative,
         location: "builtin://skills/storyboard-shot/SKILL.md",
         content: include_str!("../../../resources/skills/storyboard-shot/SKILL.md"),
@@ -117,7 +117,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "project-migration",
         display_name: "Project migration guide",
-        description: "Migrate a legacy Openflow project into a new semantic project during a supervised migration turn.",
+        description: "Migrate a legacy project into a new semantic Openflow project during a supervised migration turn. Use when the app opens this session for a legacy project, or when a user hands this guide to an external agent that can read the legacy directory and write a new project. Covers the read-only legacy source, Library entities and docs, v3 canvases and nodes, media import, the migration report, and finish checks.",
         category: BuiltinSkillCategory::Creative,
         location: "builtin://skills/project-migration/SKILL.md",
         content: include_str!("../../../resources/skills/project-migration/SKILL.md"),

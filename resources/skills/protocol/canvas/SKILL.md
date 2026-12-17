@@ -1,39 +1,41 @@
 ---
 name: protocol/canvas
-description: 'Openflow V3 pure-view canvas model under canvases/<canvas>/canvas.json: layout entries, free-form nodes, layout tools, and derived generation cards.'
+description: 'Openflow V3 pure-view canvas under canvases/<canvas>/canvas.json: layout entries, free-form nodes, canvas tools, and derived generation cards.'
 metadata:
-  version: "3.0.0"
+  version: "3.1.0"
   displayName: Canvas V3 view protocol
   author: Openflow
 ---
 
 # Canvas V3 View Protocol (`canvases/<canvas>/canvas.json`)
 
-## Pure-View Constraints
+One canvas is one production unit (for example one episode or sequence). Its directory contains `canvas.json` (identity, layout, free-form nodes), `nodes/<id>.xml` (one generation card per node), and `results/` (adopted outputs managed by the app).
 
-- Root fields: `openflowCanvas: true`, `version: 3`, `id`, `name`, optional `aliases`, `layout`, and `nodes`. No other root fields are allowed.
-- Version 2 documents and any document containing a `ref` node are refused.
-- `canvases/<canvas>/canvas.json` stores canvas identity, `layout` positions for generation cards, free-form `media`, `note`, and `previz` nodes, and no generation recipes or data.
-- One file under `canvases/<canvas>/nodes/*.xml` is one generation card. Generation cards are derived from those node files and paired with `layout` entries keyed by node ID; a node without a layout entry is auto-placed. Stale layout entries are pruned when the canvas is saved.
-- Semantic entities, docs, and generation recipes live in `entities/`, `docs/`, and `canvases/<canvas>/nodes/`.
-- Viewport belongs to app-local project state and is changed with `setCanvasViewport`, not written to canvas JSON.
-- Dependency edges between nodes are projected automatically from XML `<inputs>` and `@{...}` references. Canvas files have no semantic edge list.
+Global Library objects live in `entities/**/*.xml` and `docs/**/*.md`; they are visible from every canvas and are never copied onto a canvas as cards. A global object used by a canvas generation node appears automatically in that canvas's derived reference rail.
 
-## Layout and Node Types
+## Pure-view document
 
-- `layout`: object keyed by node ID; each entry stores `position` (`x`, `y`) plus optional `size` and `collapsed`. Generation cards and free-form nodes are positioned here when stored; `nodes` holds only free-form entries.
-- `media` (`Media`): standalone media frame with `data.src` and optional `data.label`.
-- `note` (`Note`): canvas-local annotation note in `data.text`.
-- `previz` (`Previz`): 3D scene layout node with `data.src` and optional `data.name`.
-- Generation nodes (`text-gen`, `image-gen`, `video-gen`, `audio-gen`) are not `nodes` entries: each XML file under `canvases/<canvas>/nodes/` is one generation card. Deleting a card trashes the node file and its results; pasting clones the node file with a new scoped ID and writes a new layout entry.
+`canvas.json` is version 3 only. Root fields: required `openflowCanvas: true`, `version: 3`, `id`, `name`, `layout`, and `nodes`; optional `aliases`. No other root fields are allowed. Version 2 documents and documents containing `group`, `ref`, or `parentNode` are refused.
 
-## Canvas Tools
+- `layout` is an object keyed by node ID. Each entry stores `position` (`x`, `y`), optional `size` (`width`, `height`), and optional `collapsed`. Layout entries position generation cards.
+- `nodes` is an array of free-form canvas nodes only; each stores `id`, `type`, `position`, optional `size`, and `data`.
+  - `media`: `data.src` (project media path), optional `data.label`.
+  - `note`: `data.text` (canvas-local Markdown; not part of the semantic graph).
+  - `previz`: `data.src` (`scenes/<scene-id>/scene.json`), optional `data.name`.
+- Node IDs are unique across `layout` and `nodes`. The canvas stores no edges, viewport, selection, or generation recipes.
+- One XML file `nodes/<id>.xml` is one generation card, derived from its semantic node and paired with the `layout` entry keyed by the same ID. A generation node without a layout entry is auto-placed. Stale layout entries are ignored by projection and pruned when the canvas is saved.
+- Creating a generation node writes its XML file; it appears as a card automatically, and moving it creates or updates its layout entry. Deleting a generation card trashes the node file and its results; deleting a free-form card removes it from `nodes`. Pasting a generation card clones the node file with a new scoped ID and layout entry. A node ID rename updates layout keys in every canvas that stores the node.
+- Viewport is app-local project state, not canvas JSON. Dependency lines are projected from node XML `<inputs>` and prompt `@{...}` references; see [protocol/mentions](../mentions/SKILL.md) and [protocol/gen-node](../gen-node/SKILL.md).
 
-Use semantic canvas tools instead of hand-editing raw canvas JSON whenever available:
+## Canvas tools
 
-- `getCanvas` — inspect canvas identity, revision, node count, and each generation card or free-form node's ID, type, and position.
-- `addCanvasNode` — add a `media`, `note`, or `previz` node. `ref` and `group` are not accepted.
-- `updateCanvasNode` — replace one free-form node's `nodeType` and `data`.
-- `moveCanvasNodes` — batch reposition nodes or generation cards (creates a layout entry when needed).
-- `deleteCanvasNodes` — delete cards: generation nodes are trashed with their results; free-form nodes are removed from the canvas.
-- `setCanvasViewport` — adjust viewport position and zoom in app-local project state.
+Prefer these semantic tools over hand-editing raw canvas JSON; the canvas file has no `ref` or `group` cards:
+
+- `getCanvas` — takes optional `canvasId`; returns the canvas `path`, `revision`, identity, `nodeCount`, and `nodes` (id, type, x, y). Type `generation` marks derived generation cards.
+- `addCanvasNode` — adds one free-form card: required `id`, `nodeType` (`media`, `note`, or `previz`), and `data`; optional `canvasId`, `x`, `y`. Generation nodes are not accepted.
+- `updateCanvasNode` — replaces the `data` of an existing free-form card: required `id`, `nodeType` (must match the existing node type), and `data`; optional `canvasId`.
+- `moveCanvasNodes` — takes `moves` (`[{id, x, y}]`) and optional `canvasId`; repositions free-form cards or generation cards, creating a layout entry for a generation card when needed.
+- `deleteCanvasNodes` — takes `ids` and optional `canvasId`; generation nodes are trashed with their results, free-form cards are removed from the canvas.
+- `setCanvasViewport` — takes `x`, `y`, `zoom` and optional `canvasId`; updates app-local canvas state.
+
+`canvasId` selects a canvas by canvas ID or path; when omitted the app uses the open/default canvas.

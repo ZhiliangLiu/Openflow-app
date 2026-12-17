@@ -2,7 +2,7 @@
 name: long-video-chaining
 description: 'Multi-segment long takes and clip chaining in Openflow: shots over 15s, exceeding a single-generation cap, manual clip stitching with character/face/scene consistency, tail-frame handover, keyframe re-anchoring, and sequence ordering. Use for "long take", "long video stitching", "over 15 seconds", "one continuous take", "continue the previous video", "keep the character from drifting", "chain video clips", "extend video beyond 15s".'
 metadata:
-  version: "1.0.0"
+  version: "2.0.0"
   displayName: Long video chaining & continuity
   author: Openflow
 ---
@@ -15,7 +15,7 @@ How to plan and wire multi-segment long takes without identity drift or visible 
 
 Treat three layers as independent contracts:
 
-- **Wiring / reference topology**: `<inputs>` roles, handover frame choice, `sequence` vs `first-frame`, and optional re-anchor bridge nodes live in `canvases/<canvas>/nodes/*.xml`.
+- **Wiring / reference topology**: `<inputs>` roles, handover frame choice, `sequence` vs `first-frame`, and optional re-anchor bridge nodes live in the clip generation node XML files under `canvases/<canvas>/nodes/<id>.xml`.
 - **Protocol syntax**: exact XML elements and `@{...}` / `#selector` / frame-selector syntax have single owners: [protocol/gen-node](../protocol/gen-node/SKILL.md) and [protocol/mentions](../protocol/mentions/SKILL.md). Do not restate or fork that syntax here.
 - **Shot action / prompting**: model-specific block order, action beats, camera, lighting, sound and prompt constraints have one owner: [video-prompting](../video-prompting/SKILL.md) and its model rule files.
 

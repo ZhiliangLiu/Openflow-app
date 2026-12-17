@@ -1,8 +1,8 @@
 ---
 name: project-migration
-description: 'Migrate a legacy Openflow project into a new semantic project during a supervised migration turn. Use it when the app opens this session for a legacy project, or when a user hands this guide to an external agent that can read a legacy directory and write a new project. It covers the read-only source mount, the source and delivery mappings, media import, the migration report and the finish checks.'
+description: 'Migrate a legacy project into a new semantic Openflow project during a supervised migration turn. Use when the app opens this session for a legacy project, or when a user hands this guide to an external agent that can read the legacy directory and write a new project. Covers the read-only legacy source, Library entities and docs, v3 canvases and nodes, media import, the migration report, and finish checks.'
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
   displayName: Project migration guide
   author: Openflow
   github: https://github.com/ZhiliangLiu/Openflow-app
@@ -10,37 +10,38 @@ metadata:
 
 # Project migration guide
 
-You are migrating an old Openflow project into a new semantic project. The app created the new project and opened this turn for you. The legacy project is mounted read-only at `legacy/`; the new project is the normal workspace you may edit.
+You are migrating a legacy project into a new semantic project. The app created the new project and opened this turn for you. The legacy project is exposed read-only under `legacy/`; the new project is the normal workspace you may edit.
 
-This guide tells you what to read, what to write and what to report. It does not replace the new project's schema: the new project's semantic diagnostics are the final authority. Do not invent structure that the diagnostics reject.
+This guide tells you what to read, what to write and what to report. The new project's schema is owned by the built-in protocol skills; read `protocol/entity`, `protocol/doc`, `protocol/gen-node`, `protocol/canvas`, and `protocol/mentions` before writing. The new project's semantic diagnostics are the final authority: do not invent structure the diagnostics reject.
 
 ## Permissions and boundaries
 
-- Read legacy files only through paths that start with `legacy/`, for example `ls legacy/`, `read legacy/canvas1.json`, `grep` under `legacy/`.
-- Never write, rename or delete anything under `legacy/`. Write, edit, rename and canvas tools reject the mount. The source tree must stay byte-for-byte unchanged.
-- Write only inside the new project: `entities/`, `canvases/<canvas>/nodes/`, `docs/`, `canvases/`, `media/imports/`, `media/outputs/` and the manifest through the normal field tools. Never write `.git`, `.agent`, `.openflow` or `canvases/<canvas>/results/`.
+- Read legacy files only through paths that start with `legacy/`, for example `ls legacy/`, `read legacy/Canvas.json`, `grep` under `legacy/`.
+- Never write, rename or delete anything under `legacy/`. `write`, `edit`, rename and canvas tools reject `legacy/` paths. The source tree must stay byte-for-byte unchanged.
+- Write only inside the new project: the global Library (`entities/` and `docs/`), each canvas directory (`canvases/<canvas>/canvas.json` and `canvases/<canvas>/nodes/<id>.xml`), and media under `media/imports/` or `media/outputs/`. Never write `.git`, `.agent`, `.openflow` or `canvases/<canvas>/results/`. Edit only editable manifest fields through the normal file tools, preserving `schema_version`, `id`, `created_at`, and `created_with`.
 - Do not run or resume paid tasks, do not call remote providers, do not restore remote task history and do not create credentials, endpoints or platform sessions. The migration is a file mapping, not a re-generation.
-- Do not invent assets, names, prompts or relations. When the evidence is missing, keep the item as doc material or report it as needing the user.
+- Do not invent assets, names, prompts or relations. When the evidence is missing, keep the item as document material or report it as needing the user.
 - Do not open the legacy project in place and do not copy its whole tree. Copy only validated media and only the content you actually map.
 
 ## Inspect first
 
-1. `ls legacy/` and then list the directories that exist. Legacy projects usually contain canvas JSON at the root or in subdirectories, `assets/<node-id>/`, an `assets/<node-id>/content.md` text body, and generated images or videos beside it.
-2. Read the canvases before writing anything. A legacy canvas is JSON whose root has `"toonflowCanvas": true` and a `nodes` array. Node `type` values such as `remote-textNode`, `remote-imageGenerationNode`, `remote-videoGenerationNode`, `remote-audioGenerationNode`, `remote-llmNode`, `remote-imageNode`, `remote-videoNode`, `remote-audioNode` and `remote-trumanMap` describe the old behavior.
+1. `ls legacy/` and list the directories that exist. Legacy projects usually contain legacy canvases at the root or in subdirectories, `assets/<node-id>/`, an `assets/<node-id>/content.md` text body, and generated images or videos beside it.
+2. Read the legacy canvases before writing anything. A legacy canvas is JSON whose root carries the legacy canvas marker and a `nodes` array. Node types such as `remote-textNode`, `remote-imageGenerationNode`, `remote-videoGenerationNode`, `remote-audioGenerationNode`, `remote-llmNode`, `remote-imageNode`, `remote-videoNode`, `remote-audioNode`, and `remote-trumanMap` describe the legacy behavior.
 3. Read every `assets/<node-id>/content.md` and any node `data.text` or prompt field you can verify. Prefer verifiable inline text over guessed intent.
-4. Read the new project's manifest and folders so your writes match the current schema and creative defaults. Use `semantic_query` to check ids, aliases and diagnostics after each group of writes.
+4. Read the new project's manifest and folders so your writes match the current schema and creative defaults. Use `semantic_query` to check IDs, aliases, and diagnostics after each group of writes.
 
 ## Source and delivery mappings
 
 | Legacy project source | New project delivery |
 |---|---|
-| `canvases/*.json`, canvases in the legacy root and subdirectories, `remote-*GenerationNode` | Create generation nodes with explainable recipes, keeping the verifiable prompt and model parameters. Migrate the legacy marker `label` to `name`; when it is missing, fill a display name from the purpose. Turn connections with a clear data meaning into structured inputs or prompt references. Recreate the canvas layout in version 3 `layout` entries for generation cards and free-form `media`, `note` and `previz` nodes; keep positions and grouping. One generation node XML file under `canvases/<canvas>/nodes/` is one card; do not write `ref` or `group` nodes. |
-| Reference nodes or text for characters, scenes and props | Create entities when the evidence is sufficient. Use `id="default"` for the base appearance and explicit variant IDs for other appearances. Keep classification that cannot be confirmed as doc material and note it in the report. |
-| `assets/<node-id>/content.md`, synonymous body text in text nodes | Keep scripts, storyboards, lore and notes as Markdown docs with front matter. Split a generation recipe out into a text generation node. With no real file, trust only verifiable inline text. |
-| `assets/<node-id>/` and readable media the canvas references | Copy the validated source media into `media/imports/` and rewrite the media bindings and original references. On a path collision, allocate a unique safe name and keep the source-to-target mapping in the report. |
-| Adopted outputs already on disk, and global `mediaTasks/workspace<hash>/task<id>.json` beside the config directory | When an adopted text or media file maps uniquely to a target recipe, import it into `media/imports/` and submit the node mapping in the adoption block of the report. After the user confirms, the app writes `canvases/<canvas>/results/` through the managed adoption transaction: media is copied from the imported file into `media/outputs/` and text becomes the output body. The results are unverified and no remote task is restored. Global task files are outside the legacy mount; use them only to explain lost task history and list them in the report. |
+| Legacy canvases (JSON files at the legacy root and in subdirectories), `remote-*GenerationNode` | Each legacy canvas becomes one new canvas `canvases/<canvas-id>/` with `canvas.json` (version 3: `openflowCanvas: true`, `"version": 3`, `id`, `name`, `layout`, `nodes`). Create each generation card as an XML node file under `canvases/<canvas-id>/nodes/<id>.xml`, keeping verifiable prompts and model parameters. Migrate the legacy marker `label` to `name`; when it is missing fill a display name from the purpose. Put generation-card positions in the version 3 `layout` map keyed by node ID. Turn connections with a clear data meaning into `<inputs>` bindings or prompt references. Keep free-form `media`, `note`, and `previz` cards in `nodes`. Keep positions, but drop legacy group cards and entity-reference cards from both `layout` and `nodes`; never write group or reference nodes, and do not write edges into the canvas. |
+| Reference nodes or text for characters, scenes, props, styles, and voices | Create global Library entities under `entities/` when the evidence is sufficient. Use `id="default"` for the base appearance and explicit variant IDs for other appearances. Reference these entities from shot prompts and inputs with `@{<entity-id>}`; do not keep legacy entity-reference cards on any canvas. Content whose classification cannot be confirmed stays as document material and is noted in the report. |
+| Scripts, storyboards, lore, notes, `assets/<node-id>/content.md`, synonymous body text in text nodes | Keep them as global Library Markdown documents under `docs/` with required front matter (`id`, `kind`, `name`, and optional summary/aliases). Split a generation recipe out into a text generation node. With no real file, trust only verifiable inline text. |
+| Legacy script or document text that references a shot or generation node | Reverse the reference: remove the reference from the document and add the matching section reference to the shot node's `<prompt>`, either `@{<doc-id>}` or `@{<doc-id>/<section-anchor>}`. Scripts never reference shots. Add an explicit ` {#<anchor>}` heading anchor in the document when a section is referenced. |
+| `assets/<node-id>/` and readable media the canvas references | Copy validated source media into `media/imports/` and rewrite the entity media bindings and original references. On a path collision, allocate a unique safe name and keep the source-to-target mapping in the report. |
+| Adopted outputs already on disk, and global `mediaTasks/workspace<hash>/task<id>.json` beside the configuration directory | When an adopted text or media file maps uniquely to a target recipe, import it into `media/imports/` and submit the node mapping in the adoption block of the report. After the user confirms, the app writes `canvases/<canvas>/results/` through the managed adoption transaction: media is copied from the imported file into `media/outputs/` and text becomes the output body. The results are unverified and no remote task is restored. Global task files are outside the legacy source directory; use them only to explain lost task history and list them in the report. |
 
-Map only what the source proves. An old canvas edge whose data meaning is unclear stays a connection that cannot be inferred and is named in the report instead of being silently dropped or invented.
+Map only what the source proves. A legacy canvas connection whose data meaning is unclear stays a connection that cannot be inferred and is named in the report instead of being silently dropped or invented.
 
 ## Copy media
 
@@ -50,9 +51,9 @@ Binary files cannot be written as text. To import one validated legacy file, cal
 - `sourcePath`: the read-only source path, for example `legacy/assets/node-1/portrait.png`.
 - `expectedRevision`: `null`.
 
-The app reads the source file and creates the target through its import transaction. If the target already exists the tool returns a collision; choose a unique safe name and record the mapping. Do not import files that are unreadable, outside the mount, or that the new project will not reference.
+The app reads the source file and creates the target through its import transaction. If the target already exists the tool returns a collision; choose a unique safe name and record the mapping. Do not import files that are unreadable, outside `legacy/`, or that the new project will not reference.
 
-When a reference in an entity, node, doc or canvas uses a media path, the file must exist under `media/imports/` or `media/outputs/` before the migration finishes. Prefer `media/imports/` for source media and `media/outputs/` only for adopted outputs.
+When a reference in an entity, node, document, or canvas uses a media path, the file must exist under `media/imports/` or `media/outputs/` before the migration finishes. Prefer `media/imports/` for source media and `media/outputs/` only for adopted outputs.
 
 ## Adopted outputs
 
@@ -72,11 +73,10 @@ An adopted output is a file the legacy project already generated and the user ke
 
 ## Write order
 
-1. Docs first when the project needs a script or lore file that entities and nodes will reference.
-2. Entities for confirmed characters, scenes and props, with the base variant `id="default"` and aliases from the source.
-3. Generation nodes with verifiable prompts, model parameters and structured inputs.
-4. Canvases last, creating the new generation nodes and layout entries while preserving the source layout and grouping.
-5. Re-read and run `semantic_query` with `diagnosticsPath` for every file you wrote or changed. Fix errors and warnings before you report.
+1. Global Library documents first: scripts, storyboards, lore, and notes under `docs/` with front matter, so entities and nodes can reference them. Reverse any legacy document references to shots into shot-to-section references when writing the shot nodes.
+2. Global Library entities for confirmed characters, scenes, props, styles, and voices under `entities/` with the base variant `id="default"`, aliases from the source, and validated media under `media/imports/`.
+3. For each legacy canvas, create its new canvas `canvases/<canvas-id>/canvas.json` with the version 3 schema and `layout` entries for its generation cards (positions preserved; free-form `media`, `note`, `previz` only in `nodes`; no group or entity-reference cards). Then create each generation node XML under `canvases/<canvas-id>/nodes/<id>.xml` with verifiable prompts, model parameters, and structured inputs; reference Library entities/documents and same-canvas nodes only.
+4. Re-read and run `semantic_query` with `diagnosticsPath` for every file you wrote or changed. Fix all errors and warnings before you report. Watch for `project_model.ref.scope_violation` (cross-scope reference) and `project_model.ref.shadowed` (local node ID colliding with a global ID); see `protocol/mentions` for the fixes.
 
 Do not leave partial references. If a target object cannot be created, leave it out of the canvas and report the original location.
 
@@ -87,8 +87,9 @@ Before ending the turn:
 1. Confirm the new project has no semantic diagnostics that block use: no errors and no warnings on managed files.
 2. Confirm every `src` and cover reference resolves to an existing regular file under `media/imports/` or `media/outputs/`.
 3. Confirm the legacy tree is unchanged: you only read under `legacy/`, and no write touched it.
-4. Confirm you did not run paid tasks, generate paid outputs or restore remote history.
+4. Do not run paid tasks, generate paid outputs, or restore remote history.
 5. Confirm every adopted output you imported is listed in the adoption block, and that the block contains no other entry.
+6. Confirm every legacy canvas source path is named in the migration report (for example `legacy/Canvas.json`) so each source canvas is accounted for; the app matches source paths against the report.
 
 The app validates diagnostics and media again. If it reports a problem, fix the new project and report again. The app commits the new project as a checkpoint only after the checks pass and the user confirms the remaining omissions.
 
@@ -96,11 +97,11 @@ The app validates diagnostics and media again. If it reports a problem, fix the 
 
 End the turn with a short report in the user's language. Include:
 
-- What was migrated: canvases, entities, variants, nodes, docs, canvases and media, with the source path and the target path for each group.
+- What was migrated: source canvases and their target `canvases/<canvas-id>/` paths, Library entities and variants, generation nodes, documents, and media, with the source path and target path for each group.
 - Media mapping: every `sourcePath` to target pair, including renamed collisions.
-- Omissions and risks: unreadable files, ambiguous classifications, connections whose data meaning cannot be restored, unavailable providers, credential and endpoint settings, unknown plugin private state, paid tasks, platform sessions that were not restored, paths outside the legacy mount and other out-of-bounds references.
-- Global task files: list every `mediaTasks/workspace<hash>/task<id>.json` file you found beside the configuration directory and explain what it says about lost task history; do not read it through the legacy mount and do not restore it.
-- Items that need the user: missing files, id collisions, connections that need a manual decision, and any place where you kept an excerpt of the original text instead of a full mapping.
+- Omissions and risks: unreadable files, ambiguous classifications, connections whose data meaning cannot be restored, unavailable providers, credential and endpoint settings, unknown plugin private state, paid tasks, platform sessions that were not restored, paths outside `legacy/`, and other out-of-bounds references.
+- Global task files: list every `mediaTasks/workspace<hash>/task<id>.json` file you found beside the configuration directory and explain what it says about lost task history; do not read it through `legacy/` and do not restore it.
+- Items that need the user: missing files, ID collisions, connections that need a manual decision, and any place where you kept an excerpt of the original text instead of a full mapping.
 - What you deliberately did not invent or generate: assets, names, prompts, relations, paid outputs and remote task records.
 
 Never claim a migration succeeded when a step failed, and never claim the source was untouched when you are not sure. State exactly what you verified and what remains open.

@@ -2,22 +2,36 @@
 name: protocol/manifest
 description: 'Openflow V3 project manifest schema in openflow.toml: schema_version, metadata, creative_defaults, and model_defaults.'
 metadata:
-  version: "2.0.0"
+  version: "3.0.0"
   displayName: Project manifest protocol
   author: Openflow
 ---
 
 # Project Manifest Protocol (`openflow.toml`)
 
+Only `schema_version = 3` is accepted; other versions are rejected without migration in place. The manifest is the single project metadata file at the project root. It holds no credentials, endpoints, or user settings.
+
 ## Schema
 
-- `schema_version`: must be `3`.
-- Top-level fields: `id` (UUID), `name`, optional `aliases` (string array), optional `description`, optional `cover` (`media/imports/...` or `media/outputs/...`), `created_at` (RFC 3339), `created_with`.
-- `[creative_defaults]`: `aspect_ratio`, `resolution`, `fps` (integer), `language`.
-- `[model_defaults]`: paired `<task>_provider` and `<task>_model` for `text`, `image`, `video`, and `audio`.
-- Preserve `schema_version`, `id`, `created_at`, and `created_with` when updating metadata or defaults.
+Required keys:
 
-## Minimal Valid Example
+- `schema_version` (app-owned): integer `3`.
+- `id` (app-owned): lowercase hyphenated UUID v7.
+- `name`: non-empty display name.
+- `created_at` (app-owned): RFC 3339 timestamp.
+- `created_with` (app-owned): application version at creation.
+- `[creative_defaults]`: `aspect_ratio` (`"16:9"`), `resolution` (`"1080p"`), `fps` (positive integer), and `language` (BCP 47 language tag). All four are required.
+
+Optional keys:
+
+- `aliases`: string array of alternate search names (at most 8).
+- `description`: UTF-8 text.
+- `cover`: project-relative image path under `media/imports/` or `media/outputs/`.
+- `[model_defaults]`: paired `<task>_provider` and `<task>_model` entries for `text`, `image`, `video`, and `audio`. Write both halves of a pair or omit both.
+
+Unknown keys, duplicate keys, wrong types, missing required keys, and incomplete model pairs are rejected with a field diagnostic. Preserve the app-owned fields (`schema_version`, `id`, `created_at`, `created_with`) when editing metadata or defaults; agents may edit only the user/agent-owned fields through the normal file tools. A write that changes an app-owned field fails manifest validation and keeps the original file.
+
+## Minimal example
 
 ```toml
 schema_version = 3

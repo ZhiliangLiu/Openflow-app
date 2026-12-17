@@ -139,13 +139,13 @@ Before each style image or rerun, follow [generation authorization](methods/canv
 
 **They look at the image.** If they approve, freeze it; if they point out what does not look right, **change the text and regenerate this image, do not change the image**; if they cannot say, ask them to point at one thing that is wrong, then change one sentence.
 
-**It can be skipped.** If the user says they do not need to see the image, are short of time, or trust you, confirm the text version and tell them they can flag anything that looks wrong later. In the same round, record "Art style: user confirmed without viewing an image" in the existing `## Production preferences` section of AGENTS.md (or the equivalent section in the project language). When the project content language is Chinese, write that note in Chinese. If the section cannot be written, use the project working draft. Keep the note out of the style text because asset prompts copy the style lines verbatim.
+**It can be skipped.** If the user says they do not need to see the image, are short of time, or trust you, confirm the text version and tell them they can flag anything that looks wrong later. In the same round, record "Art style: user confirmed without viewing an image" in the existing `## Production preferences` section of AGENTS.md (or the equivalent section in the project language). When the project content language is Chinese, write that note in Chinese. If the section cannot be written, use the project working draft. Keep the note out of the style entity description because asset prompts reference the style entity.
 
 **Rule out interference before judging.** First equalise scene complexity and randomness, then judge whether the prompt is the problem.
 
 ## 9. Freezing
 
-Once final, each line is a constant for the whole film. Copy the selected lines into prompts as described in [asset image prompt structure](methods/formatRules/assets.md).
+Once final, each line is a constant for the whole film. Save it as the Library style entity's description (section 10) and reference it from prompts as described in [asset image prompt structure](methods/formatRules/assets.md).
 
 Rewriting with synonyms makes constraints drift, and it is not worth gambling a whole film on it.
 
@@ -154,21 +154,22 @@ Two answers inside one block still wobble when you paste the same block, and it 
 
 Use one language for the frozen style text. Pasting both side by side means rewriting in every shot.
 
-## 10. Landing it: write into the project directory's AGENTS.md
+## 10. Landing it: save the style in the Library
 
-Once final, the style text is written permanently into **the project directory's AGENTS.md** (at the same level as the canvas), not scattered through prompts or storyboard cards.
+Once final, save the style text in the global Library as a style entity under `entities/<style-id>.xml` with `kind="style"` (read [protocol/entity](../../protocol/entity/SKILL.md) before writing). The style entity is visible from every canvas and appears in a canvas reference rail whenever a generation node uses it; never store the style text in AGENTS.md or in a canvas note.
 
-- Use the existing style section, `## Art style` (or the equivalent heading in the project language). In a new project use the heading in [preferences](preferences.md). Put only the final text in its body, one axis per line with the axis name at the start, and delete axes this film does not use; do not write story, dialogue, storyboards or assets, or explanations, nor notes such as the confirmation date, the user's exact words or "confirmed as text".
-- The style section stores text only: the confirmation image is not written into AGENTS.md, not attached to the canvas, not used as a reference image and not added to the asset library.
-- What lands on disk is the text they saw and approved, unchanged. If you want to change one sentence before writing, show them the full revised text first and write only after they agree. After writing, read the section back and compare it character by character with the approved text; rewrite if a single character differs.
-- For a film that generates no images at all, this section records the style of text cards, subtitles and packaging (typeface, size, colour, position), and no confirmation image is produced.
+- Put the final text in the default variant's `<desc>`: one axis per line with the axis name at the start, deleting axes this film does not use; do not write story, dialogue, storyboards or assets, or explanations, nor notes such as the confirmation date, the user's exact words or "confirmed as text".
+- Reference it in prompts with `@{<style-id>}` (or `@{<style-id>#desc}` for description text only). When an image type needs only a subset of axes, create a variant holding those selected lines (for example `id="sheet"` or `id="scene"`) and reference `@{<style-id>/<variant>}`; never paste the style text into prompts.
+- The confirmation image is evidence, not the carrier. If the user keeps it, save an adopted image into the style entity's variant (Save to entity or Save as new variant); the app copies it into `media/imports/` and prompts referencing the entity then bind it as the style reference automatically when the model accepts one.
+- What lands on disk is the text they saw and approved, unchanged. If you want to change one sentence before writing, show them the full revised text first and write only after they agree. After writing, read the entity description back and compare it character by character with the approved text; rewrite if a single character differs.
+- For a film that generates no images at all, the style entity records the style of text cards, subtitles and packaging (typeface, size, colour, position), and no confirmation image is produced.
 - For a film that is mainly live action with generation only filling insert shots, write this text from the existing live-action footage (light, colour tone, grain, lens character), and at confirmation compare the generated image side by side with a live-action screenshot.
-- Keep the rest of AGENTS.md (model, aspect ratio, production preferences and anything the user wrote); change only the style section.
-- It is the film's single source: each asset image prompt copies the lines its type needs from this section, verbatim, without a separate copy or rewrite. Video prompts do not paste the style text; the visual style comes in through the already fixed reference images. Only when one video has no reference images at all is the style text pasted at the start.
-- To change the style, change only this section and then redo what is affected; do not go through dozens of prompts changing words one by one.
-- Before writing to disk, check six things: is it the final version; are there leftover pointers (titles, director names, reference images, words like "Chinese-animation feel"); have storyboards or dialogue leaked in; are there negative sentences (those beginning with "no", "without", "don't", "avoid" or "not" — rewrite them positively); are there ambiguous values or words that cannot be pictured ("seven or eight heads tall", "cinematic feel"); does it name this film's locations, props or characters ("roller shutter door", "electric scooter", "cat hair") — the style section says how to draw, not what to draw, so write materials in general terms such as "metal with rust and scratches"; weather (rain, snow), location types (street scene, street-front shop) and specific objects (cardboard box, phone screen, light box) also count as "what to draw" and belong in scenes and prompts, not in the style section.
+- Keep the rest of AGENTS.md (model, aspect ratio, production preferences and anything the user wrote) and record the style entity ID under `## Style`; change only the style entity when the style changes.
+- It is the film's single source: each asset image prompt references the style entity or its image-type variant instead of copying the text. Video prompts do not paste the style text; the visual style comes in through the already fixed reference images and style entity reference. Only when one video has no reference images at all is the style reference added at the start.
+- To change the style, change only the style entity and then redo what is affected; do not go through dozens of prompts changing words one by one.
+- Before writing to disk, check six things: is it the final version; are there leftover pointers (titles, director names, reference images, words like "Chinese-animation feel"); have storyboards or dialogue leaked in; are there negative sentences (those beginning with "no", "without", "don't", "avoid" or "not" — rewrite them positively); are there ambiguous values or words that cannot be pictured ("seven or eight heads tall", "cinematic feel"); does it name this film's locations, props or characters ("roller shutter door", "electric scooter", "cat hair") — the style entity says how to draw, not what to draw, so write materials in general terms such as "metal with rust and scratches"; weather (rain, snow), location types (street scene, street-front shop) and specific objects (cardboard box, phone screen, light box) also count as "what to draw" and belong in scenes and prompts, not in the style entity.
 
-In the same round, create an art style note node on the current canvas with `addCanvasNode` and put the style text in its `data.text`; verify the saved text as described in [saving finalized work](methods/canvasAndDelivery.md#6-saving-finalized-work). The `AGENTS.md` section stays the source of truth, so update the note from it when the text changes. If note creation is unavailable, tell the user once that the art style is stored in AGENTS.md for now.
+In the same round, verify the saved text as described in [saving finalized work](methods/canvasAndDelivery.md#6-saving-finalized-work).
 
 ## 11. What not to do
 
@@ -181,7 +182,7 @@ In the same round, create an art style note node on the current canvas with `add
 - Do not use "the same block" in place of "single value"
 - Do not run two languages side by side
 - Do not rely on rolling several times and hoping
-- Do not scatter the style into each storyboard card (store a single copy in `AGENTS.md`, mount it as a canvas note, and copy from there when producing asset images)
-- Do not paste the whole style block into an asset prompt by default; select the lines by image type ([asset image prompt structure](methods/formatRules/assets.md))
+- Do not scatter the style into each storyboard card or canvas note (keep one style entity in the Library and reference it from prompts)
+- Do not paste the style text into an asset prompt; reference the style entity or its image-type variant ([asset image prompt structure](methods/formatRules/assets.md))
 - Follow the language rule in section 7. MiniMax H3 key names, tags, and vocabulary lists are model syntax.
 - Do not promise 100% consistency

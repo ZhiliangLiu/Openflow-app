@@ -2,7 +2,7 @@
 
 The light-and-color method shared by assets and shots: how many layers color has, where light comes from, how to write it into prompts, and how to avoid jumps across shots.
 
-The art style text frozen in the project `AGENTS.md` governs "what this film looks like"; this document governs "how this shot's light and color land within the art style" and does not change the art style.
+The art style text frozen in the Library style entity (`entities/<style-id>.xml`) governs "what this film looks like"; this document governs "how this shot's light and color land within the art style" and does not change the art style.
 
 ## 1. Separate three layers: base color, lit response, grading
 

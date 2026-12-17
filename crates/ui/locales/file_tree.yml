@@ -15,38 +15,38 @@ file_tree.skill.protocol_entity:
   en: "Entity XML protocol"
   zh-CN: "实体 XML 协议"
 file_tree.skill.protocol_entity.description:
-  en: "Openflow V2 entity XML schema under entities/*.xml: kinds, variants, media bindings, aliases, and validation rules."
-  zh-CN: "entities/*.xml 下的 Openflow V2 实体 XML 架构：种类、变体、媒体绑定、别名与校验规则。"
+  en: "Openflow V3 entity XML schema in the global Library under entities/**/*.xml: kinds, variants, media bindings, aliases, and validation rules."
+  zh-CN: "entities/**/*.xml 下的 Openflow V3 全局 Library 实体 XML 架构：种类、变体、媒体绑定、别名与校验规则。"
 file_tree.skill.protocol_gen_node:
   en: "Generation node XML protocol"
   zh-CN: "生成节点 XML 协议"
 file_tree.skill.protocol_gen_node.description:
-  en: "Openflow V2 generation node XML schema under nodes/*.xml: text-gen, image-gen, video-gen, audio-gen, params, inputs, prompt, and markers."
-  zh-CN: "nodes/*.xml 下的 Openflow V2 生成节点 XML 架构：text-gen、image-gen、video-gen、audio-gen、参数、输入、提示词与标记。"
+  en: "Openflow V3 generation node XML schema for canvases/<canvas>/nodes/<id>.xml and Inspector scratch nodes: text-gen, image-gen, video-gen, audio-gen, params, inputs, prompt, and markers."
+  zh-CN: "canvases/<canvas>/nodes/<id>.xml 与 Inspector 临时节点的 Openflow V3 生成节点 XML 架构：text-gen、image-gen、video-gen、audio-gen、参数、输入、提示词与标记。"
 file_tree.skill.protocol_doc:
   en: "Document Markdown protocol"
   zh-CN: "文档 Markdown 协议"
 file_tree.skill.protocol_doc.description:
-  en: "Openflow V2 document format under docs/*.md: YAML front matter, symbol IDs, heading anchors, and cross-references."
-  zh-CN: "docs/*.md 下的 Openflow V2 文档格式：YAML front matter、符号 ID、标题锚点与交叉引用。"
+  en: "Openflow V3 document format under docs/**/*.md: YAML front matter, symbol IDs, heading anchors, and scope-aware references."
+  zh-CN: "docs/**/*.md 下的 Openflow V3 文档格式：YAML front matter、符号 ID、标题锚点与按作用域解析的引用。"
 file_tree.skill.protocol_mentions:
   en: "Mentions and selectors protocol"
   zh-CN: "语义引用与选择器协议"
 file_tree.skill.protocol_mentions.description:
-  en: "Openflow V2 semantic reference syntax @{...}: symbol addresses, media paths, and #selectors."
-  zh-CN: "Openflow V2 语义引用语法 @{...}：符号地址、媒体路径与 #选择器。"
+  en: "Openflow V3 semantic reference syntax @{...}, selectors, scope rules, and fixes for scope diagnostics."
+  zh-CN: "Openflow V3 语义引用语法 @{...}、选择符、作用域规则与作用域诊断修复。"
 file_tree.skill.protocol_canvas:
-  en: "Canvas V2 view protocol"
-  zh-CN: "画布 V2 纯视图协议"
+  en: "Canvas V3 view protocol"
+  zh-CN: "画布 V3 纯视图协议"
 file_tree.skill.protocol_canvas.description:
-  en: "Openflow V2 pure-view canvas model under canvases/*.json: node types, layout tools, and separation from semantic data."
-  zh-CN: "canvases/*.json 下的 Openflow V2 纯视图画布模型：节点类型、布局工具以及与语义数据的分离。"
+  en: "Openflow V3 pure-view canvas under canvases/<canvas>/canvas.json: layout entries, free-form nodes, canvas tools, and derived generation cards."
+  zh-CN: "canvases/<canvas>/canvas.json 下的 Openflow V3 纯视图画布：布局条目、自由节点、画布工具与派生生成卡片。"
 file_tree.skill.protocol_manifest:
   en: "Project manifest protocol"
   zh-CN: "项目清单协议"
 file_tree.skill.protocol_manifest.description:
-  en: "Openflow V2 project manifest schema in openflow.toml: schema_version, metadata, creative_defaults, and model_defaults."
-  zh-CN: "openflow.toml 中的 Openflow V2 项目清单架构：schema_version、metadata、creative_defaults 与 model_defaults。"
+  en: "Openflow V3 project manifest schema in openflow.toml: schema_version, metadata, creative_defaults, and model_defaults."
+  zh-CN: "openflow.toml 中的 Openflow V3 项目清单架构：schema_version、metadata、creative_defaults 与 model_defaults。"
 file_tree.skill.workflow:
   en: "Video production workflow"
   zh-CN: "视频制作工作流"
@@ -57,14 +57,14 @@ file_tree.skill.asset_design:
   en: "Asset design"
   zh-CN: "资产设计"
 file_tree.skill.asset_design.description:
-  en: "Extract, define, and maintain reusable project entities (character, location, prop, style, voice) and their variants in Openflow V2."
-  zh-CN: "在 Openflow V2 中提取、定义并维护可复用的项目实体（人物、地点、道具、风格、声音）及其变体。"
+  en: "Extract, define, and maintain reusable Library entities (character, location, prop, style, voice) under entities/**/*.xml and their canvas reference-sheet generation nodes in Openflow V3."
+  zh-CN: "在 Openflow V3 中提取、定义并维护 entities/**/*.xml 下的全局 Library 实体（人物、地点、道具、风格、声音）及其画布参考图生成节点。"
 file_tree.skill.storyboard_shot:
   en: "Storyboard and shot design"
   zh-CN: "分镜与镜头设计"
 file_tree.skill.storyboard_shot.description:
-  en: "Break scripts into shot tables, define framing, camera movement, and continuity, and materialize shot generation nodes."
-  zh-CN: "把剧本拆成镜头表，定义构图、运镜与连续性，并落地为镜头生成节点。"
+  en: "Break scripts into shot tables in docs/ and materialize approved shots as generation nodes on a canvas."
+  zh-CN: "把剧本拆成 docs/ 下的镜头表，并把已确认的镜头落地为画布上的生成节点。"
 file_tree.skill.video_prompting:
   en: "Video prompt syntax"
   zh-CN: "视频提示词规范"
@@ -81,8 +81,8 @@ file_tree.skill.project_migration:
   en: "Project migration guide"
   zh-CN: "项目迁移指南"
 file_tree.skill.project_migration.description:
-  en: "Migrate a legacy Openflow project into a new semantic project during a supervised migration turn."
-  zh-CN: "在受监督的迁移回合中，将旧版 Openflow 项目迁移为新的语义项目。"
+  en: "Migrate a legacy project into a new semantic Openflow project during a supervised migration turn. Use when the app opens this session for a legacy project, or when a user hands this guide to an external agent that can read the legacy directory and write a new project. Covers the read-only legacy source, Library entities and docs, v3 canvases and nodes, media import, the migration report, and finish checks."
+  zh-CN: "在受监督的迁移回合中把旧版项目迁移到新的语义 Openflow 项目：只读旧版来源、Library 实体与文档、v3 画布与节点、媒体导入、迁移报告与完成检查。"
 file_tree.skill.template_authoring:
   en: "Create template"
   zh-CN: "创建模板"

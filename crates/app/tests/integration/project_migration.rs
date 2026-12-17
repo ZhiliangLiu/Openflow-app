@@ -347,7 +347,7 @@ const IMAGE_NODE: &str = "<image-gen id=\"rainy-night-inn\" name=\"雨夜客栈�
 
 const DOC: &str = "---\nid: opening\nkind: script\nname: 雨夜客栈开场\n---\n\n## 开场旁白 {#s01}\n\n雨落在青石板上，像有人在门外数着更漏。\n";
 
-const CANVAS: &str = "{\"openflowCanvas\":true,\"version\":2,\"id\":\"main\",\"name\":\"雨夜客栈\",\"nodes\":[{\"id\":\"note-1\",\"type\":\"note\",\"position\":{\"x\":120,\"y\":80},\"data\":{\"text\":\"雨夜客栈开场\"}},{\"id\":\"portrait-1\",\"type\":\"media\",\"position\":{\"x\":520,\"y\":80},\"data\":{\"src\":\"media/imports/portrait.png\",\"label\":\"雨夜客栈全景\"}},{\"id\":\"ref-1\",\"type\":\"ref\",\"position\":{\"x\":120,\"y\":300},\"data\":{\"target\":\"linxiao\"}}]}\n";
+const CANVAS: &str = "{\"openflowCanvas\":true,\"version\":3,\"id\":\"main\",\"name\":\"雨夜客栈\",\"layout\":{\"scene-01\":{\"position\":{\"x\":120,\"y\":80}},\"rainy-night-inn\":{\"position\":{\"x\":520,\"y\":80}}},\"nodes\":[{\"id\":\"note-1\",\"type\":\"note\",\"position\":{\"x\":120,\"y\":80},\"data\":{\"text\":\"雨夜客栈开场\"}},{\"id\":\"portrait-1\",\"type\":\"media\",\"position\":{\"x\":520,\"y\":80},\"data\":{\"src\":\"media/imports/portrait.png\",\"label\":\"雨夜客栈全景\"}}]}\n";
 
 #[tokio::test]
 async fn migration_replays_reads_imports_writes_and_checkpoints_without_touching_the_source() {

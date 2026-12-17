@@ -21,7 +21,7 @@ A constant = text that must be identical character for character across two or m
 
 - **Each constant appears only once within one prompt**; when reused across shots or clips, the copy matches the source exactly.
 - Do not write synonymous variants: mixing "fully matches the reference", "highly faithful", and "consistent with the reference" makes the model resample from new wording each time, and the face changes by the second shot.
-- Style text goes only into asset image prompts; each prompt copies verbatim from `AGENTS.md` only the lines its image type needs ([asset image prompt structure](formatRules/assets.md)), not rewritten and not from memory. Never paste the whole block by default. Video prompts do not paste the style, because the style is brought in by the already-fixed reference images, and only the one video with no reference images at all pastes it.
+- Style guidance goes into asset image prompts through the Library style entity reference (`@{<style-id>}` or an image-type style variant) ([asset image prompt structure](formatRules/assets.md)); never paste the style text and never use a canvas style card or note. Video prompts do not paste the style, because the style is brought in by the already-fixed reference images, and only the one video with no reference images at all references the style entity at the start.
 - A constant is a function, not a spell: identity can be locked with a fixed lock sentence, or through the role sentence of each reference ("this provides only this face, not the camera position"). Either works; the function cannot be empty.
 
 ## 3. Context isolation: every prompt is a sealed file
@@ -101,7 +101,7 @@ The quality ending is only one line and does not replace the description of came
 
 ## 8. Scan before delivery
 
-- [ ] The asset image prompt carries exactly the style lines its type needs ([asset image prompt structure](formatRules/assets.md)), copied verbatim from `AGENTS.md`; the video prompt does not paste the style (except the one with no reference images at all)
+- [ ] The asset image prompt references the Library style entity (or its image-type variant) needed for its type ([asset image prompt structure](formatRules/assets.md)) and does not paste style text; the video prompt does not paste the style (except the one with no reference images at all, which references the style entity at the start)
 - [ ] Each constant appears only once and matches the source character for character
 - [ ] No context words (before, again, continue from the previous shot, same as above)
 - [ ] The descriptive body has no negative main clauses; negatives use only one form

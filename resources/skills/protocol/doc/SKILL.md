@@ -1,32 +1,37 @@
 ---
 name: protocol/doc
-description: 'Openflow V3 document format under docs/*.md: YAML front matter, symbol IDs, heading anchors, and cross-references.'
+description: 'Openflow V3 document format under docs/**/*.md: YAML front matter, symbol IDs, heading anchors, and scope-aware references.'
 metadata:
-  version: "2.0.0"
+  version: "3.0.0"
   displayName: Document Markdown protocol
   author: Openflow
 ---
 
-# Document Protocol (`docs/*.md`)
+# Document Protocol (`docs/**/*.md`)
 
-## Schema
+Documents are global Library objects. They live anywhere under `docs/` and are visible from every canvas. A document should not contain generation recipes or model parameters; write executable recipes as generation nodes under [protocol/gen-node](../gen-node/SKILL.md).
 
-- Documents under `docs/` are UTF-8 Markdown (`.md`) files with required YAML front matter delimited by `---`.
-- Front matter fields:
-  - `id`: globally unique symbol ID (lowercase ASCII slug, not `default`).
-  - `kind`: one of `script`, `storyboard`, `lore`, `notes`.
-  - `name`: human-readable document title.
-  - `aliases`: optional YAML list of alternate search names (at most 8).
-  - `summary`: optional one-line summary.
-- Section anchors:
-  - A heading is addressable only when it ends with an explicit `{#<anchor>}` token, as `@{<doc-id>/<anchor>}`.
-  - A heading without an anchor cannot be referenced.
-  - Keep anchors stable once referenced by generation nodes.
-- Scope:
-  - Use `docs/*.md` for scripts, storyboards, outlines, lore, and production notes.
-  - Do not store generation recipes or model parameters in `docs/`; place executable recipes in `canvases/<canvas>/nodes/*.xml`.
+## Front matter
 
-## Minimal Valid Example
+UTF-8 Markdown files under `docs/` (`.md`) require YAML front matter delimited by `---`. Accepted keys:
+
+- `id` (required): globally unique symbol ID matching the project ID rules; it shares the project namespace with entity roots.
+- `kind` (required): one of `script`, `storyboard`, `lore`, or `notes`.
+- `name` (required): display title.
+- `summary` (optional): one-line summary string.
+- `aliases` (optional): list of alternate search names, at most 8.
+- `section_aliases` (optional): mapping from an existing explicit section anchor ID to its list of aliases.
+
+Unknown keys, duplicate keys, YAML tags or anchors, YAML alias references, and multiple documents are rejected.
+
+## Sections and references
+
+- A heading is addressable only when it ends with an explicit ` {#<id>}` anchor, for example `## Opening {#s01}`; `@{<doc-id>/<anchor>}` targets that section and `@{<doc-id>}` targets the document root. A heading without an anchor cannot be referenced. Keep referenced anchors stable.
+- A section starts at its heading and ends at the next heading of the same or higher level or the end of the file; nested sections can each be addressed. The visible heading text before the anchor is the section name.
+- Phrases that look like references inside fenced code, indented code, inline code, HTML, and link destinations are not references. Write a literal `@{` in Markdown as `\@{`.
+- References follow [protocol/mentions](../mentions/SKILL.md). Specifically, scripts never reference shots: shot generation nodes reference scripts with `@{<doc-id>}` or `@{<doc-id>/<anchor>}`. A reference from a document to a generation node is diagnosed as `project_model.ref.scope_violation` (or `project_model.ref.root_missing` after the node moves); fix it by removing the document reference and adding the section reference to the shot prompt.
+
+## Minimal example
 
 ```markdown
 ---
@@ -38,15 +43,15 @@ aliases:
 summary: Rainy night arrival at the inn.
 ---
 
-## s01 {#s01}
+## Opening {#s01}
 
 Exterior, inn entrance, night. @{linxiao} steps under the eaves.
 ```
 
-## Common Errors
+## Common errors
 
 - Writing XML files under `docs/` instead of Markdown.
-- Omitting required `id`, `kind` or `name` front matter.
-- Omitting the `{#anchor}` token on a heading that other files reference.
-- Reusing a symbol `id` already taken by an entity or generation node.
-- Renaming anchors without updating `@{<doc-id>/<anchor>}` callers (use `semantic_rename` when renaming symbols).
+- Omitting required `id`, `kind`, or `name`.
+- Referencing a heading without `{#anchor}`, or renaming an anchor without updating callers (use `semantic_rename` for symbols and sections).
+- Reusing a symbol `id` already taken by another global document or entity root.
+- Putting generation recipes or model parameters in a document instead of a generation node.

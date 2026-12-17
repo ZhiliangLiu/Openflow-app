@@ -1,8 +1,8 @@
 ---
 name: storyboard-shot
-description: 'Break scripts into shot tables, define framing, camera movement, and continuity, and materialize shot generation nodes.'
+description: 'Break scripts into shot tables in docs/ and materialize approved shots as generation nodes on a canvas.'
 metadata:
-  version: "2.0.0"
+  version: "3.0.0"
   displayName: Storyboard and shot design
   author: Openflow
 ---
@@ -11,20 +11,22 @@ metadata:
 
 ## Scope
 
-Use for converting confirmed scripts into structured shot tables under `docs/*.md` and translating approved shots into `canvases/<canvas>/nodes/*.xml` generation nodes.
+Use for converting confirmed scripts into structured shot tables as global Library documents under `docs/**/*.md`, and translating approved shots into generation nodes under `canvases/<canvas>/nodes/<id>.xml` on the production unit's canvas. Scripts never reference shots; shots reference script sections.
 
 ## Rules
 
-1. Read `protocol/doc`, `protocol/gen-node`, and `protocol/mentions` before writing files. Run `semantic_query` to verify all referenced entity and doc IDs.
-2. Required columns per shot in `docs/*.md`:
+1. Read `protocol/doc`, `protocol/gen-node`, and `protocol/mentions` before writing files. Run `semantic_query` to verify referenced entity and document IDs; pass `canvas` when checking nodes on a production-unit canvas.
+2. Write the shot table as a Markdown document under `docs/` with required front matter (`id`, `kind: storyboard` or the script's document, `name`). Required columns per shot:
    - Shot ID, duration, shot size, camera angle, camera movement, visible action, dialogue/audio cue, referenced assets (`@{...}`).
-3. Continuity checks:
+3. Script ↔ shot link: each shot node references its script document or anchored section with `@{<script-id>}` or `@{<script-id>/<anchor>}`, for example `@{ep01-script/s02}`. Add an explicit ` {#anchor}` on the script heading; never write a shot reference into the script.
+4. Continuity checks:
    - Maintain screen direction (180-degree line), character wardrobe/prop state, lighting direction, and spatial landmarks across adjacent shots.
    - Specify exact entry/exit framing when cutting between wide, medium, and close-up shots.
-4. Separation of concerns:
+5. Separation of concerns:
    - Keep camera position, focal length, and cut points in the storyboard and shot nodes, not in the base script.
-   - Reference confirmed entities via `@{id}` or `@{id/variant}` instead of duplicating appearance paragraphs across every shot.
-5. Wait for user confirmation of the shot table before generating keyframe or video batches.
+   - Reference confirmed Library entities via `@{id}` or `@{id/variant}` instead of duplicating appearance paragraphs across every shot.
+6. Materialize each approved shot as a generation node XML file under `canvases/<canvas>/nodes/<id>.xml` on its production-unit canvas; one file is one card. Keep its prompt and `<inputs>` self-contained; avoid copying node IDs to another canvas (promote results into an entity variant instead).
+7. Wait for user confirmation of the shot table before generating keyframe or video batches.
 
 ## Default Templates
 

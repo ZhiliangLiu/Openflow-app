@@ -118,6 +118,6 @@ The rule library is a scar log, not an aesthetic manifesto: only judgments of th
 
 1. Will it recur across shots? Record one-off cases only in the log.
 2. Can it be tied to a specific block or slot? If you cannot answer "where to change it", do not write it.
-3. Does it hold only for this film? If yes, write it into the project status file or a rules node on the canvas; only if it holds across films may you propose improving this skill's methodology.
+3. Does it hold only for this film? If yes, write it into the production notes document under `docs/` in the Library; only if it holds across films may you propose improving this skill's methodology.
 
 Entries are always three-part: **symptom → fix → which block to put it in**. Append new entries for new pitfalls; do not reorder or delete old entries. Writing a rule does not mean it is followed: periodically review a few passed prompts, patch rules that were not executed, and do not treat "written into the document" as "in effect".

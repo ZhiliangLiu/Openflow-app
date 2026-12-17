@@ -2,7 +2,7 @@
 
 Format and usage of MiniMax H3 video prompts. H3 reads the prompt as one timeline in order and generates audio and picture in the same pass. Always write emotion as body part, order and degree; do not write abstract emotion words.
 
-Inside Openflow `canvases/<canvas>/nodes/*.xml`, always write `@{...}` semantic references in `<prompt>`; Openflow compiles them to `<Picture N>` / `<Video N>` / `<Audio N>` automatically, so never hand-write those tags in XML. For shots over 15 seconds or multi-segment chaining, use a 20-step quality tier (`MiniMax-H3`, not Turbo/Lite) and follow [long-video-chaining](../../../../long-video-chaining/SKILL.md) for FL2V vs R2V mutual exclusion and handover wiring.
+Inside a generation node XML file under `canvases/<canvas>/nodes/<id>.xml`, always write `@{...}` semantic references in `<prompt>`; Openflow compiles them to `<Picture N>` / `<Video N>` / `<Audio N>` automatically, so never hand-write those tags in XML. For shots over 15 seconds or multi-segment chaining, use a 20-step quality tier (`MiniMax-H3`, not Turbo/Lite) and follow [long-video-chaining](../../../../long-video-chaining/SKILL.md) for FL2V vs R2V mutual exclusion and handover wiring.
 
 **For the H3 model prompt:** key names, shot markers, tags, vocabulary and fixed sentences are the model's fixed syntax and must be used in English as-is — do not translate them, change case, or coin new words. The narration inside key values follows the project content language; for a Chinese-language project, write it in Chinese.
 
@@ -215,9 +215,9 @@ One-sentence final check: mentally walk through shot by shot; in every shot you 
 
 Check every item before handing off each prompt. Report the result in the reply, one item per line, writing the basis for each item (for example "reference numbers: this prompt uses 1–3 consecutively, definitions consistent with the body"); write "unchecked" when unsure, do not write a vague "all passed", do not merge them into one paragraph; do not paste them into the prompt body.
 
-- [ ] The complete prompt text is saved somewhere: a shot card note node on the canvas, or a working draft file in the project directory; not only in the conversation
+- [ ] The complete prompt text is saved somewhere: in the generation node XML under `canvases/<canvas>/nodes/`, or in a working draft file in the project directory; not only in the conversation
 - [ ] When several prompts are written in one file, each is a complete text usable on its own: do not write "same as the previous one"
-- [ ] The description does not paste art style text and does not restate the art style (the reference image already carries the style); only when this prompt has no reference image at all, put the art style text at the beginning of the first description key (`integrated_multimodal_description` for three keys, `detailed_description` for six keys), and it must be word-for-word identical to `## Art style` in `AGENTS.md`
+- [ ] The description does not paste art style text and does not restate the art style (the reference image already carries the style); only when this prompt has no reference image at all, put the Library style entity reference or its approved description at the beginning of the first description key (`integrated_multimodal_description` for three keys, `detailed_description` for six keys), matching the style entity description word for word
 - [ ] Key names, tags and fixed vocabulary are written in English as in this document, and the key order is unchanged
 - [ ] Negations appear only as prose at the end of the description; the rest of the body is positive state
 - [ ] Check the opening against the first beat shot by shot: actions already completed in the opening are not done again in the description; the character's position and facing (face, torso, vehicle front) stay consistent
