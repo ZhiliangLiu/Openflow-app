@@ -1573,6 +1573,82 @@ async fn unrelated_snapshot_refresh_keeps_candidates_adoptable() {
 }
 
 #[tokio::test]
+async fn adoption_accepts_legacy_dependency_fingerprint() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("legacy-fingerprint");
+    create_node_project(&handle, &directory, "legacy", "legacy NODE_LEGACY").await;
+    provider.set_project_directory(directory.clone());
+    provider.push_complete("NODE_LEGACY", b"legacy take");
+    let node = node_key("legacy");
+    let quote = handle
+        .plan_semantic_node(node.clone())
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan node");
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary");
+    let take = summary.outcomes()[0].candidates()[0].clone();
+    let scope = handle.capture_semantic_run_scope().expect("scope");
+    let legacy_fingerprint = match handle
+        .prepare_semantic_generation(&scope, &node, &CancellationToken::new())
+        .await
+        .expect("prepare")
+    {
+        app::PreparedSemanticGeneration::Ready(prepared) => {
+            prepared.legacy_fingerprint().to_owned()
+        }
+        _ => panic!("expected a ready generation plan"),
+    };
+    let record_path = directory
+        .join(".openflow/tasks")
+        .join(format!("{}.json", take.task().as_str()));
+    let mut record: Value =
+        serde_json::from_str(&std::fs::read_to_string(&record_path).expect("task record"))
+            .expect("task record json");
+    let current_fingerprint = record["fingerprint"]
+        .as_str()
+        .expect("task record fingerprint")
+        .to_owned();
+    assert_eq!(
+        record["dependencyFingerprint"].as_str(),
+        Some(current_fingerprint.as_str())
+    );
+    assert_ne!(current_fingerprint, legacy_fingerprint);
+    assert!(record.get("legacyFingerprint").is_none());
+    record["dependencyFingerprint"] = Value::String(legacy_fingerprint.clone());
+    std::fs::write(
+        &record_path,
+        serde_json::to_vec_pretty(&record).expect("task record json"),
+    )
+    .expect("write task record");
+    adopt_candidate(&handle, node, take)
+        .await
+        .expect("legacy dependency fingerprint matches the current compile");
+    assert!(directory.join("canvases/main/results/legacy.json").is_file());
+    let binding_path = directory.join(".openflow/tasks/adoptions/canvas/main/legacy.json");
+    let binding: Value =
+        serde_json::from_str(&std::fs::read_to_string(&binding_path).expect("adoption binding"))
+            .expect("adoption binding json");
+    assert_eq!(
+        binding["runFingerprint"].as_str(),
+        Some(current_fingerprint.as_str())
+    );
+    assert_ne!(
+        binding["runFingerprint"].as_str(),
+        Some(legacy_fingerprint.as_str())
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn adoption_rejects_changed_compiled_dependencies() {
     let temp = tempfile::tempdir().expect("temp");
     let facts = Arc::new(TestFacts::new());

@@ -784,6 +784,8 @@ struct SemanticTaskRecord {
     #[serde(default = "default_record_scope")]
     scope: String,
     fingerprint: String,
+    #[serde(skip)]
+    legacy_fingerprint: Option<String>,
     provider: StoredProviderIdentity,
     model: String,
     engine: StoredSemanticEngine,
@@ -818,6 +820,11 @@ impl SemanticTaskRecord {
         let scope = SymbolScope::parse(&self.scope).ok()?;
         let id = SymbolId::parse(&self.node).ok()?;
         Some(NodeKey::new(scope, id))
+    }
+
+    fn matches_recorded(&self, recorded: &str) -> bool {
+        self.fingerprint.as_str() == recorded
+            || self.legacy_fingerprint.as_deref() == Some(recorded)
     }
 }
 
@@ -1468,7 +1475,7 @@ impl SemanticTaskStore {
                 }
                 .ok_or_else(|| AppError::from(ProviderError::NotSubmitted))?;
                 if loaded.record.node_key() != record.node_key()
-                    || loaded.record.fingerprint != record.fingerprint
+                    || !record.matches_recorded(&loaded.record.fingerprint)
                     || loaded.record.provider != record.provider
                 {
                     return Err(app_error("app.task_not_resumable"));
@@ -2270,6 +2277,7 @@ fn semantic_record(
         node: attempt.node().id().as_str().to_owned(),
         scope: attempt.node().scope().to_string(),
         fingerprint: attempt.fingerprint().to_owned(),
+        legacy_fingerprint: attempt.legacy_fingerprint().map(str::to_owned),
         provider: StoredProviderIdentity::from_identity(identity),
         model,
         engine,
@@ -3155,7 +3163,7 @@ impl AppHandle {
         };
         if let Some(existing) = existing {
             if existing.record.node_key().as_ref() != Some(attempt.node())
-                || existing.record.fingerprint != attempt.fingerprint()
+                || !attempt.matches_recorded(&existing.record.fingerprint)
                 || !existing.record.provider.matches(&identity)
             {
                 return Err(app_error("app.task_not_resumable"));
@@ -3501,6 +3509,7 @@ impl AppHandle {
             }
             None => false,
         };
+        let mut updated_run_fingerprint: Option<String> = None;
         if !stale_confirmed {
             if !compare_baselines(&workspace, &loaded.record.sources, &cancel).await? {
                 return Err(app_error("project_model.stale_plan"));
@@ -3515,7 +3524,10 @@ impl AppHandle {
                     .await?
                 {
                     PreparedSemanticGeneration::Ready(prepared)
-                        if prepared.fingerprint() == expected => {}
+                        if prepared.matches_recorded(expected) =>
+                    {
+                        updated_run_fingerprint = Some(prepared.fingerprint().to_owned());
+                    }
                     PreparedSemanticGeneration::Ready(_)
                     | PreparedSemanticGeneration::Invalid(_) => {
                         return Err(app_error("project_model.stale_plan"));
@@ -3739,7 +3751,8 @@ impl AppHandle {
             scope: request.node().scope().to_string(),
             task_id: task_id.as_str().to_owned(),
             output_index: index,
-            run_fingerprint: loaded.record.fingerprint.clone(),
+            run_fingerprint: updated_run_fingerprint
+                .unwrap_or_else(|| loaded.record.fingerprint.clone()),
             output_revision,
             consumed_summary,
         };

@@ -469,6 +469,14 @@ impl PreparedSemanticRequest {
         &self.fingerprint
     }
 
+    pub fn legacy_fingerprint(&self) -> &str {
+        self.plan.legacy_fingerprint()
+    }
+
+    pub(crate) fn matches_recorded(&self, recorded: &str) -> bool {
+        self.fingerprint.as_str() == recorded || recorded == self.legacy_fingerprint()
+    }
+
     pub(crate) fn provider(&self) -> &SemanticProviderIdentity {
         &self.provider
     }
@@ -617,6 +625,7 @@ pub(crate) struct SemanticAttempt {
     attempt_id: TaskId,
     node: NodeKey,
     fingerprint: String,
+    legacy_fingerprint: Option<String>,
     dependency_fingerprint: Option<String>,
     approved_quote: RunQuote,
     source_baselines: Vec<SemanticFileBaseline>,
@@ -638,6 +647,7 @@ impl SemanticAttempt {
             attempt_id,
             node,
             fingerprint: fingerprint.into(),
+            legacy_fingerprint: None,
             dependency_fingerprint: None,
             approved_quote,
             source_baselines,
@@ -647,6 +657,11 @@ impl SemanticAttempt {
 
     pub(crate) fn with_dependency_fingerprint(mut self, fingerprint: impl Into<String>) -> Self {
         self.dependency_fingerprint = Some(fingerprint.into());
+        self
+    }
+
+    pub(crate) fn with_legacy_fingerprint(mut self, fingerprint: impl Into<String>) -> Self {
+        self.legacy_fingerprint = Some(fingerprint.into());
         self
     }
 
@@ -668,6 +683,15 @@ impl SemanticAttempt {
 
     pub(crate) fn dependency_fingerprint(&self) -> Option<&str> {
         self.dependency_fingerprint.as_deref()
+    }
+
+    pub(crate) fn legacy_fingerprint(&self) -> Option<&str> {
+        self.legacy_fingerprint.as_deref()
+    }
+
+    pub(crate) fn matches_recorded(&self, recorded: &str) -> bool {
+        self.fingerprint.as_str() == recorded
+            || self.legacy_fingerprint.as_deref() == Some(recorded)
     }
 
     pub(crate) fn approved_quote(&self) -> &RunQuote {
@@ -1593,7 +1617,8 @@ impl AppHandle {
             source_baselines,
             output_baselines,
         )
-        .with_dependency_fingerprint(prepared.fingerprint().to_owned());
+        .with_dependency_fingerprint(prepared.fingerprint().to_owned())
+        .with_legacy_fingerprint(prepared.legacy_fingerprint().to_owned());
         let attempt_id = attempt.attempt_id().clone();
         let candidates = match self
             .execute_semantic_generation(scope, attempt, request, cancel.clone())

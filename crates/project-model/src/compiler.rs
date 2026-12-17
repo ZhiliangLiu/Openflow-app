@@ -13,7 +13,7 @@ use crate::syntax::{self, Address, ReferenceDiagnosticCode, SelectorValue, TimeM
 use roxmltree::{Document, Node};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct UsageSegments {
@@ -3215,7 +3215,7 @@ impl ParameterRule {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ModelSchema {
     pub(crate) provider: String,
@@ -3231,7 +3231,30 @@ pub struct ModelSchema {
     pub(crate) roles: BTreeSet<InputRole>,
     pub(crate) voice_parameter: Option<String>,
     pub(crate) language_parameter: Option<String>,
+    pub(crate) provider_schema_digest: Option<String>,
+    schema_digest_cache: OnceLock<String>,
 }
+
+impl PartialEq for ModelSchema {
+    fn eq(&self, other: &Self) -> bool {
+        self.provider == other.provider
+            && self.model == other.model
+            && self.mode == other.mode
+            && self.catalog_version == other.catalog_version
+            && self.parameters == other.parameters
+            && self.image_slots == other.image_slots
+            && self.video_slots == other.video_slots
+            && self.audio_slots == other.audio_slots
+            && self.style_slots == other.style_slots
+            && self.vision == other.vision
+            && self.roles == other.roles
+            && self.voice_parameter == other.voice_parameter
+            && self.language_parameter == other.language_parameter
+            && self.provider_schema_digest == other.provider_schema_digest
+    }
+}
+
+impl Eq for ModelSchema {}
 
 impl ModelSchema {
     pub fn new(provider: impl Into<String>, model: impl Into<String>) -> Self {
@@ -3249,11 +3272,14 @@ impl ModelSchema {
             roles: BTreeSet::new(),
             voice_parameter: None,
             language_parameter: None,
+            provider_schema_digest: None,
+            schema_digest_cache: OnceLock::new(),
         }
     }
 
     pub fn with_mode(mut self, mode: AudioMode) -> Self {
         self.mode = Some(mode);
+        self.schema_digest_cache = OnceLock::new();
         self
     }
 
@@ -3264,6 +3290,7 @@ impl ModelSchema {
 
     pub fn with_parameter(mut self, name: impl Into<String>, rule: ParameterRule) -> Self {
         self.parameters.insert(name.into(), rule);
+        self.schema_digest_cache = OnceLock::new();
         self
     }
 
@@ -3276,32 +3303,153 @@ impl ModelSchema {
         self.image_slots = image_slots;
         self.video_slots = video_slots;
         self.audio_slots = audio_slots;
+        self.schema_digest_cache = OnceLock::new();
         self
     }
 
     pub fn with_style_slots(mut self, style_slots: usize) -> Self {
         self.style_slots = style_slots;
+        self.schema_digest_cache = OnceLock::new();
         self
     }
 
     pub fn with_vision(mut self, vision: bool) -> Self {
         self.vision = vision;
+        self.schema_digest_cache = OnceLock::new();
         self
     }
 
     pub fn with_role(mut self, role: InputRole) -> Self {
         self.roles.insert(role);
+        self.schema_digest_cache = OnceLock::new();
         self
     }
 
     pub fn with_voice_parameter(mut self, name: impl Into<String>) -> Self {
         self.voice_parameter = Some(name.into());
+        self.schema_digest_cache = OnceLock::new();
         self
     }
 
     pub fn with_language_parameter(mut self, name: impl Into<String>) -> Self {
         self.language_parameter = Some(name.into());
+        self.schema_digest_cache = OnceLock::new();
         self
+    }
+
+    pub fn with_provider_schema_digest(mut self, digest: impl Into<String>) -> Self {
+        self.provider_schema_digest = Some(digest.into());
+        self.schema_digest_cache = OnceLock::new();
+        self
+    }
+
+    fn schema_digest(&self) -> &str {
+        self.schema_digest_cache.get_or_init(|| {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(b"openflow.model-schema.v1");
+            update_hash(&mut hasher, self.provider());
+            update_hash(&mut hasher, self.model());
+            match self.mode {
+                Some(mode) => {
+                    hasher.update(&[1]);
+                    update_hash(&mut hasher, mode.as_str());
+                }
+                None => {
+                    hasher.update(&[0]);
+                }
+            }
+            hasher.update(b"section:parameters");
+            hasher.update(&(self.parameters.len() as u64).to_le_bytes());
+            for (name, rule) in &self.parameters {
+                update_hash(&mut hasher, name);
+                match rule.value_type() {
+                    ParameterValueType::Text => hasher.update(b"parameter:text"),
+                    ParameterValueType::Integer => hasher.update(b"parameter:integer"),
+                    ParameterValueType::Number => hasher.update(b"parameter:number"),
+                    ParameterValueType::Boolean => hasher.update(b"parameter:boolean"),
+                    ParameterValueType::Enum => hasher.update(b"parameter:enum"),
+                };
+                hasher.update(&[rule.required() as u8]);
+                match &rule.allowed_values {
+                    Some(values) => {
+                        hasher.update(&[1]);
+                        hasher.update(&(values.len() as u64).to_le_bytes());
+                        for value in values {
+                            update_hash(&mut hasher, value);
+                        }
+                    }
+                    None => {
+                        hasher.update(&[0]);
+                    }
+                }
+                match rule.numeric_range {
+                    Some((minimum, maximum)) => {
+                        hasher.update(&[1]);
+                        hasher.update(&minimum.to_le_bytes());
+                        hasher.update(&maximum.to_le_bytes());
+                    }
+                    None => {
+                        hasher.update(&[0]);
+                    }
+                }
+                match &rule.default_value {
+                    Some(default) => {
+                        hasher.update(&[1]);
+                        update_hash(&mut hasher, default);
+                    }
+                    None => {
+                        hasher.update(&[0]);
+                    }
+                }
+                match &rule.audio_modes {
+                    Some(modes) => {
+                        hasher.update(&[1]);
+                        hasher.update(&(modes.len() as u64).to_le_bytes());
+                        for mode in modes {
+                            update_hash(&mut hasher, mode.as_str());
+                        }
+                    }
+                    None => {
+                        hasher.update(&[0]);
+                    }
+                }
+            }
+            hasher.update(b"section:slots");
+            hasher.update(&(self.image_slots as u64).to_le_bytes());
+            hasher.update(&(self.video_slots as u64).to_le_bytes());
+            hasher.update(&(self.audio_slots as u64).to_le_bytes());
+            hasher.update(&(self.style_slots as u64).to_le_bytes());
+            hasher.update(&[self.vision as u8]);
+            hasher.update(b"section:roles");
+            hasher.update(&(self.roles.len() as u64).to_le_bytes());
+            for role in &self.roles {
+                update_hash(&mut hasher, role.as_str());
+            }
+            match &self.voice_parameter {
+                Some(parameter) => {
+                    hasher.update(&[1]);
+                    update_hash(&mut hasher, parameter);
+                }
+                None => {
+                    hasher.update(&[0]);
+                }
+            }
+            match &self.language_parameter {
+                Some(parameter) => {
+                    hasher.update(&[1]);
+                    update_hash(&mut hasher, parameter);
+                }
+                None => {
+                    hasher.update(&[0]);
+                }
+            }
+            if let Some(digest) = &self.provider_schema_digest {
+                hasher.update(b"section:provider-schema");
+                update_hash(&mut hasher, digest);
+            }
+            hasher.finalize().to_hex().to_string()
+        })
+        .as_str()
     }
 
     pub fn provider(&self) -> &str {
@@ -5014,6 +5162,7 @@ pub enum CompileResult {
 pub struct CompilePlan {
     pub(crate) node: SymbolId,
     pub(crate) fingerprint: String,
+    pub(crate) legacy_fingerprint: String,
     pub(crate) content_bound: bool,
     pub(crate) prompt: Vec<PromptPart>,
     pub(crate) rendered_prompt: Option<String>,
@@ -5030,6 +5179,14 @@ impl CompilePlan {
 
     pub fn fingerprint(&self) -> &str {
         &self.fingerprint
+    }
+
+    pub fn legacy_fingerprint(&self) -> &str {
+        &self.legacy_fingerprint
+    }
+
+    pub fn matches_recorded(&self, recorded: &str) -> bool {
+        recorded == self.fingerprint.as_str() || recorded == self.legacy_fingerprint.as_str()
     }
 
     pub fn content_bound(&self) -> bool {
@@ -5421,7 +5578,7 @@ fn prompt_parts(
 
 const SLOT_TRANSFORM_VERSION: &str = "openflow.slot-transform.v1";
 
-fn compile_fingerprint(
+fn compile_fingerprints(
     snapshot: &SemanticSnapshot,
     node: &SymbolId,
     schema: &ModelSchema,
@@ -5429,18 +5586,46 @@ fn compile_fingerprint(
     params: &TypedParams,
     parts: &[PromptPart],
     slots: &[BoundSlot],
-) -> String {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"openflow.compile.v1");
-    update_hash(&mut hasher, node.as_str());
-    update_hash(&mut hasher, schema.provider());
-    update_hash(&mut hasher, schema.model());
-    update_hash(&mut hasher, schema.catalog_version());
+) -> (String, String) {
+    let mut legacy = blake3::Hasher::new();
+    legacy.update(b"openflow.compile.v1");
+    update_compile_fingerprint_header(&mut legacy, node, schema);
+    update_hash(&mut legacy, schema.catalog_version());
+    update_compile_fingerprint_body(&mut legacy, snapshot, mode, params, parts, slots);
+    let mut current = blake3::Hasher::new();
+    current.update(b"openflow.compile.v2");
+    update_compile_fingerprint_header(&mut current, node, schema);
+    update_hash(&mut current, schema.schema_digest());
+    update_compile_fingerprint_body(&mut current, snapshot, mode, params, parts, slots);
+    (
+        current.finalize().to_hex().to_string(),
+        legacy.finalize().to_hex().to_string(),
+    )
+}
+
+fn update_compile_fingerprint_header(
+    hasher: &mut blake3::Hasher,
+    node: &SymbolId,
+    schema: &ModelSchema,
+) {
+    update_hash(hasher, node.as_str());
+    update_hash(hasher, schema.provider());
+    update_hash(hasher, schema.model());
+}
+
+fn update_compile_fingerprint_body(
+    hasher: &mut blake3::Hasher,
+    snapshot: &SemanticSnapshot,
+    mode: Option<AudioMode>,
+    params: &TypedParams,
+    parts: &[PromptPart],
+    slots: &[BoundSlot],
+) {
     hasher.update(b"section:mode");
     match mode {
         Some(mode) => {
             hasher.update(&[1]);
-            update_hash(&mut hasher, mode.as_str());
+            update_hash(hasher, mode.as_str());
         }
         None => {
             hasher.update(&[0]);
@@ -5449,8 +5634,8 @@ fn compile_fingerprint(
     hasher.update(b"section:params");
     hasher.update(&(params.iter().count() as u64).to_le_bytes());
     for (name, value) in params.iter() {
-        update_hash(&mut hasher, name);
-        update_hash(&mut hasher, value);
+        update_hash(hasher, name);
+        update_hash(hasher, value);
     }
     hasher.update(b"section:parts");
     hasher.update(&(parts.len() as u64).to_le_bytes());
@@ -5458,11 +5643,11 @@ fn compile_fingerprint(
         match part {
             PromptPart::Text(text) => {
                 hasher.update(b"part:text");
-                update_hash(&mut hasher, text);
+                update_hash(hasher, text);
             }
             PromptPart::Language(language) => {
                 hasher.update(b"part:language");
-                update_hash(&mut hasher, language);
+                update_hash(hasher, language);
             }
             PromptPart::Slot(index) => {
                 hasher.update(b"part:slot");
@@ -5473,12 +5658,11 @@ fn compile_fingerprint(
     hasher.update(b"section:slots");
     hasher.update(&(slots.len() as u64).to_le_bytes());
     for slot in slots {
-        update_hash(&mut hasher, slot.role.as_str());
-        update_hash(&mut hasher, SLOT_TRANSFORM_VERSION);
-        update_hash(&mut hasher, slot.transform.as_str());
-        update_fingerprint_source(&mut hasher, snapshot, slot);
+        update_hash(hasher, slot.role.as_str());
+        update_hash(hasher, SLOT_TRANSFORM_VERSION);
+        update_hash(hasher, slot.transform.as_str());
+        update_fingerprint_source(hasher, snapshot, slot);
     }
-    hasher.finalize().to_hex().to_string()
 }
 
 fn update_fingerprint_source(
@@ -6616,11 +6800,13 @@ fn compile_with_prompt(
             .contains_key(&NodeKey::global(node.clone())),
         SlotSource::PendingUpstream { .. } => false,
     });
-    let fingerprint = compile_fingerprint(snapshot, node, schema, mode, &params, &parts, &slots);
+    let (fingerprint, legacy_fingerprint) =
+        compile_fingerprints(snapshot, node, schema, mode, &params, &parts, &slots);
     let consumed_references = collect_consumed_references(snapshot, node, &slots);
     CompileResult::Ready(CompilePlan {
         node: node.clone(),
         fingerprint,
+        legacy_fingerprint,
         content_bound,
         prompt: parts,
         rendered_prompt: None,
