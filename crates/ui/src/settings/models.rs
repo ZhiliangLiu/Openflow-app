@@ -363,10 +363,6 @@ fn source_disabled(source: &app::MediaProviderSource) -> bool {
     )
 }
 
-fn plugin_provider_source(source: &app::MediaProviderSource) -> bool {
-    matches!(source, app::MediaProviderSource::Plugin { .. }) || source_disabled(source)
-}
-
 fn source_plugin_id(source: &app::MediaProviderSource) -> Option<&str> {
     match source {
         app::MediaProviderSource::Plugin { plugin, .. } => Some(plugin.as_str()),
@@ -4427,7 +4423,7 @@ impl MediaModelsPage {
                     this.open_clear_credential(provider.clone(), label.clone(), window, cx);
                 }))
         });
-        let delete = plugin_provider_source(entry.source()).then(|| {
+        let delete = entry.is_plugin_sourced().then(|| {
             let provider = provider.clone();
             let label = provider_label.clone();
             action_button("media-delete-provider", true, cx)
@@ -4865,9 +4861,9 @@ mod tests {
     use super::{
         AddProviderBody, HeaderProblem, MediaAvailability, MediaModelsPage, RuleNumberError,
         TextModelsPage, add_provider_body, format_legacy_config_keys, media_availability,
-        model_availability, parse_request_headers, parse_rule_number, plugin_provider_source,
-        reserved_rule_field, selected_discovered_count, short_digest, source_disabled,
-        truncate_sha256, valid_api_key_header,
+        model_availability, parse_request_headers, parse_rule_number, reserved_rule_field,
+        selected_discovered_count, short_digest, source_disabled, truncate_sha256,
+        valid_api_key_header,
     };
     use crate::state::AppState;
 
@@ -5394,9 +5390,6 @@ mod tests {
         };
         assert!(!source_disabled(&failed));
         assert!(!source_disabled(&app::MediaProviderSource::Builtin));
-        assert!(plugin_provider_source(&disabled));
-        assert!(!plugin_provider_source(&failed));
-        assert!(!plugin_provider_source(&app::MediaProviderSource::Builtin));
     }
 
     #[test]

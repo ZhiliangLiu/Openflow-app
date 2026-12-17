@@ -86,7 +86,7 @@ Uninstalling or disabling a plugin keeps the saved settings and API key of its m
 2. Click **Use {plugin name}**. The confirmation dialog names the new plugin and explains that the saved settings and API key will be passed to it.
 3. Confirm with **Use provider**. Openflow switches the provider's source plugin and package digest to the new plugin, keeps its saved settings, API key, local service confirmation, and cost reminder, and makes the provider usable immediately without restarting Openflow.
 
-Openflow never switches a provider to another plugin automatically when you install a plugin. If the current plugin is still installed and active, Openflow keeps its provider and rejects an unconfirmed switch.
+Openflow never switches a provider to another plugin automatically when you install a plugin. If the current plugin is still installed, Openflow keeps its provider and rejects an unconfirmed switch.
 
 ### Deleting a Provider
 

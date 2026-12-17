@@ -3714,6 +3714,7 @@ pub struct MediaProviderEntry {
     pub(crate) available_models: Vec<String>,
     pub(crate) cost_reminder: CostReminder,
     pub(crate) source: MediaProviderSource,
+    pub(crate) plugin_sourced: bool,
     pub(crate) missing_fields: Vec<String>,
 }
 
@@ -3740,6 +3741,10 @@ impl MediaProviderEntry {
 
     pub fn source(&self) -> &MediaProviderSource {
         &self.source
+    }
+
+    pub fn is_plugin_sourced(&self) -> bool {
+        self.plugin_sourced
     }
 
     pub fn missing_fields(&self) -> &[String] {

@@ -38,7 +38,9 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "plugins.component_cache_write_failed",
     "plugins.deactivation_budget_exceeded",
     "plugins.fuel_reset_failed",
+    "plugins.installed",
     "plugins.load_failed",
     "plugins.loaded",
+    "plugins.uninstalled",
 ])
 .with_numeric_fields(&["generation"]);
