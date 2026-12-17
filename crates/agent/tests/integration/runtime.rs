@@ -2198,9 +2198,9 @@ async fn context_usage_uses_provider_prompt_tokens_and_the_effective_window() {
         .expect("context usage");
     assert_eq!(usage.context_window, 100_000);
     assert_eq!(usage.model_context_window, 100_000);
-    assert_eq!(usage.session_context_limit, None);
-    assert_eq!(usage.input_budget, 84_000);
-    assert_eq!(usage.compact_at, 75_600);
+    assert_eq!(usage.session_context_limit, ContextLimit::Auto);
+    assert_eq!(usage.input_budget, 95_904);
+    assert_eq!(usage.compact_at, 85_904);
     assert!(usage.tokens >= 41_000, "tokens: {}", usage.tokens);
     assert!((usage.percent - usage.tokens as f64 / 100_000.0 * 100.0).abs() < 1e-9);
 }
@@ -2240,7 +2240,7 @@ async fn session_context_limit_persists_clamps_and_publishes_stats() {
         .apply(
             &session,
             AgentCommand::SetContextLimit {
-                max_context_tokens: Some(64_000),
+                limit: ContextLimit::Custom(64_000),
             },
         )
         .await
@@ -2248,15 +2248,13 @@ async fn session_context_limit_persists_clamps_and_publishes_stats() {
     let CommandOutcome::SessionChanged(snapshot) = outcome else {
         panic!("expected session change");
     };
-    assert_eq!(snapshot.session_context_limit, Some(64_000));
+    assert_eq!(snapshot.session_context_limit, ContextLimit::Custom(64_000));
     let usage = snapshot.context_usage.expect("context usage");
     assert_eq!(usage.context_window, 64_000);
     assert_eq!(usage.model_context_window, 100_000);
-    assert_eq!(usage.session_context_limit, Some(64_000));
+    assert_eq!(usage.session_context_limit, ContextLimit::Custom(64_000));
     assert!(usage.tokens >= 20_500, "tokens: {}", usage.tokens);
-    assert!(
-        (usage.percent - usage.tokens as f64 / 64_000.0 * 100.0).abs() < 1e-9
-    );
+    assert!((usage.percent - usage.tokens as f64 / 64_000.0 * 100.0).abs() < 1e-9);
     let delivery = tokio::time::timeout(Duration::from_secs(1), events.next())
         .await
         .expect("stats event")
@@ -2274,7 +2272,7 @@ async fn session_context_limit_persists_clamps_and_publishes_stats() {
         .apply(
             &session,
             AgentCommand::SetContextLimit {
-                max_context_tokens: Some(2_000),
+                limit: ContextLimit::Custom(2_000),
             },
         )
         .await
@@ -2288,7 +2286,7 @@ async fn session_context_limit_persists_clamps_and_publishes_stats() {
         .apply(
             &session,
             AgentCommand::SetContextLimit {
-                max_context_tokens: Some(200_000),
+                limit: ContextLimit::Custom(200_000),
             },
         )
         .await
@@ -2302,7 +2300,7 @@ async fn session_context_limit_persists_clamps_and_publishes_stats() {
         .apply(
             &session,
             AgentCommand::SetContextLimit {
-                max_context_tokens: None,
+                limit: ContextLimit::Auto,
             },
         )
         .await
@@ -2310,7 +2308,7 @@ async fn session_context_limit_persists_clamps_and_publishes_stats() {
     let CommandOutcome::SessionChanged(snapshot) = outcome else {
         panic!("expected session change");
     };
-    assert_eq!(snapshot.session_context_limit, None);
+    assert_eq!(snapshot.session_context_limit, ContextLimit::Auto);
     assert_eq!(snapshot.context_usage.unwrap().context_window, 100_000);
 }
 

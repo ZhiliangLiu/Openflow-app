@@ -451,8 +451,12 @@ impl RuntimeInner {
                         .with_system(system)
                         .with_tools(tool_definitions)
                         .with_thinking_level(selection.thinking_level)
-                        .with_max_output_tokens(context_budget.max_output_tokens)
                         .with_session_id(state.handle.session_id().as_str());
+                let max_output_tokens = context_budget.request_output_tokens(
+                    estimate_request_tokens(&request),
+                    selection.context_window,
+                );
+                let request = request.with_max_output_tokens(max_output_tokens);
                 state.store_context_tokens(estimate_request_tokens(&request));
                 return Ok(request);
             }

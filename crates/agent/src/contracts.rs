@@ -810,33 +810,58 @@ impl ModelSelection {
 
 pub const MIN_SESSION_CONTEXT_LIMIT: u64 = 8_000;
 
-pub(crate) fn effective_context_window(
-    model_context_window: u64,
-    session_context_limit: Option<u64>,
-) -> u64 {
-    match session_context_limit {
-        Some(limit) => {
-            let limit = limit.max(MIN_SESSION_CONTEXT_LIMIT);
-            if model_context_window == 0 {
-                limit
-            } else {
-                model_context_window.min(limit)
+pub const AUTO_CONTEXT_LIMIT: u64 = 400_000;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ContextLimit {
+    #[default]
+    Auto,
+    ModelMax,
+    Custom(u64),
+}
+
+impl ContextLimit {
+    pub fn effective_window(self, model_context_window: u64) -> u64 {
+        match self {
+            Self::Auto => {
+                if model_context_window == 0 {
+                    AUTO_CONTEXT_LIMIT
+                } else {
+                    model_context_window.min(AUTO_CONTEXT_LIMIT)
+                }
+            }
+            Self::ModelMax => {
+                if model_context_window == 0 {
+                    AUTO_CONTEXT_LIMIT
+                } else {
+                    model_context_window
+                }
+            }
+            Self::Custom(limit) => {
+                let limit = limit.max(MIN_SESSION_CONTEXT_LIMIT);
+                if model_context_window == 0 {
+                    limit
+                } else {
+                    model_context_window.min(limit)
+                }
             }
         }
-        None => model_context_window,
     }
 }
 
 /// Token budget derived from one model selection.
 ///
-/// `context_window` is the model window, `max_output_tokens` is the output cap
-/// actually sent to the provider, and `input_budget` is what remains for the
-/// request. Pruning and compaction are driven by the two thresholds.
+/// `context_window` is the effective session window after the session limit,
+/// `max_output_tokens` the configured output cap, `output_floor` the smallest
+/// output allowance reserved for a reply, and `buffer` the safety margin kept
+/// below the window. The two thresholds drive pruning and compaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ContextBudget {
     pub context_window: u64,
     pub max_output_tokens: u64,
+    pub output_floor: u64,
+    pub buffer: u64,
     pub input_budget: u64,
     pub compact_at: u64,
     pub prune_at: u64,
@@ -846,10 +871,10 @@ impl ContextBudget {
     pub fn for_session(
         model_context_window: u64,
         max_output_tokens: u64,
-        session_context_limit: Option<u64>,
+        limit: ContextLimit,
     ) -> Self {
         Self::new(
-            effective_context_window(model_context_window, session_context_limit),
+            limit.effective_window(model_context_window),
             max_output_tokens,
         )
     }
@@ -859,25 +884,32 @@ impl ContextBudget {
             return Self {
                 context_window: 0,
                 max_output_tokens: 0,
+                output_floor: 0,
+                buffer: 0,
                 input_budget: 0,
                 compact_at: 0,
                 prune_at: 0,
             };
         }
-        let output = max_output_tokens.min(context_window / 4).max(1);
-        let base = (context_window.saturating_mul(15) / 100).max(if context_window >= 32_000 {
-            16_000
+        let output = if max_output_tokens == 0 {
+            context_window / 4
         } else {
-            0
-        });
-        let reserve = output.max(base).min(context_window - 1);
-        let input_budget = context_window - reserve;
+            max_output_tokens.min(context_window)
+        };
+        let output_floor = output.min(32_000).min(context_window / 4).max(1);
+        let buffer = 16_000.min(context_window / 10);
+        let input_budget = context_window.saturating_sub(output_floor);
+        let compact_at = context_window
+            .saturating_sub(output_floor)
+            .saturating_sub(buffer);
         Self {
             context_window,
             max_output_tokens: output,
+            output_floor,
+            buffer,
             input_budget,
-            compact_at: input_budget.saturating_mul(90) / 100,
-            prune_at: input_budget.saturating_mul(60) / 100,
+            compact_at,
+            prune_at: compact_at.saturating_mul(70) / 100,
         }
     }
 
@@ -885,20 +917,41 @@ impl ContextBudget {
         self.context_window > 0 && self.input_budget > 0
     }
 
-    /// Tokens kept verbatim after a compaction: about 15% of the window, but
-    /// never more than half of the current transcript.
     pub fn tail_tokens(&self, transcript_tokens: u64) -> u64 {
-        (self.context_window.saturating_mul(15) / 100)
-            .max(4_096)
+        (self.input_budget / 4)
+            .min(32_000)
+            .max(1_024)
             .min(transcript_tokens / 2)
     }
 
-    pub fn protect_tokens(&self, transcript_tokens: u64) -> u64 {
-        (self.tail_tokens(transcript_tokens) / 2).clamp(2_048, 40_000)
+    pub fn protect_tokens(&self, _transcript_tokens: u64) -> u64 {
+        (self.input_budget / 10).clamp(2_048, 40_000)
     }
 
     pub fn min_reclaim_tokens(&self) -> u64 {
         (self.input_budget.saturating_mul(5) / 100).clamp(2_048, 20_000)
+    }
+
+    pub fn summary_output_tokens(&self) -> u64 {
+        (self.context_window / 25)
+            .clamp(2_000, 16_000)
+            .min(self.output_floor)
+    }
+
+    pub fn request_output_tokens(&self, estimated_input: u64, model_context_window: u64) -> u64 {
+        let room = self
+            .context_window
+            .saturating_sub(estimated_input)
+            .saturating_sub(self.buffer);
+        let mut output = self.max_output_tokens.min(self.output_floor.max(room));
+        if model_context_window > 0 {
+            output = output.min(
+                model_context_window
+                    .saturating_sub(estimated_input)
+                    .saturating_sub(1_024),
+            );
+        }
+        output.max(1)
     }
 }
 
@@ -1066,7 +1119,7 @@ pub enum AgentCommand {
         options: RunOptions,
     },
     SetContextLimit {
-        max_context_tokens: Option<u64>,
+        limit: ContextLimit,
     },
     Plan {
         enabled: bool,
@@ -1996,7 +2049,7 @@ pub struct ContextUsage {
     pub tokens: u64,
     pub context_window: u64,
     pub model_context_window: u64,
-    pub session_context_limit: Option<u64>,
+    pub session_context_limit: ContextLimit,
     pub input_budget: u64,
     pub compact_at: u64,
     pub percent: f64,
@@ -2007,7 +2060,7 @@ impl ContextUsage {
         &self,
         model_context_window: u64,
         max_output_tokens: u64,
-        session_context_limit: Option<u64>,
+        session_context_limit: ContextLimit,
     ) -> Self {
         let budget = ContextBudget::for_session(
             model_context_window,
@@ -2184,7 +2237,7 @@ pub struct SessionSnapshot {
     pub provider_id: Option<String>,
     pub model_id: Option<String>,
     pub thinking_level: Option<Option<providers::ThinkingLevel>>,
-    pub session_context_limit: Option<u64>,
+    pub session_context_limit: ContextLimit,
     pub parent_file: Option<SessionFile>,
     pub running: bool,
     pub scheduled: bool,
@@ -3463,5 +3516,33 @@ mod tests {
         let encoded = serde_json::to_value(&checklist).unwrap();
         let decoded: Checklist = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded, checklist);
+    }
+
+    #[test]
+    fn context_limits_resolve_against_the_model_window() {
+        assert_eq!(ContextLimit::Auto.effective_window(0), AUTO_CONTEXT_LIMIT);
+        assert_eq!(ContextLimit::Auto.effective_window(1_000_000), 400_000);
+        assert_eq!(ContextLimit::Auto.effective_window(200_000), 200_000);
+        assert_eq!(
+            ContextLimit::ModelMax.effective_window(0),
+            AUTO_CONTEXT_LIMIT
+        );
+        assert_eq!(
+            ContextLimit::ModelMax.effective_window(1_000_000),
+            1_000_000
+        );
+        assert_eq!(
+            ContextLimit::Custom(4_000).effective_window(0),
+            MIN_SESSION_CONTEXT_LIMIT
+        );
+        assert_eq!(
+            ContextLimit::Custom(64_000).effective_window(100_000),
+            64_000
+        );
+        assert_eq!(
+            ContextLimit::Custom(200_000).effective_window(100_000),
+            100_000
+        );
+        assert_eq!(ContextLimit::default(), ContextLimit::Auto);
     }
 }

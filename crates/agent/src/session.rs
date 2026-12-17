@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
-use crate::contracts::{AgentError, ForkPoint, PromptDecision, PromptDecisionView};
+use crate::contracts::{AgentError, ContextLimit, ForkPoint, PromptDecision, PromptDecisionView};
 
 pub(crate) const SESSION_VERSION: u32 = 1;
 pub(crate) const SESSION_FORMAT: &str = "openflow-session";
@@ -612,16 +612,17 @@ impl SessionDocument {
 
     pub(crate) fn append_context_limit_change(
         &mut self,
-        max_context_tokens: Option<u64>,
+        limit: ContextLimit,
         timestamp: &str,
     ) -> Result<String, AgentError> {
+        let (mode, max_context_tokens) = match limit {
+            ContextLimit::Auto => ("auto", Value::Null),
+            ContextLimit::ModelMax => ("modelMax", Value::Null),
+            ContextLimit::Custom(tokens) => ("custom", Value::from(tokens)),
+        };
         let mut data = Map::new();
-        data.insert(
-            "maxContextTokens".to_owned(),
-            max_context_tokens
-                .map(Value::from)
-                .unwrap_or(Value::Null),
-        );
+        data.insert("mode".to_owned(), Value::String(mode.to_owned()));
+        data.insert("maxContextTokens".to_owned(), max_context_tokens);
         self.append_custom("context_limit_change", Value::Object(data), timestamp)
     }
 
@@ -824,17 +825,24 @@ impl SessionDocument {
         None
     }
 
-    pub(crate) fn context_limit(&self) -> Option<u64> {
+    pub(crate) fn context_limit(&self) -> ContextLimit {
         for entry in self.branch().into_iter().rev() {
             if entry.custom_type() != Some("context_limit_change") {
                 continue;
             }
-            return entry
-                .data()
-                .and_then(|data| data.get("maxContextTokens"))
-                .and_then(Value::as_u64);
+            let Some(data) = entry.data() else {
+                continue;
+            };
+            let max_context_tokens = data.get("maxContextTokens").and_then(Value::as_u64);
+            return match data.get("mode").and_then(Value::as_str) {
+                Some("auto") => ContextLimit::Auto,
+                Some("modelMax") => ContextLimit::ModelMax,
+                Some(_) | None => max_context_tokens
+                    .map(ContextLimit::Custom)
+                    .unwrap_or_default(),
+            };
         }
-        None
+        ContextLimit::Auto
     }
 
     pub(crate) fn plan_active(&self) -> bool {
@@ -2338,26 +2346,66 @@ mod tests {
     }
 
     #[test]
-    fn context_limit_round_trips_and_clears_to_model_default() {
+    fn context_limit_round_trips_all_modes_and_reads_legacy_records() {
         let default = document();
-        assert_eq!(default.context_limit(), None);
+        assert_eq!(default.context_limit(), ContextLimit::Auto);
 
         let mut configured = document();
         configured
-            .append_context_limit_change(Some(64_000), TS1)
+            .append_context_limit_change(ContextLimit::Custom(64_000), TS1)
             .unwrap();
         let parsed = SessionDocument::parse(&configured.encode().unwrap()).unwrap();
-        assert_eq!(parsed.context_limit(), Some(64_000));
+        assert_eq!(parsed.context_limit(), ContextLimit::Custom(64_000));
+        let latest: Value =
+            serde_json::from_str(lines(&configured.encode().unwrap()).last().unwrap()).unwrap();
+        assert_eq!(latest["customType"], json!("context_limit_change"));
+        assert_eq!(latest["data"]["mode"], json!("custom"));
+        assert_eq!(latest["data"]["maxContextTokens"], json!(64_000));
 
         configured
-            .append_context_limit_change(None, TS2)
+            .append_context_limit_change(ContextLimit::ModelMax, TS2)
             .unwrap();
-        let cleared = SessionDocument::parse(&configured.encode().unwrap()).unwrap();
-        assert_eq!(cleared.context_limit(), None);
-        let records = lines(&configured.encode().unwrap());
-        let latest: Value = serde_json::from_str(records.last().unwrap()).unwrap();
-        assert_eq!(latest["customType"], json!("context_limit_change"));
+        let parsed = SessionDocument::parse(&configured.encode().unwrap()).unwrap();
+        assert_eq!(parsed.context_limit(), ContextLimit::ModelMax);
+        let latest: Value =
+            serde_json::from_str(lines(&configured.encode().unwrap()).last().unwrap()).unwrap();
+        assert_eq!(latest["data"]["mode"], json!("modelMax"));
         assert_eq!(latest["data"]["maxContextTokens"], Value::Null);
+
+        configured
+            .append_context_limit_change(ContextLimit::Auto, TS3)
+            .unwrap();
+        let parsed = SessionDocument::parse(&configured.encode().unwrap()).unwrap();
+        assert_eq!(parsed.context_limit(), ContextLimit::Auto);
+        let latest: Value =
+            serde_json::from_str(lines(&configured.encode().unwrap()).last().unwrap()).unwrap();
+        assert_eq!(latest["data"]["mode"], json!("auto"));
+        assert_eq!(latest["data"]["maxContextTokens"], Value::Null);
+    }
+
+    #[test]
+    fn legacy_context_limit_records_map_to_custom_or_auto() {
+        let mut numbered = document();
+        numbered
+            .append_custom(
+                "context_limit_change",
+                json!({"maxContextTokens": 32_000}),
+                TS1,
+            )
+            .unwrap();
+        let parsed = SessionDocument::parse(&numbered.encode().unwrap()).unwrap();
+        assert_eq!(parsed.context_limit(), ContextLimit::Custom(32_000));
+
+        let mut cleared = document();
+        cleared
+            .append_custom(
+                "context_limit_change",
+                json!({"maxContextTokens": null}),
+                TS1,
+            )
+            .unwrap();
+        let parsed = SessionDocument::parse(&cleared.encode().unwrap()).unwrap();
+        assert_eq!(parsed.context_limit(), ContextLimit::Auto);
     }
 
     #[test]
