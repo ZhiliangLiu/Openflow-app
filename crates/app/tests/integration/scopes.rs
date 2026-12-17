@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use app::{
     AdoptSemanticTake, App, AppError, AppHandle, CanvasDocument, CascadeMode, ClipboardAccess,
     EntityMediaPlacement, EntityMediaTarget, GeneratedMedia, GenerationKind, MediaSource,
-    MediaType, NodeId, PlatformPorts, Point, PortFuture, ProjectLocation, ProviderBalance,
+    MediaType, PlatformPorts, Point, PortFuture, ProjectLocation, ProviderBalance,
     ProviderDescriptor, ProviderModel, ProviderModelType, RunDisposition, SemanticCanvasCreation,
     SemanticCanvasMount, SemanticCanvasPaste, SemanticEntityRequest, SemanticGenerationModel,
     SemanticGenerationNodeRequest, SemanticGenerationNodeReceipt, SemanticNodeTarget,

@@ -106,7 +106,7 @@ The wizard keeps three steps: Skip advances to the next step and finishes from t
 | The generation node result area is a GenerationFrame with all seven states; a glow-tier celebration when a result the user is viewing completes; particle tier for the first project and first generation | GenerationFrame, Celebration |
 | Empty canvas is an E3 empty state: generated graphic, "从一句话开始" (Start with a sentence) input, three starter templates | EmptyState `.art()`, GenerativeArt |
 | Thumbnail decoding takes the size step from display size × scale factor, replacing the fixed 160 step | MediaFrame, [Media Presentation · Sizes](MEDIA.md#sizes) |
-| Run status shows on the generation ref card. The RunBar shows cascade impact, cost and automatic / per-layer adoption; cards preview candidate takes, missing targets and recycle deadlines. Dragging a Library card places a mount, dragging a connection selects the structural role, and B2 can create the entity and its mount together. | MultiStateButton, Popover, MediaFrame |
+| Run status shows on the generation card. The RunBar shows cascade impact, cost and automatic / per-layer adoption; cards preview candidate takes, missing targets and recycle deadlines. Dragging a Library entity or document onto the canvas creates a generation node with a layout entry, dragging a connection selects the structural role, and B2 can create the entity and its generation node together. | MultiStateButton, Popover, MediaFrame |
 
 ### Documents (the document area in `workspace`)
 

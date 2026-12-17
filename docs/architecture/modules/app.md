@@ -273,7 +273,7 @@ Changes to the asset library publish no `AppEvent`: the asset library page re-li
 
 ### Canvas run orchestration
 
-Semantic nodes store generation XML. `canvas_run.rs` adapts the generation DAG, quotes, approvals and cancellation per [scheduling](project-model.md#scheduling-snapshots-and-the-agent), and run state is tracked by project and symbol. A canvas mount is only an entry point; closing the canvas does not stop a run inside the project. Keep the provider quote query of `quote_generation` and no longer derive inputs or recovery targets from canvas ports, `data.mediaTask`, `textPath` and so on. After a cascade is confirmed, create a [Git checkpoint](project-model.md#git-commits-history-and-recovery) for the dirty worktree before the first batch of tasks is sent, and later layers reuse that checkpoint.
+Semantic nodes store generation XML. `canvas_run.rs` adapts the generation DAG, quotes, approvals and cancellation per [scheduling](project-model.md#scheduling-snapshots-and-the-agent), and run state is tracked by project and symbol. A canvas generation card is only an entry point; closing the canvas does not stop a run inside the project. Keep the provider quote query of `quote_generation` and no longer derive inputs or recovery targets from canvas ports, `data.mediaTask`, `textPath` and so on. After a cascade is confirmed, create a [Git checkpoint](project-model.md#git-commits-history-and-recovery) for the dirty worktree before the first batch of tasks is sent, and later layers reuse that checkpoint.
 
 ### UI support interfaces
 

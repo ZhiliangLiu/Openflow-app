@@ -1735,7 +1735,7 @@ fn overlay_gesture(overlay: SnapshotOverlay, window_size: WindowSize) -> Pointer
             PointerGesture::RightClick(canvas_blank_point(window_size))
         }
         SnapshotOverlay::CanvasNodeContextMenu => {
-            PointerGesture::RightClickCard("semantic-card-c2")
+            PointerGesture::RightClickCard("semantic-card-shot")
         }
         SnapshotOverlay::CanvasAddNodeMenu => PointerGesture::ClickElement("semantic-canvas-add"),
         SnapshotOverlay::WorkspaceFileTreeContextMenu => {
@@ -1751,7 +1751,7 @@ fn overlay_gesture(overlay: SnapshotOverlay, window_size: WindowSize) -> Pointer
             PointerGesture::Hover(primary_button_point(window_size))
         }
         SnapshotOverlay::CanvasPluginNodeMenu => {
-            PointerGesture::RightClickCard("semantic-card-c2")
+            PointerGesture::RightClickCard("semantic-card-shot")
         }
         SnapshotOverlay::PluginPermission
         | SnapshotOverlay::PluginUninstall
