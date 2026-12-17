@@ -3557,6 +3557,10 @@ impl SemanticCanvasPanel {
         if !self.space_pan_allowed(window) {
             return;
         }
+        if event.is_held {
+            cx.stop_propagation();
+            return;
+        }
         self.subscribe_space_pan_focus_loss(window, cx);
         self.controller.set_space_pan(true, window);
         cx.stop_propagation();
@@ -6088,7 +6092,7 @@ impl SemanticCanvasPanel {
         let block_panel = panel.clone();
         let mut config = GraphConfig::default();
         config.snap = self.snap_to_grid.then_some(8.0);
-        config.tool = node_graph::GraphTool::Marquee;
+        config.tool = node_graph::GraphTool::Select;
         config.viewport_duration = theme.style.motion.normal;
         config.viewport_easing = theme.style.motion.easing_move;
         let (edge_mode, edge_color, edge_animated) = match self.prefs.as_ref() {

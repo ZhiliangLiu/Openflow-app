@@ -356,11 +356,6 @@ fn click_node_selects_it(cx: &mut TestAppContext) {
 fn click_blank_clears_selection(cx: &mut TestAppContext) {
     let (nodes, edges) = fixture();
     let (host, cx) = open_host(cx, nodes, edges);
-    host.update(cx, |host, cx| {
-        host.config.tool = GraphTool::Marquee;
-        cx.notify();
-    });
-    cx.run_until_parked();
     click(cx, 100.0, 50.0);
     clear_events(&host, cx);
     click(cx, 900.0, 700.0);
@@ -384,11 +379,6 @@ fn click_edge_selects_it(cx: &mut TestAppContext) {
 fn marquee_selects_partially_overlapping_nodes(cx: &mut TestAppContext) {
     let (nodes, edges) = fixture();
     let (host, cx) = open_host(cx, nodes, edges);
-    host.update(cx, |host, cx| {
-        host.config.tool = GraphTool::Marquee;
-        cx.notify();
-    });
-    cx.run_until_parked();
     clear_events(&host, cx);
     drag_with(cx, (150.0, 150.0), (250.0, 250.0), 4, shift());
     let last = events(&host, cx)
@@ -404,7 +394,7 @@ fn marquee_selects_partially_overlapping_nodes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn plain_left_drag_on_empty_canvas_pans_without_changing_selection(cx: &mut TestAppContext) {
+fn marquee_tool_drag_marquees_without_shift(cx: &mut TestAppContext) {
     let (nodes, edges) = fixture();
     let (host, cx) = open_host(cx, nodes, edges);
     host.update(cx, |host, cx| {
@@ -412,6 +402,24 @@ fn plain_left_drag_on_empty_canvas_pans_without_changing_selection(cx: &mut Test
         cx.notify();
     });
     cx.run_until_parked();
+    clear_events(&host, cx);
+    drag(cx, (150.0, 150.0), (250.0, 250.0), 4);
+    let last = events(&host, cx)
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            GraphEvent::SelectionChanged(selection) => Some(selection.clone()),
+            _ => None,
+        })
+        .expect("marquee tool selection");
+    assert_eq!(selected_node_ids(&last), vec![NodeId::new("c")]);
+    assert!(last_viewport(&events(&host, cx)).is_none());
+}
+
+#[gpui_kit::test]
+fn plain_left_drag_on_empty_canvas_pans_without_changing_selection(cx: &mut TestAppContext) {
+    let (nodes, edges) = fixture();
+    let (host, cx) = open_host(cx, nodes, edges);
     click(cx, 100.0, 50.0);
     cx.run_until_parked();
     clear_events(&host, cx);
@@ -437,11 +445,6 @@ fn plain_left_drag_on_empty_canvas_pans_without_changing_selection(cx: &mut Test
 fn empty_canvas_drag_mode_is_decided_at_mouse_down(cx: &mut TestAppContext) {
     let (nodes, edges) = fixture();
     let (host, cx) = open_host(cx, nodes, edges);
-    host.update(cx, |host, cx| {
-        host.config.tool = GraphTool::Marquee;
-        cx.notify();
-    });
-    cx.run_until_parked();
     clear_events(&host, cx);
     cx.simulate_mouse_down(
         host_point(900.0, 700.0),

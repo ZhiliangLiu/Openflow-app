@@ -14,7 +14,7 @@ Deleting a canvas generation card (`Delete`/`Backspace` or context menu `Delete`
 
 | Interaction | Behavior |
 | :--- | :--- |
-| Select / Marquee | Click a card to select it; generation cards, `Previz` cards, populated `Media` cards and derived reference-rail cards also show their details in the `Inspector` (a closed right panel opens), while empty `Media` placeholders and `Note` cards only select. `Shift`+drag across empty canvas space to marquee-select multiple cards (`N selected`). |
+| Select / Marquee | Click a card to select it; generation cards, `Previz` cards, populated `Media` cards and derived reference-rail cards also show their details in the `Inspector` (a closed right panel opens), while empty `Media` placeholders and `Note` cards only select. `Shift`+click adds or removes a card from the selection; `Shift`+drag across empty canvas space to marquee-select multiple cards (`N selected`). |
 | Stacking order | Clicking or dragging a card brings it to the front, above cards it overlaps, and it stays there when you deselect it. Moving a card saves that stacking order in the canvas file; selecting without moving only changes the current session. |
 | Open a card preview | Double-click a card with a previewable image, video, or audio file, or choose `Preview` from its context menu, to open the preview dialog over the canvas. Double-click stays preview, not rename. |
 | Pan | Drag empty canvas space, hold `Space` and drag, or use middle-mouse / trackpad pan to move across the infinite canvas. |

@@ -1048,8 +1048,13 @@ fn begin_gesture(
             update_resize(interaction, inputs, &resizing, position, window);
         }
         PressTarget::Edge(_) => {}
-        PressTarget::Canvas => match inputs.config.tool {
-            GraphTool::Marquee if pressed.shift => {
+        PressTarget::Canvas => {
+            let start_marquee = match inputs.config.tool {
+                GraphTool::Select => pressed.shift,
+                GraphTool::Marquee => true,
+                GraphTool::Pan => false,
+            };
+            if start_marquee {
                 clear_hovered(interaction, inputs, window, cx);
                 let marquee = Marquee {
                     start_world: pressed.start_world,
@@ -1078,8 +1083,7 @@ fn begin_gesture(
                 if changed {
                     emit(inputs, GraphEvent::SelectionChanged(selection), window, cx);
                 }
-            }
-            GraphTool::Marquee | GraphTool::Pan => {
+            } else {
                 clear_hovered(interaction, inputs, window, cx);
                 {
                     let mut state = interaction.borrow_mut();
@@ -1103,8 +1107,7 @@ fn begin_gesture(
                     emit(inputs, GraphEvent::ViewportChanged(viewport), window, cx);
                 }
             }
-            GraphTool::Select => {}
-        },
+        }
     }
 }
 
