@@ -151,12 +151,29 @@ impl TextEdit {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+const MAX_DIAGNOSTIC_EXTERNAL_MESSAGE_CHARS: usize = 1024;
+
+#[derive(Clone, PartialEq, Eq)]
 pub struct DiagnosticError {
     code: String,
     detail_key: Option<String>,
     domain_code: Option<String>,
     external_message: Option<String>,
+}
+
+impl fmt::Debug for DiagnosticError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DiagnosticError")
+            .field("code", &self.code)
+            .field("detail_key", &self.detail_key)
+            .field("domain_code", &self.domain_code)
+            .field(
+                "external_message",
+                &self.external_message.as_ref().map(|_| "[redacted]"),
+            )
+            .finish()
+    }
 }
 
 impl DiagnosticError {
@@ -180,7 +197,15 @@ impl DiagnosticError {
     }
 
     pub fn with_external_message(mut self, external_message: impl Into<String>) -> Self {
-        self.external_message = Some(external_message.into());
+        let text = external_message
+            .into()
+            .chars()
+            .filter(|character| *character == '\n' || !character.is_control())
+            .take(MAX_DIAGNOSTIC_EXTERNAL_MESSAGE_CHARS)
+            .collect::<String>();
+        if !text.is_empty() {
+            self.external_message = Some(text);
+        }
         self
     }
 
@@ -2667,6 +2692,25 @@ mod tests {
         assert_eq!(row.generation_prompt_range(35), Some(&(30..45)));
         assert_eq!(row.generation_prompt_range(10), Some(&(10..20)));
         assert_eq!(row.generation_prompt_range(45), None);
+    }
+
+    #[test]
+    fn diagnostic_external_messages_are_bounded_and_redacted_in_debug_output() {
+        let message = "s".repeat(MAX_DIAGNOSTIC_EXTERNAL_MESSAGE_CHARS + 100);
+        let error = DiagnosticError::new("providers.bad_response").with_external_message(message);
+        assert_eq!(
+            error
+                .external_message()
+                .map(|message| message.chars().count()),
+            Some(MAX_DIAGNOSTIC_EXTERNAL_MESSAGE_CHARS)
+        );
+        let debug = format!(
+            "{:?}",
+            DiagnosticError::new("providers.bad_response")
+                .with_external_message("EXTERNAL_MARKER")
+        );
+        assert!(!debug.contains("EXTERNAL_MARKER"), "{debug}");
+        assert!(debug.contains("[redacted]"), "{debug}");
     }
 
     #[test]

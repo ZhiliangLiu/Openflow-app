@@ -110,6 +110,9 @@ semantic_diagnostics.project_model.no_variant_media:
 semantic_diagnostics.project_model.stale_plan:
   en: 'The plan is out of date'
   zh-CN: '计划已过期'
+semantic_diagnostics.project_model.run_failure:
+  en: 'The generation failed'
+  zh-CN: '生成失败'
 semantic_diagnostics.project_model.manifest.identity_changed:
   en: 'The project identity changed'
   zh-CN: '项目标识已变更'

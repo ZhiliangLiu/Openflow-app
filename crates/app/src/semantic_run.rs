@@ -2326,7 +2326,7 @@ mod tests {
         assert_eq!(failure.code(), "providers.bad_response");
         assert_eq!(failure.detail_key(), None);
         assert_eq!(failure.domain_code(), None);
-        assert_eq!(failure.external_message(), None);
+        assert_eq!(failure.external_message(), Some("scripted failure"));
     }
 
     #[test]
