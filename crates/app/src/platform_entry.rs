@@ -25,8 +25,9 @@ use project_model::{
 };
 use providers::{
     CreativeField, CreativeValues, ExclusiveRolePair, InputRoleSpec, MediaInput, MediaSelection,
-    ModelParameterSchema, PriceReference, PriceRequest, PromptSlotSyntax, ProviderDescriptor,
-    ReferenceRole, SchemaDiagnostic, SchemaDiagnosticCode, TextRequest,
+    ModelParameterSchema, ParameterValueType as ProviderParameterValueType, PriceReference,
+    PriceRequest, PromptSlotSyntax, ProviderDescriptor, ReferenceRole, SchemaDiagnostic,
+    SchemaDiagnosticCode, SlotNumbering, TextRequest,
 };
 use serde_json::{Map, Value};
 use types::CancellationToken;
@@ -2010,6 +2011,249 @@ fn catalog_version(identity: &SemanticProviderIdentity, schema: &ModelParameterS
     crate::adapters::attachment_store::sha256_hex(version.as_bytes())
 }
 
+fn update_schema_hash(hasher: &mut blake3::Hasher, value: &str) {
+    hasher.update(&(value.len() as u64).to_le_bytes());
+    hasher.update(value.as_bytes());
+}
+
+fn update_optional_i64(hasher: &mut blake3::Hasher, value: Option<i64>) {
+    match value {
+        Some(value) => {
+            hasher.update(&[1]);
+            hasher.update(&value.to_le_bytes());
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+}
+
+fn update_optional_f64(hasher: &mut blake3::Hasher, value: Option<f64>) {
+    match value {
+        Some(value) => {
+            hasher.update(&[1]);
+            hasher.update(&value.to_bits().to_le_bytes());
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+}
+
+fn update_optional_usize(hasher: &mut blake3::Hasher, value: Option<usize>) {
+    match value {
+        Some(value) => {
+            hasher.update(&[1]);
+            hasher.update(&(value as u64).to_le_bytes());
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+}
+
+fn canonical_json(value: &Value) -> String {
+    match value {
+        Value::Array(items) => {
+            let items = items.iter().map(canonical_json).collect::<Vec<_>>();
+            format!("[{}]", items.join(","))
+        }
+        Value::Object(map) => {
+            let mut keys = map.keys().collect::<Vec<_>>();
+            keys.sort();
+            let entries = keys
+                .iter()
+                .filter_map(|key| {
+                    map.get(*key).map(|value| {
+                        let key = match serde_json::to_string(key) {
+                            Ok(key) => key,
+                            Err(_) => String::from("\"\""),
+                        };
+                        format!("{key}:{}", canonical_json(value))
+                    })
+                })
+                .collect::<Vec<_>>();
+            format!("{{{}}}", entries.join(","))
+        }
+        Value::String(text) => match serde_json::to_string(text) {
+            Ok(text) => text,
+            Err(_) => String::from("\"\""),
+        },
+        Value::Number(number) => number.to_string(),
+        Value::Bool(value) => value.to_string(),
+        Value::Null => "null".to_owned(),
+    }
+}
+
+fn update_provider_parameter_type(
+    hasher: &mut blake3::Hasher,
+    value_type: &ProviderParameterValueType,
+) {
+    match value_type {
+        ProviderParameterValueType::Integer { minimum, maximum } => {
+            hasher.update(b"parameter:integer");
+            update_optional_i64(hasher, *minimum);
+            update_optional_i64(hasher, *maximum);
+        }
+        ProviderParameterValueType::Number { minimum, maximum } => {
+            hasher.update(b"parameter:number");
+            update_optional_f64(hasher, *minimum);
+            update_optional_f64(hasher, *maximum);
+        }
+        ProviderParameterValueType::Boolean => {
+            hasher.update(b"parameter:boolean");
+        }
+        ProviderParameterValueType::Text { maximum_characters } => {
+            hasher.update(b"parameter:text");
+            update_optional_usize(hasher, *maximum_characters);
+        }
+        ProviderParameterValueType::Enumeration { values } => {
+            hasher.update(b"parameter:enumeration");
+            let mut values = values.iter().map(canonical_json).collect::<Vec<_>>();
+            values.sort();
+            hasher.update(&(values.len() as u64).to_le_bytes());
+            for value in values {
+                update_schema_hash(hasher, &value);
+            }
+        }
+        _ => {
+            hasher.update(b"parameter:unknown");
+        }
+    };
+}
+
+pub(crate) fn provider_schema_digest(schema: &ModelParameterSchema) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"openflow.provider-schema.v1");
+    update_schema_hash(&mut hasher, &schema.provider_id);
+    update_schema_hash(&mut hasher, &schema.model);
+    update_schema_hash(&mut hasher, &schema.family);
+    match schema.media_type {
+        Some(media_type) => {
+            hasher.update(&[1]);
+            update_schema_hash(&mut hasher, media_type.as_str());
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+    hasher.update(&[schema.supports_vision as u8]);
+    hasher.update(&[schema.supports_negative_prompt as u8]);
+    hasher.update(&[schema.requires_prompt as u8]);
+    hasher.update(&[schema.allow_unknown_parameters as u8]);
+    hasher.update(b"section:parameters");
+    let mut parameters = schema.parameters.iter().collect::<Vec<_>>();
+    parameters.sort_by(|left, right| left.key.cmp(&right.key));
+    hasher.update(&(parameters.len() as u64).to_le_bytes());
+    for parameter in parameters {
+        update_schema_hash(&mut hasher, &parameter.key);
+        update_provider_parameter_type(&mut hasher, &parameter.value_type);
+        match &parameter.default {
+            Some(default) => {
+                hasher.update(&[1]);
+                update_schema_hash(&mut hasher, &canonical_json(default));
+            }
+            None => {
+                hasher.update(&[0]);
+            }
+        }
+        hasher.update(&[parameter.required as u8]);
+        match parameter.creative {
+            Some(field) => {
+                hasher.update(&[1]);
+                update_schema_hash(&mut hasher, field.as_str());
+            }
+            None => {
+                hasher.update(&[0]);
+            }
+        }
+        hasher.update(b"section:value-map");
+        hasher.update(&(parameter.value_map.len() as u64).to_le_bytes());
+        for (key, value) in &parameter.value_map {
+            update_schema_hash(&mut hasher, key);
+            update_schema_hash(&mut hasher, value);
+        }
+    }
+    hasher.update(b"section:input-roles");
+    let mut roles = schema.input_roles.iter().collect::<Vec<_>>();
+    roles.sort_by(|left, right| left.role.as_str().cmp(right.role.as_str()));
+    hasher.update(&(roles.len() as u64).to_le_bytes());
+    for role in roles {
+        update_schema_hash(&mut hasher, role.role.as_str());
+        match role.media_type {
+            Some(media_type) => {
+                hasher.update(&[1]);
+                update_schema_hash(&mut hasher, media_type.as_str());
+            }
+            None => {
+                hasher.update(&[0]);
+            }
+        }
+        hasher.update(&role.minimum.to_le_bytes());
+        hasher.update(&role.maximum.to_le_bytes());
+        match role.max_bytes {
+            Some(max_bytes) => {
+                hasher.update(&[1]);
+                hasher.update(&max_bytes.to_le_bytes());
+            }
+            None => {
+                hasher.update(&[0]);
+            }
+        }
+    }
+    let mut groups = schema
+        .effective_exclusive_role_groups()
+        .into_iter()
+        .map(|pair| {
+            let mut left = pair
+                .left
+                .iter()
+                .map(|role| role.as_str())
+                .collect::<Vec<_>>();
+            let mut right = pair
+                .right
+                .iter()
+                .map(|role| role.as_str())
+                .collect::<Vec<_>>();
+            left.sort_unstable();
+            right.sort_unstable();
+            (left, right)
+        })
+        .collect::<Vec<_>>();
+    groups.sort();
+    hasher.update(b"section:exclusive-role-groups");
+    hasher.update(&(groups.len() as u64).to_le_bytes());
+    for (left, right) in groups {
+        hasher.update(&(left.len() as u64).to_le_bytes());
+        for role in left {
+            update_schema_hash(&mut hasher, role);
+        }
+        hasher.update(&(right.len() as u64).to_le_bytes());
+        for role in right {
+            update_schema_hash(&mut hasher, role);
+        }
+    }
+    let syntax = schema.effective_prompt_slot_syntax();
+    hasher.update(b"section:prompt-slot-syntax");
+    match syntax.numbering {
+        SlotNumbering::Global => update_schema_hash(&mut hasher, "global"),
+        SlotNumbering::PerMediaType => update_schema_hash(&mut hasher, "per-media-type"),
+    }
+    hasher.update(&[syntax.audio_offset_by_video_count as u8]);
+    for template in [&syntax.image, &syntax.video, &syntax.audio] {
+        match template {
+            Some(template) => {
+                hasher.update(&[1]);
+                update_schema_hash(&mut hasher, template);
+            }
+            None => {
+                hasher.update(&[0]);
+            }
+        }
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
 fn creative_values(parameters: &TypedParams) -> CreativeValues {
     let mut creative = CreativeValues::new();
     if let Some(value) = parameters.get("aspect-ratio") {
@@ -2673,7 +2917,7 @@ impl AppHandle {
             .with_expected("a model pair for this generation type");
             return Ok(Err(vec![diagnostic]));
         };
-        let (provider_schema, identity) = if kind == GenerationKind::Text {
+        let (provider_schema, identity, schema_digest) = if kind == GenerationKind::Text {
             let selection = match self.resolve_text_selection(&provider, &model, cancel).await {
                 Ok(selection) => selection,
                 Err(_) if cancel.is_cancelled() => return Err(app_error("app.cancelled")),
@@ -2706,7 +2950,8 @@ impl AppHandle {
                 "text".to_owned(),
                 selection.connection_revision.clone(),
             );
-            (provider_schema, identity)
+            let schema_digest = provider_schema_digest(&provider_schema);
+            (provider_schema, identity, schema_digest)
         } else if let Some(plugin) = self.0.ports.semantic_media_provider().cloned() {
             let descriptor = plugin.descriptor();
             if descriptor.id != provider {
@@ -2748,7 +2993,8 @@ impl AppHandle {
                 plugin.adapter_identity().to_owned(),
                 connection_revision,
             );
-            (provider_schema, identity)
+            let schema_digest = provider_schema_digest(&provider_schema);
+            (provider_schema, identity, schema_digest)
         } else {
             let snapshot = self.media_snapshot().await?;
             let Some(descriptor) = snapshot.descriptor(&provider) else {
@@ -2822,7 +3068,10 @@ impl AppHandle {
                 resolved.adapter_identity.clone(),
                 resolved.connection_revision.clone(),
             );
-            (provider_schema, identity)
+            let schema_digest = snapshot
+                .schema_digest(&provider, &model)
+                .unwrap_or_else(|| provider_schema_digest(&provider_schema));
+            (provider_schema, identity, schema_digest)
         };
         let mut schema = match translate_model_schema(&provider_schema, kind) {
             Ok(schema) => schema,
@@ -2843,7 +3092,9 @@ impl AppHandle {
                 return Ok(Err(diagnostics));
             }
         };
-        schema = schema.with_catalog_version(catalog_version(&identity, &provider_schema));
+        schema = schema
+            .with_catalog_version(catalog_version(&identity, &provider_schema))
+            .with_provider_schema_digest(schema_digest);
         if kind == GenerationKind::Audio
             && let Some(mode) = parameters
                 .and_then(|parameters| parameters.audio_mode())
@@ -3719,12 +3970,13 @@ fn frame_selector(
 
 #[cfg(test)]
 mod tests {
-    use super::explicit_creative_override;
+    use super::{explicit_creative_override, provider_schema_digest};
 
     use std::collections::BTreeSet;
 
     use providers::{
-        CreativeField, MediaType, ModelParameterSchema, ParameterSpec, ParameterValueType,
+        CreativeField, InputRoleSpec, MediaType, ModelParameterSchema, ParameterSpec,
+        ParameterValueType, PromptSlotSyntax, ReferenceRole,
     };
     use serde_json::Value;
 
@@ -3756,5 +4008,37 @@ mod tests {
             &creative,
             &explicit
         ));
+    }
+
+    #[test]
+    fn provider_schema_digest_tracks_compilation_fields() {
+        let schema = |quality: &str, maximum: u16, syntax: PromptSlotSyntax| {
+            ModelParameterSchema::new("provider", "model", "family", MediaType::Image)
+                .with_parameter(ParameterSpec::new(
+                    "quality",
+                    ParameterValueType::Enumeration {
+                        values: vec![Value::String(quality.to_owned())],
+                    },
+                ))
+                .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, maximum))
+                .with_prompt_slot_syntax(syntax)
+        };
+        let base = provider_schema_digest(&schema("high", 2, PromptSlotSyntax::image_index()));
+        assert_eq!(
+            base,
+            provider_schema_digest(&schema("high", 2, PromptSlotSyntax::image_index()))
+        );
+        assert_ne!(
+            base,
+            provider_schema_digest(&schema("low", 2, PromptSlotSyntax::image_index()))
+        );
+        assert_ne!(
+            base,
+            provider_schema_digest(&schema("high", 3, PromptSlotSyntax::image_index()))
+        );
+        assert_ne!(
+            base,
+            provider_schema_digest(&schema("high", 2, PromptSlotSyntax::qwen_image_tag()))
+        );
     }
 }

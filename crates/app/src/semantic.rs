@@ -2672,11 +2672,13 @@ impl AppHandle {
                     match self.prepare_semantic_generation(&scope, node, cancel).await {
                         Ok(crate::semantic_run::PreparedSemanticGeneration::Ready(prepared)) => {
                             let fingerprint = prepared.fingerprint().to_owned();
-                            if prepared.plan().content_bound() {
+                            let legacy_fingerprint = prepared.legacy_fingerprint().to_owned();
+                            let compile_state = if prepared.plan().content_bound() {
                                 project_model::NodeCompileState::ready(fingerprint)
                             } else {
                                 project_model::NodeCompileState::unbound(fingerprint)
-                            }
+                            };
+                            compile_state.with_legacy_fingerprint(legacy_fingerprint)
                         }
                         Err(error) if error.code().as_str() == "project_model.stale_plan" => {
                             continue 'attempt;

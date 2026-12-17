@@ -87,6 +87,7 @@ pub(crate) struct MediaSnapshot {
     pub(crate) failures: HashMap<String, AppError>,
     pub(crate) pending: HashMap<String, PendingWasmProvider>,
     pub(crate) sources: HashMap<String, MediaProviderSource>,
+    schema_digests: HashMap<String, HashMap<String, String>>,
 }
 
 impl MediaSnapshot {
@@ -113,6 +114,13 @@ impl MediaSnapshot {
             return Some(schema.clone());
         }
         self.registry.model_schema(provider_id, model).ok()
+    }
+
+    pub(crate) fn schema_digest(&self, provider_id: &str, model: &str) -> Option<String> {
+        self.schema_digests
+            .get(provider_id)
+            .and_then(|models| models.get(model))
+            .cloned()
     }
 }
 
@@ -601,12 +609,37 @@ async fn build_media_snapshot(
         }
     }
 
+    let mut schema_digests: HashMap<String, HashMap<String, String>> = HashMap::new();
+    for descriptor in registry.list_providers() {
+        let mut models = HashMap::new();
+        for model in &descriptor.models {
+            if let Ok(schema) = registry.model_schema(&descriptor.id, &model.id) {
+                models.insert(
+                    model.id.clone(),
+                    crate::platform_entry::provider_schema_digest(&schema),
+                );
+            }
+        }
+        if !models.is_empty() {
+            schema_digests.insert(descriptor.id, models);
+        }
+    }
+    for (provider_id, pending) in &pending {
+        let models = schema_digests.entry(provider_id.clone()).or_default();
+        for (model, schema) in &pending.schemas {
+            models.insert(
+                model.clone(),
+                crate::platform_entry::provider_schema_digest(schema),
+            );
+        }
+    }
     Ok(MediaSnapshot {
         registry: Arc::new(registry),
         identities,
         failures,
         pending,
         sources,
+        schema_digests,
     })
 }
 

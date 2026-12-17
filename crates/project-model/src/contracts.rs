@@ -1606,6 +1606,7 @@ pub enum NodeCompileState {
     Invalid,
     Ready {
         fingerprint: String,
+        legacy_fingerprint: Option<String>,
         content_bound: bool,
     },
 }
@@ -1614,6 +1615,7 @@ impl NodeCompileState {
     pub fn ready(fingerprint: impl Into<String>) -> Self {
         Self::Ready {
             fingerprint: fingerprint.into(),
+            legacy_fingerprint: None,
             content_bound: true,
         }
     }
@@ -1621,14 +1623,39 @@ impl NodeCompileState {
     pub fn unbound(fingerprint: impl Into<String>) -> Self {
         Self::Ready {
             fingerprint: fingerprint.into(),
+            legacy_fingerprint: None,
             content_bound: false,
         }
+    }
+
+    pub fn with_legacy_fingerprint(mut self, fingerprint: impl Into<String>) -> Self {
+        if let Self::Ready {
+            legacy_fingerprint, ..
+        } = &mut self
+        {
+            *legacy_fingerprint = Some(fingerprint.into());
+        }
+        self
     }
 
     pub fn fingerprint(&self) -> Option<&str> {
         match self {
             Self::Ready { fingerprint, .. } => Some(fingerprint),
             Self::Pending | Self::Invalid => None,
+        }
+    }
+
+    pub fn matches_recorded(&self, recorded: &str) -> bool {
+        match self {
+            Self::Ready {
+                fingerprint,
+                legacy_fingerprint,
+                ..
+            } => {
+                fingerprint.as_str() == recorded
+                    || legacy_fingerprint.as_deref() == Some(recorded)
+            }
+            Self::Pending | Self::Invalid => false,
         }
     }
 
@@ -2453,14 +2480,10 @@ impl SemanticSnapshot {
         let Some(recorded) = input.run_fingerprint() else {
             return Freshness::UnverifiedOutput;
         };
-        let NodeCompileState::Ready {
-            fingerprint,
-            content_bound,
-        } = input.compile()
-        else {
+        let NodeCompileState::Ready { content_bound, .. } = input.compile() else {
             return Freshness::UnverifiedOutput;
         };
-        if fingerprint != recorded {
+        if !input.compile().matches_recorded(recorded) {
             return Freshness::Stale;
         }
         match input.output() {
@@ -2469,7 +2492,7 @@ impl SemanticSnapshot {
             OutputVerification::Unverified => return Freshness::UnverifiedOutput,
             OutputVerification::Verified => {}
         }
-        if !content_bound {
+        if !*content_bound {
             return Freshness::UnverifiedOutput;
         }
         Freshness::Fresh

@@ -2643,6 +2643,74 @@ fn freshness_compares_current_fingerprints_and_output_verification() {
 }
 
 #[test]
+fn schema_fingerprint_uses_content_and_ignores_catalog_version() {
+    let node = r#"<image-gen id="a" name="甲">
+  <params provider="studio" model="image-preview" />
+  <prompt>绘画</prompt>
+</image-gen>
+"#;
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new().with_file(file_delta("canvases/main/nodes/a.xml", node)),
+    );
+    let base = image_schema();
+    let base_plan = ready_plan(&snapshot, "a", &base, &MediaFacts::new());
+    let relabeled = base.clone().with_catalog_version("2026-12-12");
+    let relabeled_plan = ready_plan(&snapshot, "a", &relabeled, &MediaFacts::new());
+    assert_eq!(base_plan.fingerprint(), relabeled_plan.fingerprint());
+    assert_ne!(
+        base_plan.legacy_fingerprint(),
+        relabeled_plan.legacy_fingerprint()
+    );
+    let changed_enumeration = base.clone().with_parameter(
+        "resolution",
+        ParameterRule::new(ParameterValueType::Enum).with_allowed_values(["1080p", "1024"]),
+    );
+    assert_ne!(
+        base_plan.fingerprint(),
+        ready_plan(&snapshot, "a", &changed_enumeration, &MediaFacts::new()).fingerprint()
+    );
+    let changed_limit = base.clone().with_capacity(3, 0, 0);
+    assert_ne!(
+        base_plan.fingerprint(),
+        ready_plan(&snapshot, "a", &changed_limit, &MediaFacts::new()).fingerprint()
+    );
+}
+
+#[test]
+fn freshness_accepts_legacy_fingerprint_records() {
+    let node = r#"<video-gen id="a" name="甲">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>旧文本</prompt>
+</video-gen>
+"#;
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("canvases/main/nodes/a.xml", node))
+            .with_file(file_delta(
+                "canvases/main/results/a.json",
+                r#"{"version":2,"node":"a","src":"media/outputs/a-1.mp4"}"#,
+            )),
+    );
+    let plan = ready_plan(&snapshot, "a", &video_schema(), &MediaFacts::new());
+    let legacy_fingerprint = plan.legacy_fingerprint().to_owned();
+    let compile_state = NodeCompileState::ready(plan.fingerprint())
+        .with_legacy_fingerprint(legacy_fingerprint.clone());
+    let input = FreshnessInput::new(
+        symbol("a"),
+        compile_state,
+        OutputVerification::Verified,
+    )
+    .with_run_fingerprint(legacy_fingerprint);
+    let snapshot = update_snapshot(
+        Some(&snapshot),
+        SemanticUpdate::new().with_freshness_input(input),
+    );
+    assert_eq!(snapshot.freshness(&symbol("a")), Some(Freshness::Fresh));
+}
+
+#[test]
 fn freshness_propagates_stale_upstreams_but_respects_locks() {
     let source = r#"<video-gen id="a" name="甲" locked="true">
   <params provider="studio" model="video-preview" duration="5" />
