@@ -1,5 +1,6 @@
 extern crate gpui_kit as gpui;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext as _, Context, ElementId, Entity, IntoElement, ParentElement as _, Pixels,
     Render, SharedString, Size, Styled as _, Subscription, Window, div, px,
@@ -225,7 +226,7 @@ pub(crate) fn open_playback_preview_dialog(
             .max_h(
                 window.viewport_size().height - theme.style.layout.overlay_edge_margin * 2.0,
             )
-            .on_close(move |_, _, cx| {
+            .on_close(move |_, cx| {
                 close_preview.update(cx, |preview, cx| preview.close(cx));
             })
     });
