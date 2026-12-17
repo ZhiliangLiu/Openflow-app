@@ -203,6 +203,19 @@ impl ExtractionService {
         }
     }
 
+    pub(crate) fn request_metadata(&mut self, item: MediaItem, cx: &mut Context<Self>) {
+        self.request(item, ExtractionKind::Metadata, cx);
+    }
+
+    pub(crate) fn metadata_requested(&self, item: &MediaItem) -> bool {
+        let key = ItemKey::new(item);
+        self.has(&key, ExtractionKind::Metadata)
+            || self
+                .requested
+                .contains(&(key.clone(), ExtractionKind::Metadata))
+            || self.failed.contains(&(key, ExtractionKind::Metadata))
+    }
+
     pub fn set_active(
         &mut self,
         owner: &'static str,

@@ -1491,6 +1491,36 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn dropping_video_and_audio_players_closes_their_sessions(cx: &mut TestAppContext) {
+        let (runtime, fake) = install(cx);
+        let (window, host) = open_window(cx);
+        let player = spawn_video(window, &host, source(PlaybackOrigin::Viewer));
+        let video_session = ready_video(window, &player, &fake, Some(Duration::new(3, 0)));
+        window.update(|_, cx| {
+            host.update(cx, |host, cx| {
+                host.videos.clear();
+                cx.notify();
+            });
+        });
+        drop(player);
+        window.run_until_parked();
+        window.update(|_, cx| {
+            assert!(runtime.read(cx).session(video_session).is_none());
+        });
+
+        let audio = spawn_audio(window, source(PlaybackOrigin::Viewer));
+        window.run_until_parked();
+        let audio_session = window
+            .update(|_, cx| audio.read(cx).session())
+            .expect("audio session");
+        drop(audio);
+        window.run_until_parked();
+        window.update(|_, cx| {
+            assert!(runtime.read(cx).session(audio_session).is_none());
+        });
+    }
+
+    #[gpui_kit::test]
     fn video_keys_seek_step_mute_and_loop_with_focus(cx: &mut TestAppContext) {
         let (_runtime, fake) = install(cx);
         let (window, host) = open_window(cx);

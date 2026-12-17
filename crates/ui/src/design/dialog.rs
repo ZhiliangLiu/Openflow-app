@@ -20,6 +20,7 @@ use super::scroll_region::{contain_vertical_scroll, persistent_scroll_handle};
 
 type DialogConfirm = dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool;
 type DialogCancel = dyn Fn(&ClickEvent, &mut Window, &mut App);
+type DialogClosed = dyn Fn(&mut Window, &mut App);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DialogVariant {
@@ -230,6 +231,7 @@ pub struct AppDialog {
     children: Vec<AnyElement>,
     on_confirm: Option<Rc<DialogConfirm>>,
     on_cancel: Option<Rc<DialogCancel>>,
+    on_close: Option<Rc<DialogClosed>>,
 }
 
 impl AppDialog {
@@ -248,6 +250,7 @@ impl AppDialog {
             children: Vec::new(),
             on_confirm: None,
             on_cancel: None,
+            on_close: None,
         }
     }
 
@@ -312,6 +315,11 @@ impl AppDialog {
         self
     }
 
+    pub fn on_close(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(handler));
+        self
+    }
+
     fn build_form(
         self,
         dialog: Dialog,
@@ -334,6 +342,7 @@ impl AppDialog {
             children,
             on_confirm,
             on_cancel,
+            on_close,
         } = self;
         let primary_enabled = actions.primary_enabled();
         let footer = actions.element(&id, false, false, window, cx);
@@ -435,6 +444,11 @@ impl AppDialog {
                     CancelOutcome::VetoWhileDiscardPending => false,
                 },
             )
+            .on_close(move |_, window, cx| {
+                if let Some(handler) = &on_close {
+                    (handler.as_ref())(window, cx);
+                }
+            })
     }
 
     fn build_alert(self, alert: AlertDialog, window: &mut Window, cx: &mut App) -> AlertDialog {
@@ -453,6 +467,7 @@ impl AppDialog {
             children,
             on_confirm,
             on_cancel,
+            on_close,
         } = self;
         let destructive = variant == DialogVariant::Destructive;
         let primary_enabled = actions.primary_enabled();
@@ -504,6 +519,11 @@ impl AppDialog {
                     (handler.as_ref())(event, window, cx);
                 }
                 true
+            })
+            .on_close(move |_, window, cx| {
+                if let Some(handler) = &on_close {
+                    (handler.as_ref())(window, cx);
+                }
             })
     }
 }

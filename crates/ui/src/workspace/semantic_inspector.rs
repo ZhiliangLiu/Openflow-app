@@ -44,15 +44,20 @@ use crate::design::reference_details::AttachedOverlay;
 
 use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{
-    DecodeTier, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest,
+    DecodeTier, ImageMetadata, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest,
 };
 use crate::design::media::card::frame_presentation;
 use crate::design::media::extract::ExtractionService;
 use crate::design::media::frame::{
-    MediaFit, MediaFrame, MediaItem, MediaSource, MediaState, type_label,
+    MediaBadge, MediaFit, MediaFrame, MediaItem, MediaSource, MediaState, type_label,
 };
 use crate::design::media::generation::GenerationStatus;
-use crate::design::media::preview::{MediaPreview, preview_dialog_size, preview_display_size};
+use crate::design::media::playback::{
+    PlaybackKind, PlaybackOrigin, PlaybackSource, resolve_source_path,
+};
+use crate::design::media::preview::{
+    MediaPreview, open_playback_preview_dialog, preview_dialog_size, preview_display_size,
+};
 
 use crate::design::toast::Toast;
 use crate::design::{
@@ -522,6 +527,8 @@ fn line_diff(before: &str, after: &str) -> Vec<DiffLine> {
 
 const INPUT_THUMBNAIL_WIDTH: f32 = 56.0;
 const INPUT_THUMBNAIL_ASPECT: f32 = 1.4;
+const OUTPUT_THUMBNAIL_WIDTH: f32 = 240.0;
+const OUTPUT_THUMBNAIL_ASPECT: f32 = 16.0 / 9.0;
 const INPUT_PICKER_THUMBNAIL_WIDTH: f32 = 160.0;
 const INPUT_PICKER_THUMBNAIL_ASPECT: f32 = 1.6;
 const INPUT_PICKER_THUMBNAIL_LIMIT: usize = 60;
@@ -1670,13 +1677,12 @@ impl SemanticInspector {
         self.load_media_details(workspace_path, None, window, cx);
     }
 
-    fn reveal_selected_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(CanvasCardSelection::Media(card)) = &self.canvas_card else {
-            return;
-        };
-        let Some(path) = card.workspace_path.clone() else {
-            return;
-        };
+    fn reveal_workspace_media(
+        &mut self,
+        path: app::WorkspacePath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn_in(window, async move |_this, cx| {
             if let Err(error) = handle.reveal_project_entry(&path).await
@@ -1688,6 +1694,16 @@ impl SemanticInspector {
             }
         })
         .detach();
+    }
+
+    fn reveal_selected_media(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(CanvasCardSelection::Media(card)) = &self.canvas_card else {
+            return;
+        };
+        let Some(path) = card.workspace_path.clone() else {
+            return;
+        };
+        self.reveal_workspace_media(path, window, cx);
     }
 
     fn preview_selected_media(&mut self, cx: &mut Context<Self>) {
@@ -6205,6 +6221,62 @@ fn semantic_thumbnail_presentation(
     thumbnails.read(cx).presentation(request)
 }
 
+#[derive(Clone)]
+struct GenerationOutputMedia {
+    item: MediaItem,
+    path: app::WorkspacePath,
+    asset_type: app::AssetType,
+}
+
+fn generation_output_media(
+    row: &app::SymbolRow,
+    snapshot: &app::SemanticSnapshot,
+) -> Option<GenerationOutputMedia> {
+    let key = app::NodeKey::new(row.scope().clone(), row.root().clone());
+    let (output, _) = snapshot.core().output_media_in(&key)?;
+    let workspace = workspace_media_path(output);
+    let path = app::WorkspacePath::parse(&workspace).ok()?;
+    let label = media_filename(&workspace);
+    let asset_type = image_asset_type(&workspace);
+    let item = MediaItem::new(
+        SharedString::from(format!(
+            "semantic-generation-output-{}-{workspace}",
+            row.root().as_str()
+        )),
+        SharedString::from(label),
+        asset_type,
+        MediaSource::ProjectFile(path.clone()),
+    )
+    .revision(snapshot.version());
+    Some(GenerationOutputMedia {
+        item,
+        path,
+        asset_type,
+    })
+}
+
+fn generation_output_thumbnail_request(
+    output: &GenerationOutputMedia,
+    window: &Window,
+) -> Option<ThumbnailRequest> {
+    matches!(
+        output.asset_type,
+        app::AssetType::Image | app::AssetType::Video
+    )
+    .then(|| {
+        ThumbnailRequest::new(
+            output.item.clone(),
+            gpui_kit::Size {
+                width: px(OUTPUT_THUMBNAIL_WIDTH),
+                height: px(OUTPUT_THUMBNAIL_WIDTH / OUTPUT_THUMBNAIL_ASPECT),
+            },
+            window.scale_factor(),
+            MediaFit::Cover,
+            DecodeTier::Thumbnail,
+        )
+    })
+}
+
 fn semantic_thumbnail_request(
     id: &str,
     label: &str,
@@ -8452,6 +8524,11 @@ impl Render for SemanticInspector {
         } else {
             Vec::new()
         };
+        let generation_audio_output = is_generation
+            .then(|| generation_output_media(&row, &snapshot))
+            .flatten()
+            .map(|output| output.item)
+            .filter(|item| item.asset_type() == app::AssetType::Audio);
         let media_interests = media
             .iter()
             .filter_map(|media| self.media_request(media, window))
@@ -9074,9 +9151,13 @@ impl Render for SemanticInspector {
             });
         let mut body = v_flex()
             .on_children_prepainted(move |_, window, cx| {
-                if interest_cache
-                    .read(cx)
-                    .matches_interest(&media_interests, &[])
+                let audio_metadata_pending = generation_audio_output.as_ref().is_some_and(|item| {
+                    !interest_extraction.read(cx).metadata_requested(item)
+                });
+                if !audio_metadata_pending
+                    && interest_cache
+                        .read(cx)
+                        .matches_interest(&media_interests, &[])
                 {
                     return;
                 }
@@ -9085,6 +9166,7 @@ impl Render for SemanticInspector {
                 let cache_id = interest_cache.entity_id();
                 let extraction_id = interest_extraction.entity_id();
                 let media_interests = media_interests.clone();
+                let generation_audio_output = generation_audio_output.clone();
                 let inspector = inspector_weak.clone();
                 window.defer(cx, move |window, cx| {
                     let still_current = inspector
@@ -9104,6 +9186,11 @@ impl Render for SemanticInspector {
                     let active_ids = video_items
                         .iter()
                         .map(|item| item.id().clone())
+                        .chain(
+                            generation_audio_output
+                                .iter()
+                                .map(|item| item.id().clone()),
+                        )
                         .collect();
                     interest_cache.update(cx, |cache, cx| {
                         cache.replace_interest(media_interests, Vec::new(), window, cx);
@@ -9111,6 +9198,9 @@ impl Render for SemanticInspector {
                     interest_extraction.update(cx, |extraction, cx| {
                         extraction.set_active("semantic-inspector", active_ids, cx);
                         extraction.request_items(&video_items, cx);
+                        if let Some(item) = generation_audio_output.clone() {
+                            extraction.request_metadata(item, cx);
+                        }
                     });
                 });
             })
@@ -11507,6 +11597,11 @@ impl SemanticInspector {
                 }
             }
         }
+        if let Some(output) = generation_output_media(row, snapshot)
+            && let Some(request) = generation_output_thumbnail_request(&output, window)
+        {
+            requests.push(request);
+        }
         requests
     }
 
@@ -12568,6 +12663,265 @@ impl SemanticInspector {
             .into_any_element()
     }
 
+    fn open_generation_output_playback(
+        &mut self,
+        item: MediaItem,
+        dialog_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self.app_state.read(cx).handle().clone();
+        let source = item.source().clone();
+        let title = item.label().clone();
+        let asset_type = item.asset_type();
+        cx.spawn_in(window, async move |_this, cx| {
+            let Some(path) = resolve_source_path(Some(&handle), &source).await else {
+                if let Err(error) = cx.update(|window, cx| {
+                    Toast::error(t!("canvas.semantic.preview_unavailable").into_owned())
+                        .push(window, cx);
+                }) {
+                    logging::debug!(reason = %error, "inspector playback preview dropped");
+                }
+                return;
+            };
+            let result = cx.update(|window, cx| {
+                let kind = match asset_type {
+                    app::AssetType::Video => PlaybackKind::Video,
+                    app::AssetType::Audio => PlaybackKind::Audio,
+                    _ => return,
+                };
+                let source = PlaybackSource::new(path)
+                    .label(title.clone())
+                    .origin(PlaybackOrigin::Viewer);
+                open_playback_preview_dialog(
+                    dialog_id.clone(),
+                    title.clone(),
+                    kind,
+                    source,
+                    window,
+                    cx,
+                );
+            });
+            if let Err(error) = result {
+                logging::debug!(reason = %error, "inspector playback preview dropped");
+            }
+        })
+        .detach();
+    }
+
+    fn generation_output_block(
+        &self,
+        row: &app::SymbolRow,
+        output: GenerationOutputMedia,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let request = generation_output_thumbnail_request(&output, window);
+        let presentation = request.as_ref().map(|request| {
+            semantic_thumbnail_presentation(request, &self.thumbnails, &self.extraction, cx)
+        });
+        let duration = self.extraction.read(cx).duration(&output.item);
+        let aspect = presentation
+            .as_ref()
+            .and_then(ThumbnailPresentation::image_metadata)
+            .and_then(ImageMetadata::oriented_size)
+            .map(|size| size.width / size.height)
+            .filter(|aspect| aspect.is_finite() && *aspect > 0.)
+            .map(|aspect| aspect.clamp(0.5, 2.0))
+            .unwrap_or(OUTPUT_THUMBNAIL_ASPECT);
+        let image_preview = if output.asset_type == app::AssetType::Image {
+            request.as_ref().map(|request| {
+                let metadata = presentation
+                    .as_ref()
+                    .and_then(ThumbnailPresentation::image_metadata);
+                let natural = metadata.and_then(ImageMetadata::oriented_size);
+                let display = natural
+                    .map(|natural| preview_display_size(natural, window.viewport_size(), &theme))
+                    .unwrap_or(gpui_kit::Size {
+                        width: px(640.),
+                        height: px(360.),
+                    });
+                let mut preview_request = request.clone();
+                preview_request.frame = display;
+                preview_request.fit = MediaFit::Contain;
+                preview_request.tier = DecodeTier::Viewer;
+                MediaPreviewOpen {
+                    id: SharedString::from(format!(
+                        "semantic-output-{}",
+                        row.root().as_str()
+                    )),
+                    name: output.item.label().clone(),
+                    request: preview_request,
+                    display,
+                    dimensions: metadata
+                        .map(ImageMetadata::dimensions)
+                        .unwrap_or((0, 0)),
+                }
+            })
+        } else {
+            None
+        };
+        let visual = match output.asset_type {
+            app::AssetType::Audio => h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .child(
+                    Icon::new(concept(Concept::Audio))
+                        .with_size(Size::Small)
+                        .text_color(theme.colors.text.secondary),
+                )
+                .child(
+                    typography(
+                        div().flex_1().min_w_0().truncate(),
+                        TypographyRole::Body,
+                        size,
+                        cx,
+                    )
+                    .child(output.item.label().clone()),
+                )
+                .when_some(duration, |row, duration| {
+                    row.child(
+                        typography(div(), TypographyRole::Metadata, size, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .child(crate::format::media_duration(duration)),
+                    )
+                })
+                .into_any_element(),
+            app::AssetType::Image | app::AssetType::Video => {
+                let has_poster = presentation
+                    .as_ref()
+                    .and_then(ThumbnailPresentation::image)
+                    .is_some();
+                let frame = MediaFrame::new(
+                    output.item.id().clone(),
+                    output.item.source().clone(),
+                )
+                .asset_type(output.asset_type)
+                .fit(MediaFit::Contain)
+                .fill_container()
+                .show_state_copy(false)
+                .when(
+                    output.asset_type == app::AssetType::Video && !has_poster,
+                    |frame| frame.show_state_icon(false),
+                )
+                .when_some(presentation.clone(), MediaFrame::presentation)
+                .when(output.asset_type == app::AssetType::Video, |frame| {
+                    frame.when_some(duration, |frame, duration| {
+                        frame.badge(MediaBadge::Duration(duration))
+                    })
+                });
+                let visual = div()
+                    .relative()
+                    .w_full()
+                    .aspect_ratio(aspect)
+                    .overflow_hidden()
+                    .rounded(theme.style.radius.sm)
+                    .bg(theme.colors.surface.sunken)
+                    .child(frame);
+                if output.asset_type == app::AssetType::Video {
+                    visual
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(36.))
+                                        .rounded(theme.style.radius.full)
+                                        .bg(theme.colors.surface.node.opacity(0.84))
+                                        .border(theme.style.border.width)
+                                        .border_color(theme.colors.border.default)
+                                        .child(
+                                            Icon::new(concept(Concept::Run))
+                                                .size(px(16.))
+                                                .text_color(theme.colors.text.primary),
+                                        ),
+                                ),
+                        )
+                        .into_any_element()
+                } else {
+                    visual.into_any_element()
+                }
+            }
+            _ => div().into_any_element(),
+        };
+        let click_panel = cx.weak_entity();
+        let click_item = output.item.clone();
+        let click_dialog = format!("semantic-output-preview-{}", row.root().as_str());
+        let click_output = output.clone();
+        let card = Surface::new()
+            .variant(SurfaceVariant::Card)
+            .padding(theme.style.space.control_gap)
+            .interactive(SharedString::from(format!(
+                "semantic-generation-output-card-{}",
+                row.root().as_str()
+            )))
+            .min_w_0()
+            .on_click(move |_, window, cx| {
+                let Some(panel) = click_panel.upgrade() else {
+                    return;
+                };
+                match click_output.asset_type {
+                    app::AssetType::Image => {
+                        if let Some(preview) = image_preview.clone() {
+                            panel.update(cx, |inspector, cx| {
+                                inspector.open_media_preview(preview, window, cx);
+                            });
+                        }
+                    }
+                    app::AssetType::Video | app::AssetType::Audio => {
+                        panel.update(cx, |inspector, cx| {
+                            inspector.open_generation_output_playback(
+                                click_item.clone(),
+                                click_dialog.clone(),
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                    _ => {}
+                }
+            })
+            .child(visual);
+        let reveal_path = output.path.clone();
+        let reveal = action_button_sized(
+            SharedString::from(format!(
+                "semantic-generation-output-reveal-{}",
+                row.root().as_str()
+            )),
+            true,
+            Size::Small,
+            cx,
+        )
+        .ghost()
+        .label(t!(reveal_label_key()))
+        .on_click(cx.listener(move |inspector, _, window, cx| {
+            inspector.reveal_workspace_media(reveal_path.clone(), window, cx);
+        }));
+        Field::new(t!("workspace.inspector.generation.output"))
+            .child(
+                v_flex()
+                    .id("semantic-generation-output")
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .gap(theme.style.space.control_gap)
+                    .child(card)
+                    .child(h_flex().w_full().justify_end().child(reveal)),
+            )
+            .into_any_element()
+    }
+
     fn generation_form(
         &self,
         row: &app::SymbolRow,
@@ -12619,6 +12973,8 @@ impl SemanticInspector {
                         .into_any_element(),
                 )
             });
+        let output_block = generation_output_media(row, snapshot)
+            .map(|output| self.generation_output_block(row, output, window, cx));
         let inputs_panel = self.generation_inputs_panel(row, snapshot, window, cx);
         let sequence_panel = self.generation_sequence_panel(row, snapshot, window, cx);
         let proposal_actions = self
@@ -13457,6 +13813,7 @@ impl SemanticInspector {
             .gap(theme.style.space.section_gap)
             .when_some(running_banner, |panel, banner| panel.child(banner))
             .when_some(source_link, |panel, link| panel.child(link))
+            .when_some(output_block, |panel, output| panel.child(output))
             .child(
                 Field::new(t!("workspace.inspector.generation.prompt")).child(
                     v_flex()
@@ -14387,11 +14744,15 @@ impl SemanticInspector {
             display,
             dimensions,
         } = preview;
-        let title = SharedString::from(format!(
-            "{} · {}",
-            name,
-            crate::format::dimensions(dimensions.0, dimensions.1)
-        ));
+        let title = if dimensions.0 > 0 && dimensions.1 > 0 {
+            SharedString::from(format!(
+                "{} · {}",
+                name,
+                crate::format::dimensions(dimensions.0, dimensions.1)
+            ))
+        } else {
+            name.clone()
+        };
         let dialog_size = preview_dialog_size(display, window.viewport_size(), &theme);
         let max_height = dialog_size.height;
         let thumbnails = self.thumbnails.clone();
@@ -14469,6 +14830,16 @@ fn image_asset_type(source: &str) -> app::AssetType {
         "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" => app::AssetType::Video,
         "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus" | "weba" => app::AssetType::Audio,
         _ => app::AssetType::Image,
+    }
+}
+
+fn reveal_label_key() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "projects.action.reveal"
+    } else if cfg!(target_os = "windows") {
+        "projects.action.reveal_windows"
+    } else {
+        "projects.action.reveal_generic"
     }
 }
 
@@ -20104,6 +20475,60 @@ summary: First episode
                 .and_then(|item| item.text())
         });
         assert_eq!(copied.as_deref(), Some(expected.as_str()));
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn generation_inspector_shows_adopted_video_output(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let (_playback, _fake) =
+            cx.update(crate::design::media::playback::test_support::install);
+        write_inspector_source(
+            &project,
+            "canvases/main/nodes/clip.xml",
+            "<video-gen id=\"clip\" name=\"Clip\">\n  <params provider=\"studio\" model=\"video-preview\" duration=\"5\" />\n  <prompt>clip</prompt>\n</video-gen>\n",
+            cx,
+        );
+        write_media_fixture(&project, "media/outputs/clip.mp4", b"video-fixture");
+        write_inspector_source(
+            &project,
+            "canvases/main/results/clip.json",
+            r#"{"version":2,"node":"clip","src":"media/outputs/clip.mp4"}"#,
+            cx,
+        );
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.simulate_resize(size(px(960.), px(900.)));
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("clip", window, cx));
+        });
+        let mut found = false;
+        for _ in 0..100 {
+            window.run_until_parked();
+            window.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            window.run_until_parked();
+            found = window.update(|window, _| {
+                window.try_find("semantic-generation-output").is_some()
+            });
+            if found {
+                break;
+            }
+            project.runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+        }
+        assert!(
+            found,
+            "the generation inspector should show the adopted video output block"
+        );
         project
             .runtime
             .block_on(project.harness.shutdown())

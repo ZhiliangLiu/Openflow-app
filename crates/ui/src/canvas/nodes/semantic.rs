@@ -46,16 +46,22 @@ use crate::design::dialog::{
     AppDialog, AppDialogWindowExt as _, DialogActions, DialogSize, DialogVariant,
 };
 use crate::design::icons::{Concept, concept};
-use crate::design::media::audio::AudioPlayer;
 use crate::design::media::cache::{
     DecodeTier, ImageMetadata, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest,
     request_equals,
 };
-use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
+use crate::design::media::card::frame_presentation;
+use crate::design::media::extract::ExtractionService;
+use crate::design::media::frame::{
+    MediaBadge, MediaFit, MediaFrame, MediaItem, MediaSource, MediaState,
+};
 use crate::design::media::generation::{GenerationFrame, GenerationStatus};
-use crate::design::media::playback::{PlaybackOrigin, PlaybackSource, resolve_source_path};
-use crate::design::media::preview::{MediaPreview, preview_dialog_size, preview_display_size};
-use crate::design::media::video::VideoPlayer;
+use crate::design::media::playback::{
+    PlaybackKind, PlaybackOrigin, PlaybackSource, resolve_source_path,
+};
+use crate::design::media::preview::{
+    MediaPreview, open_playback_preview_dialog, preview_dialog_size, preview_display_size,
+};
 use crate::design::media::viewer::{ViewerOpenResult, ViewerOrigin, visible_origin};
 use crate::design::toast::Toast;
 use crate::design::{
@@ -77,7 +83,6 @@ const MENU_ESTIMATE_HEIGHT: f32 = 200.0;
 const ZOOM_STEP_FACTOR: f32 = 1.25;
 const CARD_WIDTH_BUCKET_PX: f32 = 4.0;
 const CARD_DEFAULT_WIDTH_REMS: f32 = 16.0;
-const PREVIEW_CONTENT_HEIGHT_RATIO: f32 = 0.55;
 const EMPTY_CANVAS_VARIANT: EmptyStateVariant = EmptyStateVariant::Page;
 const MEDIA_WAVEFORM_PATTERN: [f32; 15] = [
     0.30, 0.55, 0.85, 0.45, 0.95, 0.65, 0.40, 0.80, 0.60, 1.0, 0.70, 0.45, 0.75, 0.50, 0.35,
@@ -348,6 +353,7 @@ pub fn generation_preview(
             | SemanticGenerationCategory::Audio,
         ) if generating => GenerationPreview::InProgress,
         Some(SemanticGenerationCategory::Image) if has_image_output => GenerationPreview::Ready,
+        Some(SemanticGenerationCategory::Video) if has_image_output => GenerationPreview::Ready,
         Some(SemanticGenerationCategory::Image)
         | Some(SemanticGenerationCategory::Text)
         | Some(SemanticGenerationCategory::Video)
@@ -457,6 +463,7 @@ pub struct SemanticCard {
     entity_kind: Option<EntityKind>,
     symbol_category: Option<SymbolCategory>,
     output: Option<String>,
+    output_revision: u64,
     media_kind: Option<MediaNodeKind>,
     media_empty: bool,
     thumbnail: Option<String>,
@@ -573,6 +580,10 @@ impl SemanticCard {
         self.output.as_deref()
     }
 
+    pub fn output_revision(&self) -> u64 {
+        self.output_revision
+    }
+
     pub fn media_kind(&self) -> Option<MediaNodeKind> {
         self.media_kind
     }
@@ -687,6 +698,11 @@ fn generation_card(
         .core()
         .output_media_in(&key)
         .map(|(path, _)| path.to_owned());
+    let output_revision = if output.is_some() {
+        snapshot.version()
+    } else {
+        0
+    };
     SemanticCard {
         id: NodeId::parse(row.root().as_str()).unwrap_or_default(),
         card_type: SemanticCardType::Reference,
@@ -699,6 +715,7 @@ fn generation_card(
         entity_kind: None,
         symbol_category: Some(row.category()),
         output,
+        output_revision,
         media_kind: None,
         media_empty: false,
         thumbnail: None,
@@ -930,6 +947,7 @@ fn rail_card(
         entity_kind: row.entity_kind(),
         symbol_category: Some(row.category()),
         output: None,
+        output_revision: 0,
         media_kind: None,
         media_empty: false,
         thumbnail: entity_thumbnail_source(snapshot, row),
@@ -1042,6 +1060,7 @@ fn card_for_node(
                 entity_kind: None,
                 symbol_category: None,
                 output: None,
+                output_revision: 0,
                 media_kind: Some(media_kind),
                 media_empty,
                 thumbnail: None,
@@ -1062,6 +1081,7 @@ fn card_for_node(
             entity_kind: None,
             symbol_category: None,
             output: None,
+            output_revision: 0,
             media_kind: None,
             media_empty: false,
             thumbnail: None,
@@ -1086,6 +1106,7 @@ fn card_for_node(
             entity_kind: None,
             symbol_category: None,
             output: None,
+            output_revision: 0,
             media_kind: None,
             media_empty: false,
             thumbnail: None,
@@ -1105,6 +1126,7 @@ fn card_for_node(
             entity_kind: None,
             symbol_category: None,
             output: None,
+            output_revision: 0,
             media_kind: None,
             media_empty: false,
             thumbnail: None,
@@ -1509,13 +1531,19 @@ fn card_thumbnail_aspect(card: &SemanticCard, cache: &ThumbnailCache) -> Option<
     }
 }
 
+fn card_output_media_item(card: &SemanticCard) -> Option<MediaItem> {
+    let output = card.output()?;
+    Some(
+        canvas_media_item(Target::media(output).as_str())?
+            .revision(card.output_revision()),
+    )
+}
+
 fn card_preview_media(card: &SemanticCard) -> Option<MediaItem> {
     if let Some(item) = card_thumbnail_item(card) {
         return Some(item);
     }
-    if let Some(output) = card.output()
-        && let Some(item) = canvas_media_item(Target::media(output).as_str())
-    {
+    if let Some(item) = card_output_media_item(card) {
         return Some(item);
     }
     card.address().and_then(canvas_media_item)
@@ -1535,10 +1563,7 @@ fn card_has_thumbnail(card: &SemanticCard, generating: bool) -> bool {
     if image {
         return true;
     }
-    let result = card
-        .output()
-        .and_then(|path| canvas_media_item(Target::media(path).as_str()))
-        .filter(|item| item.asset_type() == app::AssetType::Image);
+    let result = card_output_media_item(card);
     generation_preview(card.generation(), generating, result.is_some()) != GenerationPreview::Hidden
 }
 
@@ -2434,6 +2459,7 @@ pub struct SemanticCanvasPanel {
     snap_to_grid: bool,
     focus_handle: FocusHandle,
     thumbnail_cache: Entity<ThumbnailCache>,
+    extraction: Entity<ExtractionService>,
     thumbnails: CanvasThumbnails,
     preview_request: Rc<RefCell<Option<ThumbnailRequest>>>,
     applied_preview_request: Rc<RefCell<Option<ThumbnailRequest>>>,
@@ -2561,6 +2587,12 @@ impl SemanticCanvasPanel {
             this.remeasure_stale_nodes(cx);
             cx.notify();
         });
+        let handle = app_state.read(cx).handle().clone();
+        let extraction = ExtractionService::ensure(cx, Some(handle));
+        let extraction_observation = cx.observe(&extraction, |this, _, cx| {
+            this.remeasure_stale_nodes(cx);
+            cx.notify();
+        });
         let run_bar_observation = cx.observe(&run_bar, |this, run_bar, cx| {
             let phase = run_bar.read(cx).phase();
             if phase != this.run_bar_phase {
@@ -2591,6 +2623,7 @@ impl SemanticCanvasPanel {
             snap_to_grid: false,
             focus_handle,
             thumbnail_cache,
+            extraction,
             thumbnails: CanvasThumbnails::default(),
             preview_request: Rc::new(RefCell::new(None)),
             applied_preview_request: Rc::new(RefCell::new(None)),
@@ -2620,7 +2653,11 @@ impl SemanticCanvasPanel {
             plugin_captures: Vec::new(),
             resolving_captures: HashSet::new(),
             cancelling_statuses: HashSet::new(),
-            _subscriptions: vec![thumbnail_observation, run_bar_observation],
+            _subscriptions: vec![
+                thumbnail_observation,
+                extraction_observation,
+                run_bar_observation,
+            ],
         };
         panel.bind_keys(cx);
         panel.wire_run_bar(cx);
@@ -2939,6 +2976,12 @@ impl SemanticCanvasPanel {
             this.remeasure_stale_nodes(cx);
             cx.notify();
         });
+        let handle = app_state.read(cx).handle().clone();
+        let extraction = ExtractionService::ensure(cx, Some(handle));
+        let extraction_observation = cx.observe(&extraction, |this, _, cx| {
+            this.remeasure_stale_nodes(cx);
+            cx.notify();
+        });
         let run_bar_observation = cx.observe(&run_bar, |this, run_bar, cx| {
             let phase = run_bar.read(cx).phase();
             if phase != this.run_bar_phase {
@@ -2968,6 +3011,7 @@ impl SemanticCanvasPanel {
             snap_to_grid: false,
             focus_handle,
             thumbnail_cache,
+            extraction,
             thumbnails: CanvasThumbnails::default(),
             preview_request: Rc::new(RefCell::new(None)),
             applied_preview_request: Rc::new(RefCell::new(None)),
@@ -2997,7 +3041,11 @@ impl SemanticCanvasPanel {
             plugin_captures: Vec::new(),
             resolving_captures: HashSet::new(),
             cancelling_statuses: HashSet::new(),
-            _subscriptions: vec![thumbnail_observation, run_bar_observation],
+            _subscriptions: vec![
+                thumbnail_observation,
+                extraction_observation,
+                run_bar_observation,
+            ],
         };
         panel.bind_keys(cx);
         panel.wire_run_bar(cx);
@@ -4632,7 +4680,6 @@ impl SemanticCanvasPanel {
         let source = item.source().clone();
         let asset_type = item.asset_type();
         let dialog_id = format!("canvas-playback-preview-{}", node.as_str());
-        let player_id = format!("canvas-preview-player-{}", node.as_str());
         cx.spawn_in(window, async move |this, cx| {
             let Some(path) = resolve_source_path(Some(&handle), &source).await else {
                 if let Some(this) = this.upgrade() {
@@ -4644,39 +4691,22 @@ impl SemanticCanvasPanel {
                 return;
             };
             let result = cx.update(|window, cx| {
+                let kind = match asset_type {
+                    app::AssetType::Video => PlaybackKind::Video,
+                    app::AssetType::Audio => PlaybackKind::Audio,
+                    _ => return,
+                };
                 let source = PlaybackSource::new(path)
                     .label(title.clone())
                     .origin(PlaybackOrigin::Viewer);
-                let player_id = ElementId::Name(format!("{player_id}-media").into());
-                match asset_type {
-                    app::AssetType::Video => {
-                        let player = cx.new(|cx| {
-                            VideoPlayer::new(player_id, source, window, cx).play_on_ready()
-                        });
-                        open_preview_dialog(
-                            dialog_id.clone(),
-                            title.clone(),
-                            true,
-                            window,
-                            cx,
-                            move |_window, _cx| player.clone().into_any_element(),
-                        );
-                    }
-                    app::AssetType::Audio => {
-                        let player = cx.new(|cx| {
-                            AudioPlayer::new(player_id, source, window, cx).play_on_ready()
-                        });
-                        open_preview_dialog(
-                            dialog_id.clone(),
-                            title.clone(),
-                            false,
-                            window,
-                            cx,
-                            move |_window, _cx| player.clone().into_any_element(),
-                        );
-                    }
-                    _ => {}
-                }
+                open_playback_preview_dialog(
+                    dialog_id.clone(),
+                    title.clone(),
+                    kind,
+                    source,
+                    window,
+                    cx,
+                );
             });
             if let Err(error) = result {
                 logging::debug!(reason = %error, "canvas playback preview dropped");
@@ -6016,6 +6046,8 @@ impl SemanticCanvasPanel {
         let thumbnails = self.thumbnails.clone();
         let thumbnail_cache = self.thumbnail_cache.clone();
         let render_cache = thumbnail_cache.clone();
+        let extraction = self.extraction.clone();
+        let render_extraction = extraction.clone();
         let preview_request = self.preview_request.clone();
         let applied_preview_request = self.applied_preview_request.clone();
         let controller = self.controller.clone();
@@ -6189,7 +6221,10 @@ impl SemanticCanvasPanel {
                     active_generation.as_ref(),
                     plan.thumbnail_aspect,
                     corner_radius,
+                    panel.clone(),
                     &render_cache,
+                    &render_extraction,
+                    metrics.scale,
                     render_thumbnails.clone(),
                     render_perf.as_ref(),
                     window,
@@ -6248,6 +6283,7 @@ impl SemanticCanvasPanel {
                         preview_request,
                         &applied_preview_request,
                         &thumbnail_cache,
+                        &extraction,
                         in_motion,
                         window,
                         cx,
@@ -6764,7 +6800,10 @@ fn semantic_card_thumbnail(
     active_generation: Option<&ActiveGeneration>,
     aspect: f32,
     corner_radius: Option<Pixels>,
+    panel: WeakEntity<SemanticCanvasPanel>,
     cache: &Entity<ThumbnailCache>,
+    extraction: &Entity<ExtractionService>,
+    scale: f32,
     measured: CanvasThumbnails,
     perf: &CanvasPerf,
     window: &Window,
@@ -6794,15 +6833,13 @@ fn semantic_card_thumbnail(
             cx,
         ));
     }
-    let result = card
-        .output()
-        .and_then(|path| canvas_media_item(Target::media(path).as_str()))
-        .filter(|item| item.asset_type() == app::AssetType::Image);
-    match generation_preview(
+    let output = card_output_media_item(card);
+    let preview = generation_preview(
         card.generation(),
         active_generation.is_some(),
-        result.is_some(),
-    ) {
+        output.is_some(),
+    );
+    match preview {
         GenerationPreview::Hidden => None,
         GenerationPreview::InProgress => {
             let state = active_generation
@@ -6834,22 +6871,172 @@ fn semantic_card_thumbnail(
                 cx,
             ))
         }
-        GenerationPreview::Ready => result.map(|item| {
-            semantic_generation_frame(
-                card.id().clone(),
-                16. / 9.,
-                GenerationStatus::Succeeded,
-                Duration::ZERO,
-                None,
-                Some(item),
-                cache,
-                measured,
-                perf,
-                window,
-                cx,
-            )
-        }),
+        GenerationPreview::Ready => {
+            let item = output?;
+            match item.asset_type() {
+                app::AssetType::Video => Some(semantic_generation_video_frame(
+                    card,
+                    panel,
+                    item,
+                    16. / 9.,
+                    corner_radius,
+                    scale,
+                    extraction,
+                    measured,
+                    perf,
+                    window,
+                    cx,
+                )),
+                app::AssetType::Image => Some(semantic_generation_frame(
+                    card.id().clone(),
+                    16. / 9.,
+                    GenerationStatus::Succeeded,
+                    Duration::ZERO,
+                    None,
+                    Some(item),
+                    cache,
+                    measured,
+                    perf,
+                    window,
+                    cx,
+                )),
+                _ => None,
+            }
+        }
     }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the generation video frame receives the card, panel, poster source, grid state and canvas contexts"
+)]
+fn semantic_generation_video_frame(
+    card: &SemanticCard,
+    panel: WeakEntity<SemanticCanvasPanel>,
+    item: MediaItem,
+    aspect: f32,
+    corner_radius: Option<Pixels>,
+    scale: f32,
+    extraction: &Entity<ExtractionService>,
+    measured: CanvasThumbnails,
+    perf: &CanvasPerf,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
+    let theme = SharedAppTheme::get(cx);
+    let poster = extraction.read(cx).poster(&item);
+    let duration = extraction.read(cx).duration(&item);
+    let presentation = poster.as_ref().map(frame_presentation);
+    let state = if presentation.is_some() {
+        MediaState::Ready
+    } else {
+        MediaState::Loading
+    };
+    perf.record_thumbnail(&item, presentation.as_ref(), &state);
+    let radius = corner_radius.unwrap_or(theme.style.radius.md);
+    let border_width = px(f32::from(theme.style.border.width) * scale.max(0.5));
+    let play_size = px(36.0 * scale);
+    let play_icon = px(16.0 * scale);
+    let play_label: SharedString = t!("media.player.play").into_owned().into();
+    let node = card.id().clone();
+    let click_item = item.clone();
+    let title = card.title().clone();
+    let click_panel = panel;
+    let visual = MediaFrame::new(item.id().clone(), item.source().clone())
+        .asset_type(app::AssetType::Video)
+        .fit(MediaFit::Contain)
+        .fill_container()
+        .corner_radius(radius)
+        .show_state_copy(false)
+        .when(presentation.is_none(), |frame| frame.show_state_icon(false))
+        .when_some(duration, |frame, duration| {
+            frame.badge(MediaBadge::Duration(duration))
+        })
+        .when_some(presentation.clone(), MediaFrame::presentation);
+    let measurement = {
+        let item = item.clone();
+        let measured = measured.clone();
+        let node_id = card.id().clone();
+        let presentation = presentation.clone();
+        canvas(
+            move |bounds, _, _| {
+                measured.borrow_mut().insert(
+                    node_id.clone(),
+                    CanvasThumbnail {
+                        bounds,
+                        request: ThumbnailRequest::new(
+                            item.clone(),
+                            bounds.size,
+                            scale,
+                            MediaFit::Contain,
+                            DecodeTier::Thumbnail,
+                        ),
+                        presentation: presentation.clone(),
+                    },
+                );
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    };
+    div()
+        .relative()
+        .w_full()
+        .aspect_ratio(aspect)
+        .rounded(radius)
+        .overflow_hidden()
+        .bg(theme.colors.surface.sunken)
+        .border(border_width)
+        .border_color(theme.colors.border.subtle)
+        .child(visual)
+        .child(measurement)
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .id(ElementId::Name(
+                            format!("semantic-generation-video-play-{}", node.as_str()).into(),
+                        ))
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label(play_label)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(play_size)
+                        .rounded(theme.style.radius.full)
+                        .bg(theme.colors.surface.node.opacity(0.84))
+                        .border(border_width)
+                        .border_color(theme.colors.border.default)
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            if let Some(panel) = click_panel.upgrade() {
+                                let node = node.clone();
+                                let item = click_item.clone();
+                                let title = title.clone();
+                                panel.update(cx, |panel, cx| {
+                                    panel.open_playback_preview(&node, item, title, window, cx);
+                                });
+                            }
+                        })
+                        .child(
+                            Icon::new(concept(Concept::Run))
+                                .size(play_icon)
+                                .text_color(theme.colors.text.primary),
+                        ),
+                ),
+        )
+        .into_any_element()
 }
 
 #[expect(
@@ -7017,6 +7204,7 @@ fn settle_canvas_thumbnails(
     preview_request: Option<ThumbnailRequest>,
     applied_preview: &RefCell<Option<ThumbnailRequest>>,
     cache: &Entity<ThumbnailCache>,
+    extraction: &Entity<ExtractionService>,
     in_motion: bool,
     window: &mut Window,
     cx: &mut App,
@@ -7061,40 +7249,27 @@ fn settle_canvas_thumbnails(
     }
     let mut requests: Vec<ThumbnailRequest> = preview_request.iter().cloned().collect();
     requests.extend(current.values().map(|thumbnail| thumbnail.request.clone()));
+    let video_items: Vec<MediaItem> = requests
+        .iter()
+        .filter(|request| request.item.asset_type() == app::AssetType::Video)
+        .map(|request| request.item.clone())
+        .collect();
+    let active_ids = video_items
+        .iter()
+        .map(|item| item.id().clone())
+        .collect();
     *applied_preview.borrow_mut() = preview_request;
     thumbnails.replace(current);
     let cache = cache.clone();
+    let extraction = extraction.clone();
     window.defer(cx, move |window, cx| {
         cache.update(cx, |cache, cx| {
             cache.replace_interest(requests, Vec::new(), window, cx);
         });
-    });
-}
-
-fn open_preview_dialog(
-    dialog_id: String,
-    title: SharedString,
-    fills_height: bool,
-    window: &mut Window,
-    cx: &mut App,
-    content: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
-) {
-    window.open_app_dialog(cx, move |window, cx| {
-        let theme = cx.global::<AppTheme>().clone();
-        let height = window.viewport_size().height * PREVIEW_CONTENT_HEIGHT_RATIO;
-        AppDialog::new(dialog_id.clone())
-            .variant(DialogVariant::Form)
-            .size(DialogSize::Preview)
-            .title(title.clone())
-            .actions(DialogActions::new().cancel(t!("shell.action.close")))
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .when(fills_height, |body| body.h(height))
-                    .child(content(window, cx)),
-            )
-            .max_h(window.viewport_size().height - theme.style.layout.overlay_edge_margin * 2.0)
+        extraction.update(cx, |extraction, cx| {
+            extraction.set_active("semantic-canvas", active_ids, cx);
+            extraction.request_items(&video_items, cx);
+        });
     });
 }
 
@@ -7206,8 +7381,11 @@ fn card_content(
         } else {
             card.generation() == Some(SemanticGenerationCategory::Image)
                 || generating_media
-                || card_preview_media(card)
-                    .is_some_and(|item| item.asset_type() == app::AssetType::Image)
+                || card_preview_media(card).is_some_and(|item| {
+                    item.asset_type() == app::AssetType::Image
+                        || (card.generation() == Some(SemanticGenerationCategory::Video)
+                            && item.asset_type() == app::AssetType::Video)
+                })
         },
         address: !plain_media && card.address().is_some(),
         status: card.generation().is_some(),
@@ -9013,7 +9191,8 @@ mod tests {
         ProjectionPurpose, Selection, SemanticCanvasEvent, SemanticCanvasPanel, SemanticCard,
         SemanticCardStatus, SemanticCardType, SemanticGenerationCategory, SemanticInspectorTarget,
         SemanticProjection, accepted_media_paths, canvas_after_patches, card_category,
-        card_concept, card_content, card_metrics, card_preview_media, card_size,
+        card_concept, card_content, card_has_thumbnail, card_metrics, card_preview_media,
+        card_size,
         card_size_signature, card_size_signature_with_aspect, card_title_lines,
         coalesce_move_patches, edge_highlight_color, generation_preview, locate_card,
         media_asset_type, media_format_label, media_preview_path, menu_anchor,
@@ -9059,6 +9238,7 @@ mod tests {
             entity_kind,
             symbol_category: None,
             output: None,
+            output_revision: 0,
             media_kind: None,
             media_empty: false,
             thumbnail: None,
@@ -9086,6 +9266,7 @@ mod tests {
             entity_kind: None,
             symbol_category: None,
             output: None,
+            output_revision: 0,
             media_kind: None,
             media_empty: false,
             thumbnail: None,
@@ -10388,7 +10569,7 @@ mod tests {
         );
         assert_eq!(
             generation_preview(Some(SemanticGenerationCategory::Video), false, true),
-            GenerationPreview::Hidden
+            GenerationPreview::Ready
         );
         assert_eq!(
             generation_preview(Some(SemanticGenerationCategory::Audio), false, true),
@@ -10398,6 +10579,33 @@ mod tests {
             generation_preview(None, true, true),
             GenerationPreview::Hidden
         );
+    }
+
+    #[test]
+    fn generation_video_output_preview_tracks_the_output_revision_for_poster_cache() {
+        let mut card = reference_card(Some(SemanticGenerationCategory::Video), None);
+        card.output = Some("media/outputs/clip.mp4".to_owned());
+        card.output_revision = 7;
+        let first = card_preview_media(&card).expect("video preview");
+        assert_eq!(first.asset_type(), app::AssetType::Video);
+        assert_eq!(first.revision_tag(), 7);
+        assert_eq!(first.source(), &MediaSource::ProjectFile(
+            WorkspacePath::parse("media/outputs/clip.mp4").expect("workspace path")
+        ));
+        let cached = card_preview_media(&card).expect("cached video preview");
+        assert_eq!(first.id(), cached.id());
+        assert_eq!(first.revision_tag(), cached.revision_tag());
+        card.output_revision = 8;
+        let refreshed = card_preview_media(&card).expect("refreshed video preview");
+        assert_eq!(first.id(), refreshed.id());
+        assert_eq!(refreshed.revision_tag(), 8);
+        let content = card_content(&card, false, &Default::default(), None);
+        assert!(content.thumbnail);
+        assert!(content.image);
+        assert!(card_has_thumbnail(&card, true));
+        let mut audio = reference_card(Some(SemanticGenerationCategory::Audio), None);
+        audio.output = Some("media/outputs/voice.wav".to_owned());
+        assert!(!card_has_thumbnail(&audio, false));
     }
 
     #[test]

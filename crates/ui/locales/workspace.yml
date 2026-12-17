@@ -176,6 +176,9 @@ workspace.inspector.entity_generate_character:
 workspace.inspector.generation.for_entity:
   en: 'For: %{name}'
   zh-CN: '用于：%{name}'
+workspace.inspector.generation.output:
+  en: 'Output'
+  zh-CN: '输出'
 workspace.inspector.entity_generate_location:
   en: 'Generate location image'
   zh-CN: '生成场景图'
