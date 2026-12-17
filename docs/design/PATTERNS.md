@@ -252,14 +252,14 @@ There are no chart screens currently. When usage, cost, or run statistics appear
 
 | Item | Rule | Basis |
 | --- | --- | --- |
-| Selection | Click to select; `Shift` + click adds to or removes from the selection; drag on empty space to marquee | Marquee already implemented (`library/node-graph/src/interaction.rs:419`) |
+| Selection | Click to select; `Shift` + click adds to or removes from the selection; `Shift` + drag on empty space to marquee; drag on empty space to pan | Marquee already implemented (`library/node-graph/src/interaction.rs:419`) |
 | Marquee appearance | 1 px `accent.default` edge + `accent.subtle` background; intersects the marquee to be selected | — |
 | Move | Drag nodes; arrow keys move 1 unit, `Shift` + arrow 10 units | — |
 | Snap | Off by default (`GraphConfig::snap: None`, `library/node-graph/src/contracts.rs:308-311`); the canvas toolbar offers a "吸附到网格" (Snap to grid) toggle, grid 8 units; holding `Alt` while dragging temporarily inverts | — |
 | Alignment guides | While dragging, a 1 px `accent.default` guide appears and snaps within 4 units of an adjacent node's left, center, right, top, middle, or bottom | New; drawn with `paint_quad` |
 | Zoom range | 20%–800% (`contracts.rs:309-310`); the zoom bar shows the percentage, and the menu offers 25 / 50 / 100 / 200%, "适应全部" (Fit all), "适应选区" (Fit selection) | — |
 | Detail by zoom level | ≥ 50% full card; 25%–50% simplified card; < 25% color block (`canvas/projection.rs:16`, `:422-429`) | — |
-| Pan | Space + drag, middle-mouse drag, two-finger scroll; the pan cursor is grab | — |
+| Pan | Left-drag on empty canvas space, `Space` + drag, middle-mouse drag, two-finger scroll; `Shift` + drag marquee-selects instead; the pan cursor is grab | — |
 | Minimap | Bottom right 168 × 104 ([Design Spec](DESIGN_SPEC.md#choices-navigation-and-toolbars)), using `node_graph::MiniMap` (`library/node-graph/src/minimap.rs:57`); hides automatically when the whole graph is in the viewport; click to jump | Component exists, canvas panel does not show it yet |
 | Connections | Cubic Bézier; `canvas.edge` by default, `canvas.edge_active` on hover and related selection; active connections glow during a run ([Design Language · Motion Patterns](DESIGN_LANGUAGE.md#motion-patterns)) | — |
 | Ports | Category color by data type; connectable ports highlight while dragging a connection, non-connectable ports at 35% opacity; snap radius 20 (`connection_radius`, `contracts.rs:313`) | — |
