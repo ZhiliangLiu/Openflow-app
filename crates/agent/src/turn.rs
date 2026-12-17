@@ -7,7 +7,10 @@ use serde_json::{Map, Value, json};
 use crate::contracts::{
     AgentError, AgentEvent, DeliveryMode, ModelSelection, ToolCallView, ToolStatus, usage_to_value,
 };
-use crate::runtime::{RuntimeInner, SessionState, StreamingMessage, StreamingPart, TurnState};
+use crate::runtime::{
+    RuntimeInner, SessionState, StreamingMessage, StreamingPart, TurnState,
+    record_compaction_result,
+};
 use crate::session::now_iso;
 
 const RETRY_DELAYS_MS: [u64; 3] = [2_000, 4_000, 8_000];
@@ -144,6 +147,7 @@ impl RuntimeInner {
                                 .await
                             {
                                 Ok(true) => {
+                                    record_compaction_result(state, selection, true);
                                     request = self
                                         .build_request_excluding(
                                             state,
@@ -156,7 +160,10 @@ impl RuntimeInner {
                                         .await?;
                                     continue;
                                 }
-                                Ok(false) => return Err(AgentError::ContextOverflow),
+                                Ok(false) => {
+                                    record_compaction_result(state, selection, false);
+                                    return Err(AgentError::ContextOverflow);
+                                }
                                 Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
                                 Err(error) => return Err(error),
                             }
@@ -172,6 +179,7 @@ impl RuntimeInner {
                             .await
                         {
                             Ok(true) => {
+                                record_compaction_result(state, selection, true);
                                 request = self
                                     .build_request_excluding(
                                         state,
@@ -184,7 +192,7 @@ impl RuntimeInner {
                                     .await?;
                                 continue;
                             }
-                            Ok(false) => {}
+                            Ok(false) => record_compaction_result(state, selection, false),
                             Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
                             Err(error) => return Err(error),
                         }
@@ -319,6 +327,7 @@ impl RuntimeInner {
                                 .await
                             {
                                 Ok(true) => {
+                                    record_compaction_result(state, selection, true);
                                     request = self
                                         .build_request_excluding(
                                             state,
@@ -331,7 +340,10 @@ impl RuntimeInner {
                                         .await?;
                                     continue;
                                 }
-                                Ok(false) => return Err(AgentError::ContextOverflow),
+                                Ok(false) => {
+                                    record_compaction_result(state, selection, false);
+                                    return Err(AgentError::ContextOverflow);
+                                }
                                 Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
                                 Err(error) => return Err(error),
                             }
@@ -355,6 +367,7 @@ impl RuntimeInner {
                             .await
                         {
                             Ok(true) => {
+                                record_compaction_result(state, selection, true);
                                 request = self
                                     .build_request_excluding(
                                         state,
@@ -367,7 +380,7 @@ impl RuntimeInner {
                                     .await?;
                                 continue;
                             }
-                            Ok(false) => {}
+                            Ok(false) => record_compaction_result(state, selection, false),
                             Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
                             Err(error) => return Err(error),
                         }

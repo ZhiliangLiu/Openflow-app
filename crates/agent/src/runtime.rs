@@ -21,15 +21,15 @@ use crate::codex_tools::{
 use crate::contracts::{
     AgentApprovalPolicy, AgentCommand, AgentDependencies, AgentError, AgentEvent, AgentQueue,
     AgentStats, AppError, ApprovalDecision, ApprovalRequest, Attachment, ClientToolResult,
-    CommandStream, ContextBudget, ContextUsage, DeliveryMode, ExecutionMode, ForkPoint,
-    ForkedSession, FrozenProjectContext, InternalRun, MessagePart, ModelSelection, PatchPhase,
-    QuestionAnswer, QuestionRequest, QuestionSink, QueueCommand, QueueOutcome, QueuedMessage,
-    ReportView, RunCompletion, RunOptions, RunOutcome, RunSource, SessionDelivery, SessionHandle,
-    SessionMessage, SessionMessageRole, SessionSnapshot, SessionSummary, SubAgentStatus,
-    SubAgentView, TemporaryControl, TemporaryEvents, TemporaryHandle, TemporaryOptions,
-    TemporaryRun, TemporaryStatus, ToolAccess, ToolCallView, ToolContent, ToolContext, ToolError,
-    ToolInvocation, ToolOutput, ToolRequest, ToolScope, ToolStatus, ToolTiming, UserMessage,
-    UserMessageDraft, UserMessageView, usage_from_value,
+    CommandStream, ContextBudget, ContextLimit, ContextUsage, DeliveryMode, ExecutionMode,
+    ForkPoint, ForkedSession, FrozenProjectContext, InternalRun, MessagePart, ModelSelection,
+    PatchPhase, QuestionAnswer, QuestionRequest, QuestionSink, QueueCommand, QueueOutcome,
+    QueuedMessage, ReportView, RunCompletion, RunOptions, RunOutcome, RunSource, SessionDelivery,
+    SessionHandle, SessionMessage, SessionMessageRole, SessionSnapshot, SessionSummary,
+    SubAgentStatus, SubAgentView, TemporaryControl, TemporaryEvents, TemporaryHandle,
+    TemporaryOptions, TemporaryRun, TemporaryStatus, ToolAccess, ToolCallView, ToolContent,
+    ToolContext, ToolError, ToolInvocation, ToolOutput, ToolRequest, ToolScope, ToolStatus,
+    ToolTiming, UserMessage, UserMessageDraft, UserMessageView, usage_from_value,
 };
 use crate::memory::{
     MemoryDeleteTool, MemoryListTool, MemoryReadTool, MemorySaveTool, MemorySearchTool,
@@ -46,6 +46,7 @@ const MAX_REPEATED_TOOL_FAILURES: u8 = 3;
 const MAX_COMPACTION_TRANSCRIPT_CHARS: usize = 120_000;
 const COMPACTION_COOLDOWN_TURNS: usize = 3;
 const MAX_CONSECUTIVE_LENGTH_COMPACTIONS: u8 = 1;
+const MAX_CONSECUTIVE_COMPACTION_FAILURES: u64 = 3;
 const PROTECTED_TOOL_RESULTS: &[&str] = &[
     "exit_plan_mode",
     "requestInput",
@@ -298,8 +299,41 @@ pub(crate) struct SessionState {
     pub(crate) streaming: Mutex<Option<StreamingMessage>>,
     project_epoch: Mutex<Option<String>>,
     pending_approval_wait: Mutex<HashMap<String, u64>>,
+    compaction_failures: Mutex<CompactionFailures>,
     commit_lock: tokio::sync::Mutex<()>,
     closed: AtomicBool,
+}
+
+#[derive(Default)]
+struct CompactionFailures {
+    consecutive: u64,
+    signature: Option<(String, String, u64)>,
+    pause_logged: bool,
+}
+
+impl CompactionFailures {
+    fn record(&mut self, provider_id: &str, model_id: &str, window: u64, compacted: bool) {
+        if compacted {
+            self.consecutive = 0;
+            self.signature = None;
+            self.pause_logged = false;
+            return;
+        }
+        let signature = (provider_id.to_owned(), model_id.to_owned(), window);
+        if self.signature.as_ref() != Some(&signature) {
+            self.consecutive = 0;
+            self.pause_logged = false;
+            self.signature = Some(signature);
+        }
+        self.consecutive = self.consecutive.saturating_add(1);
+    }
+
+    fn paused(&self, provider_id: &str, model_id: &str, window: u64) -> bool {
+        self.consecutive >= MAX_CONSECUTIVE_COMPACTION_FAILURES
+            && self.signature.as_ref().is_some_and(|signature| {
+                signature.0 == provider_id && signature.1 == model_id && signature.2 == window
+            })
+    }
 }
 
 impl SessionState {
@@ -326,6 +360,7 @@ impl SessionState {
             streaming: Mutex::new(None),
             project_epoch: Mutex::new(None),
             pending_approval_wait: Mutex::new(HashMap::new()),
+            compaction_failures: Mutex::new(CompactionFailures::default()),
             commit_lock: tokio::sync::Mutex::new(()),
             closed: AtomicBool::new(false),
         }
@@ -1711,11 +1746,11 @@ impl AgentRuntime {
                 )
                 .map(CommandOutcome::Prepared)
             }
-            AgentCommand::SetContextLimit { max_context_tokens } => {
+            AgentCommand::SetContextLimit { limit } => {
                 let timestamp = now_iso(self.inner.dependencies.clock.as_ref());
                 self.inner
                     .commit(&state, |document| {
-                        document.append_context_limit_change(max_context_tokens, &timestamp)?;
+                        document.append_context_limit_change(limit, &timestamp)?;
                         Ok(())
                     })
                     .await?;
@@ -2689,7 +2724,10 @@ impl RuntimeInner {
                 .compact_run(&state, &selection, instructions.as_deref(), None, &cancel)
                 .await
             {
-                Ok(true) => RunOutcome::Completed,
+                Ok(true) => {
+                    record_compaction_result(&state, &selection, true);
+                    RunOutcome::Completed
+                }
                 Ok(false) => RunOutcome::Failed(AgentError::CompactionFailed),
                 Err(error) => run_failure(error),
             };
@@ -2954,8 +2992,7 @@ impl RuntimeInner {
                 session_context_limit(state),
             );
             if budget.is_enabled() {
-                let mut estimated = crate::context::estimate_request_tokens(&request);
-                let measured = {
+                let measured_tokens = || {
                     let loaded = state
                         .document
                         .lock()
@@ -2967,7 +3004,8 @@ impl RuntimeInner {
                         &selection.model_id,
                     )
                 };
-                estimated = estimated.max(measured);
+                let measured = measured_tokens();
+                let mut estimated = crate::context::estimate_request_tokens(&request).max(measured);
                 if estimated >= budget.prune_at {
                     let estimate_before_prune = crate::context::estimate_request_tokens(&request);
                     match self.prune_tool_results(state, &budget, estimated).await {
@@ -2989,13 +3027,34 @@ impl RuntimeInner {
                         Err(error) => return error_outcome(error),
                     }
                 }
+                let mut failures = state
+                    .compaction_failures
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let compaction_paused = estimated >= budget.compact_at
+                    && failures.paused(
+                        &selection.provider_id,
+                        &selection.model_id,
+                        budget.context_window,
+                    );
+                if compaction_paused && !failures.pause_logged {
+                    failures.pause_logged = true;
+                    logging::warn!(
+                        provider_id = %selection.provider_id,
+                        model_id = %selection.model_id,
+                        context_window = budget.context_window,
+                        "agent.compaction_paused"
+                    );
+                }
+                drop(failures);
                 let cooling = compaction_cooldown.is_some_and(|(tokens, index)| {
                     turn_index < index.saturating_add(COMPACTION_COOLDOWN_TURNS)
                         && estimated < tokens.saturating_mul(110) / 100
                 });
-                if estimated >= budget.compact_at && !cooling {
+                if estimated >= budget.compact_at && !cooling && !compaction_paused {
                     match self.compact_run(state, selection, None, None, cancel).await {
                         Ok(true) => {
+                            record_compaction_result(state, selection, true);
                             request = match self
                                 .build_request(state, selection, tools, logical.current(), cancel)
                                 .await
@@ -3006,19 +3065,22 @@ impl RuntimeInner {
                             // Do not compact again next turn unless the request
                             // grew; a tail or tool schema that still exceeds the
                             // threshold must not trigger a request every turn.
-                            compaction_cooldown = Some((
-                                crate::context::estimate_request_tokens(&request),
-                                turn_index,
-                            ));
+                            let rebuilt = crate::context::estimate_request_tokens(&request);
+                            estimated = rebuilt.max(measured_tokens());
+                            compaction_cooldown = Some((rebuilt, turn_index));
                             self.publish_stats(state, selection);
                         }
                         Ok(false) => {
+                            record_compaction_result(state, selection, false);
                             compaction_cooldown = Some((estimated, turn_index));
                         }
                         Err(AgentError::Cancelled) => return RunOutcome::Cancelled,
                         Err(error) => return error_outcome(error),
                     }
                 }
+                request = request.with_max_output_tokens(
+                    budget.request_output_tokens(estimated, selection.context_window),
+                );
             }
             let turn = match self
                 .model_turn(
@@ -3101,6 +3163,7 @@ impl RuntimeInner {
                             let tokens_before = active_context_tokens(state);
                             match self.compact_run(state, selection, None, None, cancel).await {
                                 Ok(true) => {
+                                    record_compaction_result(state, selection, true);
                                     let tokens_after = active_context_tokens(state);
                                     if tokens_after >= tokens_before {
                                         return RunOutcome::Limited(AgentError::ContextOverflow);
@@ -3127,7 +3190,7 @@ impl RuntimeInner {
                                         consecutive_length_compactions.saturating_add(1);
                                     continue;
                                 }
-                                Ok(false) => {}
+                                Ok(false) => record_compaction_result(state, selection, false),
                                 Err(error) => return error_outcome(error),
                             }
                         }
@@ -4808,13 +4871,31 @@ impl RuntimeInner {
     }
 }
 
-fn session_context_limit(state: &SessionState) -> Option<u64> {
+fn session_context_limit(state: &SessionState) -> ContextLimit {
     state
         .document
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .document
         .context_limit()
+}
+
+pub(crate) fn record_compaction_result(
+    state: &SessionState,
+    selection: &ModelSelection,
+    compacted: bool,
+) {
+    let window = session_context_limit(state).effective_window(selection.context_window);
+    state
+        .compaction_failures
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .record(
+            &selection.provider_id,
+            &selection.model_id,
+            window,
+            compacted,
+        );
 }
 
 fn active_context_tokens(state: &SessionState) -> u64 {
@@ -5047,7 +5128,7 @@ fn compute_context(
     provider_id: &str,
     model_id: &str,
     model_context_window: u64,
-    session_context_limit: Option<u64>,
+    session_context_limit: ContextLimit,
     cached_request_tokens: u64,
 ) -> Option<ContextUsage> {
     if !budget.is_enabled() {
@@ -5979,27 +6060,71 @@ mod compaction_tests {
     }
 
     #[test]
-    fn context_budget_thresholds_keep_output_inside_the_window() {
-        let small = ContextBudget::new(26_000, 10_000);
-        assert_eq!(small.max_output_tokens, 6_500);
-        assert_eq!(small.input_budget, 19_500);
-        assert_eq!(small.compact_at, 17_550);
-        assert_eq!(small.prune_at, 11_700);
-        assert_eq!(small.tail_tokens(100_000), 4_096);
-        assert_eq!(small.protect_tokens(100_000), 2_048);
-        assert_eq!(small.min_reclaim_tokens(), 2_048);
+    fn context_budget_thresholds_follow_the_effective_session_window() {
+        let auto = ContextBudget::for_session(1_000_000, 128_000, ContextLimit::Auto);
+        assert_eq!(auto.context_window, 400_000);
+        assert_eq!(auto.max_output_tokens, 128_000);
+        assert_eq!(auto.output_floor, 32_000);
+        assert_eq!(auto.buffer, 16_000);
+        assert_eq!(auto.input_budget, 368_000);
+        assert_eq!(auto.compact_at, 352_000);
+        assert_eq!(auto.prune_at, 246_400);
+        assert_eq!(auto.summary_output_tokens(), 16_000);
+        assert_eq!(auto.tail_tokens(1_000_000), 32_000);
+        assert_eq!(auto.tail_tokens(40_000), 20_000);
+        assert_eq!(auto.protect_tokens(0), 36_800);
+        assert_eq!(auto.min_reclaim_tokens(), 18_400);
 
-        let large = ContextBudget::new(1_000_000, 128_000);
-        assert_eq!(large.max_output_tokens, 128_000);
-        assert_eq!(large.input_budget, 850_000);
-        assert_eq!(large.compact_at, 765_000);
-        assert_eq!(large.prune_at, 510_000);
+        let model_max = ContextBudget::for_session(1_000_000, 128_000, ContextLimit::ModelMax);
+        assert_eq!(model_max.context_window, 1_000_000);
+        assert_eq!(model_max.compact_at, 952_000);
 
-        let capped = ContextBudget::new(1_000_000, 393_216);
-        assert_eq!(capped.max_output_tokens, 250_000);
-        assert_eq!(capped.input_budget, 750_000);
-        assert_eq!(capped.compact_at, 675_000);
+        let medium = ContextBudget::for_session(200_000, 64_000, ContextLimit::ModelMax);
+        assert_eq!(medium.compact_at, 152_000);
+
+        let small = ContextBudget::for_session(32_000, 8_000, ContextLimit::ModelMax);
+        assert_eq!(small.compact_at, 20_800);
+        assert_eq!(small.prune_at, 14_560);
+
+        let tiny = ContextBudget::for_session(8_000, 8_000, ContextLimit::ModelMax);
+        assert_eq!(tiny.compact_at, 5_200);
+
+        let below = ContextBudget::for_session(31_999, 8_000, ContextLimit::ModelMax);
+        let at = ContextBudget::for_session(32_000, 8_000, ContextLimit::ModelMax);
+        assert!(at.compact_at.abs_diff(below.compact_at) <= 1);
+
         assert_eq!(ContextBudget::new(0, 4_096).input_budget, 0);
+    }
+
+    #[test]
+    fn request_output_tokens_respects_the_output_floor_and_the_physical_window() {
+        let auto = ContextBudget::for_session(1_000_000, 128_000, ContextLimit::Auto);
+        assert_eq!(auto.request_output_tokens(10_000, 1_000_000), 128_000);
+        assert_eq!(auto.request_output_tokens(300_000, 1_000_000), 84_000);
+        assert_eq!(auto.request_output_tokens(390_000, 1_000_000), 32_000);
+
+        let narrow = ContextBudget::for_session(100_000, 4_096, ContextLimit::Auto);
+        assert_eq!(narrow.request_output_tokens(99_900, 100_000), 1);
+    }
+
+    #[test]
+    fn compaction_breaker_pauses_after_three_failures_and_resets_on_success() {
+        let mut failures = CompactionFailures::default();
+        failures.record("provider", "model", 400_000, false);
+        failures.record("provider", "model", 400_000, false);
+        assert!(!failures.paused("provider", "model", 400_000));
+        failures.record("provider", "model", 400_000, false);
+        assert!(failures.paused("provider", "model", 400_000));
+        assert!(!failures.paused("provider", "other", 400_000));
+
+        failures.record("provider", "other", 400_000, false);
+        assert!(!failures.paused("provider", "other", 400_000));
+        failures.record("provider", "other", 400_000, false);
+        failures.record("provider", "other", 400_000, false);
+        assert!(failures.paused("provider", "other", 400_000));
+
+        failures.record("provider", "other", 400_000, true);
+        assert!(!failures.paused("provider", "other", 400_000));
     }
 
     #[test]
@@ -6052,15 +6177,15 @@ mod compaction_tests {
             "provider",
             "model",
             100_000,
-            None,
+            ContextLimit::Auto,
             0,
         )
         .expect("usage");
         assert_eq!(usage.tokens, 81_000);
         assert_eq!(usage.context_window, 100_000);
         assert_eq!(usage.model_context_window, 100_000);
-        assert_eq!(usage.session_context_limit, None);
-        assert_eq!(usage.compact_at, 75_600);
+        assert_eq!(usage.session_context_limit, ContextLimit::Auto);
+        assert_eq!(usage.compact_at, 85_904);
         assert!((usage.percent - 81.0).abs() < 1e-9);
 
         document
@@ -6073,7 +6198,7 @@ mod compaction_tests {
             "provider",
             "model",
             100_000,
-            None,
+            ContextLimit::Auto,
             0,
         )
         .expect("usage");
@@ -6128,7 +6253,7 @@ mod compaction_tests {
             "provider",
             "model",
             100_000,
-            None,
+            ContextLimit::Auto,
             0,
         )
         .expect("usage");
@@ -6162,7 +6287,7 @@ mod compaction_tests {
                 timestamp,
             )
             .expect("assistant");
-        let budget = ContextBudget::for_session(1_000_000, 4_096, Some(64_000));
+        let budget = ContextBudget::for_session(1_000_000, 4_096, ContextLimit::Custom(64_000));
         let usage = compute_context(
             &document,
             budget,
@@ -6170,32 +6295,36 @@ mod compaction_tests {
             "provider",
             "model",
             1_000_000,
-            Some(64_000),
+            ContextLimit::Custom(64_000),
             999_999,
         )
         .expect("usage");
         assert_eq!(usage.tokens, 13_000);
         assert_eq!(usage.context_window, 64_000);
         assert_eq!(usage.model_context_window, 1_000_000);
-        assert_eq!(usage.session_context_limit, Some(64_000));
-        assert_eq!(usage.input_budget, 48_000);
-        assert_eq!(usage.compact_at, 43_200);
+        assert_eq!(usage.session_context_limit, ContextLimit::Custom(64_000));
+        assert_eq!(usage.input_budget, 59_904);
+        assert_eq!(usage.compact_at, 53_504);
         assert!((usage.percent - 20.3125).abs() < 1e-9);
         assert_eq!(usage.context_window.saturating_sub(usage.tokens), 51_000);
     }
 
     #[test]
     fn session_context_limit_clamps_minimum_and_model_window() {
-        let clamped = ContextBudget::for_session(100_000, 4_096, Some(4_000));
+        let clamped = ContextBudget::for_session(100_000, 4_096, ContextLimit::Custom(4_000));
         assert_eq!(clamped.context_window, 8_000);
-        let lower = ContextBudget::for_session(100_000, 4_096, Some(64_000));
+        let lower = ContextBudget::for_session(100_000, 4_096, ContextLimit::Custom(64_000));
         assert_eq!(lower.context_window, 64_000);
-        let higher = ContextBudget::for_session(100_000, 4_096, Some(200_000));
+        let higher = ContextBudget::for_session(100_000, 4_096, ContextLimit::Custom(200_000));
         assert_eq!(higher.context_window, 100_000);
-        let unknown = ContextBudget::for_session(0, 4_096, Some(64_000));
+        let unknown = ContextBudget::for_session(0, 4_096, ContextLimit::Custom(64_000));
         assert_eq!(unknown.context_window, 64_000);
-        let default = ContextBudget::for_session(100_000, 4_096, None);
+        let default = ContextBudget::for_session(100_000, 4_096, ContextLimit::Auto);
         assert_eq!(default.context_window, 100_000);
+        let capped = ContextBudget::for_session(1_000_000, 4_096, ContextLimit::Auto);
+        assert_eq!(capped.context_window, 400_000);
+        let model_max = ContextBudget::for_session(1_000_000, 4_096, ContextLimit::ModelMax);
+        assert_eq!(model_max.context_window, 1_000_000);
     }
 
     #[test]

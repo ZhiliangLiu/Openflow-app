@@ -6,19 +6,19 @@ use futures::future::{Either, join_all, select};
 use serde_json::{Value, json};
 
 use crate::contracts::{
-    AgentError, AgentEvent, ApprovalDecision, ApprovalRequest, InternalRun, ModelResolveRequest,
-    ModelSelection, PeerMessageView, QuestionAnswer, QuestionField, QuestionRequest, QuestionSink,
-    RemoteTeamReply, RemoteTeamRequest, ReportView, RunOptions, RunOutcome, RunSource,
-    SessionDelivery, SessionFile, SessionHandle, SessionMessageRole, SubAgentStatus, SubAgentView,
-    TeamDefinition, TeamSummary, ToolContent, ToolContext, ToolError, ToolOutput, ToolStatus,
-    ToolUpdate, UserMessage, WorkspaceId, usage_from_value, usage_to_value,
+    AgentError, AgentEvent, ApprovalDecision, ApprovalRequest, ContextLimit, InternalRun,
+    ModelResolveRequest, ModelSelection, PeerMessageView, QuestionAnswer, QuestionField,
+    QuestionRequest, QuestionSink, RemoteTeamReply, RemoteTeamRequest, ReportView, RunOptions,
+    RunOutcome, RunSource, SessionDelivery, SessionFile, SessionHandle, SessionMessageRole,
+    SubAgentStatus, SubAgentView, TeamDefinition, TeamSummary, ToolContent, ToolContext, ToolError,
+    ToolOutput, ToolStatus, ToolUpdate, UserMessage, WorkspaceId, usage_from_value, usage_to_value,
 };
 use crate::modes;
 use crate::runtime::{
     RunAdmissionMode, RunKind, RuntimeInner, SessionKey, SessionOpenRequest, SessionState,
     build_snapshot,
 };
-use crate::session::{SubAgentRecord, new_session_document, now_iso};
+use crate::session::{SessionDocument, SubAgentRecord, new_session_document, now_iso};
 use crate::team;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -731,6 +731,17 @@ fn limit_result(text: String) -> String {
     limited
 }
 
+fn inherit_context_limit(
+    child: &mut SessionDocument,
+    parent_limit: ContextLimit,
+    timestamp: &str,
+) -> Result<(), AgentError> {
+    if parent_limit != ContextLimit::Auto {
+        child.append_context_limit_change(parent_limit, timestamp)?;
+    }
+    Ok(())
+}
+
 struct ChildRun {
     inner: Arc<RuntimeInner>,
     parent_state: Arc<SessionState>,
@@ -784,6 +795,8 @@ async fn run_child(
     );
     child_document.set_parent_session(parent_file.as_str());
     child_document.append_subagent_info(&record, &timestamp)?;
+    let parent_limit = lock(&parent_state.document).document.context_limit();
+    inherit_context_limit(&mut child_document, parent_limit, &timestamp)?;
     let bytes = child_document.encode()?;
     inner
         .dependencies
@@ -2533,5 +2546,27 @@ impl QuestionSink for SessionQuestionSink {
             }
             result
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn child_sessions_inherit_non_auto_context_limits() {
+        let timestamp = "2026-01-01T00:00:00.000Z";
+        let mut document = new_session_document(
+            "child".to_owned(),
+            "/tmp/workspace".to_owned(),
+            timestamp.to_owned(),
+        );
+        inherit_context_limit(&mut document, ContextLimit::Auto, timestamp).expect("auto");
+        assert_eq!(document.context_limit(), ContextLimit::Auto);
+        inherit_context_limit(&mut document, ContextLimit::Custom(64_000), timestamp)
+            .expect("custom");
+        assert_eq!(document.context_limit(), ContextLimit::Custom(64_000));
+        inherit_context_limit(&mut document, ContextLimit::ModelMax, timestamp).expect("max");
+        assert_eq!(document.context_limit(), ContextLimit::ModelMax);
     }
 }

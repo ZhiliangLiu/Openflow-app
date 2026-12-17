@@ -12,10 +12,11 @@ use serde_json::{Map, Value};
 use tokio::sync::broadcast;
 
 pub use agent::{
-    AgentApprovalPolicy, AgentCommand, AgentError, AgentEvent, Attachment, CommandApproval,
-    EventStream, ForkPoint, ForkedSession, PatchApproval, PromptDecision, PromptDecisionView,
-    QuestionAnswer, QuestionRequest, RunOptions, RunOutcome, SessionDelivery, SessionFile,
-    SessionHandle, SessionSnapshot, ToolScope, UserMessage, UserMessageDraft,
+    AUTO_CONTEXT_LIMIT, AgentApprovalPolicy, AgentCommand, AgentError, AgentEvent, Attachment,
+    CommandApproval, ContextLimit, EventStream, ForkPoint, ForkedSession, PatchApproval,
+    PromptDecision, PromptDecisionView, QuestionAnswer, QuestionRequest, RunOptions, RunOutcome,
+    SessionDelivery, SessionFile, SessionHandle, SessionSnapshot, ToolScope, UserMessage,
+    UserMessageDraft,
 };
 pub use agent::{
     AgentMention, AgentQueue, AgentStats, Automation, AutomationCommand, AutomationInput,

@@ -1914,7 +1914,7 @@ async fn pruned_tool_results_reach_the_model_as_skeletons() {
 }
 
 #[tokio::test]
-async fn session_context_limit_shrinks_request_output_cap_and_usage_window() {
+async fn session_context_limit_sets_request_output_cap_and_usage_window() {
     let model = Arc::new(ScriptedModel::new(vec![
         Ok(vec![
             providers::TextEvent::TextDelta {
@@ -1969,7 +1969,7 @@ async fn session_context_limit_shrinks_request_output_cap_and_usage_window() {
         .apply(
             &session,
             AgentCommand::SetContextLimit {
-                max_context_tokens: Some(16_000),
+                limit: ContextLimit::Custom(16_000),
             },
         )
         .await
@@ -1989,16 +1989,18 @@ async fn session_context_limit_shrinks_request_output_cap_and_usage_window() {
     assert_eq!(run.completion().await, RunOutcome::Completed);
     let requests = model.requests();
     assert_eq!(
-        requests.last().and_then(|request| request.max_output_tokens),
-        Some(4_000)
+        requests
+            .last()
+            .and_then(|request| request.max_output_tokens),
+        Some(4_096)
     );
     let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
     let usage = snapshot.context_usage.expect("context usage");
     assert_eq!(usage.context_window, 16_000);
     assert_eq!(usage.model_context_window, 100_000);
-    assert_eq!(usage.session_context_limit, Some(16_000));
+    assert_eq!(usage.session_context_limit, ContextLimit::Custom(16_000));
     assert_eq!(usage.input_budget, 12_000);
-    assert_eq!(usage.compact_at, 10_800);
+    assert_eq!(usage.compact_at, 10_400);
 }
 
 #[tokio::test]

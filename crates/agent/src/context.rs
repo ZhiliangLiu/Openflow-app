@@ -451,9 +451,12 @@ impl RuntimeInner {
                         .with_system(system)
                         .with_tools(tool_definitions)
                         .with_thinking_level(selection.thinking_level)
-                        .with_max_output_tokens(context_budget.max_output_tokens)
                         .with_session_id(state.handle.session_id().as_str());
-                state.store_context_tokens(estimate_request_tokens(&request));
+                let estimated = estimate_request_tokens(&request);
+                let request = request.with_max_output_tokens(
+                    context_budget.request_output_tokens(estimated, selection.context_window),
+                );
+                state.store_context_tokens(estimated);
                 return Ok(request);
             }
             if rebuild == MAX_IMAGE_OFFLOAD_REBUILDS {

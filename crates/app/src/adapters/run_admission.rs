@@ -4,10 +4,10 @@ use std::time::Duration;
 
 use agent::{
     AgentCommand, AgentDependencies, AgentError, AgentEvent, AgentQueue, AgentRuntime, Attachment,
-    AttachmentStore, CommandOutcome, EventStream, ForkPoint, ForkedSession, HostEnvironment,
-    ImageInput, ImageReference, InternalRun, MentionMedia, QueueCommand, QueueOutcome,
-    RemoteTeamPort, RemoteTeamReply, RemoteTeamRequest, RunAdmission, RunCompletion, RunHandle,
-    RunOutcome, RunSource, SendOutcome, SessionDelivery, SessionFile, SessionHandle,
+    AttachmentStore, CommandOutcome, ContextLimit, EventStream, ForkPoint, ForkedSession,
+    HostEnvironment, ImageInput, ImageReference, InternalRun, MentionMedia, QueueCommand,
+    QueueOutcome, RemoteTeamPort, RemoteTeamReply, RemoteTeamRequest, RunAdmission, RunCompletion,
+    RunHandle, RunOutcome, RunSource, SendOutcome, SessionDelivery, SessionFile, SessionHandle,
     SessionListing, SessionRevision, SessionSnapshot, SessionStore, StoredSession, TeamCatalog,
     TeamDefinition, TeamSummary, Tool, ToolProvider, ToolRequest, ToolScope, ToolStatus,
     UserMessage, WorkspaceId,
@@ -1487,7 +1487,7 @@ impl AppHandle {
     pub async fn set_agent_session_context_limit(
         &self,
         session: &SessionHandle,
-        max_context_tokens: Option<u64>,
+        limit: ContextLimit,
     ) -> Result<SessionSnapshot, AppError> {
         let handle = self.clone();
         let session = session.clone();
@@ -1496,10 +1496,7 @@ impl AppHandle {
             manager.verify_session_project(&session)?;
             let outcome = manager
                 .runtime
-                .apply(
-                    &session,
-                    AgentCommand::SetContextLimit { max_context_tokens },
-                )
+                .apply(&session, AgentCommand::SetContextLimit { limit })
                 .await
                 .map_err(AppError::from)?;
             match outcome {
