@@ -346,6 +346,7 @@ fn workspace_more_menu_opens_creative_studio_drawer(cx: &mut TestAppContext) {
         window.update(|_, cx| shell.read(cx).has_semantic_canvas())
     });
     window.update(|window, cx| window.click(SharedString::from("workspace-more"), cx));
+    window.run_until_parked();
     let bounds = window.update(|window, cx| {
         window.render_frame(cx);
         window
