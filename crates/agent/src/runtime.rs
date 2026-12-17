@@ -38,7 +38,7 @@ use crate::modes;
 use crate::turn::{Turn, TurnCall};
 
 use crate::session::{
-    SessionDocument, SessionEntry, SubAgentRecord, new_session_document, now_iso,
+    CompactionAnchor, SessionDocument, SessionEntry, SubAgentRecord, new_session_document, now_iso,
 };
 
 const MAX_TURNS_PER_RUN: usize = 64;
@@ -4585,7 +4585,7 @@ impl RuntimeInner {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let branch = loaded.document.branch();
-            let active = active_branch_slice(&branch);
+            let active = active_branch_slice(&loaded.document, &branch);
             let pruned = pruned_entry_ids(&branch);
             let protect_from = protected_tail_start(active, &pruned, budget);
             let mut ids = Vec::new();
@@ -4676,7 +4676,7 @@ impl RuntimeInner {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let branch = loaded.document.branch();
-            let active = compaction_active_entries(&branch, excluded_message_id);
+            let active = compaction_active_entries(&loaded.document, &branch, excluded_message_id);
             let pruned = pruned_entry_ids(&branch);
             let transcript = active
                 .iter()
@@ -4904,39 +4904,26 @@ fn active_context_tokens(state: &SessionState) -> u64 {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let branch = loaded.document.branch();
-    let active = active_branch_slice(&branch);
+    let active = active_branch_slice(&loaded.document, &branch);
     let pruned = pruned_entry_ids(&branch);
     estimate_active_tokens(active, &pruned)
 }
 
-fn active_branch_slice<'a>(branch: &'a [&'a SessionEntry]) -> &'a [&'a SessionEntry] {
-    let Some(position) = branch
-        .iter()
-        .rposition(|entry| entry.entry_type == "compaction")
-    else {
-        return branch;
-    };
-    let start = branch[position]
-        .raw
-        .get("firstKeptEntryId")
-        .and_then(Value::as_str)
-        .and_then(|id| branch.iter().position(|entry| entry.id == id))
-        .unwrap_or(position);
-    &branch[start..]
+fn active_branch_slice<'a>(
+    document: &SessionDocument,
+    branch: &'a [&'a SessionEntry],
+) -> &'a [&'a SessionEntry] {
+    match document.compaction_anchor() {
+        CompactionAnchor::None => branch,
+        CompactionAnchor::Start(start) => branch.get(start..).unwrap_or_default(),
+        CompactionAnchor::Legacy(position) => {
+            branch.get(position.saturating_add(1)..).unwrap_or_default()
+        }
+    }
 }
 
 fn estimate_entry_tokens(entry: &SessionEntry) -> u64 {
-    let text = if entry.entry_type == "compaction" {
-        entry
-            .raw
-            .get("summary")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned()
-    } else {
-        entry.text_content()
-    };
-    crate::context::text_units(&text) / 4 + entry.raw.len() as u64 / 8
+    crate::context::estimate_entry_tokens(entry)
 }
 
 fn pruned_entry_ids(branch: &[&SessionEntry]) -> HashSet<String> {
@@ -5062,7 +5049,7 @@ fn measured_active_tokens(
     model_id: &str,
 ) -> u64 {
     let branch = document.branch();
-    let active = active_branch_slice(&branch);
+    let active = active_branch_slice(document, &branch);
     let pruned = pruned_entry_ids(&branch);
     let stale_at = branch.iter().rposition(|entry| {
         entry.entry_type == "compaction"
@@ -5135,7 +5122,7 @@ fn compute_context(
         return None;
     }
     let branch = document.branch();
-    let active = active_branch_slice(&branch);
+    let active = active_branch_slice(document, &branch);
     let pruned = pruned_entry_ids(&branch);
     let projected = estimate_active_tokens(active, &pruned);
     let measured = measured_active_tokens(document, protocol, provider_id, model_id);
@@ -5267,13 +5254,7 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
         queue: queue.view(),
         stats: compute_stats(document),
         context_usage,
-        checklist: document
-            .branch()
-            .into_iter()
-            .rev()
-            .find(|entry| entry.custom_type() == Some("openflowChecklist"))
-            .and_then(|entry| entry.data())
-            .and_then(|data| serde_json::from_value(data.clone()).ok()),
+        checklist: document.latest_checklist(),
         readonly: document.readonly(),
         terminal: terminal.clone(),
         prompt_decisions: document.prompt_decisions(),
@@ -5829,6 +5810,7 @@ fn entry_has_tool_calls(entry: &SessionEntry) -> bool {
 }
 
 fn compaction_active_entries<'a>(
+    document: &'a SessionDocument,
     branch: &'a [&'a SessionEntry],
     excluded_message_id: Option<&str>,
 ) -> Vec<&'a SessionEntry> {
@@ -5840,9 +5822,10 @@ fn compaction_active_entries<'a>(
     if let Some(message_id) = excluded_message_id {
         retried.insert(message_id.to_owned());
     }
-    active_branch_slice(branch)
+    active_branch_slice(document, branch)
         .iter()
         .copied()
+        .filter(|entry| entry.entry_type != "compaction")
         .filter(|entry| {
             !(entry.role() == Some("assistant")
                 && entry
@@ -6451,15 +6434,72 @@ mod compaction_tests {
                 timestamp,
             )
             .expect("normal");
+        document
+            .append_compaction("summary", &user_id, 10, None, timestamp)
+            .expect("compaction");
 
         let branch = document.branch();
-        let active = compaction_active_entries(&branch, Some(&uncommitted_err));
+        let active = compaction_active_entries(&document, &branch, Some(&uncommitted_err));
         let ids: Vec<&str> = active.iter().map(|entry| entry.id.as_str()).collect();
         assert!(ids.contains(&user_id.as_str()));
         assert!(!ids.contains(&committed_err.as_str()));
         assert!(!ids.contains(&uncommitted_err.as_str()));
         assert!(ids.contains(&kept_err.as_str()));
         assert!(ids.contains(&normal_assistant.as_str()));
+        assert!(active.iter().all(|entry| entry.entry_type != "compaction"));
+    }
+
+    #[test]
+    fn active_branch_slice_starts_after_a_deleted_anchor_and_skips_legacy_windows() {
+        let mut document = SessionDocument::new(
+            "session".to_owned(),
+            "2026-01-01T00:00:00.000Z".to_owned(),
+            "workspace".to_owned(),
+        );
+        let timestamp = "2026-01-01T00:00:00.000Z";
+        document
+            .append_message("user", Value::String("before".to_owned()), timestamp)
+            .expect("before");
+        let kept = document
+            .append_message("assistant", Value::String("kept".to_owned()), timestamp)
+            .expect("kept");
+        document
+            .append_message("user", Value::String("after".to_owned()), timestamp)
+            .expect("after");
+        document
+            .append_compaction("summary", &kept, 10, None, timestamp)
+            .expect("compaction");
+        document
+            .append_custom("openflowDeleted", json!({"entryIds": [kept]}), timestamp)
+            .expect("delete anchor");
+        let branch = document.branch();
+        let active = active_branch_slice(&document, &branch);
+        let texts: Vec<String> = active.iter().map(|entry| entry.text_content()).collect();
+        assert!(!texts.iter().any(|text| text == "kept"));
+        assert_eq!(texts.first().map(String::as_str), Some("after"));
+
+        let mut legacy = SessionDocument::new(
+            "session".to_owned(),
+            "2026-01-01T00:00:00.000Z".to_owned(),
+            "workspace".to_owned(),
+        );
+        legacy
+            .append_message("user", Value::String("hello".to_owned()), timestamp)
+            .expect("user");
+        legacy
+            .append_entry(
+                json!({
+                    "timestamp": timestamp,
+                    "replacement": [{"role": "user", "content": "summary"}],
+                    "tokensBefore": 10,
+                })
+                .as_object()
+                .expect("legacy")
+                .clone(),
+            )
+            .expect("legacy compaction");
+        let branch = legacy.branch();
+        assert!(active_branch_slice(&legacy, &branch).is_empty());
     }
 }
 
@@ -7469,6 +7509,77 @@ mod session_lifecycle_tests {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         assert!(!loaded.document.has_user_defined_name());
         assert_eq!(model.title_calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn compaction_request_drops_a_deleted_anchor_and_keeps_the_checklist() {
+        let sessions = Arc::new(TestSessions::new());
+        let model = Arc::new(TestModel::new(TitleMode::Reply("title".to_owned())));
+        let runtime = AgentRuntime::new(dependencies(model, sessions)).unwrap();
+        let session = runtime.create_session(test_workspace()).await.unwrap();
+        let state = runtime.inner.session_state(&session).unwrap();
+        let timestamp = "2026-01-01T00:00:00.000Z";
+        {
+            let mut loaded = state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let document = &mut loaded.document;
+            document
+                .append_message("user", Value::String("start".to_owned()), timestamp)
+                .expect("start");
+            let anchor = document
+                .append_message(
+                    "assistant",
+                    Value::String("stale anchor".to_owned()),
+                    timestamp,
+                )
+                .expect("anchor");
+            document
+                .append_custom(
+                    "openflowChecklist",
+                    serde_json::json!({
+                        "items": [{"step": "write output", "status": "in_progress"}],
+                    }),
+                    timestamp,
+                )
+                .expect("checklist");
+            document
+                .append_message("user", Value::String("after".to_owned()), timestamp)
+                .expect("after");
+            document
+                .append_compaction("summary", &anchor, 10, None, timestamp)
+                .expect("compaction");
+            document
+                .append_custom(
+                    "openflowDeleted",
+                    serde_json::json!({"entryIds": [anchor]}),
+                    timestamp,
+                )
+                .expect("delete anchor");
+        }
+        let cancel = types::CancellationToken::new();
+        let request = runtime
+            .inner
+            .build_request_excluding(&state, &test_selection(), &[], "", None, &cancel)
+            .await
+            .unwrap();
+        let text = request
+            .messages
+            .iter()
+            .flat_map(|message| &message.blocks)
+            .filter_map(|block| match block {
+                providers::MessageBlock::Text(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!text.contains("stale anchor"));
+        assert!(text.contains("after"));
+        assert!(text.contains("## Context Summary"));
+        assert!(text.contains("This summary was generated automatically"));
+        assert!(text.contains("## Current Checklist"));
+        assert!(text.contains("- [in_progress] write output"));
     }
 
     #[test]

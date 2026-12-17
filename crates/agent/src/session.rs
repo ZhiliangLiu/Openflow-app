@@ -240,6 +240,13 @@ impl ConfirmedSession {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CompactionAnchor {
+    None,
+    Start(usize),
+    Legacy(usize),
+}
+
 #[derive(Clone)]
 pub(crate) struct SessionDocument {
     header: Map<String, Value>,
@@ -421,6 +428,34 @@ impl SessionDocument {
             .and_then(|entry| entry.raw.get("replacement"))
             .and_then(Value::as_array)
             .map(Vec::as_slice)
+    }
+
+    pub(crate) fn compaction_anchor(&self) -> CompactionAnchor {
+        let branch = self.branch();
+        let Some(position) = branch
+            .iter()
+            .rposition(|entry| entry.entry_type == "compaction")
+        else {
+            return CompactionAnchor::None;
+        };
+        let Some(entry) = branch.get(position) else {
+            return CompactionAnchor::None;
+        };
+        let Some(first_kept) = entry.raw.get("firstKeptEntryId").and_then(Value::as_str) else {
+            return CompactionAnchor::Legacy(position);
+        };
+        if let Some(start) = branch.iter().position(|entry| entry.id == first_kept) {
+            return CompactionAnchor::Start(start);
+        }
+        let Some(file_position) = self.index.get(first_kept).copied() else {
+            return CompactionAnchor::Start(position.saturating_add(1).min(branch.len()));
+        };
+        let start = self
+            .effective
+            .iter()
+            .position(|position| *position > file_position)
+            .unwrap_or(branch.len());
+        CompactionAnchor::Start(start)
     }
 
     pub(crate) fn set_leaf(&mut self, entry_id: Option<String>) -> Result<(), AgentError> {
@@ -875,6 +910,15 @@ impl SessionDocument {
                     Some(value.clone())
                 }
             })
+    }
+
+    pub(crate) fn latest_checklist(&self) -> Option<crate::contracts::Checklist> {
+        self.branch()
+            .into_iter()
+            .rev()
+            .find(|entry| entry.custom_type() == Some("openflowChecklist"))
+            .and_then(|entry| entry.data())
+            .and_then(|data| serde_json::from_value(data.clone()).ok())
     }
 
     pub(crate) fn set_goal(
@@ -1898,6 +1942,112 @@ mod tests {
         assert_eq!(replacement.len(), 2);
         assert_eq!(replacement[0]["content"], json!("summary"));
         assert_eq!(replacement[1]["content"], json!("hello"));
+    }
+
+    #[test]
+    fn compaction_anchor_prefers_the_live_branch_position() {
+        let mut document = document();
+        document
+            .append_message("user", Value::String("hello".to_owned()), TS1)
+            .unwrap();
+        let kept = document
+            .append_message("assistant", Value::String("hi".to_owned()), TS2)
+            .unwrap();
+        document
+            .append_compaction("summary", &kept, 10, None, TS3)
+            .unwrap();
+        assert_eq!(document.compaction_anchor(), CompactionAnchor::Start(1));
+    }
+
+    #[test]
+    fn compaction_anchor_walks_forward_when_the_anchor_is_deleted() {
+        let mut document = document();
+        document
+            .append_message("user", Value::String("before".to_owned()), TS1)
+            .unwrap();
+        let kept = document
+            .append_message("assistant", Value::String("kept".to_owned()), TS2)
+            .unwrap();
+        document
+            .append_message("user", Value::String("after".to_owned()), TS3)
+            .unwrap();
+        document
+            .append_compaction("summary", &kept, 10, None, TS4)
+            .unwrap();
+        document
+            .append_custom("openflowDeleted", json!({"entryIds": [kept]}), TS4)
+            .unwrap();
+        assert_eq!(document.compaction_anchor(), CompactionAnchor::Start(1));
+        assert_eq!(document.branch()[1].text_content(), "after");
+    }
+
+    #[test]
+    fn compaction_anchor_skips_unknown_ids_to_the_entries_after_the_record() {
+        let mut document = document();
+        document
+            .append_message("user", Value::String("before".to_owned()), TS1)
+            .unwrap();
+        document
+            .append_entry(
+                json!({
+                    "timestamp": TS2,
+                    "replacement": [],
+                    "tokensBefore": 10,
+                    "firstKeptEntryId": "missing",
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .unwrap();
+        assert_eq!(document.compaction_anchor(), CompactionAnchor::Start(2));
+    }
+
+    #[test]
+    fn compaction_anchor_marks_legacy_records_without_an_id() {
+        let mut document = document();
+        document
+            .append_message("user", Value::String("hello".to_owned()), TS1)
+            .unwrap();
+        document
+            .append_entry(
+                json!({
+                    "timestamp": TS2,
+                    "replacement": [{"role": "user", "content": "summary"}],
+                    "tokensBefore": 10,
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .unwrap();
+        assert_eq!(document.compaction_anchor(), CompactionAnchor::Legacy(1));
+    }
+
+    #[test]
+    fn latest_checklist_returns_the_last_record() {
+        let mut document = document();
+        document
+            .append_custom(
+                "openflowChecklist",
+                json!({"items": [{"step": "old", "status": "pending"}]}),
+                TS1,
+            )
+            .unwrap();
+        document
+            .append_custom(
+                "openflowChecklist",
+                json!({"items": [{"step": "new", "status": "in_progress"}]}),
+                TS2,
+            )
+            .unwrap();
+        let checklist = document.latest_checklist().expect("checklist");
+        assert_eq!(checklist.items.len(), 1);
+        assert_eq!(checklist.items[0].step, "new");
+        assert_eq!(
+            checklist.items[0].status,
+            crate::contracts::ChecklistStatus::InProgress
+        );
     }
 
     #[test]
