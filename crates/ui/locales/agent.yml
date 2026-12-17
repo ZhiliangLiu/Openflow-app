@@ -230,12 +230,15 @@ agent.context.remaining_value:
 agent.context.menu_title:
   en: 'Max context for this session'
   zh-CN: '本会话最大上下文'
-agent.context.model_default:
-  en: 'Model default (%{tokens})'
-  zh-CN: '模型默认（%{tokens}）'
+agent.context.auto:
+  en: 'Auto (%{tokens})'
+  zh-CN: '自动（%{tokens}）'
+agent.context.model_max:
+  en: 'Model maximum (%{tokens})'
+  zh-CN: '模型最大值（%{tokens}）'
 agent.context.no_window:
-  en: 'Model default'
-  zh-CN: '模型默认'
+  en: 'Auto'
+  zh-CN: '自动'
 agent.context.custom:
   en: 'Custom…'
   zh-CN: '自定义…'

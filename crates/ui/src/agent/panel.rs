@@ -1943,7 +1943,7 @@ impl AgentPanel {
                     tokens: 18_240,
                     context_window: 200_000,
                     model_context_window: 200_000,
-                    session_context_limit: None,
+                    session_context_limit: app::ContextLimit::Auto,
                     input_budget: 170_000,
                     compact_at: 153_000,
                     percent: 9.12,
@@ -1982,7 +1982,7 @@ impl AgentPanel {
                     tokens: 24_680,
                     context_window: 200_000,
                     model_context_window: 200_000,
-                    session_context_limit: None,
+                    session_context_limit: app::ContextLimit::Auto,
                     input_budget: 170_000,
                     compact_at: 153_000,
                     percent: 12.34,
@@ -2113,7 +2113,7 @@ impl AgentPanel {
                     tokens: 21_400,
                     context_window: 200_000,
                     model_context_window: 200_000,
-                    session_context_limit: None,
+                    session_context_limit: app::ContextLimit::Auto,
                     input_budget: 170_000,
                     compact_at: 153_000,
                     percent: 10.7,
@@ -2903,7 +2903,7 @@ impl AgentPanel {
         .detach();
     }
 
-    fn set_session_context_limit(&mut self, limit: Option<u64>, cx: &mut Context<Self>) {
+    fn set_session_context_limit(&mut self, limit: app::ContextLimit, cx: &mut Context<Self>) {
         let Some(session) = self.session.clone() else {
             return;
         };
