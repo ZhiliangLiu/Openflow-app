@@ -2393,6 +2393,14 @@ impl CanvasThumbnail {
     }
 }
 
+fn editing_context_focused(contexts: &[KeyContext]) -> bool {
+    contexts.iter().any(|context| {
+        context.primary().is_some_and(|entry| {
+            matches!(entry.key.as_ref(), "Input" | "RichTextEditor")
+        })
+    })
+}
+
 fn semantic_card_element_id(prefix: &'static str, card_id: &NodeId) -> ElementId {
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in card_id.as_str().as_bytes() {
@@ -2449,6 +2457,7 @@ pub struct SemanticCanvasPanel {
     pending_prompt: Option<PendingPromptDrop>,
     pending_role: Option<PendingRoleDrop>,
     rename: Option<CanvasRenameState>,
+    space_pan_focus_subscribed: bool,
     notice: Option<SharedString>,
     loading: bool,
     add_at: Option<Point>,
@@ -2606,6 +2615,7 @@ impl SemanticCanvasPanel {
             pending_prompt: None,
             pending_role: None,
             rename: None,
+            space_pan_focus_subscribed: false,
             notice: None,
             loading: false,
             add_at: None,
@@ -2983,6 +2993,7 @@ impl SemanticCanvasPanel {
             pending_prompt: None,
             pending_role: None,
             rename: None,
+            space_pan_focus_subscribed: false,
             notice: None,
             loading: false,
             add_at: None,
@@ -3515,6 +3526,56 @@ impl SemanticCanvasPanel {
     fn remember_edit_base(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let base = self.edit_base(cx);
         self.edit_base = Some(base);
+    }
+
+    fn space_pan_allowed(&self, window: &Window) -> bool {
+        self.focus_handle.is_focused(window)
+            && !editing_context_focused(&window.context_stack())
+    }
+
+    fn subscribe_space_pan_focus_loss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.space_pan_focus_subscribed {
+            return;
+        }
+        self.space_pan_focus_subscribed = true;
+        let focus_handle = self.focus_handle.clone();
+        let subscription = cx.on_blur(&focus_handle, window, |this, window, _| {
+            this.controller.set_space_pan(false, window);
+        });
+        self._subscriptions.push(subscription);
+    }
+
+    fn handle_space_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key != "space" || event.keystroke.modifiers.modified() {
+            return;
+        }
+        if !self.space_pan_allowed(window) {
+            return;
+        }
+        self.subscribe_space_pan_focus_loss(window, cx);
+        self.controller.set_space_pan(true, window);
+        cx.stop_propagation();
+    }
+
+    fn handle_space_key_up(
+        &mut self,
+        event: &KeyUpEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key != "space" {
+            return;
+        }
+        let allowed = self.space_pan_allowed(window);
+        self.controller.set_space_pan(false, window);
+        if allowed {
+            cx.stop_propagation();
+        }
     }
 
     fn current_edit_base(&mut self, cx: &App) -> CanvasEditBase {
@@ -6027,7 +6088,7 @@ impl SemanticCanvasPanel {
         let block_panel = panel.clone();
         let mut config = GraphConfig::default();
         config.snap = self.snap_to_grid.then_some(8.0);
-        config.tool = node_graph::GraphTool::Select;
+        config.tool = node_graph::GraphTool::Marquee;
         config.viewport_duration = theme.style.motion.normal;
         config.viewport_easing = theme.style.motion.easing_move;
         let (edge_mode, edge_color, edge_animated) = match self.prefs.as_ref() {
@@ -6272,6 +6333,8 @@ impl SemanticCanvasPanel {
             .test_support()
             .key_context("SemanticCanvas")
             .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(SemanticCanvasPanel::handle_space_key_down))
+            .on_key_up(cx.listener(SemanticCanvasPanel::handle_space_key_up))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(SemanticCanvasPanel::remember_edit_base),
@@ -9015,8 +9078,8 @@ mod tests {
         SemanticProjection, accepted_media_paths, canvas_after_patches, card_category,
         card_concept, card_content, card_metrics, card_preview_media, card_size,
         card_size_signature, card_size_signature_with_aspect, card_title_lines,
-        coalesce_move_patches, edge_highlight_color, generation_preview, locate_card,
-        media_asset_type, media_format_label, media_preview_path, menu_anchor,
+        coalesce_move_patches, edge_highlight_color, editing_context_focused, generation_preview,
+        locate_card, media_asset_type, media_format_label, media_preview_path, menu_anchor,
         preview_prompt_drop, projection_edge_label, projection_graph_edge, selection_roots,
         stepped_zoom,
     };
@@ -11499,6 +11562,17 @@ mod tests {
         };
         assert!(first.samples_the_same_request(&same_revision));
         assert!(!first.samples_the_same_request(&updated_revision));
+    }
+
+    #[test]
+    fn editing_contexts_block_space_pan() {
+        let input = [gpui_kit::KeyContext::parse("Input").expect("context")];
+        let rich_text = [gpui_kit::KeyContext::parse("RichTextEditor").expect("context")];
+        let canvas = [gpui_kit::KeyContext::parse("SemanticCanvas").expect("context")];
+        assert!(editing_context_focused(&input));
+        assert!(editing_context_focused(&rich_text));
+        assert!(!editing_context_focused(&canvas));
+        assert!(!editing_context_focused(&[]));
     }
 
     #[test]

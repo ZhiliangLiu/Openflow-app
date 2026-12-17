@@ -62,6 +62,8 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 | `Cmd/Ctrl+Z` | **Undo** |
 | `Cmd/Ctrl+Shift+Z` / `Ctrl+Y` | **Redo** |
 | `Cmd/Ctrl+K` | Open inline AI edit prompt for selected unlocked canvas nodes |
+| `Shift` + drag on empty canvas | Marquee-select multiple cards |
+| `Space` + drag | Pan the canvas (you can also drag empty canvas space or use middle-mouse / trackpad pan) |
 
 ### Inspector Recipe
 

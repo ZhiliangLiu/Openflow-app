@@ -121,24 +121,26 @@ fn click_with(cx: &mut VisualTestContext, x: f32, y: f32, modifiers: Modifiers) 
 }
 
 fn drag(cx: &mut VisualTestContext, from: (f32, f32), to: (f32, f32), steps: usize) {
-    cx.simulate_mouse_down(
-        host_point(from.0, from.1),
-        MouseButton::Left,
-        Modifiers::default(),
-    );
+    drag_with(cx, from, to, steps, Modifiers::default());
+}
+
+fn drag_with(
+    cx: &mut VisualTestContext,
+    from: (f32, f32),
+    to: (f32, f32),
+    steps: usize,
+    modifiers: Modifiers,
+) {
+    cx.simulate_mouse_down(host_point(from.0, from.1), MouseButton::Left, modifiers);
     for step in 1..=steps {
         let t = step as f32 / steps as f32;
         cx.simulate_mouse_move(
             host_point(from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t),
             Some(MouseButton::Left),
-            Modifiers::default(),
+            modifiers,
         );
     }
-    cx.simulate_mouse_up(
-        host_point(to.0, to.1),
-        MouseButton::Left,
-        Modifiers::default(),
-    );
+    cx.simulate_mouse_up(host_point(to.0, to.1), MouseButton::Left, modifiers);
 }
 
 fn selected_node_ids(selection: &Selection) -> Vec<NodeId> {
@@ -354,6 +356,11 @@ fn click_node_selects_it(cx: &mut TestAppContext) {
 fn click_blank_clears_selection(cx: &mut TestAppContext) {
     let (nodes, edges) = fixture();
     let (host, cx) = open_host(cx, nodes, edges);
+    host.update(cx, |host, cx| {
+        host.config.tool = GraphTool::Marquee;
+        cx.notify();
+    });
+    cx.run_until_parked();
     click(cx, 100.0, 50.0);
     clear_events(&host, cx);
     click(cx, 900.0, 700.0);
@@ -383,7 +390,7 @@ fn marquee_selects_partially_overlapping_nodes(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     clear_events(&host, cx);
-    drag(cx, (150.0, 150.0), (250.0, 250.0), 4);
+    drag_with(cx, (150.0, 150.0), (250.0, 250.0), 4, shift());
     let last = events(&host, cx)
         .iter()
         .rev()
@@ -393,6 +400,101 @@ fn marquee_selects_partially_overlapping_nodes(cx: &mut TestAppContext) {
         })
         .expect("marquee selection");
     assert_eq!(selected_node_ids(&last), vec![NodeId::new("c")]);
+    assert!(last_viewport(&events(&host, cx)).is_none());
+}
+
+#[gpui_kit::test]
+fn plain_left_drag_on_empty_canvas_pans_without_changing_selection(cx: &mut TestAppContext) {
+    let (nodes, edges) = fixture();
+    let (host, cx) = open_host(cx, nodes, edges);
+    host.update(cx, |host, cx| {
+        host.config.tool = GraphTool::Marquee;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, 100.0, 50.0);
+    cx.run_until_parked();
+    clear_events(&host, cx);
+    drag(cx, (900.0, 700.0), (850.0, 650.0), 3);
+    let recorded = events(&host, cx);
+    assert!(
+        recorded
+            .iter()
+            .all(|event| !matches!(
+                event,
+                GraphEvent::SelectionChanged(_) | GraphEvent::NodesMoved(_)
+            ))
+    );
+    let viewport = last_viewport(&recorded).expect("empty drag pan");
+    assert_eq!(viewport.offset, Point::new(-50.0, -50.0));
+    assert_eq!(
+        host.read_with(cx, |host, _| host.selection.nodes().to_vec()),
+        vec![NodeId::new("a")]
+    );
+}
+
+#[gpui_kit::test]
+fn empty_canvas_drag_mode_is_decided_at_mouse_down(cx: &mut TestAppContext) {
+    let (nodes, edges) = fixture();
+    let (host, cx) = open_host(cx, nodes, edges);
+    host.update(cx, |host, cx| {
+        host.config.tool = GraphTool::Marquee;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    clear_events(&host, cx);
+    cx.simulate_mouse_down(
+        host_point(900.0, 700.0),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_move(
+        host_point(850.0, 650.0),
+        Some(MouseButton::Left),
+        shift(),
+    );
+    cx.simulate_mouse_up(
+        host_point(850.0, 650.0),
+        MouseButton::Left,
+        shift(),
+    );
+    let recorded = events(&host, cx);
+    let viewport = last_viewport(&recorded).expect("pan decided at press");
+    assert_eq!(viewport.offset, Point::new(-50.0, -50.0));
+    assert!(
+        recorded
+            .iter()
+            .all(|event| !matches!(event, GraphEvent::SelectionChanged(_)))
+    );
+
+    reset_viewport(&host, cx);
+    clear_events(&host, cx);
+    cx.simulate_mouse_down(
+        host_point(150.0, 150.0),
+        MouseButton::Left,
+        shift(),
+    );
+    cx.simulate_mouse_move(
+        host_point(250.0, 250.0),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_up(
+        host_point(250.0, 250.0),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    let recorded = events(&host, cx);
+    let last = recorded
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            GraphEvent::SelectionChanged(selection) => Some(selection.clone()),
+            _ => None,
+        })
+        .expect("marquee selection decided at press");
+    assert_eq!(selected_node_ids(&last), vec![NodeId::new("c")]);
+    assert!(last_viewport(&recorded).is_none());
 }
 
 fn connection_fixture(distance: f32) -> (Vec<GraphNode>, Vec<GraphEdge>) {
