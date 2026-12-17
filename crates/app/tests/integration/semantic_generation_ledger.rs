@@ -1413,6 +1413,50 @@ async fn adopting_another_take_demotes_the_previous_media_take_and_can_switch_ba
 }
 
 #[tokio::test]
+async fn switching_takes_rejects_a_tampered_active_adopted_output() {
+    const FIRST: &[u8] = b"first verified take";
+    const THIRD: &[u8] = b"third verified take";
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(FIRST.to_vec()));
+    provider.push_generate(GenerateAction::Complete(THIRD.to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "verify-switch").await;
+    write_node(&handle, NODE, "verify switch prompt").await;
+    let node = node_key(NODE);
+
+    let first_takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
+        .await
+        .expect("first take");
+    let third_takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
+        .await
+        .expect("third take");
+    adopt_candidate(&handle, node.clone(), first_takes[0].id().clone()).await;
+    let first_source = adopted_media_source(
+        &std::fs::read_to_string(directory.join("canvases/main/results/hero.json"))
+            .expect("first result"),
+    );
+    std::fs::write(directory.join(&first_source), b"tampered adopted output")
+        .expect("tamper adopted output");
+    let stale = handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(
+                handle.project_epoch().expect("epoch"),
+                node,
+                third_takes[0].id().clone(),
+                handle.semantic_snapshot().expect("snapshot").version(),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("unverified adopted output does not waive the stale baseline");
+    assert_eq!(stale.code().as_str(), "project_model.stale_plan");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn adopting_another_take_preserves_the_demoted_text_take_and_can_switch_back() {
     let harness = TestAppHarness::start().await.expect("start harness");
     let handle = harness.handle();
@@ -1538,6 +1582,131 @@ async fn adopting_another_take_preserves_the_demoted_text_take_and_can_switch_ba
     assert_eq!(
         std::fs::read(directory.join(first_path)).expect("preserved first text"),
         b"first line of text".to_vec()
+    );
+    harness.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn re_adopting_a_text_take_after_undoing_a_switch_restores_its_record() {
+    let harness = TestAppHarness::start().await.expect("start harness");
+    let handle = harness.handle();
+    let scripted = Arc::new(ScriptedTextProvider::new());
+    scripted.push_step(ScriptedTextStep::events(vec![
+        TextEvent::TextDelta {
+            block_id: "block-1".to_owned(),
+            text: "first undoed line".to_owned(),
+        },
+        TextEvent::Finished {
+            reason: FinishReason::Stop,
+        },
+    ]));
+    scripted.push_step(ScriptedTextStep::events(vec![
+        TextEvent::TextDelta {
+            block_id: "block-1".to_owned(),
+            text: "second undoed line".to_owned(),
+        },
+        TextEvent::Finished {
+            reason: FinishReason::Stop,
+        },
+    ]));
+    harness.install_text_provider(scripted);
+    let temp = tempfile::tempdir().expect("temp");
+    let (directory, _) = create_project(&handle, &temp, "undo-switch-text").await;
+    write_text_node(&handle, "line").await;
+    let node = node_key("line");
+
+    let first_takes = handle
+        .semantic_generation_execute_text_for_test(
+            node.clone(),
+            TaskId::new(),
+            "write a line".to_owned(),
+            "scripted-text".to_owned(),
+            "text-1".to_owned(),
+        )
+        .await
+        .expect("first text take");
+    let first_task = first_takes[0].id().task().clone();
+    adopt_candidate(&handle, node.clone(), first_takes[0].id().clone()).await;
+    let second_takes = handle
+        .semantic_generation_execute_text_for_test(
+            node.clone(),
+            TaskId::new(),
+            "write another line".to_owned(),
+            "scripted-text".to_owned(),
+            "text-1".to_owned(),
+        )
+        .await
+        .expect("second text take");
+    let second_task = second_takes[0].id().task().clone();
+    adopt_candidate(&handle, node.clone(), second_takes[0].id().clone()).await;
+    assert_eq!(
+        std::fs::read_to_string(directory.join("canvases/main/results/line.md"))
+            .expect("second text result"),
+        "second undoed line"
+    );
+    handle
+        .undo_project()
+        .await
+        .expect("undo")
+        .expect("undo step");
+    assert_eq!(
+        std::fs::read_to_string(directory.join("canvases/main/results/line.md"))
+            .expect("undone text result"),
+        "first undoed line"
+    );
+
+    adopt_candidate(&handle, node.clone(), first_takes[0].id().clone()).await;
+    assert_eq!(
+        std::fs::read_to_string(directory.join("canvases/main/results/line.md"))
+            .expect("re-adopted first text"),
+        "first undoed line"
+    );
+    let second_record = record_value(&handle, &second_task).await;
+    assert_eq!(
+        second_record["candidates"][0]["adopted"].as_bool(),
+        Some(false)
+    );
+    let second_path = second_record["candidates"][0]["path"]
+        .as_str()
+        .expect("second text path");
+    assert!(second_path.starts_with(".openflow/trash/files/"));
+    assert_eq!(
+        std::fs::read(directory.join(second_path)).expect("preserved second text"),
+        b"second undoed line".to_vec()
+    );
+
+    adopt_candidate(&handle, node.clone(), second_takes[0].id().clone()).await;
+    assert_eq!(
+        std::fs::read_to_string(directory.join("canvases/main/results/line.md"))
+            .expect("re-adopted second text"),
+        "second undoed line"
+    );
+    let takes = candidate_takes(&handle, node.clone()).await;
+    assert_eq!(takes.len(), 2);
+    let adopted = takes
+        .iter()
+        .filter(|take| take.is_adopted())
+        .collect::<Vec<_>>();
+    assert_eq!(adopted.len(), 1);
+    assert_eq!(adopted[0].id(), second_takes[0].id());
+    let first = takes
+        .iter()
+        .find(|take| take.id() == first_takes[0].id())
+        .expect("first text take");
+    assert!(!first.is_adopted());
+    assert!(first.trash_expires_at_milliseconds().is_some());
+    let first_record = record_value(&handle, &first_task).await;
+    assert_eq!(
+        first_record["candidates"][0]["adopted"].as_bool(),
+        Some(false)
+    );
+    let first_path = first_record["candidates"][0]["path"]
+        .as_str()
+        .expect("first text path");
+    assert!(first_path.starts_with(".openflow/trash/files/"));
+    assert_eq!(
+        std::fs::read(directory.join(first_path)).expect("preserved first text"),
+        b"first undoed line".to_vec()
     );
     harness.shutdown().await.expect("shutdown");
 }

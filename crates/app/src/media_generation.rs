@@ -2193,6 +2193,7 @@ struct DemotedSemanticTake {
     record_task_id: String,
     candidate: StoredSemanticCandidate,
     new_path: Option<WorkspacePath>,
+    skip_record_update: bool,
 }
 
 struct SemanticCandidateDemotion {
@@ -2220,6 +2221,7 @@ fn collect_demoted_semantic_takes(
             record_task_id: record.task_id.clone(),
             candidate: candidate.clone(),
             new_path: None,
+            skip_record_update: false,
         });
     };
     for record in std::iter::once(&target.record)
@@ -3841,12 +3843,26 @@ impl AppHandle {
             (Some((source, owner, revision)), Some(candidate))
                 if owner == &node && candidate.text_path.is_none() =>
             {
-                WorkspacePath::parse(source)
-                    .ok()
-                    .filter(|source_path| {
-                        candidate_owns_output_path(&node, candidate, source_path)
-                    })
-                    .map(|_| revision.clone())
+                match WorkspacePath::parse(source) {
+                    Ok(source_path)
+                        if candidate_owns_output_path(&node, candidate, &source_path) =>
+                    {
+                        match read_verified_candidate_path(
+                            &workspace,
+                            &source_path,
+                            candidate,
+                            &cancel,
+                        )
+                        .await
+                        {
+                            Ok(Some(_)) => Some(revision.clone()),
+                            Ok(None) => None,
+                            Err(error) if error.code().as_str() == "app.conflict" => None,
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    _ => None,
+                }
             }
             _ => None,
         };
@@ -3920,7 +3936,26 @@ impl AppHandle {
             return Err(app_error("app.node_locked"));
         }
         let (staged, candidate_bytes, candidate_revision) =
-            read_candidate_bytes(&workspace, &node, &candidate, &cancel).await?;
+            match read_candidate_bytes(&workspace, &node, &candidate, &cancel).await {
+                Ok(found) => found,
+                Err(error)
+                    if candidate.text_path.is_some()
+                        && error.code().as_str() == "project_model.media_purged" =>
+                {
+                    match read_verified_candidate_path(
+                        &workspace,
+                        &result_markdown,
+                        &candidate,
+                        &cancel,
+                    )
+                    .await?
+                    {
+                        Some((bytes, revision)) => (result_markdown.clone(), bytes, revision),
+                        None => return Err(error),
+                    }
+                }
+                Err(error) => return Err(error),
+            };
         let output_revision = candidate_revision.as_str().to_owned();
         let prepared_entity_save = match save_target.as_ref() {
             Some(target) => {
@@ -3948,20 +3983,6 @@ impl AppHandle {
             }
             None => None,
         };
-        let mut demoted_text_bytes = None;
-        if demoted_takes
-            .iter()
-            .any(|demoted| demoted.candidate.text_path.is_some())
-        {
-            match workspace.read(&result_markdown, &cancel).await {
-                Ok(content) => {
-                    let (bytes, _) = content.into_parts();
-                    demoted_text_bytes = Some(bytes);
-                }
-                Err(WorkspaceError::NotFound) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
         let candidate_trash = semantic_trash_id(&staged);
         let mut patches = Vec::new();
         let new_output = if candidate.text_path.is_some() {
@@ -4144,7 +4165,15 @@ impl AppHandle {
                 }
             }
         }
-        if let Some(old_text_bytes) = demoted_text_bytes {
+        if demoted_takes
+            .iter()
+            .any(|demoted| demoted.candidate.text_path.is_some())
+        {
+            let result_markdown_bytes = match workspace.read(&result_markdown, &cancel).await {
+                Ok(content) => Some(content.into_parts().0),
+                Err(WorkspaceError::NotFound) => None,
+                Err(error) => return Err(error.into()),
+            };
             let file_name = result_markdown
                 .as_str()
                 .rsplit('/')
@@ -4152,20 +4181,52 @@ impl AppHandle {
                 .filter(|name| !name.is_empty())
                 .ok_or_else(|| app_error("app.invalid_path"))?;
             let removed_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
-            let old_text_hash = blake3::hash(&old_text_bytes).to_hex().to_string();
-            let old_text_size = old_text_bytes.len() as u64;
             for demoted in demoted_takes
                 .iter_mut()
                 .filter(|demoted| demoted.candidate.text_path.is_some())
             {
+                let matching_bytes = result_markdown_bytes.as_ref().and_then(|bytes| {
+                    verify_candidate_bytes(&demoted.candidate, bytes)
+                        .is_ok()
+                        .then(|| bytes.clone())
+                });
+                let old_text_bytes = match matching_bytes {
+                    Some(bytes) => bytes,
+                    None => {
+                        match read_candidate_bytes(
+                            &workspace,
+                            &node,
+                            &demoted.candidate,
+                            &cancel,
+                        )
+                        .await
+                        {
+                            Ok((_, bytes, _)) => bytes,
+                            Err(error)
+                                if matches!(
+                                    error.code().as_str(),
+                                    "project_model.media_purged" | "app.conflict"
+                                ) =>
+                            {
+                                logging::warn!(
+                                    error.code = %error.code().as_str(),
+                                    "app.semantic_candidate_demotion_skipped"
+                                );
+                                demoted.skip_record_update = true;
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
+                };
                 let trash = TrashId::new();
                 create_semantic_trash_directories(&workspace, &trash).await?;
                 let trash_file = semantic_trash_file_path(&trash, file_name)?;
                 let record = SemanticTrashEntryRecord {
                     version: 1,
                     original_path: result_markdown.as_str(),
-                    blake3: old_text_hash.clone(),
-                    size: old_text_size,
+                    blake3: blake3::hash(&old_text_bytes).to_hex().to_string(),
+                    size: old_text_bytes.len() as u64,
                     reason: TrashReason::TakeSuperseded,
                     removed_at: removed_at.clone(),
                     symbol: Some(&node),
@@ -4178,7 +4239,7 @@ impl AppHandle {
                     .map_err(|_| app_error("app.worker_failed"))?;
                 patches.push(ProjectPatch::write(
                     trash_file.clone(),
-                    old_text_bytes.clone(),
+                    old_text_bytes,
                     None,
                 ));
                 patches.push(ProjectPatch::write(
@@ -4192,6 +4253,9 @@ impl AppHandle {
         let mut demotions_by_record: HashMap<String, Vec<SemanticCandidateDemotion>> =
             HashMap::new();
         for demoted in &demoted_takes {
+            if demoted.skip_record_update {
+                continue;
+            }
             let path = match &demoted.new_path {
                 Some(path) => path.clone(),
                 None => WorkspacePath::parse(&demoted.candidate.path)?,
@@ -4921,20 +4985,23 @@ async fn read_candidate_bytes(
     cancel: &CancellationToken,
 ) -> Result<(WorkspacePath, Vec<u8>, FileRevision), AppError> {
     let recorded = WorkspacePath::parse(&candidate.path)?;
-    if let Some((bytes, revision)) =
-        read_verified_candidate_path(workspace, &recorded, candidate, cancel).await?
-    {
-        return Ok((recorded, bytes, revision));
+    let mut conflict = None;
+    match read_verified_candidate_path(workspace, &recorded, candidate, cancel).await {
+        Ok(Some((bytes, revision))) => return Ok((recorded, bytes, revision)),
+        Ok(None) => {}
+        Err(error) if error.code().as_str() == "app.conflict" => conflict = Some(error),
+        Err(error) => return Err(error),
     }
     let output = semantic_output_path(
         node,
         &candidate.hash,
         extension_for_mime(&candidate.mime_type),
     )?;
-    if let Some((bytes, revision)) =
-        read_verified_candidate_path(workspace, &output, candidate, cancel).await?
-    {
-        return Ok((output, bytes, revision));
+    match read_verified_candidate_path(workspace, &output, candidate, cancel).await {
+        Ok(Some((bytes, revision))) => return Ok((output, bytes, revision)),
+        Ok(None) => {}
+        Err(error) if error.code().as_str() == "app.conflict" => conflict = Some(error),
+        Err(error) => return Err(error),
     }
     for stored in stored_trash_entries(workspace, cancel).await? {
         let entry = &stored.entry;
@@ -4945,13 +5012,17 @@ async fn read_candidate_bytes(
             continue;
         }
         let path = entry.file_path()?;
-        if let Some((bytes, revision)) =
-            read_verified_candidate_path(workspace, &path, candidate, cancel).await?
-        {
-            return Ok((path, bytes, revision));
+        match read_verified_candidate_path(workspace, &path, candidate, cancel).await {
+            Ok(Some((bytes, revision))) => return Ok((path, bytes, revision)),
+            Ok(None) => {}
+            Err(error) if error.code().as_str() == "app.conflict" => conflict = Some(error),
+            Err(error) => return Err(error),
         }
     }
-    Err(app_error("project_model.media_purged"))
+    match conflict {
+        Some(error) => Err(error),
+        None => Err(app_error("project_model.media_purged")),
+    }
 }
 
 async fn append_candidate_trash_entry_delete(
