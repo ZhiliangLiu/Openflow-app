@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -671,7 +671,10 @@ pub struct SemanticInspector {
     generation_busy: bool,
     generation_error: Option<SharedString>,
     generation_confirmation: Option<GenerationConfirmation>,
-    cancelled_queue_generations: HashSet<app::SymbolId>,
+    generation_tokens: HashMap<app::SymbolId, u64>,
+    queue_save_tokens: HashMap<app::SymbolId, u64>,
+    next_generation_token: u64,
+    generation_project: Option<(PathBuf, Option<String>)>,
     incompatible_params: BTreeSet<String>,
     thumbnails: Entity<ThumbnailCache>,
     extraction: Entity<ExtractionService>,
@@ -714,6 +717,12 @@ pub struct SemanticInspector {
 
 impl SemanticInspector {
     pub fn new(app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let generation_project = app_state.read(cx).project().map(|project| {
+            (
+                project.directory().to_path_buf(),
+                project.project_id().map(str::to_owned),
+            )
+        });
         let reference_details = cx.new(|cx| ReferenceDetails::new(app_state.clone(), cx));
         let reference_details_subscription = cx.subscribe_in(
             &reference_details,
@@ -908,9 +917,20 @@ impl SemanticInspector {
             window,
             |this, _, event: &crate::state::AppStateEvent, window, cx| match event {
                 crate::state::AppStateEvent::ProjectChanged => {
+                    let project = this.app_state.read(cx).project().map(|project| {
+                        (
+                            project.directory().to_path_buf(),
+                            project.project_id().map(str::to_owned),
+                        )
+                    });
+                    let project_changed = this.generation_project != project;
+                    this.generation_project = project;
                     this.clear(window, cx);
                     this.clear_project_memory();
-                    this.cancelled_queue_generations.clear();
+                    if project_changed {
+                        this.generation_tokens.clear();
+                        this.queue_save_tokens.clear();
+                    }
                 }
                 crate::state::AppStateEvent::SnapshotReplaced => {
                     this.reset_thumbnails(cx);
@@ -1017,7 +1037,10 @@ impl SemanticInspector {
             generation_busy: false,
             generation_error: None,
             generation_confirmation: None,
-            cancelled_queue_generations: HashSet::new(),
+            generation_tokens: HashMap::new(),
+            queue_save_tokens: HashMap::new(),
+            next_generation_token: 0,
+            generation_project,
             incompatible_params: BTreeSet::new(),
             thumbnails,
             extraction,
@@ -1371,6 +1394,7 @@ impl SemanticInspector {
         self.save_generation = self.save_generation.wrapping_add(1);
         self.generation_preview_load = self.generation_preview_load.wrapping_add(1);
         self.saving = false;
+        self.generation_busy = false;
         self.cancel_card_load();
         self.pending_card = None;
         self.pending_selection = None;
@@ -1782,6 +1806,7 @@ impl SemanticInspector {
         self.save_generation = self.save_generation.wrapping_add(1);
         self.generation_preview_load = self.generation_preview_load.wrapping_add(1);
         self.saving = false;
+        self.generation_busy = false;
         self.cancel_card_load();
         self.canvas_card = None;
         self.pending_card = None;
@@ -10638,7 +10663,7 @@ impl SemanticInspector {
                 elapsed: Duration::ZERO,
                 progress: None,
                 stage: None,
-                cancellable: false,
+                cancellable: true,
             });
         }
         if state.node_is_generating(&node) {
@@ -10666,10 +10691,17 @@ impl SemanticInspector {
         let node = self.generation_node_id();
         if let Some(node) = node.as_ref() {
             let node = node.clone();
-            self.cancelled_queue_generations.insert(node.clone());
+            self.generation_tokens.remove(&node);
+            self.queue_save_tokens.remove(&node);
             self.app_state.update(cx, |state, cx| {
+                state.end_generation_start(&node, cx);
                 state.clear_queued_generations(&node, cx);
             });
+            if self.selected_generation_node_matches(&node) {
+                self.generation_busy = false;
+                self.saving = false;
+                self.generation_confirmation = None;
+            }
         }
         let task = node.as_ref().and_then(|node| {
             self.app_state
@@ -10685,7 +10717,9 @@ impl SemanticInspector {
             cx.notify();
             return;
         }
-        if let Some(run_bar) = self.run_bar.clone() {
+        if self.run_bar_active(cx)
+            && let Some(run_bar) = self.run_bar.clone()
+        {
             run_bar.update(cx, |run_bar, cx| run_bar.cancel(cx));
         }
         cx.notify();
@@ -10695,6 +10729,33 @@ impl SemanticInspector {
         self.generation_recipe.as_ref().is_some_and(|recipe| {
             !recipe.provider.trim().is_empty() && !recipe.model.trim().is_empty()
         })
+    }
+
+    fn begin_generation_token(&mut self, node: &app::SymbolId) -> u64 {
+        self.next_generation_token = self.next_generation_token.wrapping_add(1);
+        let token = self.next_generation_token;
+        self.generation_tokens.insert(node.clone(), token);
+        token
+    }
+
+    fn generation_token_current(&self, node: &app::SymbolId, token: u64) -> bool {
+        self.generation_tokens.get(node) == Some(&token)
+    }
+
+    fn begin_queue_save_token(&mut self, node: &app::SymbolId) -> u64 {
+        self.next_generation_token = self.next_generation_token.wrapping_add(1);
+        let token = self.next_generation_token;
+        self.queue_save_tokens.insert(node.clone(), token);
+        token
+    }
+
+    fn take_queue_save_token(&mut self, node: &app::SymbolId, token: u64) -> bool {
+        if self.queue_save_tokens.get(node) == Some(&token) {
+            self.queue_save_tokens.remove(node);
+            true
+        } else {
+            false
+        }
     }
 
     fn selected_generation_node_matches(&self, node: &app::SymbolId) -> bool {
@@ -10734,6 +10795,9 @@ impl SemanticInspector {
         let Some(node) = self.generation_node_id() else {
             return;
         };
+        if self.queue_save_tokens.contains_key(&node) {
+            return;
+        }
         if !self.generation_recipe_configured() {
             self.generation_error = Some(
                 t!("workspace.inspector.missing_default_model_title")
@@ -10747,6 +10811,7 @@ impl SemanticInspector {
             return;
         };
         let handle = self.app_state.read(cx).handle().clone();
+        let token = self.begin_generation_token(&node);
         self.generation_busy = true;
         self.saving = true;
         self.generation_error = None;
@@ -10762,6 +10827,9 @@ impl SemanticInspector {
                     .await
             {
                 if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+                    if !inspector.generation_token_current(&node, token) {
+                        return;
+                    }
                     let message = generation_error_text(&error);
                     inspector.fail_single_generation(&node, message, false, window, cx);
                 }) {
@@ -10770,7 +10838,10 @@ impl SemanticInspector {
                 return;
             }
             if let Err(report) = this.update_in(cx, |inspector, window, cx| {
-                inspector.plan_single_node_generation(node.clone(), true, window, cx);
+                if !inspector.generation_token_current(&node, token) {
+                    return;
+                }
+                inspector.plan_single_node_generation(node.clone(), true, token, window, cx);
                 cx.notify();
             }) {
                 logging::warn!(reason = ?report, "generation plan start update failed");
@@ -10786,7 +10857,9 @@ impl SemanticInspector {
         let Some(node) = self.generation_node_id() else {
             return;
         };
-        self.cancelled_queue_generations.remove(&node);
+        if self.queue_save_tokens.contains_key(&node) {
+            return;
+        }
         if !self.generation_recipe_configured() {
             self.generation_error = Some(
                 t!("workspace.inspector.missing_default_model_title")
@@ -10804,6 +10877,7 @@ impl SemanticInspector {
             return;
         };
         let handle = self.app_state.read(cx).handle().clone();
+        let token = self.begin_queue_save_token(&node);
         self.generation_busy = true;
         self.saving = true;
         self.generation_error = None;
@@ -10813,23 +10887,24 @@ impl SemanticInspector {
                 .update_semantic_generation_recipe(save.node_key, edit, save.expected)
                 .await;
             if let Err(report) = this.update_in(cx, |inspector, window, cx| {
-                let selected = inspector.selected_generation_node_matches(&node);
-                if selected {
+                if !inspector.take_queue_save_token(&node, token) {
+                    return;
+                }
+                if inspector.selected_generation_node_matches(&node) {
                     inspector.generation_busy = false;
                     inspector.saving = false;
                 }
-                let cancelled = inspector.cancelled_queue_generations.remove(&node);
                 match result {
-                    Ok(_) if !cancelled => {
+                    Ok(_) => {
                         inspector.enqueue_generation_for_node(node.clone(), window, cx);
                     }
-                    Ok(_) => {}
                     Err(error) => {
                         let message = generation_error_text(&error);
-                        if selected {
+                        if inspector.selected_generation_node_matches(&node) {
                             inspector.generation_error = Some(message.clone());
                         }
                         Toast::error(message).push(window, cx);
+                        inspector.resume_queued_generation(node.clone(), window, cx);
                         window.refresh();
                         cx.notify();
                     }
@@ -10861,6 +10936,7 @@ impl SemanticInspector {
         &mut self,
         node: app::SymbolId,
         confirm_warnings: bool,
+        token: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -10874,6 +10950,9 @@ impl SemanticInspector {
                 Ok(quote) => quote,
                 Err(error) => {
                     if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+                        if !inspector.generation_token_current(&node, token) {
+                            return;
+                        }
                         let message = generation_error_text(&error);
                         inspector.fail_single_generation(&node, message, false, window, cx);
                     }) {
@@ -10884,6 +10963,9 @@ impl SemanticInspector {
             };
             if let Some(message) = plan_blocking_error(&quote) {
                 if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+                    if !inspector.generation_token_current(&node, token) {
+                        return;
+                    }
                     inspector.fail_single_generation(&node, message, true, window, cx);
                 }) {
                     logging::warn!(reason = ?report, "generation blocked update failed");
@@ -10897,6 +10979,9 @@ impl SemanticInspector {
                 .any(|key| key.id() == &node);
             if !scheduled {
                 if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+                    if !inspector.generation_token_current(&node, token) {
+                        return;
+                    }
                     let message: SharedString = t!("workspace.inspector.generation.locked")
                         .into_owned()
                         .into();
@@ -10908,6 +10993,9 @@ impl SemanticInspector {
             }
             if confirm_warnings {
                 if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+                    if !inspector.generation_token_current(&node, token) {
+                        return;
+                    }
                     if inspector.selected_generation_node_matches(&node) {
                         let warnings = inspector
                             .app_state
@@ -10917,6 +11005,7 @@ impl SemanticInspector {
                             .map(|snapshot| upstream_generation_warnings(&snapshot, &node_key))
                             .unwrap_or_default();
                         if !warnings.is_empty() {
+                            inspector.generation_tokens.remove(&node);
                             inspector.app_state.update(cx, |state, cx| {
                                 state.end_generation_start(&node, cx);
                             });
@@ -10932,13 +11021,16 @@ impl SemanticInspector {
                             return;
                         }
                     }
-                    inspector.start_single_generation(node.clone(), quote, window, cx);
+                    inspector.start_single_generation(node.clone(), quote, token, window, cx);
                     cx.notify();
                 }) {
                     logging::warn!(reason = ?report, "generation confirmation update failed");
                 }
             } else if let Err(report) = this.update_in(cx, |inspector, window, cx| {
-                inspector.start_queued_single_generation(node.clone(), quote, window, cx);
+                if !inspector.generation_token_current(&node, token) {
+                    return;
+                }
+                inspector.start_queued_single_generation(node.clone(), quote, token, window, cx);
                 cx.notify();
             }) {
                 logging::warn!(reason = ?report, "queued generation start update failed");
@@ -10951,6 +11043,7 @@ impl SemanticInspector {
         &mut self,
         node: app::SymbolId,
         quote: app::RunQuote,
+        token: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -10964,13 +11057,14 @@ impl SemanticInspector {
             state.begin_generation_start(node.clone(), cx);
         });
         cx.notify();
-        self.run_single_node_generation(node, quote, window, cx);
+        self.run_single_node_generation(node, quote, token, window, cx);
     }
 
     fn start_queued_single_generation(
         &mut self,
         node: app::SymbolId,
         quote: app::RunQuote,
+        token: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -10982,13 +11076,14 @@ impl SemanticInspector {
             state.begin_generation_start(node.clone(), cx);
         });
         cx.notify();
-        self.run_single_node_generation(node, quote, window, cx);
+        self.run_single_node_generation(node, quote, token, window, cx);
     }
 
     fn run_single_node_generation(
         &mut self,
         node: app::SymbolId,
         quote: app::RunQuote,
+        token: u64,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -10998,6 +11093,9 @@ impl SemanticInspector {
                 Ok(task) => task,
                 Err(error) => {
                     if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+                        if !inspector.generation_token_current(&node, token) {
+                            return;
+                        }
                         let message = generation_error_text(&error);
                         inspector.fail_single_generation(&node, message, false, window, cx);
                     }) {
@@ -11011,7 +11109,20 @@ impl SemanticInspector {
             };
             let task_id = task.id().clone();
             if let Err(report) = this.update_in(cx, |inspector, _window, cx| {
-                if inspector.selected_generation_node_matches(&node) {
+                if !inspector.generation_token_current(&node, token) {
+                    let handle = inspector.app_state.read(cx).handle().clone();
+                    if let Err(error) = handle.cancel(&task_id) {
+                        logging::warn!(
+                            reason = ?error,
+                            "cancelled generation task could not be cancelled"
+                        );
+                    }
+                    cx.notify();
+                    return;
+                }
+                if inspector.selected_generation_node_matches(&node)
+                    && !inspector.queue_save_tokens.contains_key(&node)
+                {
                     inspector.generation_busy = false;
                     inspector.saving = false;
                 }
@@ -11026,7 +11137,7 @@ impl SemanticInspector {
                 .await
                 .unwrap_or_else(|_| Err(crate::state::runtime::runtime_unavailable()));
             if let Err(report) = this.update_in(cx, |inspector, window, cx| {
-                inspector.complete_single_generation(node, task_id, result, window, cx);
+                inspector.complete_single_generation(node, task_id, token, result, window, cx);
             }) {
                 logging::warn!(reason = ?report, "generation result update failed");
             }
@@ -11038,15 +11149,23 @@ impl SemanticInspector {
         &mut self,
         node: app::SymbolId,
         task_id: app::TaskId,
+        token: u64,
         result: Result<app::RunSummary, app::AppError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let selected = self.selected_generation_node_matches(&node);
         self.app_state.update(cx, |state, cx| {
             state.clear_generation_task(&node, &task_id, cx);
         });
-        if selected {
+        if !self.generation_token_current(&node, token) {
+            self.resume_queued_generation(node, window, cx);
+            window.refresh();
+            cx.notify();
+            return;
+        }
+        self.generation_tokens.remove(&node);
+        let selected = self.selected_generation_node_matches(&node);
+        if selected && !self.queue_save_tokens.contains_key(&node) {
             self.generation_busy = false;
             self.saving = false;
         }
@@ -11073,7 +11192,9 @@ impl SemanticInspector {
                 Toast::error(message).push(window, cx);
             }
         }
-        self.resume_queued_generation(node, window, cx);
+        if !self.queue_save_tokens.contains_key(&node) {
+            self.resume_queued_generation(node, window, cx);
+        }
         window.refresh();
         cx.notify();
     }
@@ -11086,6 +11207,8 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.generation_tokens.remove(node);
+        self.queue_save_tokens.remove(node);
         let selected = self.selected_generation_node_matches(node);
         self.app_state.update(cx, |state, cx| {
             state.end_generation_start(node, cx);
@@ -11111,16 +11234,22 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.generation_tokens.contains_key(&node)
+            || self.app_state.read(cx).node_is_generating(&node)
+        {
+            return;
+        }
         let queued = self.app_state.update(cx, |state, cx| {
             state.take_queued_generation(&node, cx)
         });
         if !queued {
             return;
         }
+        let token = self.begin_generation_token(&node);
         self.app_state.update(cx, |state, cx| {
             state.begin_generation_start(node.clone(), cx);
         });
-        self.plan_single_node_generation(node, false, window, cx);
+        self.plan_single_node_generation(node, false, token, window, cx);
     }
 
     fn confirm_single_generation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -11130,7 +11259,14 @@ impl SemanticInspector {
         let Some(confirmation) = self.generation_confirmation.take() else {
             return;
         };
-        self.start_single_generation(confirmation.node, confirmation.quote, window, cx);
+        let token = self.begin_generation_token(&confirmation.node);
+        self.start_single_generation(
+            confirmation.node,
+            confirmation.quote,
+            token,
+            window,
+            cx,
+        );
     }
 
     fn cancel_single_generation(&mut self, cx: &mut Context<Self>) {

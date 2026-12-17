@@ -1136,6 +1136,7 @@ fn queued_generation_starts_after_the_running_single_node_generation_finishes(
         window.draw(cx).clear(cx);
         assert_eq!(window.find("generation-queue-again").disabled(), None);
         window.click("generation-queue-again", cx);
+        assert_eq!(state.read(cx).queued_generation_count(&node), 1);
     });
     wait_until(&runtime, window, "queued generation finishes", |window| {
         window.update(|_, cx| {
@@ -1196,9 +1197,13 @@ fn cancelling_a_running_generation_clears_its_queue(cx: &mut TestAppContext) {
     wait_until(&runtime, window, "cancelled generation finishes", |window| {
         window.update(|_, cx| !state.read(cx).node_is_generating(&node))
     });
-    assert_eq!(
-        window.update(|_, cx| state.read(cx).queued_generation_count(&node)),
-        0
-    );
+    for _ in 0..3 {
+        pump(&runtime);
+        window.run_until_parked();
+        window.update(|_, cx| {
+            assert_eq!(state.read(cx).queued_generation_count(&node), 0);
+            assert!(!state.read(cx).node_is_generating(&node));
+        });
+    }
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
