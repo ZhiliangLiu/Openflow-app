@@ -7,10 +7,10 @@ use app::test_support::{
     ScriptedMediaProvider, ScriptedTextProvider, ScriptedTextStep, TestAppHarness, TextEvent,
 };
 use app::{
-    AppHandle, CanvasDocument, CreativeDefaults, MediaType, ModelConfig, NewSemanticProject,
-    NodeId, NodeLayout, Point, Protocol, ProviderConfig, ProviderDescriptor, ProviderModel,
-    ProviderModelType, SemanticCanvasEdit, NodeKey, SymbolId, SymbolScope, TextProviderChange,
-    ViewPatch, WorkspacePath,
+    AppHandle, CanvasDocument, CreativeDefaults, GeneratedMedia, MediaSource, MediaType,
+    ModelConfig, NewSemanticProject, NodeId, NodeLayout, Point, Protocol, ProviderConfig,
+    ProviderDescriptor, ProviderModel, ProviderModelType, SemanticCanvasEdit, NodeKey, SymbolId,
+    SymbolScope, TextProviderChange, ViewPatch, WorkspacePath,
 };
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, px, size};
@@ -187,6 +187,38 @@ fn install_text_provider(
             },
         ))
         .expect("text provider settings");
+    provider
+}
+
+fn install_image_provider(
+    harness: &TestAppHarness,
+    responses: usize,
+) -> Arc<ScriptedMediaProvider> {
+    let mut descriptor = ProviderDescriptor::new("studio", "Studio", "1.0.0");
+    descriptor.requires_secret = false;
+    descriptor.models = vec![ProviderModel::new(
+        "image-preview",
+        "Image Preview",
+        ProviderModelType::Image,
+    )];
+    let provider = Arc::new(ScriptedMediaProvider::new(descriptor).with_enum_parameter(
+        "image-preview",
+        MediaType::Image,
+        "quality",
+        None,
+        &["high", "low"],
+        None,
+        false,
+    ));
+    for index in 0..responses {
+        provider.push_generation(Ok(vec![GeneratedMedia::new(
+            0,
+            MediaType::Image,
+            MediaSource::Bytes(format!("scripted-image-{index}").into_bytes()),
+            "image/png",
+        )]));
+    }
+    harness.install_media_provider(provider.clone());
     provider
 }
 
@@ -1062,5 +1094,116 @@ fn generating_an_entity_image_in_the_inspector_does_not_create_a_canvas_card(
         canvas_before,
         "generating in the Inspector must not create a canvas card"
     );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn queued_generation_starts_after_the_running_single_node_generation_finishes(
+    cx: &mut TestAppContext,
+) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    let provider = install_image_provider(&harness, 2);
+    write_file(&handle, &runtime, "canvases/main/nodes/shot01.xml", IMAGE_NODE);
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (inspector, window) = cx.add_window_view(|window, cx| {
+        SemanticInspector::new(state.clone(), window, cx)
+    });
+    window.update(|window, cx| {
+        inspector.update(cx, |inspector, cx| inspector.select("shot01", window, cx));
+        window.draw(cx).clear(cx);
+    });
+    let node = SymbolId::parse("shot01").expect("node");
+    wait_until(&runtime, window, "generation schema", |window| {
+        window.update(|_, cx| inspector.read(cx).generation_schema().is_some())
+    });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.click("generation-generate", cx);
+    });
+    wait_until(&runtime, window, "single-node generation running", |window| {
+        window.update(|_, cx| {
+            state.read(cx).active_generation_task_id(&node).is_some()
+                && !inspector.read(cx).is_saving()
+        })
+    });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert_eq!(window.find("generation-queue-again").disabled(), None);
+        window.click("generation-queue-again", cx);
+        assert_eq!(state.read(cx).queued_generation_count(&node), 1);
+    });
+    wait_until(&runtime, window, "queued generation finishes", |window| {
+        window.update(|_, cx| {
+            provider.recorded_requests().len() == 2
+                && !state.read(cx).node_is_generating(&node)
+                && state.read(cx).queued_generation_count(&node) == 0
+        })
+    });
+    assert_eq!(provider.recorded_requests().len(), 2);
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn cancelling_a_running_generation_clears_its_queue(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    install_image_provider(&harness, 1);
+    write_file(&handle, &runtime, "canvases/main/nodes/shot01.xml", IMAGE_NODE);
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (inspector, window) = cx.add_window_view(|window, cx| {
+        SemanticInspector::new(state.clone(), window, cx)
+    });
+    window.update(|window, cx| {
+        inspector.update(cx, |inspector, cx| inspector.select("shot01", window, cx));
+        window.draw(cx).clear(cx);
+    });
+    let node = SymbolId::parse("shot01").expect("node");
+    wait_until(&runtime, window, "generation schema", |window| {
+        window.update(|_, cx| inspector.read(cx).generation_schema().is_some())
+    });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.click("generation-generate", cx);
+    });
+    wait_until(&runtime, window, "single-node generation running", |window| {
+        window.update(|_, cx| {
+            state.read(cx).active_generation_task_id(&node).is_some()
+                && !inspector.read(cx).is_saving()
+        })
+    });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.click("generation-queue-again", cx);
+        window.draw(cx).clear(cx);
+        window.click("generation-queue-again", cx);
+        assert_eq!(state.read(cx).queued_generation_count(&node), 2);
+    });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.click("generation-cancel-run", cx);
+        assert_eq!(state.read(cx).queued_generation_count(&node), 0);
+    });
+    wait_until(&runtime, window, "cancelled generation finishes", |window| {
+        window.update(|_, cx| !state.read(cx).node_is_generating(&node))
+    });
+    for _ in 0..3 {
+        pump(&runtime);
+        window.run_until_parked();
+        window.update(|_, cx| {
+            assert_eq!(state.read(cx).queued_generation_count(&node), 0);
+            assert!(!state.read(cx).node_is_generating(&node));
+        });
+    }
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

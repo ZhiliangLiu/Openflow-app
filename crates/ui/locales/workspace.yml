@@ -179,6 +179,18 @@ workspace.inspector.generation.for_entity:
 workspace.inspector.generation.output:
   en: 'Output'
   zh-CN: '输出'
+workspace.inspector.generation.queue_again:
+  en: 'Generate again'
+  zh-CN: '再生成一次'
+workspace.inspector.generation.queue_again_tooltip:
+  en: 'Starts automatically when the current generation finishes'
+  zh-CN: '当前生成完成后自动开始'
+workspace.inspector.generation.queued_count:
+  en: '%{count} queued'
+  zh-CN: '已排队 %{count} 次'
+workspace.inspector.generation.queued_count_one:
+  en: '%{count} queued'
+  zh-CN: '已排队 %{count} 次'
 workspace.inspector.entity_generate_location:
   en: 'Generate location image'
   zh-CN: '生成场景图'
