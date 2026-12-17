@@ -730,18 +730,11 @@ fn active_image_offload_candidates(
 ) -> (Vec<ActiveImage>, Vec<AssistantThinking>) {
     let full_branch: Vec<SessionEntry> = document.branch().into_iter().cloned().collect();
     let pruned = pruned_entry_ids(&full_branch);
-    let active_start = full_branch
-        .iter()
-        .rposition(|entry| entry.entry_type == "compaction")
-        .map(|position| {
-            full_branch[position]
-                .raw
-                .get("firstKeptEntryId")
-                .and_then(Value::as_str)
-                .and_then(|id| full_branch.iter().position(|entry| entry.id == id))
-                .unwrap_or(position)
-        })
-        .unwrap_or(0);
+    let active_start = match document.compaction_anchor() {
+        CompactionAnchor::None => 0,
+        CompactionAnchor::Start(start) => start,
+        CompactionAnchor::Legacy(position) => position.saturating_add(1),
+    };
     let branch = full_branch.get(active_start..).unwrap_or(&[]);
     let (offloaded_images, offloaded_thinking) = document.offloaded_images();
     let project_contexts = stored_project_contexts_for_epoch(document, session_id, project_epoch);
@@ -2541,6 +2534,46 @@ mod tests {
             .expect("image offload");
         let after = active_image_offload_candidates(&document, "session-1", None, &[]);
         assert!(after.0.is_empty());
+    }
+
+    #[test]
+    fn active_image_offload_follows_the_deleted_anchor_window() {
+        let mut document = SessionDocument::new(
+            "session-1".to_owned(),
+            "2026-01-01T00:00:00.000Z".to_owned(),
+            "workspace".to_owned(),
+        );
+        let timestamp = "2026-01-01T00:00:01.000Z";
+        document
+            .append_message("user", Value::String("start".to_owned()), timestamp)
+            .expect("start");
+        let anchor = document
+            .append_message("assistant", Value::String("anchor".to_owned()), timestamp)
+            .expect("anchor");
+        let after = document
+            .append_message("user", Value::String("after".to_owned()), timestamp)
+            .expect("after");
+        let frozen = FrozenProjectContext::default().with_images(vec![ImageReference {
+            id: "frozen-img-after".to_owned(),
+            path: "attachments/frozen-img-after.png".to_owned(),
+            source_path: "after.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            bytes: 1024,
+            note: None,
+        }]);
+        append_project_context(&mut document, &after, "session-1", &frozen, timestamp)
+            .expect("project context");
+        document
+            .append_compaction("summary", &anchor, 10, None, timestamp)
+            .expect("compaction");
+        document
+            .append_custom("openflowDeleted", json!({"entryIds": [anchor]}), timestamp)
+            .expect("delete anchor");
+        let found = active_image_offload_candidates(&document, "session-1", None, &[]);
+        assert_eq!(
+            found.0.first().map(|image| image.id.as_str()),
+            Some("frozen-img-after")
+        );
     }
 
     #[test]
