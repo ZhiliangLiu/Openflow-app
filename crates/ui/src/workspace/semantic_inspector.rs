@@ -271,6 +271,7 @@ struct GenerationRunStatus {
     progress: Option<f32>,
     stage: Option<SharedString>,
     cancellable: bool,
+    cancelling: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -295,10 +296,17 @@ impl GenerationRunStatus {
     }
 
     fn label(&self) -> SharedString {
-        t!(self.label_key()).into_owned().into()
+        if self.cancelling {
+            t!("tasks.action.cancelling").into_owned().into()
+        } else {
+            t!(self.label_key()).into_owned().into()
+        }
     }
 
     fn banner_label(&self) -> SharedString {
+        if self.cancelling {
+            return t!("tasks.action.cancelling").into_owned().into();
+        }
         match self.status {
             GenerationStatus::Queued => {
                 t!("workspace.inspector.generation.queued").into_owned().into()
@@ -2578,12 +2586,14 @@ impl SemanticInspector {
                 .map(crate::i18n::localize_stage)
                 .filter(|stage| !stage.is_empty())
                 .map(SharedString::from);
+            let cancelling = snapshot.cancellation_requested();
             return Some(GenerationRunStatus {
                 status,
                 elapsed: snapshot.elapsed(std::time::Instant::now()),
                 progress,
                 stage,
-                cancellable: true,
+                cancellable: !cancelling,
+                cancelling,
             });
         }
         if state.node_is_starting_generation(&node) || state.node_is_generating(&node) {
@@ -2593,6 +2603,7 @@ impl SemanticInspector {
                 progress: None,
                 stage: None,
                 cancellable: false,
+                cancelling: false,
             });
         }
         None
@@ -9363,6 +9374,9 @@ impl SemanticInspector {
         let cancellable = active_generation
             .as_ref()
             .is_none_or(|status| status.cancellable);
+        let cancelling = active_generation
+            .as_ref()
+            .is_some_and(|status| status.cancelling);
         let configured = self.generation_recipe_configured();
         let queued_count = self
             .generation_node_id()
@@ -9378,6 +9392,7 @@ impl SemanticInspector {
         let can_queue_again = direct_generation
             && !self.saving
             && !self.generation_busy
+            && !cancelling
             && configured
             && !confirming
             && queued_count < MAX_QUEUED_GENERATIONS;
@@ -9452,7 +9467,21 @@ impl SemanticInspector {
                 .child(
                     action_button("generation-cancel-run", cancellable, cx)
                         .danger()
-                        .label(t!("workspace.inspector.generation.cancel"))
+                        .label(if cancelling {
+                            t!("tasks.action.cancelling").into_owned()
+                        } else {
+                            t!("workspace.inspector.generation.cancel").into_owned()
+                        })
+                        .when(!cancellable, |button| {
+                            button.tooltip(
+                                if cancelling {
+                                    t!("tasks.action.cancelling").into_owned()
+                                } else {
+                                    t!("workspace.inspector.generation.cancel_unavailable")
+                                        .into_owned()
+                                },
+                            )
+                        })
                         .on_click(cx.listener(|inspector, _, _, cx| {
                             inspector.cancel_generation_run(cx);
                         })),
@@ -10649,12 +10678,14 @@ impl SemanticInspector {
                 .map(crate::i18n::localize_stage)
                 .filter(|stage| !stage.is_empty())
                 .map(SharedString::from);
+            let cancelling = snapshot.cancellation_requested();
             return Some(GenerationRunStatus {
                 status,
                 elapsed: snapshot.elapsed(std::time::Instant::now()),
                 progress,
                 stage,
-                cancellable: true,
+                cancellable: !cancelling,
+                cancelling,
             });
         }
         if state.node_is_starting_generation(&node) {
@@ -10664,6 +10695,7 @@ impl SemanticInspector {
                 progress: None,
                 stage: None,
                 cancellable: true,
+                cancelling: false,
             });
         }
         if state.node_is_generating(&node) {
@@ -10673,6 +10705,7 @@ impl SemanticInspector {
                 progress: None,
                 stage: None,
                 cancellable: true,
+                cancelling: false,
             });
         }
         self.run_bar
@@ -10684,11 +10717,35 @@ impl SemanticInspector {
                 progress: None,
                 stage: None,
                 cancellable: true,
+                cancelling: false,
             })
     }
 
     fn cancel_generation_run(&mut self, cx: &mut Context<Self>) {
         let node = self.generation_node_id();
+        let task = node.as_ref().and_then(|node| {
+            self.app_state
+                .read(cx)
+                .active_generation_task_id(node)
+                .cloned()
+        });
+        if let Some(task) = task {
+            if let Some(node) = node.as_ref() {
+                self.queue_save_tokens.remove(node);
+                self.app_state.update(cx, |state, cx| {
+                    state.clear_queued_generations(node, cx);
+                });
+                if self.selected_generation_node_matches(node) {
+                    self.generation_confirmation = None;
+                }
+            }
+            let handle = self.app_state.read(cx).handle().clone();
+            if let Err(error) = handle.cancel(&task) {
+                self.generation_error = Some(crate::i18n::localize_error(&error).message.into());
+            }
+            cx.notify();
+            return;
+        }
         if let Some(node) = node.as_ref() {
             let node = node.clone();
             self.generation_tokens.remove(&node);
@@ -10702,20 +10759,6 @@ impl SemanticInspector {
                 self.saving = false;
                 self.generation_confirmation = None;
             }
-        }
-        let task = node.as_ref().and_then(|node| {
-            self.app_state
-                .read(cx)
-                .active_generation_task_id(node)
-                .cloned()
-        });
-        if let Some(task) = task {
-            let handle = self.app_state.read(cx).handle().clone();
-            if let Err(error) = handle.cancel(&task) {
-                self.generation_error = Some(crate::i18n::localize_error(&error).message.into());
-            }
-            cx.notify();
-            return;
         }
         if self.run_bar_active(cx)
             && let Some(run_bar) = self.run_bar.clone()
@@ -11182,6 +11225,11 @@ impl SemanticInspector {
                     }
                 } else if let Some(message) = generation_summary_error(summary, &node) {
                     Toast::error(message).push(window, cx);
+                }
+            }
+            Err(error) if error.code().as_str() == "app.cancelled" => {
+                if selected {
+                    self.generation_error = None;
                 }
             }
             Err(error) => {
@@ -13176,10 +13224,19 @@ impl SemanticInspector {
         let detail = status.detail();
         let cancel = action_button("generation-banner-cancel", status.cancellable, cx)
             .danger()
-            .label(t!("workspace.inspector.generation.cancel"))
+            .label(if status.cancelling {
+                t!("tasks.action.cancelling").into_owned()
+            } else {
+                t!("workspace.inspector.generation.cancel").into_owned()
+            })
             .when(!status.cancellable, |button| {
-                button
-                    .tooltip(t!("workspace.inspector.generation.cancel_unavailable").into_owned())
+                button.tooltip(
+                    if status.cancelling {
+                        t!("tasks.action.cancelling").into_owned()
+                    } else {
+                        t!("workspace.inspector.generation.cancel_unavailable").into_owned()
+                    },
+                )
             })
             .on_click(cx.listener(|inspector, _, _, cx| {
                 inspector.cancel_generation_run(cx);

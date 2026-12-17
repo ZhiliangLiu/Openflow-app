@@ -15,6 +15,7 @@ const MAX_REDIRECTS: usize = 5;
 const MAX_DOWNLOAD_ATTEMPTS: usize = 3;
 const INITIAL_DOWNLOAD_BACKOFF: Duration = Duration::from_millis(500);
 const MAX_POLL_BACKOFF: Duration = Duration::from_secs(30);
+const ACCEPTED_CANCEL_TIMEOUT: Duration = Duration::from_secs(35);
 const MEDIA_EXTENSIONS: [&str; 20] = [
     "image/png",
     "image/jpeg",
@@ -211,17 +212,13 @@ pub(crate) fn generate(
                 let mut retry = PollRetry::new();
                 loop {
                     if cancel.is_cancelled() {
-                        yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
-                            remote_id: remote.clone(),
-                        });
+                        yield cancel_accepted_task(&adapter, &task_id, started, data.clone(), remote.clone()).await;
                         return;
                     }
                     let context = PluginContext::new(Some(task_id.clone()), cancel.clone());
                     let poll_result = tokio::select! {
                         _ = cancel.cancelled() => {
-                            yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
-                                remote_id: remote.clone(),
-                            });
+                            yield cancel_accepted_task(&adapter, &task_id, started, data.clone(), remote.clone()).await;
                             return;
                         }
                         result = tokio::time::timeout(
@@ -239,9 +236,7 @@ pub(crate) fn generate(
                             }
                             yield polling_progress(&task_id, fraction);
                             if stage.sleep_next().await == PollWait::Cancelled {
-                                yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
-                                    remote_id: remote.clone(),
-                                });
+                                yield cancel_accepted_task(&adapter, &task_id, started, data.clone(), remote.clone()).await;
                                 return;
                             }
                         }
@@ -296,9 +291,7 @@ pub(crate) fn generate(
                         }
                         Err(ProviderError::Cancelled) => {
                             if cancel.is_cancelled() {
-                                yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
-                                    remote_id: remote.clone(),
-                                });
+                                yield cancel_accepted_task(&adapter, &task_id, started, data.clone(), remote.clone()).await;
                             } else {
                                 yield cancelled(&task_id, started);
                             }
@@ -312,9 +305,7 @@ pub(crate) fn generate(
                             retry.record_failure(&task_id, &error);
                             yield stage_progress(&task_id, PROGRESS_RECONNECTING);
                             if stage.sleep_for(error_retry_after_seconds(&error)).await == PollWait::Cancelled {
-                                yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
-                                    remote_id: remote.clone(),
-                                });
+                                yield cancel_accepted_task(&adapter, &task_id, started, data.clone(), remote.clone()).await;
                                 return;
                             }
                         }
@@ -439,17 +430,13 @@ pub(crate) fn resume(
         let mut retry = PollRetry::new();
         loop {
             if cancel.is_cancelled() {
-                yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
-                    remote_id: remote.clone(),
-                });
+                yield cancel_accepted_task(&adapter, &task_id, started, data.clone(), remote.clone()).await;
                 return;
             }
             let context = PluginContext::new(Some(task_id.clone()), cancel.clone());
             let poll_result = tokio::select! {
                 _ = cancel.cancelled() => {
-                    yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
-                        remote_id: remote.clone(),
-                    });
+                    yield cancel_accepted_task(&adapter, &task_id, started, data.clone(), remote.clone()).await;
                     return;
                 }
                 result = tokio::time::timeout(
@@ -467,9 +454,7 @@ pub(crate) fn resume(
                     }
                     yield polling_progress(&task_id, fraction);
                     if stage.sleep_next().await == PollWait::Cancelled {
-                        yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
-                            remote_id: remote.clone(),
-                        });
+                        yield cancel_accepted_task(&adapter, &task_id, started, data.clone(), remote.clone()).await;
                         return;
                     }
                 }
@@ -547,9 +532,7 @@ pub(crate) fn resume(
                 }
                 Err(ProviderError::Cancelled) => {
                     if cancel.is_cancelled() {
-                        yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
-                            remote_id: remote.clone(),
-                        });
+                        yield cancel_accepted_task(&adapter, &task_id, started, data.clone(), remote.clone()).await;
                     } else {
                         yield cancelled(&task_id, started);
                     }
@@ -563,9 +546,7 @@ pub(crate) fn resume(
                     retry.record_failure(&task_id, &error);
                     yield stage_progress(&task_id, PROGRESS_RECONNECTING);
                     if stage.sleep_for(error_retry_after_seconds(&error)).await == PollWait::Cancelled {
-                        yield result_unknown(&task_id, started, ProviderError::ResultUnknown {
-                            remote_id: remote.clone(),
-                        });
+                        yield cancel_accepted_task(&adapter, &task_id, started, data.clone(), remote.clone()).await;
                         return;
                     }
                 }
@@ -2065,8 +2046,26 @@ impl PollRetry {
 }
 
 fn poll_request_timeout(timeouts: MediaTimeouts) -> Duration {
-    // A resume call may stage a download within the adapter's download budget.
     timeouts.task.max(timeouts.download)
+}
+
+async fn cancel_accepted_task(
+    adapter: &std::sync::Arc<dyn MediaProviderPlugin>,
+    task_id: &TaskId,
+    started: Instant,
+    data: ProviderTaskData,
+    remote_id: Option<String>,
+) -> TaskEvent<Vec<GeneratedMedia>> {
+    let cancel = CancellationToken::new();
+    let context = PluginContext::new(Some(task_id.clone()), cancel);
+    match tokio::time::timeout(ACCEPTED_CANCEL_TIMEOUT, adapter.cancel(data, context)).await {
+        Ok(Ok(MediaCancel::Confirmed)) => cancelled(task_id, started),
+        Ok(Ok(MediaCancel::NotCancellable)) | Ok(Err(_)) | Err(_) => result_unknown(
+            task_id,
+            started,
+            ProviderError::ResultUnknown { remote_id },
+        ),
+    }
 }
 
 fn poll_timeout() -> ProviderError {

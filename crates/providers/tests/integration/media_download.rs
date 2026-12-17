@@ -255,7 +255,7 @@ fn received_paths(requests: &[wiremock::Request]) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn cancellation_after_acceptance_reports_result_unknown_with_remote_id() {
+async fn confirmed_cancellation_after_acceptance_ends_cancelled() {
     let adapter = FakeAdapter::new(GenerateMode::Async, timeouts(Duration::from_secs(5)));
     let client = media_client(adapter.clone(), Sink::new());
     let cancel = types::CancellationToken::new();
@@ -275,6 +275,56 @@ async fn cancellation_after_acceptance_reports_result_unknown_with_remote_id() {
     }
     cancel.cancel();
     let events = task.await.unwrap();
+    assert!(matches!(events.last(), Some(TaskEvent::Cancelled { .. })));
+    assert_eq!(
+        adapter
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| call.as_str() == "cancel")
+            .count(),
+        1
+    );
+    assert_eq!(adapter.resume_count(), 1);
+}
+
+#[tokio::test]
+async fn cancellation_during_asset_download_reports_result_unknown_without_remote_cancel() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/slow.png"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "image/png")
+                .set_body_bytes(PNG)
+                .set_delay(Duration::from_secs(5)),
+        )
+        .mount(&server)
+        .await;
+    let adapter = FakeAdapter::new(GenerateMode::Async, timeouts(Duration::from_secs(5)));
+    let sink = Sink::new();
+    let client = media_client(adapter.clone(), sink.clone());
+    let checkpoint = checkpoint_with(
+        Url::parse(&format!("{}/slow.png", server.uri())).unwrap(),
+        "image/png",
+        MediaType::Image,
+        Some(ProviderTaskData::new("job-1")),
+    );
+    let cancel = types::CancellationToken::new();
+    let stream = client.resume(
+        TaskId::new(),
+        checkpoint,
+        BTreeSet::new(),
+        cancel.clone(),
+    );
+    let task = tokio::spawn(async move { stream.collect::<Vec<_>>().await });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    cancel.cancel();
+    let events = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .expect("download cancellation should resolve promptly")
+        .expect("stream task");
     let Some(TaskEvent::ResultUnknown { error, .. }) = events.last() else {
         panic!("expected result unknown, got {:?}", events.last());
     };
@@ -282,6 +332,17 @@ async fn cancellation_after_acceptance_reports_result_unknown_with_remote_id() {
         error.params().get("remote_id"),
         Some(types::ParamValue::Text(remote_id)) if remote_id == "job-1"
     ));
+    assert_eq!(
+        adapter
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| call.as_str() == "cancel")
+            .count(),
+        0
+    );
+    assert!(sink.latest().is_none());
 }
 
 #[tokio::test]

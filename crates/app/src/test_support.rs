@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -7,7 +8,7 @@ use futures::future::BoxFuture;
 use providers::{
     DiscoveredModel, GeneratedMedia, MediaCancel, MediaPoll, MediaProviderPlugin, MediaRequest,
     MediaSubmission, PluginContext, PriceRequest, ProviderBalance, ProviderDescriptor,
-    ProviderPrice,
+    ProviderPrice, ProviderTaskData,
 };
 
 use crate::*;
@@ -335,14 +336,26 @@ impl ScriptedTextStep {
     }
 }
 
+enum ScriptedMediaGeneration {
+    Complete(Result<Vec<GeneratedMedia>, ProviderError>),
+    Accepted(String),
+}
+
 pub struct ScriptedMediaProvider {
     descriptor: ProviderDescriptor,
-    generations: Mutex<VecDeque<Result<Vec<GeneratedMedia>, ProviderError>>>,
+    generations: Mutex<VecDeque<ScriptedMediaGeneration>>,
     schema: Mutex<Option<providers::ModelParameterSchema>>,
     schemas: Mutex<BTreeMap<String, providers::ModelParameterSchema>>,
     price: Mutex<Result<Option<ProviderPrice>, ProviderError>>,
     balance: Mutex<Result<ProviderBalance, ProviderError>>,
     requests: Mutex<Vec<MediaRequest>>,
+    resume_pending: AtomicBool,
+    resume_calls: AtomicUsize,
+    cancel_calls: AtomicUsize,
+    cancel_confirmed: AtomicBool,
+    cancel_entered: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    cancel_release: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    cancel_context_was_cancelled: AtomicBool,
 }
 
 impl ScriptedMediaProvider {
@@ -359,6 +372,13 @@ impl ScriptedMediaProvider {
                 providers::KeyBalance::Unlimited,
             ))),
             requests: Mutex::new(Vec::new()),
+            resume_pending: AtomicBool::new(false),
+            resume_calls: AtomicUsize::new(0),
+            cancel_calls: AtomicUsize::new(0),
+            cancel_confirmed: AtomicBool::new(false),
+            cancel_entered: Mutex::new(None),
+            cancel_release: Mutex::new(None),
+            cancel_context_was_cancelled: AtomicBool::new(false),
         }
     }
 
@@ -427,7 +447,47 @@ impl ScriptedMediaProvider {
         self.generations
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .push_back(outcome);
+            .push_back(ScriptedMediaGeneration::Complete(outcome));
+    }
+
+    pub fn push_accepted_generation(&self, remote_id: impl Into<String>) {
+        self.generations
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push_back(ScriptedMediaGeneration::Accepted(remote_id.into()));
+    }
+
+    pub fn set_resume_pending(&self, pending: bool) {
+        self.resume_pending.store(pending, Ordering::SeqCst);
+    }
+
+    pub fn configure_cancel(
+        &self,
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        confirmed: bool,
+    ) {
+        self.cancel_confirmed.store(confirmed, Ordering::SeqCst);
+        *self
+            .cancel_entered
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(entered);
+        *self
+            .cancel_release
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(release);
+    }
+
+    pub fn resume_calls(&self) -> usize {
+        self.resume_calls.load(Ordering::SeqCst)
+    }
+
+    pub fn cancel_calls(&self) -> usize {
+        self.cancel_calls.load(Ordering::SeqCst)
+    }
+
+    pub fn cancel_context_was_cancelled(&self) -> bool {
+        self.cancel_context_was_cancelled.load(Ordering::SeqCst)
     }
 
     pub fn set_price(&self, price: Result<Option<ProviderPrice>, ProviderError>) {
@@ -488,8 +548,21 @@ impl MediaProviderPlugin for ScriptedMediaProvider {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .pop_front()
-            .unwrap_or_else(|| Err(ProviderError::unsupported("no scripted generation")));
-        Box::pin(async move { outcome.map(MediaSubmission::Complete) })
+            .unwrap_or_else(|| {
+                ScriptedMediaGeneration::Complete(Err(ProviderError::unsupported(
+                    "no scripted generation",
+                )))
+            });
+        Box::pin(async move {
+            match outcome {
+                ScriptedMediaGeneration::Complete(result) => {
+                    result.map(MediaSubmission::Complete)
+                }
+                ScriptedMediaGeneration::Accepted(remote_id) => {
+                    Ok(MediaSubmission::Accepted(ProviderTaskData::new(remote_id)))
+                }
+            }
+        })
     }
 
     fn resume(
@@ -497,15 +570,48 @@ impl MediaProviderPlugin for ScriptedMediaProvider {
         _data: providers::ProviderTaskData,
         _context: PluginContext,
     ) -> BoxFuture<'_, Result<MediaPoll, ProviderError>> {
+        self.resume_calls.fetch_add(1, Ordering::SeqCst);
+        if self.resume_pending.load(Ordering::SeqCst) {
+            return Box::pin(async {
+                std::future::pending::<Result<MediaPoll, ProviderError>>().await
+            });
+        }
         Box::pin(async { Ok(MediaPoll::Failed(ProviderError::unsupported("no resume"))) })
     }
 
     fn cancel(
         &self,
         _data: providers::ProviderTaskData,
-        _context: PluginContext,
+        context: PluginContext,
     ) -> BoxFuture<'_, Result<MediaCancel, ProviderError>> {
-        Box::pin(async { Ok(MediaCancel::NotCancellable) })
+        self.cancel_calls.fetch_add(1, Ordering::SeqCst);
+        if context.cancel.is_cancelled() {
+            self.cancel_context_was_cancelled.store(true, Ordering::SeqCst);
+        }
+        let entered = self
+            .cancel_entered
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        let release = self
+            .cancel_release
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        let confirmed = self.cancel_confirmed.load(Ordering::SeqCst);
+        Box::pin(async move {
+            if let Some(entered) = entered {
+                entered.notify_one();
+            }
+            if let Some(release) = release {
+                release.notified().await;
+            }
+            Ok(if confirmed {
+                MediaCancel::Confirmed
+            } else {
+                MediaCancel::NotCancellable
+            })
+        })
     }
 
     fn price(

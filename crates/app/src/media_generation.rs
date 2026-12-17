@@ -3085,7 +3085,7 @@ impl AppHandle {
         let client = self.semantic_media_client_from_registry(registry, &store)?;
         let cost = attempt_cost(attempt);
         let mut stream = client.generate(attempt.attempt_id().clone(), request, cancel.clone());
-        self.consume_semantic_media_stream(store, &cancel, cost, |context| {
+        self.consume_semantic_media_stream(store, cost, |context| {
             stream.as_mut().poll_next(context)
         })
         .await
@@ -3109,6 +3109,9 @@ impl AppHandle {
             loaded,
         )?;
         let state = store.state().await;
+        if matches!(state, SemanticTaskState::Cancelled) {
+            return Err(app_error("app.task_not_resumable"));
+        }
         if state.exposes_candidates() {
             return Ok(store.candidates(&cancel).await?);
         }
@@ -3214,7 +3217,7 @@ impl AppHandle {
             .collect::<BTreeSet<_>>();
         let cost = None;
         let mut stream = client.resume(task_id, checkpoint, verified, cancel.clone());
-        self.consume_semantic_media_stream(store, &cancel, cost, |context| {
+        self.consume_semantic_media_stream(store, cost, |context| {
             stream.as_mut().poll_next(context)
         })
         .await
@@ -3223,7 +3226,6 @@ impl AppHandle {
     async fn consume_semantic_media_stream(
         &self,
         store: Arc<SemanticTaskStore>,
-        cancel: &CancellationToken,
         cost: Option<CandidateCost>,
         mut poll_next: impl FnMut(
             &mut std::task::Context<'_>,
@@ -3233,7 +3235,8 @@ impl AppHandle {
             match event {
                 TaskEvent::Started { .. } | TaskEvent::Progress(_) => {}
                 TaskEvent::Succeeded { output, .. } => {
-                    if let Err(error) = store.stage_assets(cancel, &output).await {
+                    let store_cancel = CancellationToken::new();
+                    if let Err(error) = store.stage_assets(&store_cancel, &output).await {
                         let error: AppError = error.into();
                         if let Err(persist_error) = store
                             .mark_terminal(
@@ -3250,7 +3253,7 @@ impl AppHandle {
                         }
                         return Err(error);
                     }
-                    let ready = store.mark_ready(self, cancel, cost).await;
+                    let ready = store.mark_ready(self, &store_cancel, cost).await;
                     if let Err(error) = &ready
                         && let Err(persist_error) = store
                             .mark_terminal(
@@ -3305,25 +3308,6 @@ impl AppHandle {
                     return Err(error);
                 }
                 TaskEvent::Cancelled { .. } => {
-                    let checkpoint = store.checkpoint().await;
-                    let had_acceptance = checkpoint
-                        .as_ref()
-                        .is_some_and(|checkpoint| checkpoint_has_acceptance(checkpoint.clone()));
-                    if had_acceptance {
-                        let unknown: AppError = ProviderError::ResultUnknown {
-                            remote_id: checkpoint.and_then(|checkpoint| {
-                                checkpoint.provider_data.and_then(|data| data.remote_id)
-                            }),
-                        }
-                        .into();
-                        mark_terminal_best_effort(
-                            &store,
-                            SemanticTaskState::ResultUnknown,
-                            Some(unknown.code().as_str()),
-                        )
-                        .await;
-                        return Err(unknown);
-                    }
                     mark_terminal_best_effort(
                         &store,
                         SemanticTaskState::Cancelled,
@@ -3650,6 +3634,9 @@ impl AppHandle {
         let Some(loaded) = loaded else {
             return Err(app_error("app.task_not_resumable"));
         };
+        if matches!(loaded.record.state, SemanticTaskState::Cancelled) {
+            return Err(app_error("app.task_not_resumable"));
+        }
         let project_id = semantic.snapshot().project_id().to_owned();
         let scope = SemanticRunScope::new(
             semantic.epoch().clone(),

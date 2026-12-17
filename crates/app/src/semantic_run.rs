@@ -1047,6 +1047,41 @@ fn failed_outcome(node: &NodeKey, error: &AppError) -> SemanticRunOutcome {
         .with_diagnostics(vec![diagnostic_from_error(error)])
 }
 
+fn cancelled_outcome(node: &NodeKey) -> SemanticRunOutcome {
+    SemanticRunOutcome::new(node.clone(), RunDisposition::Cancelled)
+}
+
+fn semantic_task_terminal_state<T>(outcome: &Result<T, AppError>) -> TaskState {
+    match outcome {
+        Ok(_) => TaskState::Succeeded,
+        Err(error) if error.code().as_str() == "app.cancelled" => TaskState::Cancelled,
+        Err(error) => TaskState::Failed(error.clone()),
+    }
+}
+
+fn run_semantic_task_terminal_state(outcome: &Result<RunSummary, AppError>) -> TaskState {
+    match outcome {
+        Ok(summary) => {
+            if summary
+                .outcomes()
+                .iter()
+                .any(|outcome| outcome.disposition() == RunDisposition::ResultUnknown)
+            {
+                TaskState::Failed(app_error("providers.result_unknown"))
+            } else if summary
+                .outcomes()
+                .iter()
+                .any(|outcome| outcome.disposition() == RunDisposition::Cancelled)
+            {
+                TaskState::Cancelled
+            } else {
+                TaskState::Succeeded
+            }
+        }
+        Err(_) => semantic_task_terminal_state(outcome),
+    }
+}
+
 impl AppHandle {
     pub(crate) fn capture_semantic_scope(&self) -> Result<SemanticRunScope, AppError> {
         let semantic = self.semantic_project()?;
@@ -1067,6 +1102,7 @@ impl AppHandle {
         task_type: TaskType,
         name: &'static str,
         work: F,
+        classify: fn(&Result<T, AppError>) -> TaskState,
     ) -> Result<TaskHandle<T>, AppError>
     where
         T: Send + 'static,
@@ -1096,16 +1132,8 @@ impl AppHandle {
         let execution_id = registration.execution_id;
         let cancel = registration.cancel.clone();
         self.0.runtime.spawn(async move {
-            let outcome = work(app.clone(), task_id.clone(), execution_id, cancel.clone()).await;
-            let terminal = if cancel.is_cancelled() {
-                TaskState::Cancelled
-            } else {
-                match &outcome {
-                    Ok(_) => TaskState::Succeeded,
-                    Err(error) if error.code().as_str() == "app.cancelled" => TaskState::Cancelled,
-                    Err(error) => TaskState::Failed(error.clone()),
-                }
-            };
+            let outcome = work(app.clone(), task_id.clone(), execution_id, cancel).await;
+            let terminal = classify(&outcome);
             app.finish_task_execution(&task_id, execution_id, terminal);
             drop(result_tx.send(outcome));
         });
@@ -1509,30 +1537,20 @@ impl AppHandle {
         )
         .with_dependency_fingerprint(prepared.fingerprint().to_owned())
         .with_legacy_fingerprint(prepared.legacy_fingerprint().to_owned());
-        let attempt_id = attempt.attempt_id().clone();
         let candidates = match self
             .execute_semantic_generation(scope, attempt, request, cancel.clone())
             .await
         {
             Ok(candidates) => candidates,
             Err(error) if error.code().as_str() == "providers.result_unknown" => {
-                let recovered = match self.resume_semantic_generation(attempt_id) {
-                    Ok(handle) => match handle.result().await {
-                        Ok(candidates) if !candidates.is_empty() => Some(candidates),
-                        _ => None,
-                    },
-                    Err(_) => None,
-                };
-                match recovered {
-                    Some(candidates) => candidates,
-                    None => {
-                        return (
-                            SemanticRunOutcome::new(node.clone(), RunDisposition::ResultUnknown)
-                                .with_diagnostics(vec![diagnostic_from_error(&error)]),
-                            Vec::new(),
-                        );
-                    }
-                }
+                return (
+                    SemanticRunOutcome::new(node.clone(), RunDisposition::ResultUnknown)
+                        .with_diagnostics(vec![diagnostic_from_error(&error)]),
+                    Vec::new(),
+                );
+            }
+            Err(error) if error.code().as_str() == "app.cancelled" => {
+                return (cancelled_outcome(node), Vec::new());
             }
             Err(error) => return (failed_outcome(node, &error), Vec::new()),
         };
@@ -1745,7 +1763,9 @@ impl AppHandle {
                         continue;
                     }
                     Err(error) if error.code().as_str() == "app.cancelled" => {
-                        return Err(error);
+                        outcomes.insert(node.clone(), cancelled_outcome(node));
+                        cancelled = true;
+                        break;
                     }
                     Err(error) => {
                         outcomes.insert(node.clone(), failed_outcome(node, &error));
@@ -1753,9 +1773,18 @@ impl AppHandle {
                         continue;
                     }
                 };
-                let price = self
+                let price = match self
                     .price_prepared_request(&client, &prepared, true, &cancel)
-                    .await?;
+                    .await
+                {
+                    Ok(price) => price,
+                    Err(error) if error.code().as_str() == "app.cancelled" => {
+                        outcomes.insert(node.clone(), cancelled_outcome(node));
+                        cancelled = true;
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                };
                 Self::apply_semantic_price(&mut current_quote, node, price);
                 prepared_nodes.push((node.clone(), prepared));
             }
@@ -1763,9 +1792,19 @@ impl AppHandle {
                 break;
             }
             for (node, prepared) in prepared_nodes {
+                if cancel.is_cancelled() {
+                    outcomes.insert(node.clone(), cancelled_outcome(&node));
+                    cancelled = true;
+                    break;
+                }
                 match self.materialize_semantic_node(&prepared, &cancel).await {
                     Ok(request) => {
                         executable.push((node, prepared, request));
+                    }
+                    Err(error) if error.code().as_str() == "app.cancelled" => {
+                        outcomes.insert(node.clone(), cancelled_outcome(&node));
+                        cancelled = true;
+                        break;
                     }
                     Err(error) => {
                         outcomes.insert(node.clone(), failed_outcome(&node, &error));
@@ -1773,9 +1812,17 @@ impl AppHandle {
                     }
                 }
             }
+            if cancelled || cancel.is_cancelled() {
+                cancelled = true;
+                break;
+            }
             let mut layer_candidates = Vec::new();
             let mut candidates_by_node: BTreeMap<NodeKey, Vec<CandidateTake>> = BTreeMap::new();
             for batch in executable.chunks(SEMANTIC_MAX_CONCURRENCY) {
+                if cancel.is_cancelled() {
+                    cancelled = true;
+                    break;
+                }
                 let mut join = tokio::task::JoinSet::new();
                 for (node, prepared, request) in batch {
                     let app = self.clone();
@@ -1812,8 +1859,16 @@ impl AppHandle {
                     }
                 }
             }
+            if cancelled || cancel.is_cancelled() {
+                cancelled = true;
+                break;
+            }
             if matches!(mode, CascadeMode::Automatic) {
                 for node in layer {
+                    if cancel.is_cancelled() {
+                        cancelled = true;
+                        break;
+                    }
                     let Some(outcome) = outcomes.get(node) else {
                         continue;
                     };
@@ -1842,11 +1897,19 @@ impl AppHandle {
                                 SemanticRunOutcome::new(node.clone(), RunDisposition::Failed),
                             );
                         }
+                        Err(error) if error.code().as_str() == "app.cancelled" => {
+                            outcomes.insert(node.clone(), cancelled_outcome(node));
+                            cancelled = true;
+                            break;
+                        }
                         Err(error) => {
                             blocked.insert(node.clone());
                             outcomes.insert(node.clone(), failed_outcome(node, &error));
                         }
                     }
+                }
+                if cancelled {
+                    break;
                 }
             }
             if matches!(mode, CascadeMode::StepWithGate) {
@@ -1869,17 +1932,14 @@ impl AppHandle {
                         .await
                     {
                         Ok(ApprovalDecision::Approve) => {}
-                        Ok(_) => {
+                        Ok(_) | Err(_) => {
                             cancelled = true;
                             break;
                         }
-                        Err(error) if error.code().as_str() == "app.cancelled" => {
-                            return Err(error);
-                        }
-                        Err(_) => {
-                            cancelled = true;
-                            break;
-                        }
+                    }
+                    if cancel.is_cancelled() {
+                        cancelled = true;
+                        break;
                     }
                     for node in layer {
                         if let Ok(true) = self
@@ -2101,6 +2161,7 @@ pub(crate) fn spawn_preview_compilation(
         move |app, _task_id, _execution_id, cancel| async move {
             app.preview_compilation_inner(node, cancel).await
         },
+        semantic_task_terminal_state,
     )
 }
 
@@ -2117,6 +2178,7 @@ pub(crate) fn spawn_preview_compilation_for_prompt(
             app.preview_compilation_for_prompt_inner(node, prompt, cancel)
                 .await
         },
+        semantic_task_terminal_state,
     )
 }
 
@@ -2135,6 +2197,7 @@ pub(crate) fn spawn_plan_semantic_run(
         move |app, _task_id, _execution_id, cancel| async move {
             app.build_semantic_quote(targets, single, cancel).await
         },
+        semantic_task_terminal_state,
     )
 }
 
@@ -2150,6 +2213,7 @@ pub(crate) fn spawn_run_semantic_plan(
             app.execute_semantic_plan(quote, mode, task_id, execution_id, cancel)
                 .await
         },
+        run_semantic_task_terminal_state,
     )
 }
 

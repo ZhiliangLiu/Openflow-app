@@ -190,6 +190,34 @@ fn install_text_provider(
     provider
 }
 
+fn install_controllable_image_provider(
+    harness: &TestAppHarness,
+    confirmed_cancel: bool,
+) -> (
+    Arc<ScriptedMediaProvider>,
+    Arc<tokio::sync::Notify>,
+    Arc<tokio::sync::Notify>,
+) {
+    let mut descriptor = ProviderDescriptor::new("studio", "Studio", "1.0.0");
+    descriptor.requires_secret = false;
+    descriptor.models = vec![ProviderModel::new(
+        "image-preview",
+        "Image Preview",
+        ProviderModelType::Image,
+    )];
+    let provider = Arc::new(
+        ScriptedMediaProvider::new(descriptor)
+            .with_enum_parameter("image-preview", MediaType::Image, "quality", None, &["high", "low"], None, false),
+    );
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    provider.set_resume_pending(true);
+    provider.push_accepted_generation("remote-generation-job");
+    provider.configure_cancel(Arc::clone(&entered), Arc::clone(&release), confirmed_cancel);
+    harness.install_media_provider(provider.clone());
+    (provider, entered, release)
+}
+
 fn install_image_provider(
     harness: &TestAppHarness,
     responses: usize,
@@ -1156,7 +1184,7 @@ fn cancelling_a_running_generation_clears_its_queue(cx: &mut TestAppContext) {
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    install_image_provider(&harness, 1);
+    let (provider, _entered, release) = install_controllable_image_provider(&harness, true);
     write_file(&handle, &runtime, "canvases/main/nodes/shot01.xml", IMAGE_NODE);
     refresh(&handle, &runtime);
     install_test_theme(cx);
@@ -1182,6 +1210,9 @@ fn cancelling_a_running_generation_clears_its_queue(cx: &mut TestAppContext) {
                 && !inspector.read(cx).is_saving()
         })
     });
+    wait_until(&runtime, window, "accepted generation polling", |_window| {
+        provider.resume_calls() == 1
+    });
     window.update(|window, cx| {
         window.draw(cx).clear(cx);
         window.click("generation-queue-again", cx);
@@ -1194,16 +1225,109 @@ fn cancelling_a_running_generation_clears_its_queue(cx: &mut TestAppContext) {
         window.click("generation-cancel-run", cx);
         assert_eq!(state.read(cx).queued_generation_count(&node), 0);
     });
+    wait_until(&runtime, window, "cancellation requested", |window| {
+        window.update(|_, cx| {
+            state
+                .read(cx)
+                .active_generation_task(&node)
+                .is_some_and(|snapshot| snapshot.cancellation_requested())
+                && provider.cancel_calls() == 1
+        })
+    });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert_eq!(window.find("generation-cancel-run").disabled(), Some(true));
+        assert_eq!(window.find("generation-banner-cancel").disabled(), Some(true));
+    });
+    release.notify_one();
     wait_until(&runtime, window, "cancelled generation finishes", |window| {
         window.update(|_, cx| !state.read(cx).node_is_generating(&node))
     });
     for _ in 0..3 {
         pump(&runtime);
         window.run_until_parked();
-        window.update(|_, cx| {
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
             assert_eq!(state.read(cx).queued_generation_count(&node), 0);
             assert!(!state.read(cx).node_is_generating(&node));
+            assert!(window.try_find("generation-recipe-error").is_none());
         });
     }
+    assert_eq!(provider.recorded_requests().len(), 1);
+    assert_eq!(provider.resume_calls(), 1);
+    assert_eq!(provider.cancel_calls(), 1);
+    assert!(!provider.cancel_context_was_cancelled());
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn unconfirmed_generation_cancellation_surfaces_result_unknown(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    let (provider, _entered, release) = install_controllable_image_provider(&harness, false);
+    write_file(&handle, &runtime, "canvases/main/nodes/shot01.xml", IMAGE_NODE);
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (inspector, window) = cx.add_window_view(|window, cx| {
+        SemanticInspector::new(state.clone(), window, cx)
+    });
+    window.update(|window, cx| {
+        inspector.update(cx, |inspector, cx| inspector.select("shot01", window, cx));
+        window.draw(cx).clear(cx);
+    });
+    let node = SymbolId::parse("shot01").expect("node");
+    wait_until(&runtime, window, "generation schema", |window| {
+        window.update(|_, cx| inspector.read(cx).generation_schema().is_some())
+    });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.click("generation-generate", cx);
+    });
+    wait_until(&runtime, window, "single-node generation running", |window| {
+        window.update(|_, cx| {
+            state.read(cx).active_generation_task_id(&node).is_some()
+                && !inspector.read(cx).is_saving()
+        })
+    });
+    wait_until(&runtime, window, "accepted generation polling", |_window| {
+        provider.resume_calls() == 1
+    });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.click("generation-cancel-run", cx);
+    });
+    wait_until(&runtime, window, "cancellation requested", |window| {
+        window.update(|_, cx| {
+            state
+                .read(cx)
+                .active_generation_task(&node)
+                .is_some_and(|snapshot| snapshot.cancellation_requested())
+                && provider.cancel_calls() == 1
+        })
+    });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert_eq!(window.find("generation-cancel-run").disabled(), Some(true));
+        assert_eq!(window.find("generation-banner-cancel").disabled(), Some(true));
+    });
+    release.notify_one();
+    wait_until(&runtime, window, "unconfirmed generation finish", |window| {
+        window.update(|_, cx| !state.read(cx).node_is_generating(&node))
+    });
+    for _ in 0..3 {
+        pump(&runtime);
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.try_find("generation-recipe-error").is_some());
+        });
+    }
+    assert_eq!(provider.resume_calls(), 1);
+    assert_eq!(provider.cancel_calls(), 1);
+    assert!(!provider.cancel_context_was_cancelled());
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

@@ -1,7 +1,7 @@
 use crate::common;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use app::{
@@ -24,7 +24,7 @@ use providers::{
     ReferenceRole,
 };
 use serde_json::Value;
-use types::CancellationToken;
+use types::{CancellationToken, TaskId};
 
 async fn create_semantic_project(
     handle: &AppHandle,
@@ -93,8 +93,7 @@ async fn invalid_generation_parameter_carries_schema_detail_in_the_plan() {
     let provider = Arc::new(TestProvider::new());
     let (mut app, handle) =
         start_with_ports(&temp, semantic_ports(Arc::new(TestFacts::new()), provider)).await;
-    let directory = temp.path().join("parameter-detail");
-    create_semantic_project(&handle, &directory, "parameter-detail").await;
+    let (_, _directory) = create_semantic_project(&handle, &temp, "parameter-detail").await;
     write_text(
         &handle,
         "canvases/main/nodes/bad-param.xml",
@@ -346,6 +345,10 @@ struct TestProvider {
     requests: Mutex<Vec<MediaRequest>>,
     generate_calls: AtomicUsize,
     resume_calls: AtomicUsize,
+    resume_blocks: AtomicBool,
+    resume_entered: tokio::sync::Notify,
+    cancel_calls: AtomicUsize,
+    cancel_result: Mutex<Result<MediaCancel, ProviderError>>,
     price_calls: AtomicUsize,
     price_switch_after: AtomicUsize,
     submits: Mutex<Vec<Vec<String>>>,
@@ -354,6 +357,7 @@ struct TestProvider {
 
 enum GenerateAction {
     Complete(Vec<Vec<u8>>),
+    Accepted(String),
     Block {
         entered: Arc<tokio::sync::Notify>,
         release: Arc<tokio::sync::Notify>,
@@ -380,6 +384,10 @@ impl TestProvider {
             requests: Mutex::new(Vec::new()),
             generate_calls: AtomicUsize::new(0),
             resume_calls: AtomicUsize::new(0),
+            resume_blocks: AtomicBool::new(false),
+            resume_entered: tokio::sync::Notify::new(),
+            cancel_calls: AtomicUsize::new(0),
+            cancel_result: Mutex::new(Ok(MediaCancel::NotCancellable)),
             price_calls: AtomicUsize::new(0),
             price_switch_after: AtomicUsize::new(usize::MAX),
             submits: Mutex::new(Vec::new()),
@@ -410,6 +418,27 @@ impl TestProvider {
 
     fn switch_price_after(&self, calls: usize) {
         self.price_switch_after.store(calls, Ordering::SeqCst);
+    }
+
+    fn push_accepted(&self, marker: &str, remote_id: &str) {
+        self.actions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push((
+                marker.to_owned(),
+                GenerateAction::Accepted(remote_id.to_owned()),
+            ));
+    }
+
+    fn block_resume(&self) {
+        self.resume_blocks.store(true, Ordering::SeqCst);
+    }
+
+    fn set_cancel_result(&self, result: Result<MediaCancel, ProviderError>) {
+        *self
+            .cancel_result
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = result;
     }
 
     fn push_failure(&self, marker: &str) {
@@ -459,6 +488,10 @@ impl TestProvider {
 
     fn resume_calls(&self) -> usize {
         self.resume_calls.load(Ordering::SeqCst)
+    }
+
+    fn cancel_calls(&self) -> usize {
+        self.cancel_calls.load(Ordering::SeqCst)
     }
 
     fn submits(&self) -> Vec<Vec<String>> {
@@ -561,6 +594,9 @@ impl MediaProviderPlugin for TestProvider {
             Some(GenerateAction::Complete(takes)) => {
                 Box::pin(async move { Ok(MediaSubmission::Complete(generated(media_type, takes))) })
             }
+            Some(GenerateAction::Accepted(remote_id)) => Box::pin(async move {
+                Ok(MediaSubmission::Accepted(ProviderTaskData::new(remote_id)))
+            }),
             Some(GenerateAction::Block { entered, release }) => Box::pin(async move {
                 entered.notify_waiters();
                 release.notified().await;
@@ -579,6 +615,12 @@ impl MediaProviderPlugin for TestProvider {
         _context: PluginContext,
     ) -> BoxFuture<'_, Result<MediaPoll, ProviderError>> {
         self.resume_calls.fetch_add(1, Ordering::SeqCst);
+        self.resume_entered.notify_one();
+        if self.resume_blocks.load(Ordering::SeqCst) {
+            return Box::pin(async {
+                std::future::pending::<Result<MediaPoll, ProviderError>>().await
+            });
+        }
         Box::pin(async {
             Ok(MediaPoll::Complete(generated(
                 MediaType::Image,
@@ -592,7 +634,13 @@ impl MediaProviderPlugin for TestProvider {
         _data: ProviderTaskData,
         _context: PluginContext,
     ) -> BoxFuture<'_, Result<MediaCancel, ProviderError>> {
-        Box::pin(async { Ok(MediaCancel::NotCancellable) })
+        self.cancel_calls.fetch_add(1, Ordering::SeqCst);
+        let result = self
+            .cancel_result
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        Box::pin(async move { result })
     }
 
     fn price(
@@ -2054,5 +2102,400 @@ async fn concurrent_run_and_resume_never_submit_a_paid_attempt_twice() {
     assert_eq!(error.code().as_str(), "app.task_not_resumable");
     assert_eq!(provider.generate_calls(), 1);
     assert_eq!(provider.resume_calls(), 0);
+    app.shutdown().await.expect("shutdown");
+}
+
+async fn create_video_node_project(
+    handle: &AppHandle,
+    temp: &tempfile::TempDir,
+    name: &str,
+    id: &str,
+    marker: &str,
+) -> PathBuf {
+    let (_, directory) = create_semantic_project(handle, temp, name).await;
+    write_text(
+        handle,
+        &format!("canvases/main/nodes/{id}.xml"),
+        &format!(
+            r#"<video-gen id="{id}" name="{id}">
+  <params provider="studio" model="video-preview" />
+  <prompt>{marker}</prompt>
+</video-gen>
+"#
+        ),
+    )
+    .await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    directory
+}
+
+fn semantic_task_records(directory: &Path) -> Vec<(TaskId, Value)> {
+    let Ok(entries) = std::fs::read_dir(directory.join(".openflow/tasks")) else {
+        return Vec::new();
+    };
+    let mut records = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        let Ok(task_id) = TaskId::parse(stem) else {
+            continue;
+        };
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        records.push((task_id, value));
+    }
+    records
+}
+
+fn record_for_node(directory: &Path, node: &str) -> (TaskId, Value) {
+    semantic_task_records(directory)
+        .into_iter()
+        .find(|(_, record)| record["node"].as_str() == Some(node))
+        .expect("semantic task record for node")
+}
+
+#[tokio::test]
+async fn confirmed_cancel_of_accepted_video_task_records_cancelled_and_rejects_resume() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    provider.block_resume();
+    provider.set_cancel_result(Ok(MediaCancel::Confirmed));
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = create_video_node_project(
+        &handle,
+        &temp,
+        "confirmed-cancel",
+        "video",
+        "NODE_VIDEO",
+    )
+    .await;
+    provider.set_project_directory(directory.clone());
+    provider.push_accepted("NODE_VIDEO", "remote-video");
+    let quote = handle
+        .plan_semantic_node(node_key("video"))
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan node");
+    let task = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle");
+    let task_id = task.id().clone();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        provider.resume_entered.notified(),
+    )
+    .await
+    .expect("accepted video task should start polling");
+    handle.cancel(&task_id).expect("cancel run task");
+    let summary = tokio::time::timeout(std::time::Duration::from_secs(2), task.result())
+        .await
+        .expect("cancelled run should finish promptly")
+        .expect("run summary");
+    let outcome = summary
+        .outcomes()
+        .iter()
+        .find(|outcome| outcome.node() == &node_key("video"))
+        .expect("video outcome");
+    assert_eq!(outcome.disposition(), RunDisposition::Cancelled);
+    assert_eq!(provider.resume_calls(), 1);
+    assert_eq!(provider.cancel_calls(), 1);
+    let (record_task, record) = record_for_node(&directory, "video");
+    assert_eq!(record["state"], "cancelled");
+    assert_eq!(record["errorCode"], "app.cancelled");
+    assert_eq!(record["checkpoint"]["stage"], "accepted");
+    assert_eq!(record["checkpoint"]["providerData"]["remoteId"], "remote-video");
+    let snapshot = handle.task(&task_id).expect("task snapshot");
+    assert!(matches!(snapshot.state(), app::TaskState::Cancelled));
+    let resume_calls = provider.resume_calls();
+    let error = handle
+        .resume_semantic_generation(record_task)
+        .expect("resume handle")
+        .result()
+        .await
+        .expect_err("cancelled record cannot be resumed");
+    assert_eq!(error.code().as_str(), "app.task_not_resumable");
+    assert_eq!(provider.resume_calls(), resume_calls);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn unconfirmed_cancel_of_accepted_video_task_records_result_unknown_without_auto_resume() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    provider.block_resume();
+    provider.set_cancel_result(Ok(MediaCancel::NotCancellable));
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = create_video_node_project(
+        &handle,
+        &temp,
+        "unconfirmed-cancel",
+        "video",
+        "NODE_VIDEO",
+    )
+    .await;
+    provider.set_project_directory(directory.clone());
+    provider.push_accepted("NODE_VIDEO", "remote-video");
+    let quote = handle
+        .plan_semantic_node(node_key("video"))
+        .expect("plan handle")
+        .result()
+        .await
+        .expect("plan node");
+    let task = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle");
+    let task_id = task.id().clone();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        provider.resume_entered.notified(),
+    )
+    .await
+    .expect("accepted video task should start polling");
+    handle.cancel(&task_id).expect("cancel run task");
+    let summary = tokio::time::timeout(std::time::Duration::from_secs(2), task.result())
+        .await
+        .expect("unconfirmed cancellation should finish promptly")
+        .expect("run summary");
+    let outcome = summary
+        .outcomes()
+        .iter()
+        .find(|outcome| outcome.node() == &node_key("video"))
+        .expect("video outcome");
+    assert_eq!(outcome.disposition(), RunDisposition::ResultUnknown);
+    assert_eq!(outcome.diagnostics().len(), 1);
+    assert_eq!(
+        outcome.diagnostics()[0]
+            .error()
+            .expect("run failure")
+            .code(),
+        "providers.result_unknown"
+    );
+    assert_eq!(provider.resume_calls(), 1);
+    assert_eq!(provider.cancel_calls(), 1);
+    let (_, record) = record_for_node(&directory, "video");
+    assert_eq!(record["state"], "resultUnknown");
+    assert_eq!(record["errorCode"], "providers.result_unknown");
+    assert_eq!(record["checkpoint"]["stage"], "accepted");
+    assert_eq!(record["checkpoint"]["providerData"]["remoteId"], "remote-video");
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(provider.resume_calls(), 1);
+    let snapshot = handle.task(&task_id).expect("task snapshot");
+    assert!(matches!(
+        snapshot.state(),
+        app::TaskState::Failed(error) if error.code().as_str() == "providers.result_unknown"
+    ));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn cancelling_a_layered_run_marks_unsubmitted_nodes_cancelled() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    provider.block_resume();
+    provider.set_cancel_result(Ok(MediaCancel::Confirmed));
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("layered-cancel");
+    create_chain_project(&handle, &directory).await;
+    provider.set_project_directory(directory.clone());
+    provider.push_accepted("NODE_A", "remote-a");
+    provider.push_complete("NODE_B", b"b-bytes");
+    provider.push_complete("NODE_C", b"c-bytes");
+    let quote = plan(&handle, vec![node_key("c")])
+        .await
+        .expect("plan cascade");
+    assert_eq!(quote.layers().len(), 3);
+    let task = handle
+        .run_semantic_plan(quote, CascadeMode::Automatic)
+        .expect("run handle");
+    let task_id = task.id().clone();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        provider.resume_entered.notified(),
+    )
+    .await
+    .expect("first layer should start polling");
+    handle.cancel(&task_id).expect("cancel cascade");
+    let summary = tokio::time::timeout(std::time::Duration::from_secs(2), task.result())
+        .await
+        .expect("cancelled cascade should finish promptly")
+        .expect("run summary");
+    for node in ["a", "b", "c"] {
+        let outcome = summary
+            .outcomes()
+            .iter()
+            .find(|outcome| outcome.node() == &node_key(node))
+            .expect("outcome");
+        assert_eq!(outcome.disposition(), RunDisposition::Cancelled);
+    }
+    assert_eq!(provider.generate_calls(), 1);
+    assert_eq!(provider.resume_calls(), 1);
+    assert_eq!(provider.cancel_calls(), 1);
+    assert!(!directory.join("canvases/main/results/a.json").exists());
+    assert!(!directory.join("canvases/main/results/b.json").exists());
+    assert!(!directory.join("canvases/main/results/c.json").exists());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn cancelling_automatic_run_before_adoption_keeps_candidate_takes_unadopted() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    provider.block_resume();
+    provider.set_cancel_result(Ok(MediaCancel::Confirmed));
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let (_, directory) = create_semantic_project(&handle, &temp, "automatic-cancel").await;
+    write_text(
+        &handle,
+        "canvases/main/nodes/a.xml",
+        r#"<image-gen id="a" name="A">
+  <params provider="studio" model="image-preview" />
+  <prompt>NODE_A</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    write_text(
+        &handle,
+        "canvases/main/nodes/b.xml",
+        r#"<image-gen id="b" name="B">
+  <params provider="studio" model="image-preview" />
+  <prompt>NODE_B</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    provider.set_project_directory(directory.clone());
+    provider.push_complete("NODE_A", b"a-bytes");
+    provider.push_accepted("NODE_B", "remote-b");
+    let quote = plan(&handle, vec![node_key("a"), node_key("b")])
+        .await
+        .expect("plan two nodes");
+    assert_eq!(quote.layers().len(), 1);
+    let (_snapshot, mut events) = handle.subscribe();
+    let task = handle
+        .run_semantic_plan(quote, CascadeMode::Automatic)
+        .expect("run handle");
+    let task_id = task.id().clone();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        provider.resume_entered.notified(),
+    )
+    .await
+    .expect("second node should start polling");
+    let staged = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        wait_for_candidate_event(&mut events),
+    )
+    .await
+    .expect("first node should stage a candidate take");
+    assert_eq!(staged.len(), 1);
+    tokio::task::yield_now().await;
+    handle.cancel(&task_id).expect("cancel automatic run");
+    let summary = tokio::time::timeout(std::time::Duration::from_secs(2), task.result())
+        .await
+        .expect("cancel should finish promptly")
+        .expect("run summary");
+    let outcome = |node: &str| {
+        summary
+            .outcomes()
+            .iter()
+            .find(|outcome| outcome.node() == &node_key(node))
+            .cloned()
+            .expect("outcome")
+    };
+    let first = outcome("a");
+    assert_eq!(first.disposition(), RunDisposition::Ready);
+    assert_eq!(first.candidates().len(), 1);
+    assert!(first.adopted().is_none());
+    assert_eq!(outcome("b").disposition(), RunDisposition::Cancelled);
+    assert!(!directory.join("canvases/main/results/a.json").exists());
+    assert_eq!(provider.generate_calls(), 2);
+    assert_eq!(provider.resume_calls(), 1);
+    assert_eq!(provider.cancel_calls(), 1);
+    assert_eq!(
+        handle
+            .semantic_candidate_takes(node_key("a"))
+            .expect("candidate handle")
+            .result()
+            .await
+            .expect("candidate takes")
+            .len(),
+        1
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn cancellation_while_result_arrives_keeps_candidate_take_unadopted() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("late-result-cancel");
+    create_node_project(&handle, &directory, "late", "late NODE_LATE").await;
+    provider.set_project_directory(directory.clone());
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    provider.push_blocked("NODE_LATE", Arc::clone(&entered), Arc::clone(&release));
+    let quote = plan(&handle, vec![node_key("late")]).await.expect("plan");
+    let task = handle
+        .run_semantic_plan(quote, CascadeMode::Automatic)
+        .expect("run handle");
+    let task_id = task.id().clone();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        entered.notified(),
+    )
+    .await
+    .expect("generation should start");
+    handle.cancel(&task_id).expect("cancel run");
+    release.notify_waiters();
+    let summary = tokio::time::timeout(std::time::Duration::from_secs(2), task.result())
+        .await
+        .expect("cancelled run should finish promptly")
+        .expect("run summary");
+    let outcome = summary
+        .outcomes()
+        .iter()
+        .find(|outcome| outcome.node() == &node_key("late"))
+        .expect("outcome");
+    assert_eq!(outcome.disposition(), RunDisposition::Ready);
+    assert_eq!(outcome.candidates().len(), 1);
+    assert!(outcome.adopted().is_none());
+    assert!(!directory.join("canvases/main/results/late.json").exists());
+    assert_eq!(
+        handle
+            .semantic_candidate_takes(node_key("late"))
+            .expect("candidate handle")
+            .result()
+            .await
+            .expect("candidate takes")
+            .len(),
+        1
+    );
+    assert_eq!(provider.generate_calls(), 1);
+    assert_eq!(provider.resume_calls(), 0);
+    assert_eq!(provider.cancel_calls(), 0);
     app.shutdown().await.expect("shutdown");
 }

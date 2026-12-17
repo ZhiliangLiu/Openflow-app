@@ -446,7 +446,7 @@ async fn accepted_checkpoint_failure_continues_polling_without_cancelling_remote
 }
 
 #[tokio::test]
-async fn local_cancel_after_acceptance_does_not_cancel_the_remote_job() {
+async fn local_cancel_after_acceptance_attempts_remote_cancel_without_polling_again() {
     let sink = Sink::new();
     let plugin = Arc::new(
         ScriptedPlugin::new(provider_config(), Secret::new("colab-key".to_owned()))
@@ -469,12 +469,15 @@ async fn local_cancel_after_acceptance_does_not_cancel_the_remote_job() {
             cancel.cancel();
         }
     }
+    let Some(TaskEvent::ResultUnknown { error, .. }) = events.last() else {
+        panic!("expected result unknown, got {:?}", events.last());
+    };
+    assert_eq!(error.code().as_str(), "providers.result_unknown");
     assert!(matches!(
-        events.last(),
-        Some(TaskEvent::ResultUnknown { error, .. })
-            if error.code().as_str() == "providers.result_unknown"
+        error.params().get("remote_id"),
+        Some(types::ParamValue::Text(remote_id)) if remote_id == "job-1"
     ));
-    assert_eq!(plugin.call_count("cancel"), 0);
+    assert_eq!(plugin.call_count("cancel"), 1);
     assert_eq!(plugin.call_count("resume"), 1);
 }
 
