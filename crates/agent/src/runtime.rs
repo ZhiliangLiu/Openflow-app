@@ -2722,11 +2722,14 @@ impl RuntimeInner {
                 .compact_run(&state, &selection, instructions.as_deref(), None, &cancel)
                 .await
             {
-                Ok(true) => {
+                Ok(Compaction::Compacted) => {
                     record_compaction_result(&state, &selection, true);
                     RunOutcome::Completed
                 }
-                Ok(false) => RunOutcome::Failed(AgentError::CompactionFailed),
+                Ok(Compaction::NothingToCompact) => {
+                    RunOutcome::Failed(AgentError::NothingToCompact)
+                }
+                Ok(Compaction::Failed) => RunOutcome::Failed(AgentError::CompactionFailed),
                 Err(error) => run_failure(error),
             };
         }
@@ -3053,7 +3056,7 @@ impl RuntimeInner {
                 });
                 if estimated >= budget.compact_at && !cooling && !compaction_paused {
                     match self.compact_run(state, selection, None, None, cancel).await {
-                        Ok(true) => {
+                        Ok(Compaction::Compacted) => {
                             record_compaction_result(state, selection, true);
                             request = match self
                                 .build_request(state, selection, tools, logical.current(), cancel)
@@ -3070,7 +3073,7 @@ impl RuntimeInner {
                             compaction_cooldown = Some((rebuilt, turn_index));
                             self.publish_stats(state, selection);
                         }
-                        Ok(false) => {
+                        Ok(Compaction::NothingToCompact | Compaction::Failed) => {
                             record_compaction_result(state, selection, false);
                             compaction_cooldown = Some((estimated, turn_index));
                         }
@@ -3162,7 +3165,7 @@ impl RuntimeInner {
                         if consecutive_length_compactions < MAX_CONSECUTIVE_LENGTH_COMPACTIONS {
                             let tokens_before = active_context_tokens(state);
                             match self.compact_run(state, selection, None, None, cancel).await {
-                                Ok(true) => {
+                                Ok(Compaction::Compacted) => {
                                     record_compaction_result(state, selection, true);
                                     let tokens_after = active_context_tokens(state);
                                     if tokens_after >= tokens_before {
@@ -3190,7 +3193,9 @@ impl RuntimeInner {
                                         consecutive_length_compactions.saturating_add(1);
                                     continue;
                                 }
-                                Ok(false) => record_compaction_result(state, selection, false),
+                                Ok(Compaction::NothingToCompact | Compaction::Failed) => {
+                                    record_compaction_result(state, selection, false)
+                                }
                                 Err(error) => return error_outcome(error),
                             }
                         }
@@ -4569,6 +4574,12 @@ fn type_matches(kind: &str, value: &Value) -> bool {
     }
 }
 
+pub(crate) enum Compaction {
+    Compacted,
+    NothingToCompact,
+    Failed,
+}
+
 impl RuntimeInner {
     async fn prune_tool_results(
         &self,
@@ -4644,7 +4655,7 @@ impl RuntimeInner {
         instructions: Option<&str>,
         excluded_message_id: Option<&str>,
         cancel: &types::CancellationToken,
-    ) -> Result<bool, AgentError> {
+    ) -> Result<Compaction, AgentError> {
         struct CompactionGuard<'a> {
             state: &'a SessionState,
             active: bool,
@@ -4716,7 +4727,7 @@ impl RuntimeInner {
                     tokens = tokens_before,
                     "agent.compaction_failed"
                 );
-                return Ok(false);
+                return Ok(Compaction::NothingToCompact);
             };
             let Some(index) = window.iter().position(|entry| entry.id == first_kept) else {
                 logging::warn!(
@@ -4724,7 +4735,7 @@ impl RuntimeInner {
                     tokens = tokens_before,
                     "agent.compaction_failed"
                 );
-                return Ok(false);
+                return Ok(Compaction::NothingToCompact);
             };
             if index == 0 {
                 logging::warn!(
@@ -4732,7 +4743,7 @@ impl RuntimeInner {
                     tokens = tokens_before,
                     "agent.compaction_failed"
                 );
-                return Ok(false);
+                return Ok(Compaction::NothingToCompact);
             }
             let dropped = &window[..index];
             let kept = &window[index..];
@@ -4755,7 +4766,7 @@ impl RuntimeInner {
                 tokens = plan.tokens_before,
                 "agent.compaction_failed"
             );
-            return Ok(false);
+            return Ok(Compaction::NothingToCompact);
         }
         let summary_out = budget.summary_output_tokens();
         let window_cap = if selection.context_window > 0 {
@@ -4784,7 +4795,15 @@ impl RuntimeInner {
                 tokens = plan.tokens_before,
                 "agent.compaction_failed"
             );
-            return Ok(false);
+            return Ok(Compaction::NothingToCompact);
+        }
+        if plan.tokens_before.saturating_sub(plan.kept_tokens) < budget.min_reclaim_tokens() {
+            logging::warn!(
+                reason = "no_savings",
+                tokens = plan.tokens_before,
+                "agent.compaction_failed"
+            );
+            return Ok(Compaction::NothingToCompact);
         }
         state.publish(AgentEvent::Compaction { active: true });
         let mut compaction_guard = CompactionGuard {
@@ -4824,7 +4843,7 @@ impl RuntimeInner {
                         error.code = error.code(),
                         "agent.compaction_failed"
                     );
-                    return Ok(false);
+                    return Ok(Compaction::Failed);
                 }
             };
             let mut chunk_summary = String::new();
@@ -4860,7 +4879,7 @@ impl RuntimeInner {
                             error.code = error.code(),
                             "agent.compaction_failed"
                         );
-                        return Ok(false);
+                        return Ok(Compaction::Failed);
                     }
                 }
             }
@@ -4880,7 +4899,7 @@ impl RuntimeInner {
                     tokens = plan.tokens_before,
                     "agent.compaction_failed"
                 );
-                return Ok(false);
+                return Ok(Compaction::Failed);
             }
             if chunk_summary.trim().is_empty() {
                 logging::warn!(
@@ -4888,7 +4907,7 @@ impl RuntimeInner {
                     tokens = plan.tokens_before,
                     "agent.compaction_failed"
                 );
-                return Ok(false);
+                return Ok(Compaction::Failed);
             }
             summary = chunk_summary.trim().to_owned();
         }
@@ -4902,7 +4921,7 @@ impl RuntimeInner {
                 tokens = plan.tokens_before,
                 "agent.compaction_failed"
             );
-            return Ok(false);
+            return Ok(Compaction::Failed);
         }
         let details = serde_json::json!({
             "readFiles": plan.files.read,
@@ -4925,7 +4944,7 @@ impl RuntimeInner {
         compaction_guard.finish();
         state.store_context_tokens(0);
         self.publish_stats(state, selection);
-        Ok(true)
+        Ok(Compaction::Compacted)
     }
 
     pub(crate) fn publish_stats(&self, state: &SessionState, selection: &ModelSelection) {
@@ -7984,6 +8003,23 @@ mod session_lifecycle_tests {
             matches!(&outcome, RunOutcome::Failed(AgentError::CompactionFailed)),
             "{outcome:?}"
         );
+        assert_eq!(compaction_count(&state), 1);
+    }
+
+    #[tokio::test]
+    async fn manual_compaction_without_enough_droppable_tokens_reports_nothing_to_compact() {
+        let model = Arc::new(CompactionModel::new(
+            "## Goal\ncontinue",
+            providers::FinishReason::Stop,
+        ));
+        let (runtime, session) = compaction_session(model.clone(), 0).await;
+        let state = runtime.inner.session_state(&session).unwrap();
+        let outcome = run_compaction(&runtime, &session, None).await;
+        assert!(
+            matches!(&outcome, RunOutcome::Failed(AgentError::NothingToCompact)),
+            "{outcome:?}"
+        );
+        assert!(model.requests().is_empty());
         assert_eq!(compaction_count(&state), 1);
     }
 

@@ -8,7 +8,7 @@ use crate::contracts::{
     AgentError, AgentEvent, DeliveryMode, ModelSelection, ToolCallView, ToolStatus, usage_to_value,
 };
 use crate::runtime::{
-    RuntimeInner, SessionState, StreamingMessage, StreamingPart, TurnState,
+    Compaction, RuntimeInner, SessionState, StreamingMessage, StreamingPart, TurnState,
     record_compaction_result,
 };
 use crate::session::now_iso;
@@ -146,7 +146,7 @@ impl RuntimeInner {
                                 )
                                 .await
                             {
-                                Ok(true) => {
+                                Ok(Compaction::Compacted) => {
                                     record_compaction_result(state, selection, true);
                                     request = self
                                         .build_request_excluding(
@@ -160,7 +160,7 @@ impl RuntimeInner {
                                         .await?;
                                     continue;
                                 }
-                                Ok(false) => {
+                                Ok(Compaction::NothingToCompact | Compaction::Failed) => {
                                     record_compaction_result(state, selection, false);
                                     return Err(AgentError::ContextOverflow);
                                 }
@@ -178,7 +178,7 @@ impl RuntimeInner {
                             .compact_run(state, selection, None, retry_message.as_deref(), cancel)
                             .await
                         {
-                            Ok(true) => {
+                            Ok(Compaction::Compacted) => {
                                 record_compaction_result(state, selection, true);
                                 request = self
                                     .build_request_excluding(
@@ -192,7 +192,9 @@ impl RuntimeInner {
                                     .await?;
                                 continue;
                             }
-                            Ok(false) => record_compaction_result(state, selection, false),
+                            Ok(Compaction::NothingToCompact | Compaction::Failed) => {
+                                record_compaction_result(state, selection, false)
+                            }
                             Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
                             Err(error) => return Err(error),
                         }
@@ -326,7 +328,7 @@ impl RuntimeInner {
                                 )
                                 .await
                             {
-                                Ok(true) => {
+                                Ok(Compaction::Compacted) => {
                                     record_compaction_result(state, selection, true);
                                     request = self
                                         .build_request_excluding(
@@ -340,7 +342,7 @@ impl RuntimeInner {
                                         .await?;
                                     continue;
                                 }
-                                Ok(false) => {
+                                Ok(Compaction::NothingToCompact | Compaction::Failed) => {
                                     record_compaction_result(state, selection, false);
                                     return Err(AgentError::ContextOverflow);
                                 }
@@ -366,7 +368,7 @@ impl RuntimeInner {
                             .compact_run(state, selection, None, retry_message.as_deref(), cancel)
                             .await
                         {
-                            Ok(true) => {
+                            Ok(Compaction::Compacted) => {
                                 record_compaction_result(state, selection, true);
                                 request = self
                                     .build_request_excluding(
@@ -380,7 +382,9 @@ impl RuntimeInner {
                                     .await?;
                                 continue;
                             }
-                            Ok(false) => record_compaction_result(state, selection, false),
+                            Ok(Compaction::NothingToCompact | Compaction::Failed) => {
+                                record_compaction_result(state, selection, false)
+                            }
                             Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
                             Err(error) => return Err(error),
                         }
