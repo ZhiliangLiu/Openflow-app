@@ -72,6 +72,7 @@ struct FakeAdapter {
     identity: String,
     mode: GenerateMode,
     polls: Mutex<VecDeque<Result<MediaPoll, ProviderError>>>,
+    resume_delays: Mutex<VecDeque<Duration>>,
     received: Mutex<Vec<ProviderTaskData>>,
     legacy: Mutex<Option<ProviderTaskData>>,
     cancel_result: MediaCancel,
@@ -107,6 +108,7 @@ impl FakeAdapter {
             identity: "fake-1".to_owned(),
             mode,
             polls: Mutex::new(VecDeque::new()),
+            resume_delays: Mutex::new(VecDeque::new()),
             received: Mutex::new(Vec::new()),
             legacy: Mutex::new(None),
             cancel_result: MediaCancel::Confirmed,
@@ -123,6 +125,11 @@ impl FakeAdapter {
         polls: Vec<Result<MediaPoll, ProviderError>>,
     ) -> Arc<Self> {
         *self.polls.lock().unwrap() = polls.into();
+        self.clone()
+    }
+
+    fn with_resume_delays(self: &Arc<Self>, delays: Vec<Duration>) -> Arc<Self> {
+        *self.resume_delays.lock().unwrap() = delays.into();
         self.clone()
     }
 
@@ -198,7 +205,13 @@ impl MediaProviderPlugin for FakeAdapter {
             .unwrap()
             .pop_front()
             .unwrap_or(Ok(MediaPoll::Pending(None)));
-        Box::pin(async move { poll })
+        let delay = self.resume_delays.lock().unwrap().pop_front();
+        Box::pin(async move {
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+            poll
+        })
     }
 
     fn cancel(
@@ -769,6 +782,55 @@ async fn pending_polls_continue_past_the_task_timeout() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn poll_request_timeouts_are_retried_until_the_job_completes() {
+    let adapter = FakeAdapter::new_with_timeouts(
+        GenerateMode::Async,
+        MediaTimeouts::new(
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        ),
+    )
+    .with_poll_results(vec![
+        Ok(MediaPoll::Complete(vec![byte_asset(
+            0,
+            MediaType::Video,
+            &[1],
+            "video/mp4",
+        )])),
+        Ok(MediaPoll::Complete(vec![byte_asset(
+            0,
+            MediaType::Video,
+            &[1],
+            "video/mp4",
+        )])),
+    ])
+    .with_resume_delays(vec![Duration::from_secs(2), Duration::ZERO]);
+    let calls = adapter.calls.clone();
+    let client = media_client(adapter, Sink::new());
+    let events =
+        collect(client.generate(TaskId::new(), video_request(), CancellationToken::new())).await;
+    assert!(matches!(
+        events.last(),
+        Some(TaskEvent::Succeeded { output, .. }) if output.len() == 1
+    ));
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| *call == "resume")
+            .count(),
+        2
+    );
+    assert!(
+        progress_stages(&events)
+            .iter()
+            .any(|stage| stage == PROGRESS_RECONNECTING)
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn retryable_poll_errors_are_retried_until_the_job_completes() {
     let adapter = FakeAdapter::new(GenerateMode::Async).with_poll_results(vec![
         Err(ProviderError::Server { status: 503 }),
@@ -910,6 +972,49 @@ async fn local_cancel_during_poll_retry_ends_the_loop() {
             .filter(|call| *call == "resume")
             .count(),
         1
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn resume_poll_errors_are_retried_until_the_job_completes() {
+    let adapter = FakeAdapter::new(GenerateMode::Async).with_poll_results(vec![
+        Err(ProviderError::Server { status: 503 }),
+        Ok(MediaPoll::Complete(vec![byte_asset(
+            0,
+            MediaType::Video,
+            &[1],
+            "video/mp4",
+        )])),
+    ]);
+    let calls = adapter.calls.clone();
+    let client = media_client(adapter, Sink::new());
+    let mut checkpoint = MediaCheckpoint::prepared("fake", "fake-1", "fake-1");
+    checkpoint.stage = Some(SubmissionStage::Accepted);
+    checkpoint.provider_data = Some(ProviderTaskData::new("job-1"));
+    let events = collect(client.resume(
+        TaskId::new(),
+        checkpoint,
+        BTreeSet::new(),
+        CancellationToken::new(),
+    ))
+    .await;
+    assert!(matches!(
+        events.last(),
+        Some(TaskEvent::Succeeded { output, .. }) if output.len() == 1
+    ));
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| *call == "resume")
+            .count(),
+        2
+    );
+    assert!(
+        progress_stages(&events)
+            .iter()
+            .any(|stage| stage == PROGRESS_RECONNECTING)
     );
 }
 

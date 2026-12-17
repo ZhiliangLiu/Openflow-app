@@ -4153,6 +4153,24 @@ mod tests {
         ));
         assert!(matches!(
             classify_resume_error(
+                PluginError::new(PluginErrorCode::PermissionDenied),
+                Some("r1".to_owned()),
+                false,
+                false,
+            ),
+            ProviderError::InvalidConfig { .. }
+        ));
+        assert!(matches!(
+            classify_resume_error(
+                PluginError::new(PluginErrorCode::PermissionDenied),
+                Some("r1".to_owned()),
+                true,
+                false,
+            ),
+            ProviderError::ResultUnknown { remote_id: Some(remote_id) } if remote_id == "r1"
+        ));
+        assert!(matches!(
+            classify_resume_error(
                 PluginError::new(PluginErrorCode::Trap),
                 Some("r1".to_owned()),
                 false,

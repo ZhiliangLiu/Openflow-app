@@ -14,6 +14,7 @@ const MAX_MEDIA_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 5;
 const MAX_DOWNLOAD_ATTEMPTS: usize = 3;
 const INITIAL_DOWNLOAD_BACKOFF: Duration = Duration::from_millis(500);
+const MAX_POLL_BACKOFF: Duration = Duration::from_secs(30);
 const MEDIA_EXTENSIONS: [&str; 20] = [
     "image/png",
     "image/jpeg",
@@ -206,6 +207,7 @@ pub(crate) fn generate(
                     yield stage_progress(&task_id, PROGRESS_CHECKPOINT_UNSAVED);
                 }
                 let mut stage = PollStage::new(cancel.clone());
+                let request_timeout = poll_request_timeout(descriptor.timeouts);
                 let mut retry = PollRetry::new();
                 loop {
                     if cancel.is_cancelled() {
@@ -223,7 +225,7 @@ pub(crate) fn generate(
                             return;
                         }
                         result = tokio::time::timeout(
-                            descriptor.timeouts.submit,
+                            request_timeout,
                             adapter.resume(data.clone(), context),
                         ) => match result {
                             Ok(result) => result,
@@ -433,6 +435,7 @@ pub(crate) fn resume(
             return;
         }
         let mut stage = PollStage::new(cancel.clone());
+        let request_timeout = poll_request_timeout(descriptor.timeouts);
         let mut retry = PollRetry::new();
         loop {
             if cancel.is_cancelled() {
@@ -450,7 +453,7 @@ pub(crate) fn resume(
                     return;
                 }
                 result = tokio::time::timeout(
-                    descriptor.timeouts.submit,
+                    request_timeout,
                     adapter.resume(data.clone(), context),
                 ) => match result {
                     Ok(result) => result,
@@ -2021,14 +2024,15 @@ impl PollStage {
     }
 
     async fn sleep_for(&mut self, retry_after_seconds: Option<u64>) -> PollWait {
-        let base_delay = self.delay.min(Duration::from_secs(30));
+        let base_delay = self.delay.min(MAX_POLL_BACKOFF);
         let delay = retry_after_seconds
             .map(Duration::from_secs)
-            .map_or(base_delay, |server_delay| base_delay.max(server_delay));
+            .map_or(base_delay, |server_delay| base_delay.max(server_delay))
+            .min(MAX_POLL_BACKOFF);
         tokio::select! {
             _ = self.cancel.cancelled() => PollWait::Cancelled,
             _ = sleep(delay) => {
-                self.delay = (base_delay * 2).min(Duration::from_secs(30));
+                self.delay = (base_delay * 2).min(MAX_POLL_BACKOFF);
                 PollWait::Ready
             }
         }
@@ -2036,36 +2040,33 @@ impl PollStage {
 }
 
 struct PollRetry {
-    attempts: usize,
-    logged: BTreeSet<&'static str>,
+    logged: bool,
 }
 
 impl PollRetry {
     fn new() -> Self {
-        Self {
-            attempts: 0,
-            logged: BTreeSet::new(),
-        }
+        Self { logged: false }
     }
 
     fn record_failure(&mut self, task_id: &TaskId, error: &ProviderError) {
-        self.attempts = self.attempts.saturating_add(1);
-        if self.logged.insert(error.code()) {
+        if !self.logged {
+            self.logged = true;
             logging::warn!(
                 task_id = %task_id,
                 error.code = error.code(),
-                attempt = self.attempts,
                 "providers.media_poll_retrying"
             );
         }
     }
 
     fn reset(&mut self) -> bool {
-        let retried = self.attempts > 0;
-        self.attempts = 0;
-        self.logged.clear();
-        retried
+        std::mem::replace(&mut self.logged, false)
     }
+}
+
+fn poll_request_timeout(timeouts: MediaTimeouts) -> Duration {
+    // A resume call may stage a download within the adapter's download budget.
+    timeouts.task.max(timeouts.download)
 }
 
 fn poll_timeout() -> ProviderError {
