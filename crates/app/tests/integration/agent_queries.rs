@@ -3,8 +3,8 @@ use crate::common;
 use app::{
     AutomationCommand, AutomationInput, AutomationSchedule, CanvasNode, CanvasNodeData,
     MediaContent, MediaNodeKind, MentionCandidateRef, MentionQuery, MentionScope,
-    NewSemanticProject, NoteContent, Point, PrevizContent, ProjectLocation, Protocol,
-    ReferenceView, SemanticCanvasEdit, SettingsPatch, ViewPatch,
+    NewSemanticProject, NodeLayout, NoteContent, Point, PrevizContent, ProjectLocation, Protocol,
+    SemanticCanvasEdit, SettingsPatch, ViewPatch,
 };
 use types::CancellationToken;
 
@@ -14,14 +14,6 @@ const ENTITY_XML: &str = r#"<entity id="linxiao" kind="character" name="林霄">
   </variant>
 </entity>
 "#;
-
-fn canvas_node(id: &str, target: &str, x: f64, y: f64) -> CanvasNode {
-    CanvasNode::new(
-        app::NodeId::parse(id).expect("node id"),
-        CanvasNodeData::Reference(ReferenceView::new(target.to_owned()).expect("reference target")),
-        Point::new(x, y).expect("point"),
-    )
-}
 
 fn note_node(id: &str, text: &str, x: f64, y: f64) -> CanvasNode {
     CanvasNode::new(
@@ -70,6 +62,14 @@ async fn mention_queries_use_the_semantic_canvas_and_project_sessions() {
         .await
         .expect("write entity");
     handle
+        .write_project_file(
+            &common::path("canvases/main/nodes/shot.xml"),
+            "<image-gen id=\"shot\" name=\"街景\">\n  <params model=\"image-preview\" provider=\"studio\" />\n  <prompt>@{linxiao}</prompt>\n</image-gen>\n",
+            None,
+        )
+        .await
+        .expect("write generation node");
+    handle
         .refresh_semantic_snapshot()
         .await
         .expect("refresh snapshot");
@@ -81,11 +81,13 @@ async fn mention_queries_use_the_semantic_canvas_and_project_sessions() {
         .expected_revision(view.revision().clone())
         .with_patch(ViewPatch::AddNode {
             index: 0,
-            node: canvas_node("c1", "linxiao", 10.0, 10.0),
-        })
-        .with_patch(ViewPatch::AddNode {
-            index: 1,
             node: note_node("c2", "hello mention", 100.0, 10.0),
+        })
+        .with_patch(ViewPatch::SetLayout {
+            layout: NodeLayout::new(
+                app::NodeId::parse("shot").expect("node id"),
+                Point::new(10.0, 10.0).expect("point"),
+            ),
         });
     handle
         .apply_semantic_canvas_edit(edit, CancellationToken::new())
@@ -116,7 +118,7 @@ async fn mention_queries_use_the_semantic_canvas_and_project_sessions() {
         .await
         .expect("mentions");
     assert_eq!(page.items().len(), 2);
-    assert!(page.items().iter().any(|item| item.label() == "林霄"));
+    assert!(page.items().iter().any(|item| item.label() == "街景"));
 
     let mut query = MentionQuery::new(MentionScope::CanvasFile {
         path: canvas.clone(),
@@ -134,7 +136,7 @@ async fn mention_queries_use_the_semantic_canvas_and_project_sessions() {
             SemanticCanvasEdit::new(canvas.clone())
                 .expected_revision(view.revision().clone())
                 .with_patch(ViewPatch::AddNode {
-                    index: 2,
+                    index: 1,
                     node: note_node("c3", "third", 200.0, 10.0),
                 }),
             CancellationToken::new(),
@@ -154,19 +156,19 @@ async fn mention_queries_use_the_semantic_canvas_and_project_sessions() {
     let mention = handle
         .resolve_mention(MentionCandidateRef::CanvasOutput {
             canvas: canvas.clone(),
-            node: app::NodeId::parse("c1").expect("node id"),
+            node: app::NodeId::parse("shot").expect("node id"),
             output_id: None,
         })
         .await
         .expect("resolve");
     assert_eq!(mention.data_type, "REFERENCE");
-    assert_eq!(mention.value, serde_json::json!("linxiao"));
+    assert_eq!(mention.value, serde_json::json!("shot"));
     let session = handle.open_agent_session(None).await.expect("session");
     let frozen = handle
         .agent_project_context()
         .freeze(
             session,
-            app::UserMessage::new("show @c1").with_mentions(vec![mention.clone()]),
+            app::UserMessage::new("show @shot").with_mentions(vec![mention.clone()]),
             CancellationToken::new(),
         )
         .await
@@ -175,9 +177,9 @@ async fn mention_queries_use_the_semantic_canvas_and_project_sessions() {
     let card = frozen
         .cards()
         .iter()
-        .find(|card| card["id"] == "canvas:canvases/main/canvas.json#c1")
+        .find(|card| card["id"] == "canvas:canvases/main/canvas.json#shot")
         .expect("mention card");
-    assert_eq!(card["category"], "entity");
+    assert_eq!(card["name"], "街景");
     let error = handle
         .resolve_mention(MentionCandidateRef::CanvasFile {
             path: canvas.clone(),
@@ -198,7 +200,6 @@ async fn every_canvas_node_kind_resolves_to_a_typed_mention() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;
     let directory = common::empty_project_directory(&temp, "canvas-node-mentions");
-    let project_directory = directory.clone();
     handle
         .create_semantic_project(NewSemanticProject::new(directory, "Node mentions"))
         .await
@@ -209,6 +210,14 @@ async fn every_canvas_node_kind_resolves_to_a_typed_mention() {
         .await
         .expect("write entity");
     handle
+        .write_project_file(
+            &common::path("canvases/main/nodes/shot.xml"),
+            "<image-gen id=\"shot\" name=\"镜头\">\n  <params model=\"image-preview\" provider=\"studio\" />\n  <prompt>@{linxiao}</prompt>\n</image-gen>\n",
+            None,
+        )
+        .await
+        .expect("write generation node");
+    handle
         .refresh_semantic_snapshot()
         .await
         .expect("refresh snapshot");
@@ -217,26 +226,30 @@ async fn every_canvas_node_kind_resolves_to_a_typed_mention() {
         .await
         .expect("canvas view");
     let nodes = [
-        canvas_node("ref", "linxiao", 0.0, 0.0),
         media_node("image", "media/photo.png", 100.0, 0.0),
         media_node("archive", "media/archive.xyz", 200.0, 0.0),
         note_node("note", "hello", 300.0, 0.0),
         note_node("empty-note", "", 400.0, 0.0),
         previz_node("previz", "scenes/intro/scene.json", 600.0, 0.0),
-        canvas_node("stale-ref", "linxiao", 700.0, 0.0),
         placeholder_node("placeholder", MediaNodeKind::Video, 800.0, 0.0),
     ];
     let mut edit = SemanticCanvasEdit::new(canvas.clone()).expected_revision(view.revision().clone());
     for (index, node) in nodes.into_iter().enumerate() {
         edit = edit.with_patch(ViewPatch::AddNode { index, node });
     }
+    edit = edit.with_patch(ViewPatch::SetLayout {
+        layout: NodeLayout::new(
+            app::NodeId::parse("shot").expect("node id"),
+            Point::new(0.0, 0.0).expect("point"),
+        ),
+    });
     handle
         .apply_semantic_canvas_edit(edit, CancellationToken::new())
         .await
         .expect("canvas edit");
 
     let expected = [
-        ("ref", "REFERENCE", serde_json::json!("linxiao")),
+        ("shot", "REFERENCE", serde_json::json!("shot")),
         (
             "image",
             "IMAGE",
@@ -294,38 +307,10 @@ async fn every_canvas_node_kind_resolves_to_a_typed_mention() {
         .expect_err("placeholder media is unavailable");
     assert_eq!(error.code().as_str(), "app.not_found");
 
-    let missing_ref = MentionCandidateRef::CanvasOutput {
-        canvas: canvas.clone(),
-        node: app::NodeId::parse("stale-ref").expect("node id"),
-        output_id: None,
-    };
-    std::fs::remove_file(project_directory.join("entities/linxiao.xml")).expect("remove entity");
-    handle
-        .refresh_semantic_snapshot()
-        .await
-        .expect("refresh after removal");
-    let missing = handle
-        .mention_candidates(MentionQuery::new(MentionScope::CanvasFile {
-            path: canvas.clone(),
-        }))
-        .await
-        .expect("candidates")
-        .items()
-        .iter()
-        .find(|item| item.reference() == &missing_ref)
-        .cloned()
-        .expect("unresolved reference candidate is listed");
-    assert!(!missing.available());
-    let error = handle
-        .resolve_mention(missing_ref)
-        .await
-        .expect_err("unresolved reference target");
-    assert_eq!(error.code().as_str(), "app.not_found");
-
     let error = handle
         .resolve_mention(MentionCandidateRef::CanvasOutput {
             canvas: canvas.clone(),
-            node: app::NodeId::parse("ref").expect("node id"),
+            node: app::NodeId::parse("shot").expect("node id"),
             output_id: Some("out".to_owned()),
         })
         .await

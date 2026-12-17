@@ -99,21 +99,18 @@ const SEMANTIC_CANVAS_NODE: &str = r#"<image-gen id="shot" name="雨后街景">
 "#;
 const SEMANTIC_CANVAS_DOCUMENT: &str = r#"{
   "openflowCanvas": true,
-  "version": 2,
+  "version": 3,
   "id": "main",
   "name": "主画布",
-  "nodes": [
-    {
-      "id": "c2",
-      "type": "ref",
+  "layout": {
+    "shot": {
       "position": {
         "x": 440,
         "y": 96
-      },
-      "data": {
-        "target": "shot"
       }
-    },
+    }
+  },
+  "nodes": [
     {
       "id": "c5",
       "type": "note",

@@ -4868,7 +4868,7 @@ mod tests {
                 Ok(bytes) => bytes,
                 Err(_) => continue,
             };
-            if let Ok(document) = app::CanvasDocumentV2::parse(&bytes)
+            if let Ok(document) = app::CanvasDocument::parse(&bytes)
                 && !document.nodes().is_empty()
             {
                 mounted = true;

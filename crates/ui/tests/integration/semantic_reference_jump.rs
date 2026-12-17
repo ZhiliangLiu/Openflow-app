@@ -5,8 +5,7 @@ use std::time::Duration;
 
 use app::test_support::TestAppHarness;
 use app::{
-    AppHandle, CanvasNode, CanvasNodeData, CreativeDefaults, NewSemanticProject, NodeId, Point,
-    ReferenceView, SemanticCanvasEdit, ViewPatch, WorkspacePath,
+    AppHandle, CreativeDefaults, NewSemanticProject, NodeId, WorkspacePath,
 };
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, point, px, size};
@@ -244,24 +243,6 @@ fn jumping_to_a_generation_node_centers_the_open_canvas(cx: &mut TestAppContext)
     let handle = harness.handle();
     let (state, _directory) = prepare_project(cx, &runtime, &harness);
     let canvas_path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
-    let view = runtime
-        .block_on(handle.open_semantic_canvas(&canvas_path))
-        .expect("canvas view");
-    let edit = SemanticCanvasEdit::new(canvas_path.clone())
-        .expected_revision(view.revision().clone())
-        .with_patches(vec![ViewPatch::AddNode {
-            index: 0,
-            node: CanvasNode::new(
-                NodeId::parse("mounted-shot").expect("node id"),
-                CanvasNodeData::Reference(
-                    ReferenceView::new("shot01".to_owned()).expect("reference view"),
-                ),
-                Point::new(120.0, 80.0).expect("point"),
-            ),
-        }]);
-    runtime
-        .block_on(handle.apply_semantic_canvas_edit(edit, Default::default()))
-        .expect("canvas mounts");
     let (shell, window) = workspace_window(state, &handle, cx);
     window.update(|window, cx| {
         shell.update(cx, |shell, cx| {
@@ -298,7 +279,7 @@ fn jumping_to_a_generation_node_centers_the_open_canvas(cx: &mut TestAppContext)
             .expect("semantic canvas panel");
         assert_eq!(
             panel.read(cx).selected_node_ids(),
-            vec![NodeId::parse("mounted-shot").expect("node id")]
+            vec![NodeId::parse("shot01").expect("node id")]
         );
         (panel, cx.global::<AppTheme>().style.motion)
     });

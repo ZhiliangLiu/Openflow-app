@@ -591,13 +591,6 @@ impl WorkspaceShell {
                     });
                 }
                 SemanticLibraryEvent::DragStarted { .. } => this.begin_library_drag(cx),
-                SemanticLibraryEvent::AddToCanvas { addresses } => {
-                    if let Some(canvas) = &this.semantic_canvas {
-                        canvas.update(cx, |panel, cx| {
-                            panel.mount_at_center(addresses.clone(), cx);
-                        });
-                    }
-                }
             },
         );
         shell._subscriptions.push(library_subscription);
@@ -5589,19 +5582,12 @@ async fn mount_recipe_nodes(
     drafts: &[(String, f32, f32)],
 ) -> Result<(), app::AppError> {
     let view = handle.open_semantic_canvas(path).await?;
-    let base_index = view.document().nodes().len();
     let mut patches = Vec::with_capacity(drafts.len());
-    for (index, (node_id, x, y)) in drafts.iter().enumerate() {
-        let reference = app::ReferenceView::new(node_id.clone())?;
+    for (node_id, x, y) in drafts.iter() {
+        let id = app::NodeId::parse(node_id).map_err(app::AppError::from)?;
         let position = app::Point::new(f64::from(*x), f64::from(*y))?;
-        let node = app::CanvasNode::new(
-            app::NodeId::new(),
-            app::CanvasNodeData::Reference(reference),
-            position,
-        );
-        patches.push(app::ViewPatch::AddNode {
-            index: base_index + index,
-            node,
+        patches.push(app::ViewPatch::SetLayout {
+            layout: app::NodeLayout::new(id, position),
         });
     }
     let edit = app::SemanticCanvasEdit::new(path.clone())

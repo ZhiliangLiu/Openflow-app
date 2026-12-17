@@ -568,10 +568,10 @@ studio.recipes.select_entity:
   zh-CN: '请选择实体'
 studio.recipes.instantiated:
   en: 'Instantiated %{count} nodes on the canvas'
-  zh-CN: '已在画布挂载 %{count} 个节点'
+  zh-CN: '已在画布上摆放 %{count} 个节点'
 studio.recipes.instantiated_unplaced:
   en: 'Created %{count} nodes — open a canvas to place them'
-  zh-CN: '已创建 %{count} 个节点 — 打开画布后挂载'
+  zh-CN: '已创建 %{count} 个节点 — 打开画布后会摆放位置'
 studio.recipes.error.missing_param:
   en: 'A value is required for %{field}'
   zh-CN: '%{field} 需要填写'

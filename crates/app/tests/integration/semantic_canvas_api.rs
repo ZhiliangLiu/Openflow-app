@@ -1,11 +1,13 @@
 use crate::common;
 
 use app::{
-    AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData, CreativeDefaults, NewSemanticProject,
-    Point, ProjectPatch, ProjectTransaction, ReferenceView, SemanticCanvasEdit,
-    SemanticCanvasMount, SemanticEntityRequest, SemanticImageDrop, SemanticImagePlacement,
+    AppHandle, CanvasDocument, CanvasNode, CanvasNodeData, CreativeDefaults, GenerationKind,
+    NewSemanticProject, NodeId, NodeLayout, Point, ProjectPatch, ProjectTransaction,
+    SemanticCanvasEdit,
+    SemanticCanvasMount, SemanticGenerationModel,
+    SemanticGenerationNodeRequest, SemanticImageDrop, SemanticImagePlacement,
     SemanticInputBindingRequest, SemanticInputRemoval, SemanticMediaImport, SemanticMediaMount,
-    SemanticSnapshot, SymbolId, ViewPatch, WorkspacePath,
+    SemanticNodeTarget, SemanticSnapshot, SymbolId, ViewPatch, WorkspacePath,
 };
 use types::CancellationToken;
 
@@ -91,10 +93,10 @@ async fn read(handle: &AppHandle, text: &str) -> String {
     String::from_utf8(bytes).expect("utf-8 project file")
 }
 
-fn reference_node(id: &str, target: &str, x: f64, y: f64) -> CanvasNode {
+fn note_node(id: &str, text: &str, x: f64, y: f64) -> CanvasNode {
     CanvasNode::new(
         app::NodeId::parse(id).expect("node id"),
-        CanvasNodeData::Reference(ReferenceView::new(target.to_owned()).expect("reference target")),
+        CanvasNodeData::Note(app::NoteContent::new(text.to_owned())),
         Point::new(x, y).expect("point"),
     )
 }
@@ -140,7 +142,7 @@ async fn checked_canvas_edits_commit_one_undo_step() {
         .expected_revision(view.revision().clone())
         .with_patch(ViewPatch::AddNode {
             index: 0,
-            node: reference_node("c1", "linxiao", 20.0, 30.0),
+            node: note_node("c1", "keep", 20.0, 30.0),
         });
     let receipt = handle
         .apply_semantic_canvas_edit(edit, CancellationToken::new())
@@ -149,13 +151,13 @@ async fn checked_canvas_edits_commit_one_undo_step() {
     assert_eq!(receipt.node_ids().len(), 1);
     let text = read(&handle, "canvases/main/canvas.json").await;
     assert!(text.contains("\"id\": \"c1\""));
-    assert!(text.contains("\"target\": \"linxiao\""));
+    assert!(text.contains("\"text\": \"keep\""));
 
     let stale = SemanticCanvasEdit::new(canvas)
         .expected_revision(view.revision().clone())
         .with_patch(ViewPatch::AddNode {
             index: 0,
-            node: reference_node("c2", "linxiao", 0.0, 0.0),
+            node: note_node("c2", "stale", 0.0, 0.0),
         });
     let error = match handle
         .apply_semantic_canvas_edit(stale, CancellationToken::new())
@@ -176,45 +178,117 @@ async fn checked_canvas_edits_commit_one_undo_step() {
 }
 
 #[tokio::test]
-async fn create_entity_on_canvas_is_one_transaction_and_one_undo() {
+async fn create_generation_node_on_canvas_writes_node_file_and_layout_in_one_transaction() {
     let temp = tempfile::tempdir().expect("temp");
     let (_app, handle) = common::start_app(&temp).await;
     let canvas = create_project(&handle, &temp).await;
     refresh(&handle).await;
-
+    let epoch = handle.project_epoch().expect("epoch");
     let mount = SemanticCanvasMount::new(canvas.clone(), Point::new(120.0, 80.0).expect("point"));
-    let mounted = handle
-        .create_semantic_entity_on_canvas(
-            SemanticEntityRequest::new("师父", "character"),
-            mount,
+    let created = handle
+        .create_generation_node(
+            SemanticGenerationNodeRequest::new(epoch, "Shot", GenerationKind::Image)
+                .with_model(SemanticGenerationModel::explicit("studio", "image-preview")),
+            SemanticNodeTarget::canvas(canvas.clone()),
+            Some(mount),
             CancellationToken::new(),
         )
         .await
-        .expect("create and mount");
-    let entity_path = mounted.entity().path().as_str().to_owned();
-    let node_id = mounted
-        .canvas()
-        .node_ids()
-        .first()
-        .expect("mounted node")
-        .as_str()
-        .to_owned();
-    assert!(read(&handle, &entity_path).await.contains("师父"));
+        .expect("create generation node");
+    assert!(read(&handle, created.path().as_str()).await.contains("id=\"shot\""));
     let text = read(&handle, "canvases/main/canvas.json").await;
-    assert!(text.contains(&format!("\"id\": \"{node_id}\"")));
-    assert!(text.contains(&format!(
-        "\"target\": \"{}\"",
-        mounted.entity().id().as_str()
-    )));
+    let document = CanvasDocument::parse(text.as_bytes()).expect("canvas parsed");
+    let card_id = app::NodeId::parse("shot").expect("card id");
+    let layout = document.layout(&card_id).expect("layout entry");
+    assert_eq!(layout.position(), Point::new(120.0, 80.0).expect("point"));
+    assert_eq!(created.canvas().expect("canvas receipt").node_ids(), [card_id]);
 
     handle
         .undo_project()
         .await
         .expect("undo")
         .expect("undo step");
-    assert!(handle.read_project_file(&path(&entity_path)).await.is_err());
+    assert!(handle.read_project_file(created.path()).await.is_err());
     let text = read(&handle, "canvases/main/canvas.json").await;
-    assert!(!text.contains(&format!("\"id\": \"{node_id}\"")));
+    let document = CanvasDocument::parse(text.as_bytes()).expect("canvas parsed");
+    assert!(document.layout(&app::NodeId::parse("shot").expect("card id")).is_none());
+}
+
+#[tokio::test]
+async fn saving_canvas_prunes_stale_layout_entries() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    write(
+        &handle,
+        "canvases/main/nodes/shot.xml",
+        "<image-gen id=\"shot\" name=\"Shot\">\n  <params model=\"image-preview\" provider=\"studio\" />\n  <prompt>shot</prompt>\n</image-gen>\n",
+    )
+    .await;
+    refresh(&handle).await;
+    let shot = NodeId::parse("shot").expect("shot id");
+    let ghost = NodeId::parse("ghost").expect("ghost id");
+    let document = CanvasDocument::new("main".to_owned(), "Main".to_owned())
+        .expect("canvas")
+        .with_layout(vec![
+            NodeLayout::new(shot.clone(), Point::new(0.0, 0.0).expect("point")),
+            NodeLayout::new(ghost.clone(), Point::new(200.0, 0.0).expect("point")),
+        ])
+        .expect("layout")
+        .with_nodes(vec![note_node("note-1", "note", 400.0, 0.0)])
+        .expect("nodes");
+    std::fs::write(
+        temp.path().join("semantic-canvas/canvases/main/canvas.json"),
+        document.to_bytes().expect("canvas bytes"),
+    )
+    .expect("canvas written");
+
+    let view = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .expect("canvas view");
+    let edit = SemanticCanvasEdit::new(canvas.clone())
+        .expected_revision(view.revision().clone())
+        .with_patch(ViewPatch::MoveNode {
+            node: shot.clone(),
+            position: Point::new(64.0, 32.0).expect("point"),
+        });
+    handle
+        .apply_semantic_canvas_edit(edit, CancellationToken::new())
+        .await
+        .expect("canvas edit saved");
+
+    let text = read(&handle, "canvases/main/canvas.json").await;
+    let saved = CanvasDocument::parse(text.as_bytes()).expect("saved canvas parsed");
+    assert_eq!(
+        saved.layout(&shot).expect("shot layout").position(),
+        Point::new(64.0, 32.0).expect("point")
+    );
+    assert!(saved.layout(&ghost).is_none());
+    assert!(saved.node(&NodeId::parse("note-1").expect("note id")).is_some());
+}
+
+#[tokio::test]
+async fn opening_canvas_with_ref_node_or_version_two_is_refused() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    let root = temp.path().join("semantic-canvas/canvases/main/canvas.json");
+    let version_two = br#"{"openflowCanvas":true,"version":2,"id":"main","name":"Main","nodes":[]}"#;
+    std::fs::write(&root, version_two).expect("version two written");
+    let error = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .expect_err("version two must be refused");
+    assert_eq!(error.code().as_str(), "canvas.invalid_document");
+
+    let with_ref = br#"{"openflowCanvas":true,"version":3,"id":"main","name":"Main","layout":{},"nodes":[{"id":"c1","type":"ref","position":{"x":0,"y":0},"data":{"target":"linxiao"}}]}"#;
+    std::fs::write(&root, with_ref).expect("ref canvas written");
+    let error = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .expect_err("ref node must be refused");
+    assert_eq!(error.code().as_str(), "canvas.invalid_document");
 }
 
 #[tokio::test]
@@ -619,7 +693,7 @@ async fn image_drop_as_media_nodes_is_one_undo_step() {
     assert!(dropped.entities().is_empty());
 
     let text = read(&handle, "canvases/main/canvas.json").await;
-    let document = CanvasDocumentV2::parse(text.as_bytes()).expect("canvas parsed");
+    let document = CanvasDocument::parse(text.as_bytes()).expect("canvas parsed");
     assert_eq!(document.nodes().len(), 2);
     let positions = document
         .nodes()
@@ -632,9 +706,7 @@ async fn image_drop_as_media_nodes_is_one_undo_step() {
         .iter()
         .filter_map(|node| match node.data() {
             CanvasNodeData::Media(media) => Some(media.src().to_owned()),
-            CanvasNodeData::Reference(_)
-            | CanvasNodeData::Note(_)
-            | CanvasNodeData::Previz(_) => None,
+            CanvasNodeData::Note(_) | CanvasNodeData::Previz(_) => None,
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -680,7 +752,7 @@ async fn image_drop_as_entities_is_one_undo_step() {
         .place_semantic_images_on_canvas(request, CancellationToken::new())
         .await
         .expect("drop entities");
-    assert_eq!(dropped.canvas().node_ids().len(), 2);
+    assert!(dropped.canvas().node_ids().is_empty());
     assert_eq!(dropped.entities().len(), 2);
     for (entity, expected_name) in dropped.entities().iter().zip(["林霄", "shadow"]) {
         let text = read(&handle, entity.path().as_str()).await;
@@ -699,21 +771,9 @@ async fn image_drop_as_entities_is_one_undo_step() {
             .expect("entity media readable");
     }
     let text = read(&handle, "canvases/main/canvas.json").await;
-    let document = CanvasDocumentV2::parse(text.as_bytes()).expect("canvas parsed");
-    assert!(document.nodes().iter().all(|node| matches!(
-        node.data(),
-        CanvasNodeData::Reference(view)
-            if dropped
-                .entities()
-                .iter()
-                .any(|entity| entity.id().as_str() == view.target())
-    )));
-    let positions = document
-        .nodes()
-        .iter()
-        .map(|node| (node.position().x(), node.position().y()))
-        .collect::<Vec<_>>();
-    assert_eq!(positions, vec![(40.0, 60.0), (40.0 + 288.0, 60.0)]);
+    let document = CanvasDocument::parse(text.as_bytes()).expect("canvas parsed");
+    assert!(document.nodes().is_empty());
+    assert!(document.layouts().is_empty());
 
     handle
         .undo_project()

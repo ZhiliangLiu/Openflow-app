@@ -87,6 +87,6 @@ N/A
 
 ## Delivery check
 
-1. Save the complete prompt in its semantic file — `canvases/<canvas>/nodes/<id>.xml` for a generation recipe, or `docs/<id>.md` when the prompt is a standalone document — mount it on the canvas as a `ref`, and add a `note` with the same text in `data.text` only when a readable canvas card is needed. The semantic file stays the source of truth.
+1. Save the complete prompt in its semantic file — `canvases/<canvas>/nodes/<id>.xml` for a generation recipe, or `docs/<id>.md` when the prompt is a standalone document — place it on the canvas (one node XML file is one generation card), and add a `note` with the same text in `data.text` only when a readable canvas card is needed. The semantic file stays the source of truth.
 2. Run the self-check owned by the chosen format and report it line by line with a basis: [Seedance self-check](../workflow/references/methods/formatRules/seedance.md#13-pre-handover-self-check) and [H3 self-check](../workflow/references/methods/formatRules/minimaxH3.md#11-pre-handoff-self-check). Write "unchecked" for anything not verified; never write a vague "all passed".
 3. Confirm the delivered prompt still follows the rule file's block or key order, reference numbering, duration limits and fixed sentences, and that no analysis, revision notes or self-check lines leaked into the prompt body.

@@ -1221,7 +1221,7 @@ pub fn reference_catalog_for(
 pub fn reference_catalog_for_canvas(
     snapshot: &project_model::SemanticSnapshot,
     sources: &[String],
-    canvas: Option<&app::CanvasDocumentV2>,
+    canvas: Option<&app::CanvasDocument>,
 ) -> ReferenceCatalog {
     let canvas_media_names = canvas_media_names(canvas);
     let mut spans = Vec::new();
@@ -1259,7 +1259,7 @@ pub fn reference_catalog_for_canvas(
     ReferenceCatalog::from_spans(spans)
 }
 
-fn canvas_media_names(canvas: Option<&app::CanvasDocumentV2>) -> HashMap<String, String> {
+fn canvas_media_names(canvas: Option<&app::CanvasDocument>) -> HashMap<String, String> {
     let mut names = HashMap::new();
     let Some(canvas) = canvas else {
         return names;
@@ -1491,7 +1491,7 @@ pub fn reference_category(category: SymbolCategory) -> ReferenceCategory {
 }
 
 pub fn canvas_image_candidates(
-    canvas: Option<&app::CanvasDocumentV2>,
+    canvas: Option<&app::CanvasDocument>,
     query: &str,
 ) -> Vec<MentionCandidate> {
     let Some(canvas) = canvas else {
@@ -3636,7 +3636,7 @@ mod tests {
             .is_some_and(|display| display.open_hint.is_some()));
     }
 
-    fn canvas_with_media(src: &str, label: Option<&str>) -> app::CanvasDocumentV2 {
+    fn canvas_with_media(src: &str, label: Option<&str>) -> app::CanvasDocument {
         let mut media = app::MediaContent::new(src.to_owned()).expect("media");
         if let Some(label) = label {
             media = media.with_label(label.to_owned()).expect("label");
@@ -3646,7 +3646,7 @@ mod tests {
             app::CanvasNodeData::Media(media),
             app::Point::new(0.0, 0.0).expect("point"),
         );
-        app::CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+        app::CanvasDocument::new("main".to_owned(), "Main".to_owned())
             .expect("canvas")
             .with_nodes(vec![node])
             .expect("nodes")

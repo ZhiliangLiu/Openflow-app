@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::document::{CanvasDocumentV2, CanvasNode, CanvasNodeData, NodeId, Point, Size};
+use crate::document::{
+    CanvasDocument, CanvasNode, CanvasNodeData, NodeId, NodeLayout, Point, Size,
+};
 use crate::error::CanvasError;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -71,6 +73,9 @@ pub enum ViewPatch {
     BringNodesToFront {
         nodes: Vec<NodeId>,
     },
+    SetLayout {
+        layout: NodeLayout,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -115,14 +120,14 @@ impl CanvasPatch {
 }
 
 pub struct CanvasSessionV2 {
-    document: Arc<CanvasDocumentV2>,
+    document: Arc<CanvasDocument>,
     edit_revision: u64,
     content_revision: u64,
     saved_revision: u64,
 }
 
 impl CanvasSessionV2 {
-    pub fn open(document: CanvasDocumentV2) -> Self {
+    pub fn open(document: CanvasDocument) -> Self {
         Self {
             document: Arc::new(document),
             edit_revision: 0,
@@ -160,11 +165,11 @@ impl CanvasSessionV2 {
         Ok(change)
     }
 
-    pub fn document(&self) -> &CanvasDocumentV2 {
+    pub fn document(&self) -> &CanvasDocument {
         self.document.as_ref()
     }
 
-    pub fn shared_document(&self) -> Arc<CanvasDocumentV2> {
+    pub fn shared_document(&self) -> Arc<CanvasDocument> {
         Arc::clone(&self.document)
     }
 
@@ -188,34 +193,57 @@ impl CanvasSessionV2 {
     }
 }
 
-fn apply_view_patch(document: &mut CanvasDocumentV2, patch: ViewPatch) -> Result<(), CanvasError> {
+fn apply_view_patch(document: &mut CanvasDocument, patch: ViewPatch) -> Result<(), CanvasError> {
     match patch {
         ViewPatch::AddNode { index, node } => {
             let id = node.id().clone();
-            if document.node(&id).is_some() || index > document.nodes().len() {
+            if document.node(&id).is_some()
+                || document.layout(&id).is_some()
+                || index > document.nodes().len()
+            {
                 return Err(CanvasError::InvalidCommand);
             }
             document.insert_node(index, node)?;
         }
         ViewPatch::RemoveNode { node } => {
-            let index = document
-                .node_index(&node)
-                .ok_or(CanvasError::NodeNotFound)?;
-            if document.remove_node_at(index).is_none() {
+            if let Some(index) = document.node_index(&node) {
+                if document.remove_node_at(index).is_none() {
+                    return Err(CanvasError::NodeNotFound);
+                }
+            } else if let Some(index) = document.layout_index(&node) {
+                if document.remove_layout_at(index).is_none() {
+                    return Err(CanvasError::NodeNotFound);
+                }
+            } else {
                 return Err(CanvasError::NodeNotFound);
             }
         }
         ViewPatch::MoveNode { node, position } => {
-            let target = document.node_mut(&node).ok_or(CanvasError::NodeNotFound)?;
-            target.set_position(position);
+            if let Some(target) = document.node_mut(&node) {
+                target.set_position(position);
+            } else if let Some(layout) = document.layout_mut(&node) {
+                layout.set_position(position);
+            } else {
+                document.insert_layout(NodeLayout::new(node, position))?;
+            }
         }
         ViewPatch::ResizeNode { node, size } => {
-            let target = document.node_mut(&node).ok_or(CanvasError::NodeNotFound)?;
-            target.set_size(Some(size));
+            if let Some(target) = document.node_mut(&node) {
+                target.set_size(Some(size));
+            } else if let Some(layout) = document.layout_mut(&node) {
+                layout.set_size(Some(size));
+            } else {
+                return Err(CanvasError::NodeNotFound);
+            }
         }
         ViewPatch::ClearSize { node } => {
-            let target = document.node_mut(&node).ok_or(CanvasError::NodeNotFound)?;
-            target.set_size(None);
+            if let Some(target) = document.node_mut(&node) {
+                target.set_size(None);
+            } else if let Some(layout) = document.layout_mut(&node) {
+                layout.set_size(None);
+            } else {
+                return Err(CanvasError::NodeNotFound);
+            }
         }
         ViewPatch::SetData { node, data } => {
             let target = document.node_mut(&node).ok_or(CanvasError::NodeNotFound)?;
@@ -227,23 +255,49 @@ fn apply_view_patch(document: &mut CanvasDocumentV2, patch: ViewPatch) -> Result
         ViewPatch::BringNodesToFront { nodes } => {
             document.bring_nodes_to_front(&nodes)?;
         }
+        ViewPatch::SetLayout { layout } => {
+            document.replace_layout(layout)?;
+        }
     }
     Ok(())
 }
 
-fn view_change(before: &CanvasDocumentV2, after: &CanvasDocumentV2) -> CanvasChange {
+fn view_change(before: &CanvasDocument, after: &CanvasDocument) -> CanvasChange {
     let mut change = CanvasChange::default();
-    let mut previous_order = before
+    let before_order: Vec<&NodeId> = before
         .nodes()
         .iter()
-        .filter(|node| after.node(node.id()).is_some());
+        .map(|node| node.id())
+        .chain(before.layouts().iter().map(|entry| entry.id()))
+        .collect();
+    let after_order: Vec<&NodeId> = after
+        .nodes()
+        .iter()
+        .map(|node| node.id())
+        .chain(after.layouts().iter().map(|entry| entry.id()))
+        .collect();
+    let mut previous_order = before_order
+        .iter()
+        .copied()
+        .filter(|id| after_order.contains(id));
     for node in after.nodes() {
         match before.node(node.id()) {
             None => change.added.push(node.id().clone()),
             Some(previous) => {
-                let order_changed = previous_order.next().map(|node| node.id()) != Some(node.id());
+                let order_changed = previous_order.next() != Some(node.id());
                 if order_changed || previous != node.as_ref() {
                     change.changed.push(node.id().clone());
+                }
+            }
+        }
+    }
+    for layout in after.layouts() {
+        match before.layout(layout.id()) {
+            None => change.added.push(layout.id().clone()),
+            Some(previous) => {
+                let order_changed = previous_order.next() != Some(layout.id());
+                if order_changed || previous != layout.as_ref() {
+                    change.changed.push(layout.id().clone());
                 }
             }
         }
@@ -253,10 +307,15 @@ fn view_change(before: &CanvasDocumentV2, after: &CanvasDocumentV2) -> CanvasCha
             change.removed.push(node.id().clone());
         }
     }
+    for layout in before.layouts() {
+        if after.layout(layout.id()).is_none() {
+            change.removed.push(layout.id().clone());
+        }
+    }
     change
 }
 
-fn validate_view_patch_result(document: &CanvasDocumentV2) -> Result<(), CanvasError> {
+fn validate_view_patch_result(document: &CanvasDocument) -> Result<(), CanvasError> {
     document.validate().map_err(|error| match error {
         CanvasError::InvalidNodeId => CanvasError::InvalidCommand,
         other => other,

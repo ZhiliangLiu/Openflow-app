@@ -141,38 +141,38 @@ impl Viewport {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum CanvasNodeType {
-    Reference,
     Media,
     Note,
     Previz,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
-pub struct ReferenceView {
-    target: String,
-    active_variant: Option<String>,
+pub struct NodeLayout {
+    id: NodeId,
+    position: Point,
+    size: Option<Size>,
     collapsed: bool,
 }
 
-impl ReferenceView {
-    pub fn new(target: String) -> Result<Self, CanvasError> {
-        if !valid_text(&target) {
-            return Err(CanvasError::InvalidDocument("data"));
-        }
-        Ok(Self {
-            target,
-            active_variant: None,
+impl NodeLayout {
+    pub fn new(id: NodeId, position: Point) -> Self {
+        Self {
+            id,
+            position,
+            size: None,
             collapsed: false,
-        })
+        }
     }
 
-    pub fn with_active_variant(mut self, active_variant: String) -> Result<Self, CanvasError> {
-        if !valid_text(&active_variant) {
-            return Err(CanvasError::InvalidDocument("data"));
-        }
-        self.active_variant = Some(active_variant);
-        Ok(self)
+    pub fn with_position(mut self, position: Point) -> Self {
+        self.position = position;
+        self
+    }
+
+    pub fn with_size(mut self, size: Size) -> Self {
+        self.size = Some(size);
+        self
     }
 
     pub fn with_collapsed(mut self, collapsed: bool) -> Self {
@@ -180,16 +180,79 @@ impl ReferenceView {
         self
     }
 
-    pub fn target(&self) -> &str {
-        &self.target
+    pub fn id(&self) -> &NodeId {
+        &self.id
     }
 
-    pub fn active_variant(&self) -> Option<&str> {
-        self.active_variant.as_deref()
+    pub fn position(&self) -> Point {
+        self.position
+    }
+
+    pub fn size(&self) -> Option<Size> {
+        self.size
     }
 
     pub fn collapsed(&self) -> bool {
         self.collapsed
+    }
+
+    pub(crate) fn set_position(&mut self, position: Point) {
+        self.position = position;
+    }
+
+    pub(crate) fn set_size(&mut self, size: Option<Size>) {
+        self.size = size;
+    }
+
+    fn to_value(&self) -> Value {
+        let mut fields = Map::new();
+        fields.insert(
+            "position".to_owned(),
+            Value::Object(Map::from_iter([
+                ("x".to_owned(), Value::from(self.position.x())),
+                ("y".to_owned(), Value::from(self.position.y())),
+            ])),
+        );
+        if let Some(size) = self.size {
+            fields.insert(
+                "size".to_owned(),
+                Value::Object(Map::from_iter([
+                    ("width".to_owned(), Value::from(size.width())),
+                    ("height".to_owned(), Value::from(size.height())),
+                ])),
+            );
+        }
+        if self.collapsed {
+            fields.insert("collapsed".to_owned(), Value::Bool(true));
+        }
+        Value::Object(fields)
+    }
+
+    fn from_value(id: NodeId, value: Value) -> Result<Self, CanvasError> {
+        let Value::Object(mut fields) = value else {
+            return Err(CanvasError::InvalidDocument("layout"));
+        };
+        let position = match fields.shift_remove("position") {
+            Some(value) => parse_point_value(value)?,
+            None => return Err(CanvasError::InvalidDocument("position")),
+        };
+        let size = match fields.shift_remove("size") {
+            Some(value) => Some(parse_size_value(value)?),
+            None => None,
+        };
+        let collapsed = match fields.shift_remove("collapsed") {
+            Some(Value::Bool(collapsed)) => collapsed,
+            Some(_) => return Err(CanvasError::InvalidDocument("layout")),
+            None => false,
+        };
+        if !fields.is_empty() {
+            return Err(CanvasError::InvalidDocument("layout"));
+        }
+        let mut layout = NodeLayout::new(id, position);
+        if let Some(size) = size {
+            layout = layout.with_size(size);
+        }
+        Ok(layout.with_collapsed(collapsed))
     }
 }
 
@@ -353,7 +416,6 @@ impl PrevizContent {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CanvasNodeData {
-    Reference(ReferenceView),
     Media(MediaContent),
     Note(NoteContent),
     Previz(PrevizContent),
@@ -362,7 +424,6 @@ pub enum CanvasNodeData {
 impl CanvasNodeData {
     pub fn node_type(&self) -> CanvasNodeType {
         match self {
-            Self::Reference(_) => CanvasNodeType::Reference,
             Self::Media(_) => CanvasNodeType::Media,
             Self::Note(_) => CanvasNodeType::Note,
             Self::Previz(_) => CanvasNodeType::Previz,
@@ -371,7 +432,6 @@ impl CanvasNodeData {
 
     fn type_name(&self) -> &'static str {
         match self {
-            Self::Reference(_) => "ref",
             Self::Media(_) => "media",
             Self::Note(_) => "note",
             Self::Previz(_) => "previz",
@@ -381,22 +441,6 @@ impl CanvasNodeData {
     fn to_value(&self) -> Value {
         let mut data = Map::new();
         match self {
-            Self::Reference(view) => {
-                data.insert("target".to_owned(), Value::String(view.target().to_owned()));
-                if view.active_variant().is_some() || view.collapsed() {
-                    let mut value = Map::new();
-                    if let Some(active_variant) = view.active_variant() {
-                        value.insert(
-                            "activeVariant".to_owned(),
-                            Value::String(active_variant.to_owned()),
-                        );
-                    }
-                    if view.collapsed() {
-                        value.insert("collapsed".to_owned(), Value::Bool(true));
-                    }
-                    data.insert("view".to_owned(), Value::Object(value));
-                }
-            }
             Self::Media(media) => {
                 data.insert("src".to_owned(), Value::String(media.src().to_owned()));
                 if let Some(label) = media.label() {
@@ -424,18 +468,6 @@ impl CanvasNodeData {
             return Err(CanvasError::InvalidDocument("data"));
         };
         let content = match node_type {
-            "ref" => {
-                let target = take_text(&mut data, "target")?;
-                let view = match data.shift_remove("view") {
-                    Some(value) => parse_reference_view(value)?,
-                    None => (None, false),
-                };
-                let mut reference = ReferenceView::new(target)?;
-                if let Some(active_variant) = view.0 {
-                    reference = reference.with_active_variant(active_variant)?;
-                }
-                CanvasNodeData::Reference(reference.with_collapsed(view.1))
-            }
             "media" => {
                 let src = take_string(&mut data, "src")?;
                 let kind = match data.shift_remove("kind") {
@@ -482,22 +514,6 @@ impl CanvasNodeData {
         }
         Ok(content)
     }
-}
-
-fn parse_reference_view(value: Value) -> Result<(Option<String>, bool), CanvasError> {
-    let Value::Object(mut fields) = value else {
-        return Err(CanvasError::InvalidDocument("data"));
-    };
-    let active_variant = take_optional_text(&mut fields, "activeVariant")?;
-    let collapsed = match fields.shift_remove("collapsed") {
-        Some(Value::Bool(collapsed)) => collapsed,
-        Some(_) => return Err(CanvasError::InvalidDocument("data")),
-        None => false,
-    };
-    if !fields.is_empty() {
-        return Err(CanvasError::InvalidDocument("data"));
-    }
-    Ok((active_variant, collapsed))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -616,16 +632,18 @@ impl CanvasNode {
 const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
 
 #[derive(Clone, Debug)]
-pub struct CanvasDocumentV2 {
+pub struct CanvasDocument {
     id: String,
     name: String,
     aliases: Vec<String>,
     nodes: Vec<Arc<CanvasNode>>,
     index: HashMap<NodeId, usize>,
+    layout: Vec<Arc<NodeLayout>>,
+    layout_index: HashMap<NodeId, usize>,
     original_bytes: Option<Arc<[u8]>>,
 }
 
-impl CanvasDocumentV2 {
+impl CanvasDocument {
     pub fn new(id: String, name: String) -> Result<Self, CanvasError> {
         if !valid_canvas_id(&id) {
             return Err(CanvasError::InvalidDocument("id"));
@@ -639,6 +657,8 @@ impl CanvasDocumentV2 {
             aliases: Vec::new(),
             nodes: Vec::new(),
             index: HashMap::new(),
+            layout: Vec::new(),
+            layout_index: HashMap::new(),
             original_bytes: None,
         })
     }
@@ -657,7 +677,7 @@ impl CanvasDocumentV2 {
             .shift_remove("version")
             .and_then(|value| value.as_u64())
         {
-            Some(2) => {}
+            Some(3) => {}
             Some(_) | None => return Err(CanvasError::InvalidDocument("version")),
         }
         let id = match root.shift_remove("id") {
@@ -689,6 +709,12 @@ impl CanvasDocumentV2 {
             None => Vec::new(),
         };
         validate_aliases(&aliases)?;
+        let Value::Object(layout_values) = root
+            .shift_remove("layout")
+            .ok_or(CanvasError::InvalidDocument("layout"))?
+        else {
+            return Err(CanvasError::InvalidDocument("layout"));
+        };
         let Value::Array(values) = root
             .shift_remove("nodes")
             .ok_or(CanvasError::InvalidDocument("nodes"))?
@@ -697,6 +723,14 @@ impl CanvasDocumentV2 {
         };
         if !root.is_empty() {
             return Err(CanvasError::InvalidDocument("root"));
+        }
+        let mut layout = Vec::with_capacity(layout_values.len());
+        let mut layout_index = HashMap::with_capacity(layout_values.len());
+        for (key, value) in layout_values {
+            let id = NodeId::parse(&key)?;
+            let entry = NodeLayout::from_value(id, value)?;
+            layout_index.insert(entry.id().clone(), layout.len());
+            layout.push(Arc::new(entry));
         }
         let mut nodes = Vec::with_capacity(values.len());
         let mut index = HashMap::with_capacity(values.len());
@@ -711,6 +745,8 @@ impl CanvasDocumentV2 {
             aliases,
             nodes,
             index,
+            layout,
+            layout_index,
             original_bytes: Some(Arc::from(bytes)),
         };
         document.validate()?;
@@ -724,7 +760,7 @@ impl CanvasDocumentV2 {
         }
         let mut root = Map::new();
         root.insert("openflowCanvas".to_owned(), Value::Bool(true));
-        root.insert("version".to_owned(), Value::from(2));
+        root.insert("version".to_owned(), Value::from(3));
         root.insert("id".to_owned(), Value::String(self.id.clone()));
         root.insert("name".to_owned(), Value::String(self.name.clone()));
         if !self.aliases.is_empty() {
@@ -738,6 +774,11 @@ impl CanvasDocumentV2 {
                 ),
             );
         }
+        let mut layout = Map::new();
+        for entry in &self.layout {
+            layout.insert(entry.id().as_str().to_owned(), entry.to_value());
+        }
+        root.insert("layout".to_owned(), Value::Object(layout));
         root.insert(
             "nodes".to_owned(),
             Value::Array(self.nodes.iter().map(|node| node.to_value()).collect()),
@@ -759,6 +800,14 @@ impl CanvasDocumentV2 {
         self.nodes = nodes.into_iter().map(Arc::new).collect();
         self.original_bytes = None;
         self.reindex();
+        self.validate()?;
+        Ok(self)
+    }
+
+    pub fn with_layout(mut self, layout: Vec<NodeLayout>) -> Result<Self, CanvasError> {
+        self.layout = layout.into_iter().map(Arc::new).collect();
+        self.original_bytes = None;
+        self.reindex_layout();
         self.validate()?;
         Ok(self)
     }
@@ -786,6 +835,32 @@ impl CanvasDocumentV2 {
             .map(Arc::as_ref)
     }
 
+    pub fn layouts(&self) -> &[Arc<NodeLayout>] {
+        &self.layout
+    }
+
+    pub fn layout(&self, id: &NodeId) -> Option<&NodeLayout> {
+        self.layout_index
+            .get(id)
+            .and_then(|&index| self.layout.get(index))
+            .map(Arc::as_ref)
+    }
+
+    pub fn node_position(&self, id: &NodeId) -> Option<Point> {
+        self.node(id)
+            .map(CanvasNode::position)
+            .or_else(|| self.layout(id).map(NodeLayout::position))
+    }
+
+    pub fn retain_layout(&mut self, mut keep: impl FnMut(&NodeId) -> bool) {
+        let before = self.layout.len();
+        self.layout.retain(|entry| keep(entry.id()));
+        if self.layout.len() != before {
+            self.original_bytes = None;
+            self.reindex_layout();
+        }
+    }
+
     pub fn validate(&self) -> Result<(), CanvasError> {
         if !valid_canvas_id(&self.id) {
             return Err(CanvasError::InvalidDocument("id"));
@@ -794,9 +869,14 @@ impl CanvasDocumentV2 {
             return Err(CanvasError::InvalidDocument("name"));
         }
         validate_aliases(&self.aliases)?;
-        let mut ids = HashSet::with_capacity(self.nodes.len());
+        let mut ids = HashSet::with_capacity(self.nodes.len() + self.layout.len());
         for node in &self.nodes {
             if !ids.insert(node.id().clone()) {
+                return Err(CanvasError::InvalidNodeId);
+            }
+        }
+        for entry in &self.layout {
+            if !ids.insert(entry.id().clone()) {
                 return Err(CanvasError::InvalidNodeId);
             }
         }
@@ -819,7 +899,10 @@ impl CanvasDocumentV2 {
         index: usize,
         node: CanvasNode,
     ) -> Result<(), CanvasError> {
-        if index > self.nodes.len() || self.index.contains_key(node.id()) {
+        if index > self.nodes.len()
+            || self.index.contains_key(node.id())
+            || self.layout_index.contains_key(node.id())
+        {
             return Err(CanvasError::InvalidNodeId);
         }
         self.original_bytes = None;
@@ -841,12 +924,64 @@ impl CanvasDocumentV2 {
         })
     }
 
+    pub(crate) fn layout_index(&self, id: &NodeId) -> Option<usize> {
+        self.layout_index.get(id).copied()
+    }
+
+    pub(crate) fn layout_mut(&mut self, id: &NodeId) -> Option<&mut NodeLayout> {
+        let index = self.layout_index(id)?;
+        self.original_bytes = None;
+        let entry = self.layout.get_mut(index)?;
+        Some(Arc::make_mut(entry))
+    }
+
+    pub(crate) fn insert_layout(&mut self, layout: NodeLayout) -> Result<(), CanvasError> {
+        if self.node(layout.id()).is_some() || self.layout_index.contains_key(layout.id()) {
+            return Err(CanvasError::InvalidNodeId);
+        }
+        self.original_bytes = None;
+        self.layout.push(Arc::new(layout));
+        self.reindex_layout();
+        Ok(())
+    }
+
+    pub(crate) fn replace_layout(&mut self, layout: NodeLayout) -> Result<(), CanvasError> {
+        if self.node(layout.id()).is_some() {
+            return Err(CanvasError::InvalidCommand);
+        }
+        self.original_bytes = None;
+        if let Some(index) = self.layout_index(layout.id()) {
+            if let Some(entry) = self.layout.get_mut(index) {
+                *entry = Arc::new(layout);
+            } else {
+                return Err(CanvasError::InvalidCommand);
+            }
+            return Ok(());
+        }
+        self.layout.push(Arc::new(layout));
+        self.reindex_layout();
+        Ok(())
+    }
+
+    pub(crate) fn remove_layout_at(&mut self, index: usize) -> Option<NodeLayout> {
+        if index >= self.layout.len() {
+            return None;
+        }
+        self.original_bytes = None;
+        let entry = self.layout.remove(index);
+        self.reindex_layout();
+        Some(match Arc::try_unwrap(entry) {
+            Ok(entry) => entry,
+            Err(entry) => (*entry).clone(),
+        })
+    }
+
     pub(crate) fn bring_nodes_to_front(&mut self, nodes: &[NodeId]) -> Result<(), CanvasError> {
         if nodes.is_empty() {
             return Ok(());
         }
         for id in nodes {
-            if self.node(id).is_none() {
+            if self.node(id).is_none() && self.layout(id).is_none() {
                 return Err(CanvasError::NodeNotFound);
             }
         }
@@ -866,8 +1001,24 @@ impl CanvasDocumentV2 {
             }
         }
         self.nodes = remaining;
+        let mut remaining_layout = Vec::with_capacity(self.layout.len());
+        let mut moved_layout = HashMap::with_capacity(wanted.len());
+        for entry in self.layout.drain(..) {
+            if wanted.contains(entry.id()) {
+                moved_layout.insert(entry.id().clone(), entry);
+            } else {
+                remaining_layout.push(entry);
+            }
+        }
+        for id in nodes {
+            if let Some(entry) = moved_layout.remove(id) {
+                remaining_layout.push(entry);
+            }
+        }
+        self.layout = remaining_layout;
         self.original_bytes = None;
         self.reindex();
+        self.reindex_layout();
         Ok(())
     }
 
@@ -879,6 +1030,13 @@ impl CanvasDocumentV2 {
         self.index.clear();
         for (position, node) in self.nodes.iter().enumerate() {
             self.index.insert(node.id().clone(), position);
+        }
+    }
+
+    fn reindex_layout(&mut self) {
+        self.layout_index.clear();
+        for (position, entry) in self.layout.iter().enumerate() {
+            self.layout_index.insert(entry.id().clone(), position);
         }
     }
 }
@@ -1023,7 +1181,7 @@ fn valid_scene_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        CanvasDocumentV2, CanvasNode, CanvasNodeData, MediaContent, MediaNodeKind, NodeId, Point,
+        CanvasDocument, CanvasNode, CanvasNodeData, MediaContent, MediaNodeKind, NodeId, Point,
     };
 
     #[test]
@@ -1032,7 +1190,7 @@ mod tests {
         let content = MediaContent::placeholder(MediaNodeKind::Video)
             .with_label("Empty clip".to_owned())
             .expect("label");
-        let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+        let document = CanvasDocument::new("main".to_owned(), "Main".to_owned())
             .expect("canvas")
             .with_nodes(vec![CanvasNode::new(
                 id.clone(),
@@ -1044,7 +1202,7 @@ mod tests {
         let value: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
         assert_eq!(value["nodes"][0]["data"]["src"], "");
         assert_eq!(value["nodes"][0]["data"]["kind"], "video");
-        let parsed = CanvasDocumentV2::parse(&bytes).expect("parsed");
+        let parsed = CanvasDocument::parse(&bytes).expect("parsed");
         let node = parsed.node(&id).expect("node");
         let CanvasNodeData::Media(media) = node.data() else {
             panic!("media node");
@@ -1058,8 +1216,8 @@ mod tests {
 
     #[test]
     fn legacy_media_node_without_kind_parses_and_infers_from_extension() {
-        let input = r#"{"openflowCanvas":true,"version":2,"id":"main","name":"Main","nodes":[{"id":"clip","type":"media","position":{"x":1,"y":2},"data":{"src":"media/imports/clip.mp4","label":"Clip"}}]}"#;
-        let document = CanvasDocumentV2::parse(input.as_bytes()).expect("legacy canvas");
+        let input = r#"{"openflowCanvas":true,"version":3,"id":"main","name":"Main","layout":{},"nodes":[{"id":"clip","type":"media","position":{"x":1,"y":2},"data":{"src":"media/imports/clip.mp4","label":"Clip"}}]}"#;
+        let document = CanvasDocument::parse(input.as_bytes()).expect("legacy canvas");
         let id = NodeId::parse("clip").expect("node id");
         let node = document.node(&id).expect("node");
         let CanvasNodeData::Media(media) = node.data() else {
@@ -1072,8 +1230,8 @@ mod tests {
             serde_json::from_slice(&document.to_bytes().expect("bytes")).expect("json");
         assert!(round_trip["nodes"][0]["data"].get("kind").is_none());
 
-        let sound = CanvasDocumentV2::parse(
-            br#"{"openflowCanvas":true,"version":2,"id":"main","name":"Main","nodes":[{"id":"sound","type":"media","position":{"x":1,"y":2},"data":{"src":"media/imports/voice.wav"}}]}"#,
+        let sound = CanvasDocument::parse(
+            br#"{"openflowCanvas":true,"version":3,"id":"main","name":"Main","layout":{},"nodes":[{"id":"sound","type":"media","position":{"x":1,"y":2},"data":{"src":"media/imports/voice.wav"}}]}"#,
         )
         .expect("audio canvas");
         let sound_id = NodeId::parse("sound").expect("node id");
@@ -1087,16 +1245,16 @@ mod tests {
 
     #[test]
     fn empty_media_node_without_kind_is_rejected() {
-        let input = r#"{"openflowCanvas":true,"version":2,"id":"main","name":"Main","nodes":[{"id":"empty","type":"media","position":{"x":1,"y":2},"data":{"src":""}}]}"#;
-        assert!(CanvasDocumentV2::parse(input.as_bytes()).is_err());
+        let input = r#"{"openflowCanvas":true,"version":3,"id":"main","name":"Main","layout":{},"nodes":[{"id":"empty","type":"media","position":{"x":1,"y":2},"data":{"src":""}}]}"#;
+        assert!(CanvasDocument::parse(input.as_bytes()).is_err());
     }
 
     #[test]
     fn group_nodes_and_parent_links_are_rejected() {
-        let group = r#"{"openflowCanvas":true,"version":2,"id":"main","name":"Main","nodes":[{"id":"outer","type":"group","position":{"x":0,"y":0},"data":{}}]}"#;
-        assert!(CanvasDocumentV2::parse(group.as_bytes()).is_err());
-        let parented = r#"{"openflowCanvas":true,"version":2,"id":"main","name":"Main","nodes":[{"id":"note","type":"note","parentNode":"outer","position":{"x":0,"y":0},"data":{"text":"keep"}}]}"#;
-        assert!(CanvasDocumentV2::parse(parented.as_bytes()).is_err());
+        let group = r#"{"openflowCanvas":true,"version":3,"id":"main","name":"Main","layout":{},"nodes":[{"id":"outer","type":"group","position":{"x":0,"y":0},"data":{}}]}"#;
+        assert!(CanvasDocument::parse(group.as_bytes()).is_err());
+        let parented = r#"{"openflowCanvas":true,"version":3,"id":"main","name":"Main","layout":{},"nodes":[{"id":"note","type":"note","parentNode":"outer","position":{"x":0,"y":0},"data":{"text":"keep"}}]}"#;
+        assert!(CanvasDocument::parse(parented.as_bytes()).is_err());
     }
 
     #[test]
@@ -1104,7 +1262,7 @@ mod tests {
         let first = NodeId::parse("first").expect("first id");
         let second = NodeId::parse("second").expect("second id");
         let third = NodeId::parse("third").expect("third id");
-        let mut document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+        let mut document = CanvasDocument::new("main".to_owned(), "Main".to_owned())
             .expect("canvas")
             .with_nodes(vec![
                 CanvasNode::new(

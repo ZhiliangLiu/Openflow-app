@@ -21,7 +21,7 @@ Every entity belongs to one of six **Entity Kinds**:
 | Voice | `Voices` | `Voice` | Speaker timbre, pacing, delivery notes, and voice reference audio clips |
 | Other | `Other entities` | `Object` | Any custom recurring concept that does not fit the five primary kinds |
 
-In addition to entities, the `Library` tab also indexes `Nodes` (`Generation node`) and `Docs` (`Document`) so you can filter (`All`, `Characters`, `Locations`, `Props`, `Styles`, `Voices`, `Other entities`, `Nodes`, `Docs`). Dragging an entity or document onto an empty canvas creates a generation node bound to it, while dragging a generation node mounts a reference card; see [Canvas and Generation](04-canvas-and-generation.md).
+In addition to entities, the `Library` tab also indexes `Nodes` (`Generation node`) and `Docs` (`Document`) so you can filter (`All`, `Characters`, `Locations`, `Props`, `Styles`, `Voices`, `Other entities`, `Nodes`, `Docs`). Dragging an entity or document onto an empty canvas creates a generation node bound to it; dragging other categories shows an invalid-drop notice; see [Canvas and Generation](04-canvas-and-generation.md).
 
 ### Creating Entities and Batch Image Import
 
@@ -37,9 +37,9 @@ Type in `Search by name or alias` to match against display names, entity IDs, al
 Entities and generation nodes can be removed from the project directly from the `Library` tab:
 
 - Right-click a library card, or click the `More actions` (`...`) button that appears when the card is hovered, focused, or selected.
-- Choose `Delete from library…` (the context menu also offers `Add to canvas`). Openflow loads the delete impact and opens a confirmation dialog that names the object, states how many references point to it (those references will become broken), and states how many canvas cards will also be removed.
-- Click `Delete` to permanently delete the symbol file and remove its referencing canvas cards across all canvases, or click `Cancel` to make no changes.
-- After deletion, the confirmation Toast offers `Undo` to restore the symbol and its canvas cards.
+- Choose `Delete from library…`. Openflow loads the delete impact and opens a confirmation dialog that names the object and states how many references point to it (those references will become broken).
+- Click `Delete` to permanently delete the symbol file (a generation node is moved to trash together with its results) and remove its canvas layout entries, or click `Cancel` to make no changes.
+- After deletion, the confirmation Toast offers `Undo` to restore the symbol, its results and its canvas layout entries.
 
 ## Aliases, Variants, and Media Bindings
 
@@ -49,7 +49,7 @@ Select any entity in `Library` or on a canvas to open it in the right-panel `Ins
 
 The Inspector keeps creative content first. The sticky header starts with `Back` and `Forward` history buttons and holds the editable `Name`, the entity category tag, `Locate on Canvas`, and `Send to Assistant`. Below it, the selected variant's `Media` gallery and `Description` come before the collapsed **Identity & Advanced** section, which holds the ID, aliases, reference count, diagnostics, and the hold-to-delete action. Use `Cmd/Ctrl+[` and `Cmd/Ctrl+]` or the header buttons to move between recently inspected objects; deleted objects are skipped and history is kept in memory for the current project.
 
-- **`Locate on Canvas`** switches the center panel to the canvas when needed, pans smoothly to the card for the selected entity or variant, selects and raises it, and focuses the canvas. Inspecting a variant locates a stored entity card when one is mounted, otherwise its shared reference-rail card. When the object is not on the active canvas, Openflow shows a brief message instead of changing the view.
+- **`Locate on Canvas`** switches the center panel to the canvas when needed, pans smoothly to the card for the selected entity or variant, selects and raises it, and focuses the canvas. Inspecting a variant locates its reference-rail card. When the object is not on the active canvas, Openflow shows a brief message instead of changing the view.
 - **`Send to Assistant`** inserts the selected object into the AI Assistant composer as a context reference.
 
 Click `Copy ID` beside the entity ID to copy it to the clipboard.
@@ -95,7 +95,7 @@ Each variant holds an ordered list of bound media files (such as portraits, turn
 The collapsed **Identity & Advanced** section tracks live reference counts (`Referenced N times`), lists any validation issues under `Problems`, and provides:
 
 - **`Send to Assistant`**: The icon in the sticky header inserts the entity into the AI Assistant composer as a context reference.
-- **Safe deletion**: Hold the delete button (`Hold to delete <name> (referenced N times)`) inside **Identity & Advanced**. For entities and generation nodes, Openflow checks the deletion impact and opens a destructive confirmation showing the object name, the number of references in the project, and the number of canvas cards that will be removed. Confirming deletes the entity or generation node file and every referencing canvas card in one undoable transaction; an `Undo` toast restores it immediately if needed. Cancel leaves all files and cards unchanged. Deleting a document removes its Markdown file directly after the hold and offers `Undo`.
+- **Safe deletion**: Hold the delete button (`Hold to delete <name> (referenced N times)`) inside **Identity & Advanced**. For entities and generation nodes, Openflow checks the deletion impact and opens a destructive confirmation showing the object name and the number of references in the project. Confirming deletes the entity or generation node file and its canvas layout entries in one undoable transaction; an `Undo` toast restores it immediately if needed. Cancel leaves all files and cards unchanged. Deleting a document removes its Markdown file directly after the hold and offers `Undo`.
 
 ### Changing an Entity ID (`Change ID`)
 

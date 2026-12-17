@@ -1,7 +1,8 @@
 {
   "document": {
     "openflowCanvas": true,
-    "version": 2,
+    "version": 3,
+    "layout": {},
     "id": "layout",
     "name": "Layout",
     "nodes": [

@@ -1430,9 +1430,9 @@ mod tests {
         bytes
     }
 
-    fn key(id: &str, revision: u64, rung: u32) -> CacheKey {
+    fn key(id: &str, rev: u64, rung: u32) -> CacheKey {
         CacheKey {
-            revision: revision(id, revision),
+            revision: revision(id, rev),
             rung,
         }
     }

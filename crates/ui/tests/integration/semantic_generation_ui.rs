@@ -5,9 +5,9 @@ use std::time::{Duration, Instant};
 use app::FinishReason;
 use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TestAppHarness, TextEvent};
 use app::{
-    AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData, CreativeDefaults, ModelConfig,
-    NewSemanticProject, NodeId, Point, Protocol, ProviderConfig, ReferenceView, SemanticCanvasEdit,
-    NodeKey, SymbolId, SymbolScope, TextProviderChange, ViewPatch, WorkspacePath,
+    AppHandle, CanvasDocument, CreativeDefaults, ModelConfig, NewSemanticProject, NodeId,
+    NodeLayout, Point, Protocol, ProviderConfig, SemanticCanvasEdit, NodeKey, SymbolId,
+    SymbolScope, TextProviderChange, ViewPatch, WorkspacePath,
 };
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, px, size};
@@ -250,22 +250,16 @@ fn a_mounted_generation_node_reports_its_card_state_from_the_snapshot(cx: &mut T
     let snapshot = state
         .read_with(cx, |state, _| state.semantic_snapshot().cloned())
         .expect("snapshot");
-    let mounted = |id: &str, target: &str, x: f64| {
-        CanvasNode::new(
+    let layout = |id: &str, x: f64| {
+        NodeLayout::new(
             NodeId::parse(id).expect("node id"),
-            CanvasNodeData::Reference(
-                ReferenceView::new(target.to_owned()).expect("reference view"),
-            ),
             Point::new(x, 0.0).expect("point"),
         )
     };
-    let document = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned())
+    let document = CanvasDocument::new("main".to_owned(), "Main".to_owned())
         .expect("canvas")
-        .with_nodes(vec![
-            mounted("mounted-first", "shot01", 0.0),
-            mounted("mounted-second", "shot02", 400.0),
-        ])
-        .expect("nodes");
+        .with_layout(vec![layout("shot01", 0.0), layout("shot02", 400.0)])
+        .expect("layout");
     let projection = project_semantic_canvas(&document, &snapshot);
     let missing = canvas_node("shot01");
     let locked = canvas_node("shot02");
@@ -277,13 +271,13 @@ fn a_mounted_generation_node_reports_its_card_state_from_the_snapshot(cx: &mut T
         projection
             .cards()
             .iter()
-            .any(|card| card.id().as_str() == "mounted-second" && card.locked())
+            .any(|card| card.id().as_str() == "shot02" && card.locked())
     );
     assert!(
         projection
             .cards()
             .iter()
-            .any(|card| card.id().as_str() == "mounted-first" && !card.locked())
+            .any(|card| card.id().as_str() == "shot01" && !card.locked())
     );
     assert!(
         !snapshot
@@ -840,34 +834,25 @@ fn a_real_workspace_tab_mounts_inputs_runs_and_adopts_one_revision(cx: &mut Test
     let view = runtime
         .block_on(handle.open_semantic_canvas(&canvas_path))
         .expect("canvas view");
-    let mounted = |id: &str, target: &str, x: f64| {
-        CanvasNode::new(
+    let placement = |id: &str, x: f64| {
+        NodeLayout::new(
             NodeId::parse(id).expect("node id"),
-            CanvasNodeData::Reference(
-                ReferenceView::new(target.to_owned()).expect("reference view"),
-            ),
             Point::new(x, 0.0).expect("point"),
         )
     };
     let edit = SemanticCanvasEdit::new(canvas_path.clone())
         .expected_revision(view.revision().clone())
         .with_patches(vec![
-            ViewPatch::AddNode {
-                index: 0,
-                node: mounted("mounted-linxiao", "linxiao", 0.0),
+            ViewPatch::SetLayout {
+                layout: placement("poster", 400.0),
             },
-            ViewPatch::AddNode {
-                index: 1,
-                node: mounted("mounted-poster", "poster", 400.0),
-            },
-            ViewPatch::AddNode {
-                index: 2,
-                node: mounted("mounted-line", "line", 800.0),
+            ViewPatch::SetLayout {
+                layout: placement("line", 800.0),
             },
         ]);
     runtime
         .block_on(handle.apply_semantic_canvas_edit(edit, Default::default()))
-        .expect("canvas mounts");
+        .expect("canvas layout");
     let actions = SemanticCanvasActions::new(handle.clone(), canvas_path.clone());
     runtime
         .block_on(actions.bind_role(
@@ -907,8 +892,8 @@ fn a_real_workspace_tab_mounts_inputs_runs_and_adopts_one_revision(cx: &mut Test
         let projection = panel.read(cx).projection();
         let has_input_line = projection.lines().iter().any(|line| {
             line.purpose() == ProjectionPurpose::Input
-                && line.source().as_str() == "mounted-linxiao"
-                && line.target().as_str() == "mounted-poster"
+                && line.source().as_str() == "rail:linxiao"
+                && line.target().as_str() == "poster"
         });
         (panel.read(cx).run_bar().clone(), has_input_line)
     });
@@ -924,7 +909,7 @@ fn a_real_workspace_tab_mounts_inputs_runs_and_adopts_one_revision(cx: &mut Test
             .expect("semantic canvas panel");
         panel.update(cx, |panel, cx| {
             panel.focus_node_on_layout(
-                &NodeId::parse("mounted-line").expect("mounted line node"),
+                &NodeId::parse("line").expect("line node"),
                 cx,
             );
         });

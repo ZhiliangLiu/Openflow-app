@@ -1,7 +1,7 @@
 use app::test_support::TestAppHarness;
 use app::{
-    CanvasDocumentV2, CanvasNode, CanvasNodeData, CreativeDefaults, NewSemanticProject, NodeId,
-    Point, ReferenceView, SemanticCanvasEdit, ViewPatch, WorkspacePath,
+    CanvasDocument, CanvasNode, CanvasNodeData, CreativeDefaults, NewSemanticProject, NodeId,
+    NoteContent, Point, SemanticCanvasEdit, ViewPatch, WorkspacePath,
 };
 
 const ENTITY_XML: &str = r#"<entity id="linxiao" kind="character" name="林霄">
@@ -60,9 +60,7 @@ fn real_app_semantic_canvas_edits_persist_through_ui_surface() {
         .expect("canvas");
     let node = CanvasNode::new(
         NodeId::parse("mounted-linxiao").expect("node id"),
-        CanvasNodeData::Reference(
-            ReferenceView::new("linxiao".to_owned()).expect("reference view"),
-        ),
+        CanvasNodeData::Note(NoteContent::new("keep".to_owned())),
         Point::new(120.0, 80.0).expect("point"),
     );
     let edit = SemanticCanvasEdit::new(canvas_path.clone())
@@ -74,7 +72,7 @@ fn real_app_semantic_canvas_edits_persist_through_ui_surface() {
     let bytes = runtime
         .block_on(handle.read_project_file(&canvas_path))
         .expect("canvas file");
-    let document = CanvasDocumentV2::parse(&bytes).expect("canvas document");
+    let document = CanvasDocument::parse(&bytes).expect("canvas document");
     assert_eq!(document.nodes().len(), 1);
     assert_eq!(
         document.nodes().first().map(|node| node.id().as_str()),

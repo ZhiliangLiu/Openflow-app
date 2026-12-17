@@ -154,7 +154,7 @@ async fn create_empty_non_empty_and_with_message_child() {
     assert!(summary.project_id().is_some());
     assert!(empty.join("openflow.toml").exists());
     let canvas = initial_canvas(&empty);
-    let document = app::CanvasDocumentV2::parse(&canvas).expect("initial semantic canvas");
+    let document = app::CanvasDocument::parse(&canvas).expect("initial semantic canvas");
     assert_eq!(document.id(), "main");
     assert_eq!(
         handle

@@ -1054,7 +1054,7 @@ impl WorkingSet {
                     Some(current) => Arc::clone(current),
                     None => return Err(self.conflict(path)),
                 };
-                let document = CanvasDocumentV2::parse(&current)
+                let document = CanvasDocument::parse(&current)
                     .map_err(|error| ApplyFailure::Error(error.into()))?;
                 let mut session = CanvasSessionV2::open(document);
                 let patch = CanvasPatch::new(0).with_patches(patches.clone());

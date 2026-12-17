@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use app::{
     App, AppConfig, AppError, AppEvent, AppEventDelivery, AppHandle, CanvasNode, CanvasNodeData,
-    ClipboardAccess, NewSemanticProject, NodeId, NoteContent, PlatformPorts, Point, PortFuture,
-    ProjectLocation, ReferenceView, SemanticCanvasEdit, SemanticCanvasPaste, SemanticEntityRequest,
+    ClipboardAccess, NewSemanticProject, NodeId, NodeLayout, NoteContent, PlatformPorts, Point,
+    PortFuture, ProjectLocation, SemanticCanvasEdit, SemanticCanvasPaste, SemanticEntityRequest,
     SemanticMediaImport, SemanticMediaMount, SettingsPatch, ViewPatch, WorkspacePath,
 };
 use logging::LogConfig;
@@ -203,13 +203,25 @@ fn semantic_clipboard_copy_paste_undo_expired_and_cross_project_rules() {
             ))
             .await
             .expect("create project A");
-        let entity = handle
+        handle
             .create_semantic_entity(
                 SemanticEntityRequest::new("林霄", "character"),
                 CancellationToken::new(),
             )
             .await
             .expect("create entity");
+        handle
+            .write_project_file(
+                &common_path("canvases/main/nodes/shot.xml"),
+                "<image-gen id=\"shot\" name=\"Shot\">\n  <params model=\"image-preview\" provider=\"studio\" />\n  <prompt>@{linxiao}</prompt>\n</image-gen>\n",
+                None,
+            )
+            .await
+            .expect("write generation node");
+        handle
+            .refresh_semantic_snapshot()
+            .await
+            .expect("refresh snapshot");
         let media_source = project_a.path().join("source.png");
         std::fs::write(&media_source, b"png-bytes").expect("media source");
         let media = handle
@@ -226,18 +238,11 @@ fn semantic_clipboard_copy_paste_undo_expired_and_cross_project_rules() {
             .await
             .expect("open canvas A");
         let note_id = NodeId::parse("plain-node").expect("note id");
-        let reference_id = NodeId::parse("ref-node").expect("reference id");
+        let card_id = NodeId::parse("shot").expect("card id");
         let note = CanvasNode::new(
             note_id.clone(),
             CanvasNodeData::Note(NoteContent::new("embedded body".to_owned())),
             Point::new(10.0, 20.0).expect("point"),
-        );
-        let reference = CanvasNode::new(
-            reference_id.clone(),
-            CanvasNodeData::Reference(
-                ReferenceView::new(entity.id().as_str().to_owned()).expect("reference"),
-            ),
-            Point::new(40.0, 50.0).expect("point"),
         );
         handle
             .apply_semantic_canvas_edit(
@@ -247,9 +252,8 @@ fn semantic_clipboard_copy_paste_undo_expired_and_cross_project_rules() {
                         index: 0,
                         node: note,
                     })
-                    .with_patch(ViewPatch::AddNode {
-                        index: 1,
-                        node: reference,
+                    .with_patch(ViewPatch::SetLayout {
+                        layout: NodeLayout::new(card_id.clone(), Point::new(40.0, 50.0).expect("point")),
                     }),
                 CancellationToken::new(),
             )
@@ -330,10 +334,10 @@ fn semantic_clipboard_copy_paste_undo_expired_and_cross_project_rules() {
         assert_eq!(bad_token.code().as_str(), "app.clipboard_expired");
 
         handle
-            .copy_semantic_canvas_nodes(&canvas, std::slice::from_ref(&reference_id))
+            .copy_semantic_canvas_nodes(&canvas, std::slice::from_ref(&card_id))
             .await
-            .expect("copy reference");
-        let reference_token = clipboard.current().expect("reference token");
+            .expect("copy generation node card");
+        let reference_token = clipboard.current().expect("generation node token");
         assert_ne!(reference_token, copied.token());
 
         handle

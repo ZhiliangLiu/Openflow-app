@@ -261,7 +261,7 @@ mod tests {
             .await
             .expect("gitignore write");
         let canvas =
-            CanvasDocumentV2::new("main".to_owned(), "Main".to_owned()).expect("canvas document");
+            CanvasDocument::new("main".to_owned(), "Main".to_owned()).expect("canvas document");
         workspace
             .write(
                 &canvas_path,

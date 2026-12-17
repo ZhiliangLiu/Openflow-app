@@ -133,9 +133,10 @@ fn big_canvas(count: usize) -> Vec<u8> {
         .collect::<Vec<_>>();
     serde_json::to_vec(&serde_json::json!({
         "openflowCanvas": true,
-        "version": 2,
+        "version": 3,
         "id": "big",
         "name": "Big",
+        "layout": {},
         "nodes": nodes
     }))
     .expect("canvas")

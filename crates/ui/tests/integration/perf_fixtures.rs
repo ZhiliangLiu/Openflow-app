@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use app::test_support::TestAppHarness;
-use app::{AppHandle, CanvasDocumentV2, CreativeDefaults, NewSemanticProject, WorkspacePath};
+use app::{AppHandle, CanvasDocument, CreativeDefaults, NewSemanticProject, WorkspacePath};
 use tokio::runtime::Runtime;
 use ui::bench_fixtures::{build_dense_semantic_fixture, build_million_char_session_fixture};
 use ui::canvas::nodes::semantic::{SemanticProjection, project_semantic_canvas};
@@ -27,7 +27,7 @@ fn write_project_file(handle: &AppHandle, runtime: &Runtime, path: &str, text: &
 fn project_fixture(
     runtime: &Runtime,
     directory: &Path,
-    canvas: &CanvasDocumentV2,
+    canvas: &CanvasDocument,
     files: &[(String, String)],
 ) -> SemanticProjection {
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
@@ -58,7 +58,8 @@ fn project_fixture(
 #[test]
 fn dense_semantic_fixture_builds_the_requested_cards_and_lines() {
     let fixture = build_dense_semantic_fixture(1000, 3000).expect("fixture");
-    assert_eq!(fixture.canvas.nodes().len(), 1000);
+    assert!(fixture.canvas.nodes().is_empty());
+    assert_eq!(fixture.canvas.layouts().len(), fixture.generation_nodes);
     assert_eq!(fixture.files.len(), 1000);
     assert_eq!(fixture.generation_nodes, 50);
     assert_eq!(fixture.lines, 3000);

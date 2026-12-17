@@ -455,7 +455,7 @@ async fn semantic_canvas_count(workspace: &Workspace) -> (usize, bool) {
                 continue;
             };
             let (bytes, _) = snapshot.into_parts();
-            if canvas::CanvasDocumentV2::parse(&bytes).is_ok() {
+            if canvas::CanvasDocument::parse(&bytes).is_ok() {
                 count += 1;
             }
         }

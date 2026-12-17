@@ -27,11 +27,11 @@ canvas.semantic.header.lines:
   en: '%{count} links'
   zh-CN: '%{count} 条连线'
 canvas.semantic.empty.title:
-  en: 'Nothing mounted yet'
+  en: 'Nothing on the canvas yet'
   zh-CN: '画布还是空的'
 canvas.semantic.empty.description:
-  en: 'Drag a Library card here to mount it on the canvas.'
-  zh-CN: '把库中的卡片拖到这里挂载到画布。'
+  en: 'Add a node, or drop a Library item here to create a node that uses it.'
+  zh-CN: '添加节点，或把库中的项目拖到这里新建使用它的节点。'
 canvas.semantic.card.reference:
   en: 'Reference'
   zh-CN: '引用'
@@ -93,10 +93,10 @@ canvas.semantic.projection.prompt_read_only:
   en: 'Prompt links are changed in the prompt editor.'
   zh-CN: '提示词中的连线请到提示词编辑器中修改。'
 canvas.semantic.drop.cross_project:
-  en: 'A reference card can only resolve within its source project.'
-  zh-CN: '引用卡只能在来源项目内解析。'
+  en: 'An item can only be copied or pasted within the same project.'
+  zh-CN: '项目之间的内容不能直接复制或粘贴。'
 canvas.semantic.drop.invalid:
-  en: 'This item cannot be mounted on the canvas.'
+  en: 'This item cannot be added to the canvas.'
   zh-CN: '该内容无法添加到画布。'
 canvas.semantic.drop.new_image_node:
   en: 'New image node with this'
@@ -164,24 +164,21 @@ canvas.semantic.prompt_drop.confirm:
 canvas.semantic.prompt_drop.cancel:
   en: 'Cancel'
   zh-CN: '取消'
-canvas.semantic.add_to_canvas:
-  en: 'Add to canvas'
-  zh-CN: '添加到画布'
 canvas.semantic.selection.count:
   en: '%{count} selected'
   zh-CN: '已选 %{count} 项'
 canvas.semantic.unmount.title:
-  en: 'Remove %{count} nodes from the canvas?'
-  zh-CN: '从画布移除 %{count} 个节点？'
+  en: 'Delete %{count} cards?'
+  zh-CN: '删除 %{count} 张卡片？'
 canvas.semantic.unmount.hold:
-  en: 'Hold to remove %{count} nodes'
-  zh-CN: '长按移除 %{count} 个节点'
+  en: 'Hold to delete %{count} cards'
+  zh-CN: '长按删除 %{count} 张卡片'
 canvas.semantic.unmount.done:
-  en: 'Removed %{count} nodes from the canvas'
-  zh-CN: '已从画布移除 %{count} 个节点'
+  en: 'Deleted %{count} cards'
+  zh-CN: '已删除 %{count} 张卡片'
 canvas.semantic.node_menu.delete:
-  en: 'Remove from canvas'
-  zh-CN: '从画布移除'
+  en: 'Delete'
+  zh-CN: '删除'
 canvas.semantic.node_menu.copy_address:
   en: 'Copy address'
   zh-CN: '复制地址'

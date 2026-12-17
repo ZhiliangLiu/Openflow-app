@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use canvas::{
-    CanvasDocumentV2, CanvasError, CanvasNode, CanvasNodeData, CanvasPatch, CanvasSessionV2,
+    CanvasDocument, CanvasError, CanvasNode, CanvasNodeData, CanvasPatch, CanvasSessionV2,
     MediaContent, MediaNodeKind, NodeId, ViewPatch, Viewport,
 };
 use project_model::{NodeKey, SymbolId, SymbolScope, Target, resolve_in_scope};
@@ -109,7 +109,7 @@ pub(crate) fn node_key_for_path(path: &WorkspacePath) -> Option<project_model::N
 #[non_exhaustive]
 pub struct SemanticCanvasView {
     path: WorkspacePath,
-    document: Arc<CanvasDocumentV2>,
+    document: Arc<CanvasDocument>,
     revision: FileRevision,
     snapshot_version: u64,
 }
@@ -119,11 +119,11 @@ impl SemanticCanvasView {
         &self.path
     }
 
-    pub fn document(&self) -> &CanvasDocumentV2 {
+    pub fn document(&self) -> &CanvasDocument {
         self.document.as_ref()
     }
 
-    pub fn shared_document(&self) -> Arc<CanvasDocumentV2> {
+    pub fn shared_document(&self) -> Arc<CanvasDocument> {
         Arc::clone(&self.document)
     }
 
@@ -236,22 +236,15 @@ pub struct SemanticSymbolDeleteImpact {
     symbol: SymbolId,
     display_name: String,
     reference_count: usize,
-    canvas_card_count: usize,
 }
 
 impl SemanticSymbolDeleteImpact {
-    pub(crate) fn new(
-        key: NodeKey,
-        display_name: String,
-        reference_count: usize,
-        canvas_card_count: usize,
-    ) -> Self {
+    pub(crate) fn new(key: NodeKey, display_name: String, reference_count: usize) -> Self {
         Self {
             symbol: key.id().clone(),
             key,
             display_name,
             reference_count,
-            canvas_card_count,
         }
     }
 
@@ -269,10 +262,6 @@ impl SemanticSymbolDeleteImpact {
 
     pub fn reference_count(&self) -> usize {
         self.reference_count
-    }
-
-    pub fn canvas_card_count(&self) -> usize {
-        self.canvas_card_count
     }
 }
 
@@ -308,27 +297,6 @@ impl SemanticCanvasMount {
 
     pub fn index(&self) -> Option<usize> {
         self.index
-    }
-}
-
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub struct SemanticEntityMountReceipt {
-    entity: crate::SemanticEntityReceipt,
-    canvas: SemanticCanvasReceipt,
-}
-
-impl SemanticEntityMountReceipt {
-    pub(crate) fn new(entity: crate::SemanticEntityReceipt, canvas: SemanticCanvasReceipt) -> Self {
-        Self { entity, canvas }
-    }
-
-    pub fn entity(&self) -> &crate::SemanticEntityReceipt {
-        &self.entity
-    }
-
-    pub fn canvas(&self) -> &SemanticCanvasReceipt {
-        &self.canvas
     }
 }
 
@@ -683,7 +651,7 @@ impl AppHandle {
         if creation.path != expected {
             return Err(app_error("app.invalid_path"));
         }
-        let document = CanvasDocumentV2::new(creation.id.clone(), creation.name.clone())?;
+        let document = CanvasDocument::new(creation.id.clone(), creation.name.clone())?;
         let bytes = document.to_bytes()?;
         let handle = self.clone();
         self.on_runtime(async move {
@@ -802,11 +770,20 @@ impl AppHandle {
                     .await
             }
             SemanticImagePlacement::Entity => {
-                let mount = SemanticCanvasMount::new(canvas, position);
-                self.create_semantic_entities_from_images_on_canvas(
-                    sources, &category, mount, cancel,
-                )
-                .await
+                let view = self.open_semantic_canvas(&canvas).await?;
+                let (entities, receipt) = self
+                    .create_semantic_entities_from_images(sources, &category, cancel)
+                    .await?;
+                Ok(SemanticImageDropReceipt::new(
+                    SemanticCanvasReceipt::new(
+                        canvas,
+                        receipt.snapshot_version(),
+                        Vec::new(),
+                        receipt.transaction().clone(),
+                        view.revision().clone(),
+                    ),
+                    entities,
+                ))
             }
         }
     }
@@ -866,7 +843,7 @@ impl AppHandle {
             handle.validate_epoch(&semantic, Some(&epoch))?;
             let content = workspace.read(&canvas, &cancel).await?;
             let (canvas_bytes, revision) = content.into_parts();
-            let document = CanvasDocumentV2::parse(&canvas_bytes)?;
+            let document = CanvasDocument::parse(&canvas_bytes)?;
             let base_index = document.nodes().len();
             let mut patches = Vec::new();
             let mut mount_patches = Vec::new();
@@ -897,10 +874,13 @@ impl AppHandle {
                 });
                 node_ids.push(node_id);
             }
-            patches.push(ProjectPatch::canvas(
+            let snapshot = semantic.snapshot();
+            let scope = canvas_scope(&canvas).ok_or_else(|| app_error("app.invalid_path"))?;
+            let (updated, _) = encode_canvas_patches(&document, &mount_patches, &snapshot, &scope)?;
+            patches.push(ProjectPatch::write(
                 canvas.clone(),
-                revision.clone(),
-                mount_patches,
+                updated,
+                Some(revision.clone()),
             ));
             let receipt = handle
                 .commit_locked(ProjectTransaction::new(epoch).with_patches(patches), cancel)
@@ -971,7 +951,7 @@ impl AppHandle {
             handle.validate_epoch(&semantic, Some(&epoch))?;
             let content = workspace.read(&canvas, &cancel).await?;
             let (canvas_bytes, revision) = content.into_parts();
-            let document = CanvasDocumentV2::parse(&canvas_bytes)?;
+            let document = CanvasDocument::parse(&canvas_bytes)?;
             let node = document.node(&node_id).ok_or(CanvasError::NodeNotFound)?;
             let CanvasNodeData::Media(existing) = node.data() else {
                 return Err(CanvasError::InvalidCommand.into());
@@ -985,16 +965,16 @@ impl AppHandle {
                 .with_kind(kind)
                 .with_label(label)
                 .map_err(AppError::from)?;
+            let media_patches = vec![ViewPatch::SetData {
+                node: node_id.clone(),
+                data: CanvasNodeData::Media(media),
+            }];
+            let snapshot = semantic.snapshot();
+            let scope = canvas_scope(&canvas).ok_or_else(|| app_error("app.invalid_path"))?;
+            let (updated, _) = encode_canvas_patches(&document, &media_patches, &snapshot, &scope)?;
             let patches = vec![
                 ProjectPatch::write(target, bytes, None),
-                ProjectPatch::canvas(
-                    canvas.clone(),
-                    revision.clone(),
-                    vec![ViewPatch::SetData {
-                        node: node_id.clone(),
-                        data: CanvasNodeData::Media(media),
-                    }],
-                ),
+                ProjectPatch::write(canvas.clone(), updated, Some(revision.clone())),
             ];
             let receipt = handle
                 .commit_locked(ProjectTransaction::new(epoch).with_patches(patches), cancel)
@@ -1105,10 +1085,11 @@ impl AppHandle {
             }
             let document = parse_semantic_canvas(&bytes)?;
             let scope = canvas_scope(&edit.path).ok_or_else(|| app_error("app.invalid_path"))?;
-            validate_canvas_patches(&snapshot, &scope, &edit.patches)?;
+            validate_canvas_patches(&snapshot, &scope, &document, &edit.patches)?;
             let patch_count = edit.patches.len() as u64;
             let encode_started = Instant::now();
-            let (bytes, node_ids) = encode_canvas_patches(&document, &edit.patches)?;
+            let (bytes, node_ids) =
+                encode_canvas_patches(&document, &edit.patches, &snapshot, &scope)?;
             let encode_us = encode_started
                 .elapsed()
                 .as_micros()
@@ -1359,7 +1340,7 @@ impl AppHandle {
         let symbol = symbol.clone();
         self.on_runtime(async move {
             handle.state().available()?;
-            let (workspace, semantic) = handle.semantic_workspace()?;
+            let (_workspace, semantic) = handle.semantic_workspace()?;
             let snapshot = semantic.snapshot();
             let row = snapshot
                 .core()
@@ -1368,27 +1349,10 @@ impl AppHandle {
             ensure_deletable_symbol(row, symbol.id())?;
             let display_name = row.display_name().to_owned();
             let reference_count = semantic_reference_count(snapshot.core(), &symbol);
-            let canvases = scan_project_canvases(&workspace, &CancellationToken::new()).await?;
-            let mut canvas_card_count = 0usize;
-            for (canvas_path, _, document) in &canvases {
-                if !symbol.scope().is_global()
-                    && canvas_scope(canvas_path).as_ref() != Some(symbol.scope())
-                {
-                    continue;
-                }
-                for node in document.nodes() {
-                    if let CanvasNodeData::Reference(view) = node.data()
-                        && canvas_reference_matches_symbol(view.target(), symbol.id())
-                    {
-                        canvas_card_count += 1;
-                    }
-                }
-            }
             Ok(SemanticSymbolDeleteImpact::new(
                 symbol,
                 display_name,
                 reference_count,
-                canvas_card_count,
             ))
         })
         .await
@@ -1421,29 +1385,31 @@ impl AppHandle {
             let content = workspace.read(&file_path, &cancel).await?;
             let (_, revision) = content.into_parts();
             let mut patches = vec![ProjectPatch::delete(file_path, revision)];
-            let canvases = scan_project_canvases(&workspace, &cancel).await?;
-            for (canvas_path, canvas_revision, document) in canvases {
-                if !symbol.scope().is_global()
-                    && canvas_scope(&canvas_path).as_ref() != Some(symbol.scope())
-                {
-                    continue;
-                }
-                let removals = document
-                    .nodes()
-                    .iter()
-                    .filter_map(|node| match node.data() {
-                        CanvasNodeData::Reference(view)
-                            if canvas_reference_matches_symbol(view.target(), symbol.id()) =>
-                        {
-                            Some(ViewPatch::RemoveNode {
-                                node: node.id().clone(),
-                            })
-                        }
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>();
-                if !removals.is_empty() {
-                    patches.push(ProjectPatch::canvas(canvas_path, canvas_revision, removals));
+            if generation_node {
+                let card_id = NodeId::parse(symbol.id().as_str()).map_err(AppError::from)?;
+                let canvases = scan_project_canvases(&workspace, &cancel).await?;
+                for (canvas_path, canvas_revision, document) in canvases {
+                    let Some(canvas_symbol_scope) = canvas_scope(&canvas_path) else {
+                        continue;
+                    };
+                    if &canvas_symbol_scope != symbol.scope() {
+                        continue;
+                    }
+                    if document.layout(&card_id).is_none() {
+                        continue;
+                    }
+                    let removals = vec![ViewPatch::RemoveNode { node: card_id.clone() }];
+                    let (bytes, _) = encode_canvas_patches(
+                        &document,
+                        &removals,
+                        &snapshot,
+                        &canvas_symbol_scope,
+                    )?;
+                    patches.push(ProjectPatch::write(
+                        canvas_path,
+                        bytes,
+                        Some(canvas_revision),
+                    ));
                 }
             }
             let receipt = handle
@@ -1471,6 +1437,42 @@ impl AppHandle {
         card_node_id: NodeId,
         cancel: CancellationToken,
     ) -> Result<TransactionReceipt, AppError> {
+        self.delete_canvas_generation_nodes(canvas, vec![card_node_id], cancel)
+            .await
+    }
+
+    pub async fn delete_canvas_generation_nodes(
+        &self,
+        canvas: WorkspacePath,
+        card_node_ids: Vec<NodeId>,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
+        self.delete_canvas_cards(canvas, card_node_ids, Vec::new(), cancel)
+            .await
+    }
+
+    pub async fn delete_canvas_cards(
+        &self,
+        canvas: WorkspacePath,
+        generation_ids: Vec<NodeId>,
+        freeform_ids: Vec<NodeId>,
+        cancel: CancellationToken,
+    ) -> Result<TransactionReceipt, AppError> {
+        let mut card_node_ids = Vec::with_capacity(generation_ids.len());
+        for id in generation_ids {
+            if !card_node_ids.contains(&id) {
+                card_node_ids.push(id);
+            }
+        }
+        let mut freeform_ids_unique = Vec::with_capacity(freeform_ids.len());
+        for id in freeform_ids {
+            if !freeform_ids_unique.contains(&id) {
+                freeform_ids_unique.push(id);
+            }
+        }
+        if card_node_ids.is_empty() && freeform_ids_unique.is_empty() {
+            return Err(app_error("app.semantic_transaction_invalid"));
+        }
         let handle = self.clone();
         self.on_runtime(async move {
             handle.state().available()?;
@@ -1478,46 +1480,65 @@ impl AppHandle {
                 return Err(app_error("app.cancelled"));
             }
             let epoch = handle.project_epoch()?;
-            let (_project_id, workspace, semantic) =
-                handle.transaction_target(Some(&epoch))?;
+            let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
             let lane = semantic.lane.lock().await;
             handle.validate_epoch(&semantic, Some(&epoch))?;
             let scope = canvas_scope(&canvas).ok_or_else(|| app_error("app.invalid_path"))?;
             let content = workspace.read(&canvas, &cancel).await?;
             let (bytes, revision) = content.into_parts();
             let document = parse_semantic_canvas(&bytes)?;
-            let card = document.node(&card_node_id).ok_or(CanvasError::NodeNotFound)?;
-            let CanvasNodeData::Reference(view) = card.data() else {
-                return Err(CanvasError::InvalidCommand.into());
-            };
-            let target = Target::parse(view.target())
-                .map_err(|_| app_error("project_model.ref.unexpected_token"))?;
-            let root = target
-                .root()
-                .cloned()
-                .ok_or_else(|| app_error("project_model.ref.unexpected_token"))?;
             let snapshot = semantic.snapshot();
-            let row = snapshot
-                .core()
-                .row_in_scope(&scope, root.as_str())
-                .ok_or_else(|| app_error("app.not_found"))?;
-            if row.category() != project_model::SymbolCategory::GenerationNode {
-                return Err(app_error("project_model.ref.selector_forbidden"));
+            let mut paths: Vec<WorkspacePath> = Vec::new();
+            let mut removals = Vec::new();
+            let mut keys = Vec::new();
+            for card_node_id in &card_node_ids {
+                let symbol = SymbolId::parse(card_node_id.as_str())
+                    .map_err(|_| app_error("app.not_found"))?;
+                let row = snapshot
+                    .core()
+                    .row_in_scope(&scope, symbol.as_str())
+                    .ok_or_else(|| app_error("app.not_found"))?;
+                if row.category() != project_model::SymbolCategory::GenerationNode
+                    || row.root() != &symbol
+                    || !row.members().is_empty()
+                {
+                    return Err(app_error("project_model.ref.selector_forbidden"));
+                }
+                let key = NodeKey::new(scope.clone(), symbol);
+                let node_path = WorkspacePath::parse(row.file())?;
+                if !paths.contains(&node_path) {
+                    paths.push(node_path);
+                }
+                for path in result_paths_in(&scope, key.id())? {
+                    if !paths.contains(&path) {
+                        paths.push(path);
+                    }
+                }
+                if document.layout(card_node_id).is_some() {
+                    removals.push(ViewPatch::RemoveNode {
+                        node: card_node_id.clone(),
+                    });
+                }
+                keys.push(key);
             }
-            let key = project_model::NodeKey::new(scope.clone(), root);
-            let node_path = WorkspacePath::parse(row.file())?;
-            let mut paths = vec![node_path];
-            for path in result_paths_in(&scope, key.id())? {
-                paths.push(path);
+            for id in &freeform_ids_unique {
+                if document.node(id).is_none() {
+                    return Err(CanvasError::NodeNotFound.into());
+                }
+                removals.push(ViewPatch::RemoveNode { node: id.clone() });
             }
             let staging =
                 stage_paths_trash(&workspace, &paths, TrashReason::Manual, &cancel).await?;
             let mut patches = staging.patches.clone();
-            patches.push(ProjectPatch::canvas(
-                canvas.clone(),
-                revision,
-                vec![ViewPatch::RemoveNode { node: card_node_id }],
-            ));
+            if !removals.is_empty() {
+                let (canvas_bytes, _) =
+                    encode_canvas_patches(&document, &removals, &snapshot, &scope)?;
+                patches.push(ProjectPatch::write(
+                    canvas.clone(),
+                    canvas_bytes,
+                    Some(revision),
+                ));
+            }
             let transaction = ProjectTransaction::new(epoch).with_patches(patches);
             let receipt = match handle.commit_locked(transaction, cancel).await {
                 Ok(receipt) => receipt,
@@ -1531,6 +1552,17 @@ impl AppHandle {
             drop(lane);
             if !staging.trashed_files.is_empty() {
                 handle.emit_trash_changed(&semantic);
+            }
+            for key in &keys {
+                if let Err(error) = handle
+                    .detach_prompt_help_session_in_runtime(key.id())
+                    .await
+                {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "app.prompt_help_session_detach_failed"
+                    );
+                }
             }
             Ok(receipt)
         })
@@ -1623,7 +1655,7 @@ impl AppHandle {
                 .iter()
                 .map(|node| (**node).clone())
                 .collect::<Vec<_>>();
-            let copy = CanvasDocumentV2::new(new_id.as_str().to_owned(), trimmed)?
+            let copy = CanvasDocument::new(new_id.as_str().to_owned(), trimmed)?
                 .with_aliases(document.aliases().to_vec())?
                 .with_nodes(nodes)?;
             let copy_bytes = copy.to_bytes()?;
@@ -1745,11 +1777,9 @@ impl AppHandle {
             let project = epoch.project().as_str().to_owned();
             let target_scope =
                 canvas_scope(&request.canvas).ok_or_else(|| app_error("app.invalid_path"))?;
-            let mut writes = Vec::new();
-            let mut nodes = Vec::new();
-            if source_project == project {
-                let snapshot = semantic.snapshot();
-                let (cloned, cloned_writes) = clone_clipboard_nodes(
+            let snapshot = semantic.snapshot();
+            let (writes, patches) = if source_project == project {
+                let (layout_ids, writes) = clone_generation_layouts(
                     &workspace,
                     &snapshot,
                     &clipboard,
@@ -1758,79 +1788,103 @@ impl AppHandle {
                     &cancel,
                 )
                 .await?;
-                nodes = cloned;
-                writes = cloned_writes;
+                let patches = canvas::paste_canvas_nodes_with_layouts(
+                    &document,
+                    &clipboard,
+                    request.position,
+                    &project,
+                    &layout_ids,
+                )?;
+                (writes, patches)
             } else {
-                if clipboard.contains_reference() {
+                if clipboard.contains_generation_nodes() {
                     return Err(app_error("app.clipboard_project_mismatch"));
                 }
+                let mut writes = Vec::new();
+                let mut nodes = Vec::new();
                 let source_root = workspace::WorkspaceRoot::open(&source_directory).await?;
                 let source_workspace = Workspace::new(source_root);
                 for node in clipboard.nodes() {
                     let data = match node.data() {
-                    CanvasNodeData::Reference(_) | CanvasNodeData::Previz(_) => {
-                        return Err(app_error("app.clipboard_project_mismatch"));
-                    }
-                    CanvasNodeData::Note(_) => node.data().clone(),
-                    CanvasNodeData::Media(media) if media.is_empty() => {
-                        let mut media_content = MediaContent::placeholder(media.inferred_kind());
-                        if let Some(label) = media.label() {
-                            media_content = media_content
-                                .with_label(label.to_owned())
-                                .map_err(AppError::from)?;
-                        }
-                        CanvasNodeData::Media(media_content)
-                    }
-                    CanvasNodeData::Media(media) => {
-                        if !media.src().starts_with("media/") {
+                        CanvasNodeData::Previz(_) => {
                             return Err(app_error("app.clipboard_project_mismatch"));
                         }
-                        let source_path = WorkspacePath::parse(media.src())?;
-                        let content = source_workspace
-                            .read_limited(&source_path, MAX_COPY_MEDIA_BYTES, &cancel)
-                            .await?;
-                        let target = unique_media_target(&workspace, media.src(), &cancel).await?;
-                        writes.push(ProjectPatch::write(
-                            target.clone(),
-                            content.into_parts().0,
-                            None,
-                        ));
-                        let mut media_content = MediaContent::new(target.as_str().to_owned())
-                            .map_err(AppError::from)?;
-                        if let Some(kind) = media.kind() {
-                            media_content = media_content.with_kind(kind);
+                        CanvasNodeData::Note(_) => node.data().clone(),
+                        CanvasNodeData::Media(media) if media.is_empty() => {
+                            let mut media_content = MediaContent::placeholder(media.inferred_kind());
+                            if let Some(label) = media.label() {
+                                media_content = media_content
+                                    .with_label(label.to_owned())
+                                    .map_err(AppError::from)?;
+                            }
+                            CanvasNodeData::Media(media_content)
                         }
-                        if let Some(label) = media.label() {
-                            media_content = media_content
-                                .with_label(label.to_owned())
+                        CanvasNodeData::Media(media) => {
+                            if !media.src().starts_with("media/") {
+                                return Err(app_error("app.clipboard_project_mismatch"));
+                            }
+                            let source_path = WorkspacePath::parse(media.src())?;
+                            let content = source_workspace
+                                .read_limited(&source_path, MAX_COPY_MEDIA_BYTES, &cancel)
+                                .await?;
+                            let target =
+                                unique_media_target(&workspace, media.src(), &cancel).await?;
+                            writes.push(ProjectPatch::write(
+                                target.clone(),
+                                content.into_parts().0,
+                                None,
+                            ));
+                            let mut media_content = MediaContent::new(target.as_str().to_owned())
                                 .map_err(AppError::from)?;
+                            if let Some(kind) = media.kind() {
+                                media_content = media_content.with_kind(kind);
+                            }
+                            if let Some(label) = media.label() {
+                                media_content = media_content
+                                    .with_label(label.to_owned())
+                                    .map_err(AppError::from)?;
+                            }
+                            CanvasNodeData::Media(media_content)
                         }
-                        CanvasNodeData::Media(media_content)
-                    }
-                    _ => return Err(app_error("app.clipboard_project_mismatch")),
-                };
+                        _ => return Err(app_error("app.clipboard_project_mismatch")),
+                    };
                     let mut copy = CanvasNode::new(node.id().clone(), data, node.position());
                     if let Some(size) = node.size() {
                         copy = copy.with_size(size);
                     }
                     nodes.push(copy);
                 }
-            }
-            let rebased = canvas::CanvasClipboard::with_project_nodes(&project, nodes)?;
-            let patches =
-                canvas::paste_canvas_nodes(&document, &rebased, request.position, &project)?;
+                let rebased = canvas::CanvasClipboard::with_project_nodes(&project, nodes)?;
+                let patches = canvas::paste_canvas_nodes(
+                    &document,
+                    &rebased,
+                    request.position,
+                    &project,
+                )?;
+                (writes, patches)
+            };
             let mut node_ids = Vec::new();
             for patch in &patches {
-                if let ViewPatch::AddNode { node, .. } = patch {
-                    node_ids.push(node.id().clone());
+                match patch {
+                    ViewPatch::AddNode { node, .. } => node_ids.push(node.id().clone()),
+                    ViewPatch::SetLayout { layout } => node_ids.push(layout.id().clone()),
+                    ViewPatch::RemoveNode { .. }
+                    | ViewPatch::MoveNode { .. }
+                    | ViewPatch::ResizeNode { .. }
+                    | ViewPatch::ClearSize { .. }
+                    | ViewPatch::SetData { .. }
+                    | ViewPatch::BringNodesToFront { .. } => {}
+                    _ => {}
                 }
             }
+            let (canvas_bytes, _) =
+                encode_canvas_patches(&document, &patches, &snapshot, &target_scope)?;
             let transaction = ProjectTransaction::new(epoch.clone())
                 .with_patches(writes)
-                .with_patch(ProjectPatch::canvas(
+                .with_patch(ProjectPatch::write(
                     request.canvas.clone(),
-                    revision,
-                    patches,
+                    canvas_bytes,
+                    Some(revision),
                 ));
             let receipt = handle.commit_project_edit(transaction, cancel).await?;
             let updated_revision = semantic
@@ -1884,92 +1938,83 @@ async fn directory_files(
     Ok(files)
 }
 
-async fn clone_clipboard_nodes(
+async fn clone_generation_layouts(
     workspace: &Workspace,
     snapshot: &crate::SemanticSnapshot,
     clipboard: &canvas::CanvasClipboard,
     source_scope: &project_model::SymbolScope,
     target_scope: &project_model::SymbolScope,
     cancel: &CancellationToken,
-) -> Result<(Vec<CanvasNode>, Vec<ProjectPatch>), AppError> {
-    let mut writes = Vec::new();
-    let mut nodes = Vec::new();
-    for node in clipboard.nodes() {
-        let data = match node.data() {
-            CanvasNodeData::Reference(view) => {
-                let target = Target::parse(view.target())
-                    .map_err(|_| app_error("project_model.ref.unexpected_token"))?;
-                let root = target
-                    .root()
-                    .ok_or_else(|| app_error("project_model.ref.unexpected_token"))?;
-                let row = snapshot
-                    .core()
-                    .row_in_scope(source_scope, root.as_str())
-                    .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
-                if row.category() != project_model::SymbolCategory::GenerationNode {
-                    return Err(app_error("app.semantic_transaction_invalid"));
-                }
-                let Some(kind) = row.generation_kind() else {
-                    return Err(app_error("app.semantic_transaction_invalid"));
-                };
-                let new_id = project_model::generate_scoped_id(
-                    row.display_name(),
-                    crate::semantic::generation_kind_prefix(kind),
-                    target_scope,
-                    snapshot.core(),
-                );
-                let source_path = WorkspacePath::parse(row.file())?;
-                let content = workspace.read(&source_path, cancel).await?;
-                let (bytes, revision) = content.into_parts();
-                let text = String::from_utf8(bytes)
-                    .map_err(|_| app_error("project_model.invalid_schema"))?;
-                let parsed = project_model::parse_generation_node(&text, revision.as_str());
-                let generation = parsed
-                    .value()
-                    .ok_or_else(|| app_error("project_model.invalid_schema"))?;
-                let mut cloned = project_model::GenerationNode::new(
-                    new_id.clone(),
-                    generation.kind(),
-                    generation.name(),
-                    generation.params().clone(),
-                    generation.prompt(),
-                )
-                .with_aliases(generation.aliases().to_vec())
-                .with_locked(generation.locked());
-                for input in generation.inputs() {
-                    cloned = cloned.with_input(input.clone());
-                }
-                for marker in generation.markers() {
-                    cloned = cloned.with_marker(marker.clone());
-                }
-                let path = node_path_in(target_scope, &new_id)?;
-                writes.push(ProjectPatch::write(
-                    path,
-                    cloned.to_xml().into_bytes(),
-                    None,
-                ));
-                let new_target = project_model::Target::symbol(new_id, target.members().to_vec());
-                let new_target = match target.selector() {
-                    Some(selector) => new_target.with_selector(selector),
-                    None => new_target,
-                };
-                let mut next_view =
-                    canvas::ReferenceView::new(new_target.as_str().to_owned())?;
-                if let Some(active) = view.active_variant() {
-                    next_view = next_view.with_active_variant(active.to_owned())?;
-                }
-                next_view = next_view.with_collapsed(view.collapsed());
-                CanvasNodeData::Reference(next_view)
-            }
-            other => other.clone(),
-        };
-        let mut copy = CanvasNode::new(node.id().clone(), data, node.position());
-        if let Some(size) = node.size() {
-            copy = copy.with_size(size);
-        }
-        nodes.push(copy);
+) -> Result<(std::collections::HashMap<NodeId, NodeId>, Vec<ProjectPatch>), AppError> {
+    if clipboard.layouts().is_empty() {
+        return Ok((std::collections::HashMap::new(), Vec::new()));
     }
-    Ok((nodes, writes))
+    let mut occupied = BTreeSet::new();
+    for scope in [SymbolScope::Global, target_scope.clone()] {
+        for row in snapshot.core().rows_in_scope(&scope) {
+            if row.members().is_empty() {
+                occupied.insert(row.root().clone());
+            }
+        }
+    }
+    let mut writes = Vec::new();
+    let mut layout_ids = std::collections::HashMap::new();
+    for layout in clipboard.layouts() {
+        let symbol = SymbolId::parse(layout.id().as_str())
+            .map_err(|_| app_error("project_model.ref.root_missing"))?;
+        let row = snapshot
+            .core()
+            .row_in_scope(source_scope, symbol.as_str())
+            .ok_or_else(|| app_error("project_model.ref.root_missing"))?;
+        if row.category() != project_model::SymbolCategory::GenerationNode
+            || row.root() != &symbol
+            || !row.members().is_empty()
+        {
+            return Err(app_error("app.semantic_transaction_invalid"));
+        }
+        let Some(kind) = row.generation_kind() else {
+            return Err(app_error("app.semantic_transaction_invalid"));
+        };
+        let new_id = project_model::generate_id(
+            row.display_name(),
+            crate::semantic::generation_kind_prefix(kind),
+            &occupied,
+        );
+        occupied.insert(new_id.clone());
+        let source_path = WorkspacePath::parse(row.file())?;
+        let content = workspace.read(&source_path, cancel).await?;
+        let (bytes, revision) = content.into_parts();
+        let text =
+            String::from_utf8(bytes).map_err(|_| app_error("project_model.invalid_schema"))?;
+        let parsed = project_model::parse_generation_node(&text, revision.as_str());
+        let generation = parsed
+            .value()
+            .ok_or_else(|| app_error("project_model.invalid_schema"))?;
+        let mut cloned = project_model::GenerationNode::new(
+            new_id.clone(),
+            generation.kind(),
+            generation.name(),
+            generation.params().clone(),
+            generation.prompt(),
+        )
+        .with_aliases(generation.aliases().to_vec())
+        .with_locked(generation.locked());
+        for input in generation.inputs() {
+            cloned = cloned.with_input(input.clone());
+        }
+        for marker in generation.markers() {
+            cloned = cloned.with_marker(marker.clone());
+        }
+        let path = node_path_in(target_scope, &new_id)?;
+        writes.push(ProjectPatch::write(
+            path,
+            cloned.to_xml().into_bytes(),
+            None,
+        ));
+        let card_id = NodeId::parse(new_id.as_str()).map_err(AppError::from)?;
+        layout_ids.insert(layout.id().clone(), card_id);
+    }
+    Ok((layout_ids, writes))
 }
 
 pub(crate) async fn resolve_canvas_path(
@@ -2013,7 +2058,7 @@ pub(crate) async fn resolve_canvas_path(
             if crate::project_checks::is_legacy_canvas_bytes(&bytes) {
                 continue;
             }
-            if let Ok(document) = CanvasDocumentV2::parse(&bytes) {
+            if let Ok(document) = CanvasDocument::parse(&bytes) {
                 canvases.push((entry.path().clone(), document.id().to_owned()));
             }
         }
@@ -2057,7 +2102,7 @@ pub(crate) async fn resolve_canvas_path(
 async fn scan_project_canvases(
     workspace: &Workspace,
     cancel: &CancellationToken,
-) -> Result<Vec<(WorkspacePath, FileRevision, CanvasDocumentV2)>, AppError> {
+) -> Result<Vec<(WorkspacePath, FileRevision, CanvasDocument)>, AppError> {
     let mut canvases = Vec::new();
     let mut queue = vec![WorkspacePath::parse("canvases")?];
     let mut inspected = 0usize;
@@ -2095,7 +2140,7 @@ async fn scan_project_canvases(
             if crate::project_checks::is_legacy_canvas_bytes(&bytes) {
                 continue;
             }
-            if let Ok(document) = CanvasDocumentV2::parse(&bytes) {
+            if let Ok(document) = CanvasDocument::parse(&bytes) {
                 canvases.push((entry.path().clone(), revision, document));
             }
         }
@@ -2104,8 +2149,8 @@ async fn scan_project_canvases(
     Ok(canvases)
 }
 
-pub(crate) fn parse_semantic_canvas(bytes: &[u8]) -> Result<CanvasDocumentV2, AppError> {
-    match CanvasDocumentV2::parse(bytes) {
+pub(crate) fn parse_semantic_canvas(bytes: &[u8]) -> Result<CanvasDocument, AppError> {
+    match CanvasDocument::parse(bytes) {
         Ok(document) => Ok(document),
         Err(error) => {
             if crate::project_checks::is_legacy_canvas_bytes(bytes) {
@@ -2117,17 +2162,96 @@ pub(crate) fn parse_semantic_canvas(bytes: &[u8]) -> Result<CanvasDocumentV2, Ap
     }
 }
 
+pub fn auto_place_canvas_cards(
+    existing: &[(canvas::Point, Option<canvas::Size>)],
+    missing: &[NodeId],
+) -> Vec<(NodeId, canvas::Point)> {
+    const COLUMNS: usize = 3;
+    const GAP: f64 = 160.0;
+    const CELL_WIDTH: f64 = 360.0;
+    const CELL_HEIGHT: f64 = 240.0;
+    const CARD_WIDTH: f64 = 320.0;
+    let mut ids: Vec<&NodeId> = missing.iter().collect();
+    ids.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+    ids.dedup();
+    let mut max_right: Option<f64> = None;
+    let mut min_y: Option<f64> = None;
+    for (position, size) in existing {
+        let width = size.map_or(CARD_WIDTH, |size| size.width());
+        let right = position.x() + width;
+        max_right = Some(max_right.map_or(right, |current| current.max(right)));
+        min_y = Some(min_y.map_or(position.y(), |current| current.min(position.y())));
+    }
+    let (start_x, start_y) = match (max_right, min_y) {
+        (Some(right), Some(y)) => (right + GAP, y),
+        _ => (0.0, 0.0),
+    };
+    let mut placed = Vec::with_capacity(ids.len());
+    for (index, id) in ids.into_iter().enumerate() {
+        let column = index % COLUMNS;
+        let row = index / COLUMNS;
+        let x = start_x + column as f64 * CELL_WIDTH;
+        let y = start_y + row as f64 * CELL_HEIGHT;
+        if let Ok(position) = canvas::Point::new(x, y) {
+            placed.push((id.clone(), position));
+        }
+    }
+    placed
+}
+
+pub(crate) fn is_generation_node_row(
+    snapshot: &SemanticSnapshot,
+    scope: &project_model::SymbolScope,
+    id: &NodeId,
+) -> bool {
+    let Ok(symbol) = SymbolId::parse(id.as_str()) else {
+        return false;
+    };
+    snapshot
+        .core()
+        .row_in_scope(scope, symbol.as_str())
+        .is_some_and(|row| {
+            row.category() == project_model::SymbolCategory::GenerationNode
+                && row.root() == &symbol
+                && row.members().is_empty()
+        })
+}
+
+fn patch_touches_layout(patch: &ViewPatch, id: &NodeId) -> bool {
+    match patch {
+        ViewPatch::SetLayout { layout } => layout.id() == id,
+        ViewPatch::MoveNode { node, .. }
+        | ViewPatch::ResizeNode { node, .. }
+        | ViewPatch::ClearSize { node, .. } => node == id,
+        ViewPatch::AddNode { .. }
+        | ViewPatch::RemoveNode { .. }
+        | ViewPatch::SetData { .. }
+        | ViewPatch::BringNodesToFront { .. } => false,
+        _ => false,
+    }
+}
+
 pub(crate) fn encode_canvas_patches(
-    document: &CanvasDocumentV2,
+    document: &CanvasDocument,
     patches: &[ViewPatch],
+    snapshot: &SemanticSnapshot,
+    scope: &project_model::SymbolScope,
 ) -> Result<(Vec<u8>, Vec<NodeId>), AppError> {
     let mut session = CanvasSessionV2::open(document.clone());
     let patch = CanvasPatch::new(session.content_revision()).with_patches(patches.to_vec());
     session.apply(patch)?;
+    let mut pruned = session.document().clone();
+    pruned.retain_layout(|id| {
+        is_generation_node_row(snapshot, scope, id)
+            || patches
+                .iter()
+                .any(|patch| patch_touches_layout(patch, id))
+    });
     let node_ids = patches
         .iter()
         .filter_map(|patch| match patch {
             ViewPatch::AddNode { node, .. } => Some(node.id().clone()),
+            ViewPatch::SetLayout { layout } => Some(layout.id().clone()),
             ViewPatch::RemoveNode { .. }
             | ViewPatch::MoveNode { .. }
             | ViewPatch::ResizeNode { .. }
@@ -2137,64 +2261,62 @@ pub(crate) fn encode_canvas_patches(
             _ => None,
         })
         .collect();
-    let bytes = session.document().to_bytes()?;
+    let bytes = pruned.to_bytes()?;
     Ok((bytes, node_ids))
 }
 
 pub(crate) fn validate_canvas_patches(
     snapshot: &SemanticSnapshot,
     scope: &project_model::SymbolScope,
+    document: &CanvasDocument,
     patches: &[ViewPatch],
 ) -> Result<(), AppError> {
     for patch in patches {
-        let node = match patch {
-            ViewPatch::AddNode { node, .. } => Some(node),
-            ViewPatch::SetData { data, .. } => {
-                validate_canvas_data(snapshot, scope, data)?;
-                None
+        match patch {
+            ViewPatch::AddNode { node, .. } => {
+                if document.node(node.id()).is_some() || document.layout(node.id()).is_some() {
+                    return Err(CanvasError::InvalidCommand.into());
+                }
             }
-            ViewPatch::RemoveNode { .. }
-            | ViewPatch::MoveNode { .. }
-            | ViewPatch::ResizeNode { .. }
-            | ViewPatch::ClearSize { .. }
-            | ViewPatch::BringNodesToFront { .. } => None,
-            _ => None,
-        };
-        if let Some(node) = node {
-            validate_canvas_data(snapshot, scope, node.data())?;
+            ViewPatch::SetData { node, .. } => {
+                if document.node(node).is_none() {
+                    return Err(CanvasError::NodeNotFound.into());
+                }
+            }
+            ViewPatch::MoveNode { node, .. } => {
+                if document.node(node).is_none()
+                    && document.layout(node).is_none()
+                    && !is_generation_node_row(snapshot, scope, node)
+                {
+                    return Err(CanvasError::NodeNotFound.into());
+                }
+            }
+            ViewPatch::ResizeNode { node, .. } | ViewPatch::ClearSize { node } => {
+                if document.node(node).is_none() && document.layout(node).is_none() {
+                    return Err(CanvasError::NodeNotFound.into());
+                }
+            }
+            ViewPatch::RemoveNode { node } => {
+                if document.node(node).is_none() && document.layout(node).is_none() {
+                    return Err(CanvasError::NodeNotFound.into());
+                }
+            }
+            ViewPatch::BringNodesToFront { nodes } => {
+                for node in nodes {
+                    if document.node(node).is_none() && document.layout(node).is_none() {
+                        return Err(CanvasError::NodeNotFound.into());
+                    }
+                }
+            }
+            ViewPatch::SetLayout { layout } => {
+                if document.node(layout.id()).is_some() {
+                    return Err(CanvasError::InvalidCommand.into());
+                }
+            }
+            _ => {}
         }
     }
     Ok(())
-}
-
-pub(crate) fn validate_canvas_data(
-    snapshot: &SemanticSnapshot,
-    scope: &project_model::SymbolScope,
-    data: &CanvasNodeData,
-) -> Result<(), AppError> {
-    let CanvasNodeData::Reference(view) = data else {
-        return Ok(());
-    };
-    let target = Target::parse(view.target())
-        .map_err(|_| app_error("project_model.ref.unexpected_token"))?;
-    project_model::resolve_in_scope(snapshot.core(), scope, &target)
-        .map(|_| ())
-        .map_err(|diagnostic| {
-            AppError::builder(types::ErrorCode::from_static(diagnostic.code().as_str())).build()
-        })
-}
-
-pub(crate) fn mount_node(
-    id: NodeId,
-    target: &project_model::SymbolId,
-    position: canvas::Point,
-) -> Result<CanvasNode, AppError> {
-    let view = canvas::ReferenceView::new(target.as_str().to_owned())?;
-    Ok(CanvasNode::new(
-        id,
-        CanvasNodeData::Reference(view),
-        position,
-    ))
 }
 
 fn media_node_byte_limit(kind: MediaNodeKind) -> usize {
@@ -2228,19 +2350,6 @@ fn default_media_node_label(path: &Path) -> String {
     } else {
         trimmed.to_owned()
     }
-}
-
-fn canvas_reference_matches_symbol(target: &str, symbol: &SymbolId) -> bool {
-    if let Ok(target) = Target::parse(target) {
-        return target.root() == Some(symbol);
-    }
-    let unbraced = target
-        .strip_prefix("@{")
-        .and_then(|rest| rest.strip_suffix('}'))
-        .unwrap_or(target)
-        .trim();
-    let root = unbraced.split(['/', '#', '.']).next().unwrap_or(unbraced);
-    SymbolId::parse(root).is_ok_and(|root| &root == symbol)
 }
 
 fn ensure_deletable_symbol(
@@ -2658,8 +2767,8 @@ mod tests {
             .refresh_semantic_snapshot()
             .await
             .expect("refresh snapshot");
-        let main_json = r#"{"openflowCanvas":true,"version":2,"id":"main","name":"Canvas Test","nodes":[{"id":"ref-1","type":"ref","position":{"x":10,"y":20},"data":{"target":"shot"}},{"id":"ref-2","type":"ref","position":{"x":30,"y":40},"data":{"target":"shot#first"}},{"id":"note-1","type":"note","position":{"x":0,"y":0},"data":{"text":"keep"}}]}"#;
-        let scene_json = r#"{"openflowCanvas":true,"version":2,"id":"scene","name":"Scene","nodes":[{"id":"ref-3","type":"ref","position":{"x":5,"y":6},"data":{"target":"shot"}}]}"#;
+        let main_json = r#"{"openflowCanvas":true,"version":3,"id":"main","name":"Canvas Test","layout":{"shot":{"position":{"x":10,"y":20}}},"nodes":[{"id":"note-1","type":"note","position":{"x":0,"y":0},"data":{"text":"keep"}}]}"#;
+        let scene_json = r#"{"openflowCanvas":true,"version":3,"id":"scene","name":"Scene","layout":{"shot":{"position":{"x":5,"y":6}}},"nodes":[]}"#;
         overwrite_canvas(&handle, "canvases/main/canvas.json", main_json).await;
         write_new(&handle, "canvases/scene/canvas.json", scene_json).await;
         let shot = SymbolId::parse("shot").expect("symbol");
@@ -2674,7 +2783,6 @@ mod tests {
         assert_eq!(impact.symbol(), &shot);
         assert_eq!(impact.display_name(), "街景");
         assert_eq!(impact.reference_count(), 1);
-        assert_eq!(impact.canvas_card_count(), 2);
         let epoch = handle.project_epoch().expect("epoch");
         handle
             .delete_semantic_symbol_permanently(epoch, shot_key, CancellationToken::new())
@@ -2689,11 +2797,13 @@ mod tests {
                 .is_err()
         );
         let main_after = read_text(&handle, "canvases/main/canvas.json").await;
-        assert!(!main_after.contains("\"ref-1\""));
-        assert!(!main_after.contains("\"ref-2\""));
-        assert!(main_after.contains("\"note-1\""));
+        let main_document = CanvasDocument::parse(main_after.as_bytes()).expect("canvas");
+        assert!(main_document.layout(&NodeId::parse("shot").expect("id")).is_none());
+        assert!(main_document.node(&NodeId::parse("note-1").expect("id")).is_some());
+        assert!(main_document.to_bytes().is_ok());
         let scene_after = read_text(&handle, "canvases/scene/canvas.json").await;
-        assert!(scene_after.contains("\"ref-3\""));
+        let scene_document = CanvasDocument::parse(scene_after.as_bytes()).expect("scene canvas");
+        assert!(scene_document.layout(&NodeId::parse("shot").expect("id")).is_some());
         handle
             .undo_project()
             .await
@@ -2870,33 +2980,6 @@ mod tests {
             .expect("undo placeholder");
         let view = handle.open_semantic_canvas(&canvas).await.expect("view");
         assert!(view.document().node(&node_id).is_none());
-    }
-
-    #[test]
-    fn canvas_reference_matching_handles_root_member_selector_and_dot_addresses() {
-        let shot = SymbolId::parse("shot").expect("symbol");
-        let other = SymbolId::parse("other").expect("symbol");
-        for target in [
-            "shot",
-            "shot#output",
-            "shot/first",
-            "shot/first#output",
-            "shot.first",
-            "@{shot}",
-            "@{shot/default#image}",
-        ] {
-            assert!(canvas_reference_matches_symbol(target, &shot), "{target}");
-        }
-        for target in [
-            "other",
-            "other#output",
-            "other/first",
-            "media:imports/shot.png#first",
-            "@{other}",
-        ] {
-            assert!(!canvas_reference_matches_symbol(target, &shot), "{target}");
-        }
-        assert!(canvas_reference_matches_symbol("other", &other));
     }
 
     #[tokio::test]

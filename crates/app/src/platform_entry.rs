@@ -1059,7 +1059,7 @@ async fn ensure_not_last_canvas(
                 continue;
             }
             let parsed =
-                tokio::task::spawn_blocking(move || canvas::CanvasDocumentV2::parse(&bytes))
+                tokio::task::spawn_blocking(move || canvas::CanvasDocument::parse(&bytes))
                     .await
                     .map_err(join_error)?;
             if parsed.is_err() {

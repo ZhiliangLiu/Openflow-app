@@ -8,14 +8,14 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use app::{
-    AdoptSemanticTake, App, AppError, AppHandle, CanvasDocumentV2, CanvasNode, CanvasNodeData,
-    CascadeMode, ClipboardAccess, GeneratedMedia, GenerationKind, MediaSource, MediaType, NodeId,
+    AdoptSemanticTake, App, AppError, AppHandle, CanvasDocument,
+    CascadeMode, ClipboardAccess, GeneratedMedia, GenerationKind, MediaSource, MediaType,
     PlatformPorts, Point, PortFuture,
     ProjectLocation, ProviderBalance, ProviderDescriptor, ProviderModel, ProviderModelType,
-    ReferenceView, RunDisposition, SemanticCanvasCreation, SemanticCanvasEdit,
+    RunDisposition, SemanticCanvasCreation,
     SemanticCanvasMount, SemanticCanvasPaste, SemanticGenerationModel,
     SemanticGenerationNodeRequest, SemanticGenerationNodeReceipt, SemanticNodeTarget, SymbolId,
-    SymbolScope, Target, TrashQuery, ViewPatch, WorkspacePath,
+    SymbolScope, TrashQuery, WorkspacePath,
 };
 use futures::future::BoxFuture;
 use providers::{
@@ -485,12 +485,12 @@ async fn deleting_a_canvas_node_trashes_scoped_files_and_undo_restores_them() {
         .open_semantic_canvas(&canvas_a)
         .await
         .expect("view a after delete");
-    assert!(view_a.document().node(&card_a).is_none());
+    assert!(view_a.document().layout(&card_a).is_none());
     let view_b = handle
         .open_semantic_canvas(&canvas_b)
         .await
         .expect("view b after delete");
-    assert!(view_b.document().node(&card_b).is_some());
+    assert!(view_b.document().layout(&card_b).is_some());
     assert!(!directory.join(node_a.path().as_str()).exists());
     assert!(!result_a.exists());
     assert!(directory.join(node_b.path().as_str()).is_file());
@@ -522,21 +522,21 @@ async fn deleting_a_canvas_node_trashes_scoped_files_and_undo_restores_them() {
         .open_semantic_canvas(&canvas_a)
         .await
         .expect("view a after undo");
-    assert!(view_a.document().node(&card_a).is_some());
+    assert!(view_a.document().layout(&card_a).is_some());
     assert!(directory.join(node_a.path().as_str()).is_file());
     assert!(result_a.is_file());
     let view_b = handle
         .open_semantic_canvas(&canvas_b)
         .await
         .expect("view b after undo");
-    assert!(view_b.document().node(&card_b).is_some());
+    assert!(view_b.document().layout(&card_b).is_some());
     assert!(directory.join(node_b.path().as_str()).is_file());
 
     app.shutdown().await.expect("shutdown");
 }
 
 #[tokio::test]
-async fn pasting_a_node_card_clones_the_node_with_a_new_id_and_refuses_global_refs() {
+async fn pasting_a_generation_card_clones_the_node_with_a_new_id() {
     let temp = tempfile::tempdir().expect("temp");
     let provider = Arc::new(ScopedMediaProvider::new());
     let clipboard = Arc::new(TestClipboard::default());
@@ -549,42 +549,18 @@ async fn pasting_a_node_card_clones_the_node_with_a_new_id_and_refuses_global_re
         .expect("canvas receipt")
         .node_ids()[0]
         .clone();
-
-    handle
-        .write_project_file(
-            &path("entities/hero.xml"),
-            "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc>Base</desc></variant></entity>\n",
-            None,
-        )
-        .await
-        .expect("write entity");
-    handle
-        .refresh_semantic_snapshot()
-        .await
-        .expect("refresh snapshot");
+    assert_eq!(card_id.as_str(), node.id().as_str());
     let view = handle
         .open_semantic_canvas(&canvas_a)
         .await
         .expect("open canvas");
-    let global_card_id = NodeId::parse("global-ref-card").expect("card id");
-    handle
-        .apply_semantic_canvas_edit(
-            SemanticCanvasEdit::new(canvas_a.clone())
-                .expected_revision(view.revision().clone())
-                .with_patch(ViewPatch::AddNode {
-                    index: 0,
-                    node: CanvasNode::new(
-                        global_card_id.clone(),
-                        CanvasNodeData::Reference(
-                            ReferenceView::new("hero".to_owned()).expect("global reference"),
-                        ),
-                        point(0.0, 0.0),
-                    ),
-                }),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("add global reference card");
+    assert!(view.document().layout(&card_id).is_some());
+    let original_x = view
+        .document()
+        .layout(&card_id)
+        .expect("layout")
+        .position()
+        .x();
 
     let copied = handle
         .copy_semantic_canvas_nodes(&canvas_a, std::slice::from_ref(&card_id))
@@ -614,62 +590,36 @@ async fn pasting_a_node_card_clones_the_node_with_a_new_id_and_refuses_global_re
         .open_semantic_canvas(&canvas_a)
         .await
         .expect("view after paste");
-    let pasted_card = view
+    let pasted_layout = view
         .document()
-        .node(&pasted_card_id)
-        .expect("pasted card");
-    let CanvasNodeData::Reference(reference) = pasted_card.data() else {
-        panic!("pasted node card is a reference");
-    };
-    let target = Target::parse(reference.target()).expect("pasted target");
-    let cloned_id = target.root().expect("cloned node id");
-    assert_ne!(cloned_id, node.id());
-    let cloned_path = node_path("a", cloned_id);
+        .layout(&pasted_card_id)
+        .expect("pasted card layout");
+    assert!(pasted_layout.position().x() > original_x);
+    let cloned_symbol = SymbolId::parse(pasted_card_id.as_str()).expect("symbol");
+    let cloned_path = node_path("a", &cloned_symbol);
     let cloned_xml = fs::read_to_string(directory.join(cloned_path.as_str())).expect("cloned node");
-    assert!(cloned_xml.contains(&format!("id=\"{cloned_id}\"")));
+    assert!(cloned_xml.contains(&format!("id=\"{pasted_card_id}\"")));
     assert!(directory.join(node.path().as_str()).is_file());
-    assert!(view.document().node(&card_id).is_some());
+    assert!(view.document().layout(&card_id).is_some());
     let snapshot = handle.semantic_snapshot().expect("snapshot");
     assert!(
         snapshot
             .core()
-            .row_in_scope(&SymbolScope::Canvas(symbol("a")), cloned_id.as_str())
+            .row_in_scope(
+                &SymbolScope::Canvas(symbol("a")),
+                pasted_card_id.as_str()
+            )
             .is_some()
     );
 
-    let copied_global = handle
-        .copy_semantic_canvas_nodes(&canvas_a, std::slice::from_ref(&global_card_id))
-        .await
-        .expect("copy global reference card");
+    handle.undo_project().await.expect("undo");
+    assert!(!directory.join(cloned_path.as_str()).exists());
     let view = handle
         .open_semantic_canvas(&canvas_a)
         .await
-        .expect("view before global paste");
-    let nodes_before = view.document().nodes().len();
-    let error = handle
-        .paste_semantic_canvas_nodes(
-            SemanticCanvasPaste::new(
-                canvas_a.clone(),
-                view.revision().clone(),
-                copied_global.token(),
-                point(600.0, 300.0),
-            ),
-            CancellationToken::new(),
-        )
-        .await
-        .expect_err("global reference paste must be refused");
-    assert_eq!(error.code().as_str(), "project_model.ref.root_missing");
-    let view = handle
-        .open_semantic_canvas(&canvas_a)
-        .await
-        .expect("view after refused paste");
-    assert_eq!(view.document().nodes().len(), nodes_before);
-    assert_eq!(
-        fs::read_dir(directory.join("canvases/a/nodes"))
-            .expect("nodes directory")
-            .count(),
-        2
-    );
+        .expect("view after undo");
+    assert!(view.document().layout(&pasted_card_id).is_none());
+    assert!(view.document().layout(&card_id).is_some());
 
     app.shutdown().await.expect("shutdown");
 }
@@ -769,7 +719,7 @@ async fn opening_a_schema_two_project_is_refused_without_writing_the_source() {
         "schema_version = 2\nid = \"01a25f49-c5c0-7012-8b56-4f90d9b941a2\"\nname = \"Legacy\"\ncreated_at = \"2026-12-10T09:30:00Z\"\ncreated_with = \"0.1.0\"\n\n[creative_defaults]\naspect_ratio = \"16:9\"\nresolution = \"1080p\"\nfps = 24\nlanguage = \"en\"\n",
     )
     .expect("schema 2 manifest");
-    let canvas = CanvasDocumentV2::new("main".to_owned(), "Main".to_owned()).expect("canvas");
+    let canvas = CanvasDocument::new("main".to_owned(), "Main".to_owned()).expect("canvas");
     fs::write(
         directory.join("canvases/main/canvas.json"),
         canvas.to_bytes().expect("canvas bytes"),
