@@ -1593,6 +1593,7 @@ fn scalar_text(value: &Value) -> Option<String> {
 #[non_exhaustive]
 pub struct ParameterSpec {
     pub key: String,
+    pub label: Option<String>,
     pub value_type: ParameterValueType,
     pub default: Option<Value>,
     pub required: bool,
@@ -1604,12 +1605,22 @@ impl ParameterSpec {
     pub fn new(key: impl Into<String>, value_type: ParameterValueType) -> Self {
         Self {
             key: key.into(),
+            label: None,
             value_type,
             default: None,
             required: false,
             creative: None,
             value_map: BTreeMap::new(),
         }
+    }
+
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
     }
 
     pub fn with_default(mut self, value: Value) -> Self {
@@ -1875,6 +1886,77 @@ impl ModelParameterSchema {
         self.input_roles.iter().find(|input| input.role == role)
     }
 
+    fn diagnostic(
+        &self,
+        code: SchemaDiagnosticCode,
+        parameter: impl Into<String>,
+        location: impl Into<String>,
+        value: Option<&Value>,
+    ) -> SchemaDiagnostic {
+        let parameter = parameter.into();
+        let spec = self.parameter(&parameter);
+        let label = spec
+            .and_then(|spec| spec.label())
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(|label| bounded_schema_detail_text(label, MAX_SCHEMA_DIAGNOSTIC_LABEL_CHARS));
+        let value = value
+            .map(schema_detail_value)
+            .filter(|text| !text.is_empty())
+            .map(|text| bounded_schema_detail_text(&text, MAX_SCHEMA_DIAGNOSTIC_VALUE_CHARS));
+        let mut allowed_values = Vec::new();
+        let mut minimum = None;
+        let mut maximum = None;
+        if let Some(spec) = spec {
+            match &spec.value_type {
+                ParameterValueType::Enumeration { values } => {
+                    for value in values.iter().take(MAX_SCHEMA_DIAGNOSTIC_ALLOWED_VALUES) {
+                        let text = schema_detail_value(value);
+                        if !text.is_empty() {
+                            allowed_values.push(bounded_schema_detail_text(
+                                &text,
+                                MAX_SCHEMA_DIAGNOSTIC_ALLOWED_VALUE_CHARS,
+                            ));
+                        }
+                    }
+                }
+                ParameterValueType::Integer {
+                    minimum: minimum_value,
+                    maximum: maximum_value,
+                } => {
+                    minimum = minimum_value.map(|value| value.to_string());
+                    maximum = maximum_value.map(|value| value.to_string());
+                }
+                ParameterValueType::Number {
+                    minimum: minimum_value,
+                    maximum: maximum_value,
+                } => {
+                    minimum = minimum_value
+                        .filter(|value| value.is_finite())
+                        .map(format_schema_detail_number);
+                    maximum = maximum_value
+                        .filter(|value| value.is_finite())
+                        .map(format_schema_detail_number);
+                }
+                ParameterValueType::Boolean => {
+                    allowed_values.push("true".to_owned());
+                    allowed_values.push("false".to_owned());
+                }
+                ParameterValueType::Text { .. } => {}
+            }
+        }
+        SchemaDiagnostic {
+            code,
+            parameter,
+            location: location.into(),
+            label,
+            value,
+            allowed_values,
+            minimum,
+            maximum,
+        }
+    }
+
     pub fn resolve(
         &self,
         creative: &CreativeValues,
@@ -1892,10 +1974,11 @@ impl ModelParameterSchema {
                         .insert(parameter.key.clone(), ParameterOrigin::SchemaDefault);
                     resolved.values.insert(parameter.key.clone(), value);
                 }
-                None => resolved.diagnostics.push(SchemaDiagnostic::new(
+                None => resolved.diagnostics.push(self.diagnostic(
                     SchemaDiagnosticCode::InvalidDefault,
                     parameter.key.clone(),
                     format!("schema.default.{}", parameter.key),
+                    Some(default),
                 )),
             }
         }
@@ -1936,10 +2019,11 @@ impl ModelParameterSchema {
                 None => {
                     resolved.values.remove(&parameter.key);
                     resolved.origins.remove(&parameter.key);
-                    resolved.diagnostics.push(SchemaDiagnostic::new(
+                    resolved.diagnostics.push(self.diagnostic(
                         SchemaDiagnosticCode::InvalidValue,
                         parameter.key.clone(),
                         format!("creative_defaults.{}", field.manifest_key()),
+                        Some(&value),
                     ));
                 }
             }
@@ -1956,10 +2040,11 @@ impl ModelParameterSchema {
                     None => {
                         resolved.values.remove(key);
                         resolved.origins.remove(key);
-                        resolved.diagnostics.push(SchemaDiagnostic::new(
+                        resolved.diagnostics.push(self.diagnostic(
                             SchemaDiagnosticCode::InvalidValue,
                             key.clone(),
                             format!("params.{key}"),
+                            Some(value),
                         ));
                     }
                 },
@@ -1969,19 +2054,21 @@ impl ModelParameterSchema {
                         .insert(key.clone(), ParameterOrigin::ExplicitOverride);
                     resolved.values.insert(key.clone(), value.clone());
                 }
-                None => resolved.diagnostics.push(SchemaDiagnostic::new(
+                None => resolved.diagnostics.push(self.diagnostic(
                     SchemaDiagnosticCode::UnknownParameter,
                     key.clone(),
                     format!("params.{key}"),
+                    Some(value),
                 )),
             }
         }
         for parameter in &self.parameters {
             if parameter.required && !resolved.values.contains_key(&parameter.key) {
-                resolved.diagnostics.push(SchemaDiagnostic::new(
+                resolved.diagnostics.push(self.diagnostic(
                     SchemaDiagnosticCode::MissingParameter,
                     parameter.key.clone(),
                     format!("params.{}", parameter.key),
+                    None,
                 ));
             }
         }
@@ -1996,27 +2083,30 @@ impl ModelParameterSchema {
             match self.parameter(key) {
                 Some(parameter) => {
                     if parameter.value_type.normalize(value).is_none() {
-                        diagnostics.push(SchemaDiagnostic::new(
+                        diagnostics.push(self.diagnostic(
                             SchemaDiagnosticCode::InvalidValue,
                             key.clone(),
                             format!("params.{key}"),
+                            Some(value),
                         ));
                     }
                 }
                 None if self.allow_unknown_parameters => {}
-                None => diagnostics.push(SchemaDiagnostic::new(
+                None => diagnostics.push(self.diagnostic(
                     SchemaDiagnosticCode::UnknownParameter,
                     key.clone(),
                     format!("params.{key}"),
+                    Some(value),
                 )),
             }
         }
         for parameter in &self.parameters {
             if parameter.required && !provided.contains_key(&parameter.key) {
-                diagnostics.push(SchemaDiagnostic::new(
+                diagnostics.push(self.diagnostic(
                     SchemaDiagnosticCode::MissingParameter,
                     parameter.key.clone(),
                     format!("params.{}", parameter.key),
+                    None,
                 ));
             }
         }
@@ -2181,12 +2271,50 @@ impl SchemaDiagnosticCode {
     }
 }
 
+const MAX_SCHEMA_DIAGNOSTIC_LABEL_CHARS: usize = 128;
+const MAX_SCHEMA_DIAGNOSTIC_VALUE_CHARS: usize = 128;
+const MAX_SCHEMA_DIAGNOSTIC_ALLOWED_VALUES: usize = 24;
+const MAX_SCHEMA_DIAGNOSTIC_ALLOWED_VALUE_CHARS: usize = 64;
+
+fn bounded_schema_detail_text(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let mut truncated: String = text
+        .chars()
+        .take(max_chars.saturating_sub(1))
+        .collect();
+    truncated.push('…');
+    truncated
+}
+
+fn schema_detail_value(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Number(_) | Value::Bool(_) => scalar_text(value).unwrap_or_else(|| value.to_string()),
+        Value::Null | Value::Array(_) | Value::Object(_) => value.to_string(),
+    }
+}
+
+fn format_schema_detail_number(value: f64) -> String {
+    if value.fract() == 0.0 {
+        format!("{value:.0}")
+    } else {
+        value.to_string()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SchemaDiagnostic {
     pub code: SchemaDiagnosticCode,
     pub parameter: String,
     pub location: String,
+    pub label: Option<String>,
+    pub value: Option<String>,
+    pub allowed_values: Vec<String>,
+    pub minimum: Option<String>,
+    pub maximum: Option<String>,
 }
 
 impl SchemaDiagnostic {
@@ -2199,6 +2327,23 @@ impl SchemaDiagnostic {
             code,
             parameter: parameter.into(),
             location: location.into(),
+            label: None,
+            value: None,
+            allowed_values: Vec::new(),
+            minimum: None,
+            maximum: None,
+        }
+    }
+
+    pub fn expected_text(&self) -> Option<String> {
+        if !self.allowed_values.is_empty() {
+            return Some(self.allowed_values.join(", "));
+        }
+        match (&self.minimum, &self.maximum) {
+            (Some(minimum), Some(maximum)) => Some(format!("{minimum}–{maximum}")),
+            (Some(minimum), None) => Some(format!("≥{minimum}")),
+            (None, Some(maximum)) => Some(format!("≤{maximum}")),
+            (None, None) => None,
         }
     }
 }

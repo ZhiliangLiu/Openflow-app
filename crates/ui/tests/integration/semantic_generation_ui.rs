@@ -3,11 +3,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use app::FinishReason;
-use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TestAppHarness, TextEvent};
+use app::test_support::{
+    ScriptedMediaProvider, ScriptedTextProvider, ScriptedTextStep, TestAppHarness, TextEvent,
+};
 use app::{
-    AppHandle, CanvasDocument, CreativeDefaults, ModelConfig, NewSemanticProject, NodeId,
-    NodeLayout, Point, Protocol, ProviderConfig, SemanticCanvasEdit, NodeKey, SymbolId,
-    SymbolScope, TextProviderChange, ViewPatch, WorkspacePath,
+    AppHandle, CanvasDocument, CreativeDefaults, MediaType, ModelConfig, NewSemanticProject,
+    NodeId, NodeLayout, Point, Protocol, ProviderConfig, ProviderDescriptor, ProviderModel,
+    ProviderModelType, SemanticCanvasEdit, NodeKey, SymbolId, SymbolScope, TextProviderChange,
+    ViewPatch, WorkspacePath,
 };
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, px, size};
@@ -19,7 +22,7 @@ use ui::canvas::candidate_strip::{
 use ui::canvas::nodes::semantic::{
     ProjectionPurpose, SemanticCanvasActions, SemanticCardStatus, project_semantic_canvas,
 };
-use ui::canvas::run_bar::{RunBar, RunBarPhase};
+use ui::canvas::run_bar::{RunBar, RunBarPhase, RunBarReason};
 use ui::state::{AppState, UiPreferences};
 use ui::workspace::WorkspaceTabTarget;
 use ui::workspace::semantic_inspector::SemanticInspector;
@@ -754,6 +757,75 @@ fn candidate_strip_reports_running_when_opened_during_an_active_generation(
     window.update(|_, cx| {
         assert!(!state.read(cx).node_is_generating(&node));
         assert_eq!(strip.read(cx).phase(), CandidateStripPhase::Idle);
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn run_bar_marks_invalid_parameter_entries_blocked_and_disables_run_modes(
+    cx: &mut TestAppContext,
+) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    let mut descriptor = ProviderDescriptor::new("studio", "Studio", "1.0.0");
+    descriptor.requires_secret = false;
+    descriptor.models = vec![ProviderModel::new(
+        "image-preview",
+        "Image Preview",
+        ProviderModelType::Image,
+    )];
+    harness.install_media_provider(Arc::new(
+        ScriptedMediaProvider::new(descriptor).with_enum_parameter(
+            "image-preview",
+            MediaType::Image,
+            "resolution",
+            Some("Resolution"),
+            &["1080p", "720p"],
+            Some("1080p"),
+            true,
+        ),
+    ));
+    write_file(
+        &handle,
+        &runtime,
+        "canvases/main/nodes/bad-param.xml",
+        r#"<image-gen id="bad-param" name="Bad Param">
+  <params provider="studio" model="image-preview" resolution="768p" />
+  <prompt>paint a doorway</prompt>
+</image-gen>
+"#,
+    );
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (bar, window) = cx.add_window_view(|_, cx| RunBar::new(state, cx));
+    window.update(|_, cx| {
+        bar.update(cx, |bar, cx| {
+            bar.set_targets(vec![canvas_node("bad-param")], cx);
+            bar.plan(cx);
+        });
+    });
+    advance_to(&runtime, window, &bar, RunBarPhase::Planned);
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        bar.update(cx, |bar, _| {
+            let plan = bar.plan_view().expect("plan");
+            assert_eq!(plan.runnable_count(), 0);
+            let entry = &plan.layers[0][0];
+            assert_eq!(entry.reason, RunBarReason::Blocked);
+            let detail = entry
+                .detail
+                .as_ref()
+                .expect("diagnostic detail")
+                .to_string();
+            assert!(detail.contains("768p"), "{detail}");
+            assert!(detail.contains("1080p"), "{detail}");
+        });
+        assert_eq!(window.find("run-bar-automatic").disabled(), Some(true));
+        assert_eq!(window.find("run-bar-step").disabled(), Some(true));
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

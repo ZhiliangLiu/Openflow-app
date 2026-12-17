@@ -66,6 +66,8 @@ pub enum RunBarReason {
     Locked,
     FreshOutput,
     Skipped,
+    Blocked,
+    WaitingUpstream,
 }
 
 impl RunBarReason {
@@ -79,14 +81,17 @@ impl RunBarReason {
             Self::Locked => "node.run_bar.reason.locked",
             Self::FreshOutput => "node.run_bar.reason.fresh",
             Self::Skipped => "node.run_bar.reason.skipped",
+            Self::Blocked => "node.run_bar.reason.blocked",
+            Self::WaitingUpstream => "node.run_bar.reason.waiting_upstream",
         }
     }
 
     pub fn tone(self) -> StatusTone {
         match self {
-            Self::Scheduled { .. } => StatusTone::Info,
+            Self::Scheduled { .. } | Self::WaitingUpstream => StatusTone::Info,
             Self::Reused | Self::FreshOutput => StatusTone::Neutral,
             Self::Locked | Self::Skipped => StatusTone::Warning,
+            Self::Blocked => StatusTone::Danger,
         }
     }
 }
@@ -115,6 +120,14 @@ pub struct RunBarPlan {
 impl RunBarPlan {
     pub fn scheduled_count(&self) -> usize {
         self.layers.iter().map(Vec::len).sum()
+    }
+
+    pub fn runnable_count(&self) -> usize {
+        self.layers
+            .iter()
+            .flatten()
+            .filter(|entry| !matches!(entry.reason, RunBarReason::Blocked))
+            .count()
     }
 }
 
@@ -238,12 +251,24 @@ pub fn plan_view(quote: &app::RunQuote, app_state: &AppState) -> RunBarPlan {
     let mut scheduled: BTreeMap<app::NodeKey, RunBarEntry> = BTreeMap::new();
     let mut plan = RunBarPlan::default();
     for entry in quote.entries() {
-        let reason = reason_label(entry.reason());
+        let waiting_for_upstream = matches!(entry.quote(), app::RunQuoteState::PendingUpstream);
+        let has_error = entry.diagnostics().iter().any(|diagnostic| diagnostic.has_error());
+        let reason = match reason_label(entry.reason()) {
+            RunBarReason::Scheduled { .. } if has_error && waiting_for_upstream => {
+                RunBarReason::WaitingUpstream
+            }
+            RunBarReason::Scheduled { .. } if has_error => RunBarReason::Blocked,
+            reason => reason,
+        };
         let provider_price = entry.quote().price();
         let price = provider_price.map(|price| SharedString::from(price.price.clone()));
         let price_amount = provider_price.and_then(|price| price.total_amount);
-        let waiting_for_upstream = matches!(entry.quote(), app::RunQuoteState::PendingUpstream);
-        let detail = entry.diagnostics().first().map(format_diagnostic);
+        let detail = entry
+            .diagnostics()
+            .iter()
+            .find(|diagnostic| diagnostic.has_error())
+            .or_else(|| entry.diagnostics().first())
+            .map(format_diagnostic);
         let row = RunBarEntry {
             node: entry.node().id().clone(),
             name: name(entry.node()),
@@ -255,7 +280,9 @@ pub fn plan_view(quote: &app::RunQuote, app_state: &AppState) -> RunBarPlan {
             diagnostics: entry.diagnostics().len(),
         };
         match reason {
-            RunBarReason::Scheduled { .. } => {
+            RunBarReason::Scheduled { .. }
+            | RunBarReason::Blocked
+            | RunBarReason::WaitingUpstream => {
                 scheduled.insert(entry.node().clone(), row);
             }
             RunBarReason::Locked
@@ -1026,6 +1053,12 @@ impl RunBar {
     fn entry_row(&self, entry: &RunBarEntry, cx: &App) -> AnyElement {
         let theme = cx.global::<AppTheme>();
         let reason = t!(entry.reason.label_key()).into_owned();
+        let blocked = matches!(entry.reason, RunBarReason::Blocked);
+        let reason_color = if blocked {
+            theme.colors.status.danger
+        } else {
+            theme.colors.text.muted
+        };
         let locate = self.locate.clone();
         let node = entry.node.clone();
         h_flex()
@@ -1055,13 +1088,13 @@ impl RunBar {
                     )
                     .child(
                         typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
-                            .text_color(theme.colors.text.muted)
+                            .text_color(reason_color)
                             .child(reason),
                     )
                     .when_some(entry.detail.clone(), |column, detail| {
                         column.child(
                             typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
-                                .text_color(theme.colors.text.muted)
+                                .text_color(reason_color)
                                 .child(detail),
                         )
                     }),
@@ -1205,6 +1238,12 @@ impl Render for RunBar {
             .eq(&RunBarPhase::Planned)
             .then(|| self.plan.as_ref().map(|plan| self.plan_body(plan, cx)))
             .flatten();
+        let planned_can_run = self
+            .plan
+            .as_ref()
+            .is_some_and(|plan| plan.runnable_count() > 0);
+        let blocked_hint =
+            SharedString::from(t!("node.run_bar.blocked_hint").into_owned());
         let requote_body = self.requote.as_ref().map(|requote| {
             let requoted = plan_view(&requote.quote, self.app_state.read(cx));
             (requoted.scheduled_count(), self.plan_body(&requoted, cx))
@@ -1363,39 +1402,43 @@ impl Render for RunBar {
                                 bar.child(scrollable_body("run-bar-plan-scroll", body, window, cx))
                             })
                             .when(self.phase == RunBarPhase::Planned, |bar| {
+                                let automatic = action_button_sized(
+                                    "run-bar-automatic",
+                                    planned_can_run,
+                                    ComponentSize::Small,
+                                    cx,
+                                )
+                                .label(t!("node.run_bar.automatic"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.start_automatic(cx);
+                                }));
+                                let automatic = if planned_can_run {
+                                    automatic
+                                } else {
+                                    automatic.tooltip(blocked_hint.clone())
+                                };
+                                let step = action_button_sized(
+                                    "run-bar-step",
+                                    planned_can_run,
+                                    ComponentSize::Small,
+                                    cx,
+                                )
+                                .label(t!("node.run_bar.step"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.start_step_gate(cx);
+                                }));
+                                let step = if planned_can_run {
+                                    step
+                                } else {
+                                    step.tooltip(blocked_hint.clone())
+                                };
                                 bar.child(
                                     h_flex()
                                         .w_full()
                                         .flex_wrap()
                                         .gap(theme.style.space.control_gap)
-                                        .child(
-                                            action_button_sized(
-                                                "run-bar-automatic",
-                                                true,
-                                                ComponentSize::Small,
-                                                cx,
-                                            )
-                                            .label(t!("node.run_bar.automatic"))
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.start_automatic(cx);
-                                                }),
-                                            ),
-                                        )
-                                        .child(
-                                            action_button_sized(
-                                                "run-bar-step",
-                                                true,
-                                                ComponentSize::Small,
-                                                cx,
-                                            )
-                                            .label(t!("node.run_bar.step"))
-                                            .on_click(
-                                                cx.listener(|this, _, _, cx| {
-                                                    this.start_step_gate(cx);
-                                                }),
-                                            ),
-                                        ),
+                                        .child(automatic)
+                                        .child(step),
                                 )
                             })
                             .when(self.phase == RunBarPhase::Running, |bar| {

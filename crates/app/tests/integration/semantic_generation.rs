@@ -88,6 +88,49 @@ fn document() -> &'static str {
 }
 
 #[tokio::test]
+async fn invalid_generation_parameter_carries_schema_detail_in_the_plan() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) =
+        start_with_ports(&temp, semantic_ports(Arc::new(TestFacts::new()), provider)).await;
+    let directory = temp.path().join("parameter-detail");
+    create_semantic_project(&handle, &directory, "parameter-detail").await;
+    write_text(
+        &handle,
+        "canvases/main/nodes/bad-param.xml",
+        r#"<image-gen id="bad-param" name="Bad Param">
+  <params provider="studio" model="image-preview" resolution="768p" />
+  <prompt>paint a doorway</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    let quote = plan(&handle, vec![node_key("bad-param")])
+        .await
+        .expect("plan invalid parameter");
+    let entry = quote
+        .entries()
+        .iter()
+        .find(|entry| entry.node() == &node_key("bad-param"))
+        .expect("target entry");
+    assert_eq!(entry.diagnostics().len(), 1);
+    let diagnostic = &entry.diagnostics()[0];
+    assert_eq!(diagnostic.code().as_str(), "providers.parameter_invalid");
+    assert_eq!(diagnostic.field(), Some("resolution"));
+    assert_eq!(diagnostic.value(), Some("768p"));
+    assert_eq!(diagnostic.expected(), Some("1080p, 720p"));
+    assert_eq!(
+        diagnostic.allowed_values(),
+        &["1080p".to_owned(), "720p".to_owned()]
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn plan_rejects_unknown_targets_and_non_generation_nodes() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;

@@ -2472,8 +2472,19 @@ fn reference_concept(category: ReferenceCategory) -> Concept {
 }
 
 pub fn diagnostic_key(code: &str) -> String {
+    if code.starts_with("providers.") {
+        return format!("semantic_diagnostics.{code}");
+    }
     let bare = code.strip_prefix("project_model.").unwrap_or(code);
     format!("semantic_diagnostics.project_model.{bare}")
+}
+
+fn localized_list_separator() -> &'static str {
+    if rust_i18n::locale().starts_with("zh") {
+        "、"
+    } else {
+        ", "
+    }
 }
 
 pub fn format_diagnostic(diagnostic: &app::Diagnostic) -> String {
@@ -2481,6 +2492,12 @@ pub fn format_diagnostic(diagnostic: &app::Diagnostic) -> String {
         let mut params = Map::new();
         if let Some(field) = diagnostic.field() {
             params.insert("field".to_owned(), Value::String(field.to_owned()));
+        }
+        if let Some(label) = diagnostic.label() {
+            params.insert("label".to_owned(), Value::String(label.to_owned()));
+        }
+        if let Some(value) = diagnostic.value() {
+            params.insert("value".to_owned(), Value::String(value.to_owned()));
         }
         if let Some(expected) = diagnostic.expected() {
             params.insert("expected".to_owned(), Value::String(expected.to_owned()));
@@ -2496,17 +2513,39 @@ pub fn format_diagnostic(diagnostic: &app::Diagnostic) -> String {
             None => message,
         };
     }
+    let expected = if diagnostic.allowed_values().is_empty() {
+        diagnostic.expected().map(str::to_owned)
+    } else {
+        Some(diagnostic.allowed_values().join(localized_list_separator()))
+    };
     format_diagnostic_parts(
         diagnostic.code().as_str(),
         diagnostic.field(),
-        diagnostic.expected(),
+        diagnostic.label(),
+        diagnostic.value(),
+        expected.as_deref(),
     )
 }
 
 pub fn format_diagnostic_error(error: &app::AppError) -> String {
     let field = error_param(error, "field").or_else(|| error_param(error, "parameter"));
-    let expected = error_param(error, "expected");
-    format_diagnostic_parts(error.code().as_str(), field.as_deref(), expected.as_deref())
+    let label = error_param(error, "label");
+    let value = error_param(error, "value");
+    let expected = error_param(error, "allowed_values")
+        .map(|values| {
+            values
+                .split(", ")
+                .collect::<Vec<_>>()
+                .join(localized_list_separator())
+        })
+        .or_else(|| error_param(error, "expected"));
+    format_diagnostic_parts(
+        error.code().as_str(),
+        field.as_deref(),
+        label.as_deref(),
+        value.as_deref(),
+        expected.as_deref(),
+    )
 }
 
 fn error_param(error: &app::AppError, key: &str) -> Option<String> {
@@ -2518,16 +2557,31 @@ fn error_param(error: &app::AppError, key: &str) -> Option<String> {
     }
 }
 
-pub(crate) fn format_diagnostic_parts(code: &str, field: Option<&str>, expected: Option<&str>) -> String {
+pub(crate) fn format_diagnostic_parts(
+    code: &str,
+    field: Option<&str>,
+    label: Option<&str>,
+    value: Option<&str>,
+    expected: Option<&str>,
+) -> String {
     let key = diagnostic_key(code);
-    let field = field.filter(|value| !value.is_empty());
-    let expected = expected.filter(|value| !value.is_empty());
-    let message = match (field, expected) {
-        (Some(field), Some(expected)) => t!(&key, field = field, expected = expected).into_owned(),
-        (Some(field), None) => t!(&key, field = field).into_owned(),
-        (None, Some(expected)) => t!(&key, expected = expected).into_owned(),
-        (None, None) => t!(&key).into_owned(),
-    };
+    let field = label
+        .filter(|value| !value.is_empty())
+        .or_else(|| field.filter(|value| !value.is_empty()))
+        .unwrap_or("%{field}");
+    let value = value
+        .filter(|value| !value.is_empty())
+        .unwrap_or("%{value}");
+    let expected = expected
+        .filter(|value| !value.is_empty())
+        .unwrap_or("%{expected}");
+    let message = t!(
+        &key,
+        field = field,
+        value = value,
+        expected = expected
+    )
+    .into_owned();
     if message == key || message.contains("translation missing") {
         return t!("semantic_diagnostics.project_model.unknown", code = code).into_owned();
     }
@@ -2543,7 +2597,7 @@ pub(crate) fn format_diagnostic_parts(code: &str, field: Option<&str>, expected:
 }
 
 pub fn diagnostic_message(code: &str) -> String {
-    format_diagnostic_parts(code, None, None)
+    format_diagnostic_parts(code, None, None, None, None)
 }
 
 pub fn reference_addresses(source: &str) -> Vec<String> {
@@ -3395,6 +3449,100 @@ mod tests {
             diagnostic_key("invalid_xml"),
             "semantic_diagnostics.project_model.invalid_xml"
         );
+        assert_eq!(
+            diagnostic_key("providers.parameter_invalid"),
+            "semantic_diagnostics.providers.parameter_invalid"
+        );
+    }
+
+    #[test]
+    fn provider_schema_diagnostic_codes_have_localized_messages() {
+        for code in [
+            "providers.parameter_invalid",
+            "providers.parameter_unknown",
+            "providers.parameter_missing",
+            "providers.parameter_combination",
+            "providers.parameter_invalid_default",
+            "providers.schema_unavailable",
+            "providers.slot_unavailable",
+            "providers.slot_count",
+            "providers.slot_media_type",
+            "providers.negative_prompt_unsupported",
+            "providers.unsupported_request",
+            "providers.mutually_exclusive_roles",
+        ] {
+            let diagnostic = Diagnostic::new(
+                DiagnosticCode::new(code),
+                Severity::Error,
+                0..0,
+                String::new(),
+            )
+            .with_field("resolution")
+            .with_value("768p")
+            .with_expected("720p");
+            for locale in [
+                crate::i18n::LocalePreference::En,
+                crate::i18n::LocalePreference::ZhCn,
+            ] {
+                let _locale_guard = crate::i18n::scope_locale(locale, None);
+                let message = format_diagnostic(&diagnostic);
+                assert!(!message.contains("%{"), "{code}: {message}");
+                assert!(
+                    !message.contains("could not be checked")
+                        && !message.contains("无法检查该引用"),
+                    "{code}: {message}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn format_diagnostic_renders_provider_parameter_details() {
+        let diagnostic = Diagnostic::new(
+            DiagnosticCode::new("providers.parameter_invalid"),
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("resolution")
+        .with_label("Resolution")
+        .with_value("768p")
+        .with_allowed_values(vec![
+            "4k".to_owned(),
+            "1080p".to_owned(),
+            "720p".to_owned(),
+            "360p".to_owned(),
+        ]);
+        {
+            let _locale_guard =
+                crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+            assert_eq!(
+                format_diagnostic(&diagnostic),
+                "Resolution 768p 当前模型不支持，可选：4k、1080p、720p、360p"
+            );
+        }
+        {
+            let _locale_guard =
+                crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+            assert_eq!(
+                format_diagnostic(&diagnostic),
+                "Resolution \"768p\" is not supported by the current model; allowed: 4k, 1080p, 720p, 360p"
+            );
+        }
+        let range = Diagnostic::new(
+            DiagnosticCode::new("providers.parameter_invalid"),
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("steps")
+        .with_value("99")
+        .with_expected("1–10");
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        assert_eq!(
+            format_diagnostic(&range),
+            "steps \"99\" is not supported by the current model; allowed: 1–10"
+        );
     }
 
     #[test]
@@ -3412,6 +3560,29 @@ mod tests {
             diagnostic_message("project_model.ref.unknown_code"),
             "translation missing"
         );
+    }
+
+    #[test]
+    fn provider_schema_codes_resolve_without_parameters() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        for code in [
+            "providers.parameter_invalid",
+            "providers.parameter_unknown",
+            "providers.parameter_missing",
+            "providers.parameter_combination",
+            "providers.parameter_invalid_default",
+            "providers.schema_unavailable",
+            "providers.slot_unavailable",
+            "providers.slot_count",
+            "providers.slot_media_type",
+            "providers.negative_prompt_unsupported",
+            "providers.unsupported_request",
+            "providers.mutually_exclusive_roles",
+        ] {
+            let message = diagnostic_message(code);
+            assert!(!message.contains("%{"), "{code}: {message}");
+            assert!(!message.contains("could not be checked"), "{code}: {message}");
+        }
     }
 
     #[test]

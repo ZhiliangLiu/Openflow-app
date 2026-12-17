@@ -565,6 +565,7 @@ pub enum ParameterValueType {
 }
 pub struct ParameterSpec {
     pub key: String,
+    pub label: Option<String>,
     pub value_type: ParameterValueType,
     pub default: Option<Value>,
     pub required: bool,
@@ -606,7 +607,16 @@ pub struct CreativeValues {
     pub frames_per_second: Option<u32>,
     pub language: Option<String>,
 }
-pub struct SchemaDiagnostic { pub code: SchemaDiagnosticCode, pub parameter: String, pub location: String }
+pub struct SchemaDiagnostic {
+    pub code: SchemaDiagnosticCode,
+    pub parameter: String,
+    pub location: String,
+    pub label: Option<String>,
+    pub value: Option<String>,
+    pub allowed_values: Vec<String>,
+    pub minimum: Option<String>,
+    pub maximum: Option<String>,
+}
 pub enum ParameterOrigin { SchemaDefault, CreativeDefault, ExplicitOverride }
 pub struct ResolvedParameters {
     pub values: Map<String, Value>,

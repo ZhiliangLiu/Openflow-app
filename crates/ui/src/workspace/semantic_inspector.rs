@@ -21,7 +21,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use project_model::{
-    BoundSlot, GenerationKind, SelectorValue, SlotSource,
+    BoundSlot, Diagnostic, DiagnosticCode, GenerationKind, SelectorValue, Severity, SlotSource,
     SlotTransform, SymbolId, completion_context,
 };
 use rich_text::{EditorEvent, RichTextEditor};
@@ -627,6 +627,7 @@ pub struct SemanticInspector {
     generation_schema_error: Option<SharedString>,
     generation_busy: bool,
     generation_error: Option<SharedString>,
+    generation_notice: Option<SharedString>,
     incompatible_params: BTreeSet<String>,
     thumbnails: Entity<ThumbnailCache>,
     extraction: Entity<ExtractionService>,
@@ -970,6 +971,7 @@ impl SemanticInspector {
             generation_schema_error: None,
             generation_busy: false,
             generation_error: None,
+            generation_notice: None,
             incompatible_params: BTreeSet::new(),
             thumbnails,
             extraction,
@@ -1831,6 +1833,7 @@ impl SemanticInspector {
         self.generation_schema_error = None;
         self.generation_busy = false;
         self.generation_error = None;
+        self.generation_notice = None;
         self.generation_kind = None;
         self.generation_params_expanded = true;
         self.incompatible_params.clear();
@@ -9781,6 +9784,7 @@ impl SemanticInspector {
             self.generation_preview_expanded = false;
             self.incompatible_params.clear();
             self.generation_error = None;
+            self.generation_notice = None;
             self.inputs_frame_editor = None;
             self.inputs_error = None;
             self.generation_params_expanded = true;
@@ -10320,6 +10324,9 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.saving || self.generation_busy {
+            return;
+        }
         let Some(recipe) = self.generation_recipe.clone() else {
             return;
         };
@@ -10328,12 +10335,59 @@ impl SemanticInspector {
             self.sync_generation_selects(&provider, &model, window, cx);
             return;
         }
+        let Some(node) = self.generation_node_id() else {
+            return;
+        };
+        let node_address = self.generation_node.clone();
+        let node_key = self.app_state.read(cx).node_key(&node);
+        let handle = self.app_state.read(cx).handle().clone();
         self.generation_schema = None;
         self.generation_schema_error = None;
         self.generation_param_inputs.clear();
         self.incompatible_params.clear();
+        self.generation_error = None;
+        self.generation_notice = None;
+        self.saving = true;
+        self.generation_busy = true;
         self.sync_generation_selects(&provider, &model, window, cx);
-        self.commit_generation_recipe(next, window, cx);
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let schema = handle
+                .semantic_model_schema_for(node_key, provider.clone(), model.clone())
+                .await
+                .ok();
+            if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+                if inspector.generation_node != node_address {
+                    inspector.saving = false;
+                    inspector.generation_busy = false;
+                    return;
+                }
+                let Some(current) = inspector.generation_recipe.clone() else {
+                    inspector.saving = false;
+                    inspector.generation_busy = false;
+                    return;
+                };
+                if current.provider != recipe.provider || current.model != recipe.model {
+                    inspector.saving = false;
+                    inspector.generation_busy = false;
+                    return;
+                }
+                inspector.saving = false;
+                inspector.generation_busy = false;
+                let switched = current.with_model(&provider, &model);
+                let (next, notice) = match schema {
+                    Some(schema) => {
+                        let (next, changes) = reset_parameters_for_schema(&switched, &schema);
+                        (next, parameter_reset_notice(&changes))
+                    }
+                    None => (switched, None),
+                };
+                inspector.commit_generation_recipe_with_notice(next, notice, window, cx);
+            }) {
+                logging::warn!(reason = ?report, "generation model switch update failed");
+            }
+        })
+        .detach();
     }
 
     fn generation_task_active(&self, cx: &App) -> bool {
@@ -10477,6 +10531,7 @@ impl SemanticInspector {
         self.generation_busy = true;
         self.saving = true;
         self.generation_error = None;
+        self.generation_notice = None;
         self.app_state.update(cx, |state, cx| {
             state.begin_generation_start(node.clone(), cx);
         });
@@ -10528,6 +10583,24 @@ impl SemanticInspector {
                     return;
                 }
             };
+            if let Some(message) = plan_blocking_error(&quote) {
+                if let Err(report) = this.update_in(cx, |inspector, window, cx| {
+                    inspector.generation_busy = false;
+                    inspector.saving = false;
+                    inspector.app_state.update(cx, |state, cx| {
+                        state.end_generation_start(&node, cx);
+                    });
+                    inspector.sync_from_snapshot(window, cx);
+                    inspector.generation_notice = None;
+                    inspector.generation_error = Some(message.clone());
+                    Toast::error(message).push(window, cx);
+                    window.refresh();
+                    cx.notify();
+                }) {
+                    logging::warn!(reason = ?report, "generation blocked update failed");
+                }
+                return;
+            }
             if !generation_plan_can_run_directly(&quote) {
                 if let Err(report) = this.update_in(cx, |inspector, window, cx| {
                     inspector.generation_busy = false;
@@ -10536,6 +10609,12 @@ impl SemanticInspector {
                         state.end_generation_start(&node, cx);
                     });
                     inspector.sync_from_snapshot(window, cx);
+                    inspector.generation_error = None;
+                    inspector.generation_notice = Some(
+                        t!("workspace.inspector.generation.confirmation_in_run_bar")
+                            .into_owned()
+                            .into(),
+                    );
                     cx.emit(SemanticInspectorEvent::RunGeneration {
                         node: node.as_str().to_owned(),
                     });
@@ -10719,6 +10798,16 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.commit_generation_recipe_with_notice(recipe, None, window, cx);
+    }
+
+    fn commit_generation_recipe_with_notice(
+        &mut self,
+        recipe: GenerationRecipe,
+        notice: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(node) = self.generation_node_id() else {
             return;
         };
@@ -10752,6 +10841,7 @@ impl SemanticInspector {
         let handle = self.app_state.read(cx).handle().clone();
         self.generation_busy = true;
         self.generation_error = None;
+        self.generation_notice = None;
         self.saving = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -10765,6 +10855,9 @@ impl SemanticInspector {
                     Ok(_) => {
                         inspector.sync_from_snapshot(window, cx);
                         inspector.refresh_preview_if_needed(window, cx);
+                        if let Some(notice) = notice {
+                            Toast::info(notice).push(window, cx);
+                        }
                     }
                     Err(error) => {
                         inspector.generation_error = Some(generation_error_text(&error));
@@ -11414,6 +11507,181 @@ fn generation_outcome_error(
         | app::RunDisposition::Cancelled => None,
         _ => None,
     }
+}
+
+fn plan_blocking_error(quote: &app::RunQuote) -> Option<SharedString> {
+    let messages = quote
+        .entries()
+        .iter()
+        .filter(|entry| !matches!(entry.quote(), app::RunQuoteState::PendingUpstream))
+        .flat_map(|entry| entry.diagnostics())
+        .filter(|diagnostic| diagnostic.has_error())
+        .map(format_diagnostic)
+        .filter(|message| !message.is_empty())
+        .collect::<Vec<_>>();
+    (!messages.is_empty()).then(|| SharedString::from(messages.join(" · ")))
+}
+
+fn localized_list_separator() -> &'static str {
+    if rust_i18n::locale().starts_with("zh") {
+        "、"
+    } else {
+        ", "
+    }
+}
+
+fn format_parameter_bound(value: f64, integer: bool) -> String {
+    if integer || value.fract() == 0.0 {
+        crate::format::integer(value.round() as i64)
+    } else {
+        value.to_string()
+    }
+}
+
+fn parameter_expected_text(field: &app::SemanticModelParameter) -> Option<String> {
+    if !field.allowed_values().is_empty() {
+        return Some(field.allowed_values().join(localized_list_separator()));
+    }
+    let minimum = field.minimum();
+    let maximum = field.maximum();
+    if minimum.is_some() || maximum.is_some() {
+        let integer = field.value_type() == app::SemanticModelParameterType::Integer;
+        return match (minimum, maximum) {
+            (Some(minimum), Some(maximum)) => Some(format!(
+                "{}–{}",
+                format_parameter_bound(minimum, integer),
+                format_parameter_bound(maximum, integer)
+            )),
+            (Some(minimum), None) => Some(format!(
+                "≥{}",
+                format_parameter_bound(minimum, integer)
+            )),
+            (None, Some(maximum)) => Some(format!(
+                "≤{}",
+                format_parameter_bound(maximum, integer)
+            )),
+            (None, None) => None,
+        };
+    }
+    if field.value_type() == app::SemanticModelParameterType::Boolean {
+        return Some(["true", "false"].join(localized_list_separator()));
+    }
+    field.maximum_characters().map(|maximum| {
+        t!(
+            "workspace.inspector.generation.max_characters",
+            count = crate::format::integer(maximum as i64)
+        )
+        .into_owned()
+    })
+}
+
+fn parameter_invalid_message(field: &app::SemanticModelParameter, value: &str) -> String {
+    let mut diagnostic = Diagnostic::new(
+        DiagnosticCode::new("providers.parameter_invalid"),
+        Severity::Error,
+        0..0,
+        String::new(),
+    )
+    .with_field(field.key())
+    .with_value(value.trim());
+    if let Some(label) = field.label() {
+        diagnostic = diagnostic.with_label(label);
+    }
+    if !field.allowed_values().is_empty() {
+        diagnostic = diagnostic.with_allowed_values(field.allowed_values().to_vec());
+    }
+    if let Some(expected) = parameter_expected_text(field) {
+        diagnostic = diagnostic.with_expected(expected);
+    }
+    format_diagnostic(&diagnostic)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ParameterReset {
+    Changed {
+        parameter: String,
+        old_value: String,
+        new_value: String,
+    },
+    Removed {
+        parameter: String,
+        old_value: String,
+    },
+}
+
+fn reset_parameters_for_schema(
+    recipe: &GenerationRecipe,
+    schema: &app::SemanticModelSchema,
+) -> (GenerationRecipe, Vec<ParameterReset>) {
+    let mut params = Vec::with_capacity(recipe.params().len());
+    let mut changes = Vec::new();
+    for (key, value) in recipe.params() {
+        let Some(field) = schema
+            .parameters()
+            .iter()
+            .find(|field| field.key() == key)
+        else {
+            params.push((key.clone(), value.clone()));
+            continue;
+        };
+        if parameter_value_compatible(field, value) {
+            params.push((key.clone(), value.clone()));
+            continue;
+        }
+        if let Some(default) = field.default_value() {
+            if default != value {
+                params.push((key.clone(), default.to_owned()));
+                changes.push(ParameterReset::Changed {
+                    parameter: field.display_name().to_owned(),
+                    old_value: value.clone(),
+                    new_value: default.to_owned(),
+                });
+            } else {
+                params.push((key.clone(), value.clone()));
+            }
+        } else {
+            changes.push(ParameterReset::Removed {
+                parameter: field.display_name().to_owned(),
+                old_value: value.clone(),
+            });
+        }
+    }
+    (recipe.with_params(params), changes)
+}
+
+fn parameter_reset_notice(changes: &[ParameterReset]) -> Option<SharedString> {
+    if changes.is_empty() {
+        return None;
+    }
+    let changes = changes
+        .iter()
+        .map(|change| match change {
+            ParameterReset::Changed {
+                parameter,
+                old_value,
+                new_value,
+            } => t!(
+                "workspace.inspector.generation.params_reset_set",
+                parameter = parameter.clone(),
+                old = old_value.clone(),
+                new = new_value.clone()
+            )
+            .into_owned(),
+            ParameterReset::Removed {
+                parameter,
+                old_value,
+            } => t!(
+                "workspace.inspector.generation.params_reset_removed",
+                parameter = parameter.clone(),
+                old = old_value.clone()
+            )
+            .into_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    Some(SharedString::from(
+        t!("workspace.inspector.generation.params_reset", changes = changes).into_owned(),
+    ))
 }
 
 fn diagnostic_reference(
@@ -13252,10 +13520,23 @@ impl SemanticInspector {
                 .map(|field| {
                     let input = self.generation_param_inputs.get(field.key()).cloned();
                     let incompatible = self.incompatible_params.contains(field.key());
+                    let current = input
+                        .as_ref()
+                        .map(|input| input.read(cx).value().trim().to_owned())
+                        .unwrap_or_else(|| {
+                            field.default_value().unwrap_or_default().to_owned()
+                        });
+                    let invalid_value = !parameter_value_compatible(field, &current);
+                    let error_message = invalid_value
+                        .then(|| SharedString::from(parameter_invalid_message(field, &current)));
                     let control_kind = parameter_control(field.value_type(), field.allowed_values());
                     let details = schema_details(field, control_kind);
                     let row_id = SharedString::from(format!(
                         "semantic-generation-param-{}",
+                        field.key()
+                    ));
+                    let error_id = SharedString::from(format!(
+                        "semantic-generation-param-{}-error",
                         field.key()
                     ));
                     let label = typography(
@@ -13264,7 +13545,7 @@ impl SemanticInspector {
                         ComponentSize::Small,
                         cx,
                     )
-                    .child(SharedString::from(field.key().to_owned()));
+                    .child(SharedString::from(field.display_name().to_owned()));
                     let details_view = (!details.is_empty()).then(|| {
                         typography(
                             div(),
@@ -13279,32 +13560,47 @@ impl SemanticInspector {
                         })
                         .child(SharedString::from(details))
                     });
-                    let control = input.map(|input| {
-                        self.generation_parameter_control(field, input, window, cx)
+                    let error_view = error_message.map(|message| {
+                        let accessible = message.clone();
+                        typography(
+                            div(),
+                            TypographyRole::Caption,
+                            ComponentSize::Small,
+                            cx,
+                        )
+                        .id(error_id)
+                        .test_support()
+                        .aria_label(accessible)
+                        .text_color(theme.colors.status.danger)
+                        .child(message)
                     });
-                    if control_kind == ParameterControl::Input {
+                    let control = input.map(|input| {
+                        self.generation_parameter_control(
+                            field,
+                            input,
+                            invalid_value,
+                            window,
+                            cx,
+                        )
+                    });
+                    let header = v_flex()
+                        .min_w_0()
+                        .gap(theme.style.space.field_detail_gap)
+                        .when(control_kind != ParameterControl::Input, |column| {
+                            column.flex_1()
+                        })
+                        .child(label)
+                        .when_some(details_view, |column, details| column.child(details));
+                    let row = if control_kind == ParameterControl::Input {
                         v_flex()
-                            .id(row_id)
-                            .test_support()
                             .w_full()
                             .min_w_0()
                             .gap(theme.style.space.field_label_gap)
-                            .child(
-                                v_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .gap(theme.style.space.field_detail_gap)
-                                    .child(label)
-                                    .when_some(details_view, |column, details| {
-                                        column.child(details)
-                                    }),
-                            )
+                            .child(header)
                             .when_some(control, |column, control| column.child(control))
                             .into_any_element()
                     } else {
                         h_flex()
-                            .id(row_id)
-                            .test_support()
                             .w_full()
                             .min_w_0()
                             .min_h(theme.style.space.row_height)
@@ -13312,21 +13608,21 @@ impl SemanticInspector {
                             .items_center()
                             .justify_between()
                             .gap(theme.style.space.control_gap)
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap(theme.style.space.field_detail_gap)
-                                    .child(label)
-                                    .when_some(details_view, |column, details| {
-                                        column.child(details)
-                                    }),
-                            )
+                            .child(header)
                             .when_some(control, |row, control| {
                                 row.child(div().flex_shrink_0().child(control))
                             })
                             .into_any_element()
-                    }
+                    };
+                    v_flex()
+                        .id(row_id)
+                        .test_support()
+                        .w_full()
+                        .min_w_0()
+                        .gap(theme.style.space.field_detail_gap)
+                        .child(row)
+                        .when_some(error_view, |column, error| column.child(error))
+                        .into_any_element()
                 })
                 .collect::<Vec<_>>()
         });
@@ -13749,6 +14045,12 @@ impl SemanticInspector {
                         .child(t!("workspace.inspector.generation.saving")),
                 )
             })
+            .when_some(self.generation_notice.clone(), |panel, notice| {
+                panel.child(
+                    InlineAlert::new("generation-recipe-notice", notice)
+                        .tone(StatusTone::Info),
+                )
+            })
             .when_some(self.generation_error.clone(), |panel, error| {
                 panel.child(
                     InlineAlert::new("generation-recipe-error", error).tone(StatusTone::Danger),
@@ -13761,6 +14063,7 @@ impl SemanticInspector {
         &self,
         field: &app::SemanticModelParameter,
         input: Entity<InputState>,
+        invalid: bool,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -13782,7 +14085,11 @@ impl SemanticInspector {
                     .test_support()
                     .child(
                         typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
-                            .text_color(theme.colors.text.muted)
+                            .text_color(if invalid {
+                                theme.colors.status.danger
+                            } else {
+                                theme.colors.text.muted
+                            })
                             .child(t!(
                                 "workspace.inspector.generation.fixed_value",
                                 value = value
@@ -13860,6 +14167,7 @@ impl SemanticInspector {
                         SelectTrigger::new(control_id("menu-trigger"))
                             .with_size(Size::Small)
                             .disabled(!enabled)
+                            .invalid(invalid)
                             .label(SharedString::from(label))
                             .dropdown_menu(move |menu, _, cx| {
                                 allowed.iter().fold(menu, |menu, value| {
@@ -13886,6 +14194,7 @@ impl SemanticInspector {
                     .into_any_element()
             }
             ParameterControl::Input => InputField::new(&input)
+                .invalid(invalid)
                 .disabled(!enabled)
                 .aria_label(SharedString::from(key.clone()))
                 .w_full()
@@ -16380,10 +16689,13 @@ mod tests {
     use std::sync::Arc;
 
     use app::{
-        CanvasDocument, CanvasNode, CanvasNodeData, MediaContent, MediaNodeKind, NodeId, Point,
-        GenerationKind, RunDisposition, SemanticModelParameterType, Target, WorkspacePath,
+        CanvasDocument, CanvasNode, CanvasNodeData, MediaContent, MediaNodeKind, MediaType, NodeId,
+        Point, GenerationKind, ProviderDescriptor, ProviderModel, ProviderModelType,
+        RunDisposition, SemanticModelParameterType, Target, WorkspacePath,
     };
-    use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TextEvent};
+    use app::test_support::{
+        ScriptedMediaProvider, ScriptedTextProvider, ScriptedTextStep, TextEvent,
+    };
     use app::{FinishReason, ModelConfig, ProviderConfig, Protocol, TextProviderChange};
     use project_model::{Diagnostic, DiagnosticCode, DiagnosticError, Severity, SymbolId};
 
@@ -20272,6 +20584,358 @@ summary: First episode
                 .map(|metadata| metadata.dimensions()),
             Some((6, 4))
         );
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[test]
+    fn parameter_reset_notice_lists_adjusted_parameters() {
+        let changes = vec![
+            super::ParameterReset::Changed {
+                parameter: "分辨率".to_owned(),
+                old_value: "768p".to_owned(),
+                new_value: "720p".to_owned(),
+            },
+            super::ParameterReset::Removed {
+                parameter: "seed".to_owned(),
+                old_value: "99".to_owned(),
+            },
+        ];
+        {
+            let _locale_guard =
+                crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+            let notice = super::parameter_reset_notice(&changes).expect("notice");
+            assert_eq!(
+                notice.as_ref(),
+                "已调整不支持的参数：分辨率 768p → 720p · seed 99 → 已移除"
+            );
+        }
+        {
+            let _locale_guard =
+                crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+            let notice = super::parameter_reset_notice(&changes).expect("notice");
+            assert_eq!(
+                notice.as_ref(),
+                "Adjusted unsupported parameters: 分辨率 768p → 720p · seed 99 → removed"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn switching_model_resets_rejected_parameters_in_one_edit(cx: &mut gpui_kit::TestAppContext) {
+        let project = start_inspector_project(cx);
+        let mut descriptor = ProviderDescriptor::new("studio", "Studio", "1.0.0");
+        descriptor.requires_secret = false;
+        descriptor.models = vec![
+            ProviderModel::new("image-preview", "Image Preview", ProviderModelType::Image),
+            ProviderModel::new("image-compact", "Image Compact", ProviderModelType::Image),
+        ];
+        let provider = Arc::new(
+            ScriptedMediaProvider::new(descriptor)
+                .with_enum_parameter(
+                    "image-preview",
+                    MediaType::Image,
+                    "resolution",
+                    Some("Resolution"),
+                    &["768p", "1080p"],
+                    Some("768p"),
+                    true,
+                )
+                .with_enum_parameter(
+                    "image-preview",
+                    MediaType::Image,
+                    "steps",
+                    None,
+                    &["99", "1"],
+                    Some("99"),
+                    false,
+                )
+                .with_enum_parameter(
+                    "image-preview",
+                    MediaType::Image,
+                    "quality",
+                    None,
+                    &["high", "low"],
+                    Some("high"),
+                    false,
+                )
+                .with_enum_parameter(
+                    "image-compact",
+                    MediaType::Image,
+                    "resolution",
+                    Some("Resolution"),
+                    &["1080p", "720p"],
+                    Some("720p"),
+                    true,
+                )
+                .with_enum_parameter(
+                    "image-compact",
+                    MediaType::Image,
+                    "steps",
+                    None,
+                    &["1", "2"],
+                    None,
+                    false,
+                )
+                .with_enum_parameter(
+                    "image-compact",
+                    MediaType::Image,
+                    "quality",
+                    None,
+                    &["high", "low"],
+                    Some("high"),
+                    false,
+                ),
+        );
+        project.harness.install_media_provider(provider);
+        write_inspector_source(
+            &project,
+            "canvases/main/nodes/adjust.xml",
+            r#"<image-gen id="adjust" name="Adjust">
+  <params provider="studio" model="image-preview" resolution="768p" steps="99" quality="low" custom-flag="keep" />
+  <prompt>paint a doorway</prompt>
+</image-gen>
+"#,
+            cx,
+        );
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("adjust", window, cx));
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            inspector.generation_schema().is_some_and(|schema| {
+                schema.model() == "image-preview" && inspector.is_saving() == false
+            })
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.select_generation_model("image-compact".to_owned(), window, cx);
+            });
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            inspector.generation_recipe().is_some_and(|recipe| {
+                recipe.model() == "image-compact" && !inspector.generation_busy && !inspector.is_saving()
+            }) && inspector
+                .generation_schema()
+                .is_some_and(|schema| schema.model() == "image-compact")
+        });
+        window.update(|_, cx| {
+            let recipe = inspector
+                .read(cx)
+                .generation_recipe()
+                .cloned()
+                .expect("generation recipe");
+            let params = recipe
+                .params()
+                .iter()
+                .cloned()
+                .collect::<std::collections::BTreeMap<_, _>>();
+            assert_eq!(recipe.model(), "image-compact");
+            assert_eq!(
+                params.get("resolution").map(String::as_str),
+                Some("720p")
+            );
+            assert!(!params.contains_key("steps"));
+            assert_eq!(params.get("quality").map(String::as_str), Some("low"));
+            assert_eq!(
+                params.get("custom-flag").map(String::as_str),
+                Some("keep")
+            );
+        });
+        let path = WorkspacePath::parse("canvases/main/nodes/adjust.xml").expect("node path");
+        let saved = project
+            .runtime
+            .block_on(project.harness.handle().read_project_file(&path))
+            .expect("saved recipe");
+        let saved = String::from_utf8(saved).expect("utf8");
+        assert!(saved.contains("model=\"image-compact\""), "{saved}");
+        assert!(saved.contains("resolution=\"720p\""), "{saved}");
+        assert!(!saved.contains("steps="), "{saved}");
+        assert!(saved.contains("quality=\"low\""), "{saved}");
+        assert!(saved.contains("custom-flag=\"keep\""), "{saved}");
+        project
+            .runtime
+            .block_on(project.harness.handle().undo_project())
+            .expect("undo")
+            .expect("undo step");
+        let restored = project
+            .runtime
+            .block_on(project.harness.handle().read_project_file(&path))
+            .expect("restored recipe");
+        let restored = String::from_utf8(restored).expect("utf8");
+        assert!(restored.contains("model=\"image-preview\""), "{restored}");
+        assert!(restored.contains("resolution=\"768p\""), "{restored}");
+        assert!(restored.contains("steps=\"99\""), "{restored}");
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn inspector_shows_blocking_diagnostics_and_field_errors_without_handoff(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let mut descriptor = ProviderDescriptor::new("studio", "Studio", "1.0.0");
+        descriptor.requires_secret = false;
+        descriptor.models = vec![ProviderModel::new(
+            "image-preview",
+            "Image Preview",
+            ProviderModelType::Image,
+        )];
+        let provider = Arc::new(
+            ScriptedMediaProvider::new(descriptor).with_enum_parameter(
+                "image-preview",
+                MediaType::Image,
+                "resolution",
+                Some("Resolution"),
+                &["1080p", "720p"],
+                Some("1080p"),
+                true,
+            ),
+        );
+        project.harness.install_media_provider(provider);
+        write_inspector_source(
+            &project,
+            "canvases/main/nodes/bad-param.xml",
+            r#"<image-gen id="bad-param" name="Bad Param">
+  <params provider="studio" model="image-preview" resolution="768p" />
+  <prompt>paint a doorway</prompt>
+</image-gen>
+"#,
+            cx,
+        );
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        let _subscription = window.update(|_, cx| {
+            let sink = events.clone();
+            cx.subscribe(&inspector, move |_, event: &SemanticInspectorEvent, _| {
+                sink.borrow_mut().push(event.clone());
+            })
+        });
+        window.simulate_resize(size(px(960.), px(1600.)));
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("bad-param", window, cx));
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            inspector
+                .generation_schema()
+                .is_some_and(|schema| schema.model() == "image-preview")
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let error = window
+                .find("semantic-generation-param-resolution-error")
+                .label()
+                .expect("field error")
+                .to_owned();
+            assert!(error.contains("768p"), "{error}");
+            assert!(error.contains("1080p"), "{error}");
+            assert!(error.contains("Resolution"), "{error}");
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.click("generation-generate", cx);
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            inspector.generation_error.is_some()
+        });
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            let error = inspector.generation_error.clone().expect("blocking error");
+            assert!(error.contains("768p"), "{error}");
+            assert!(error.contains("1080p"), "{error}");
+            assert!(error.contains("Resolution"), "{error}");
+            assert!(inspector.generation_notice.is_none());
+            assert!(!inspector.is_saving());
+        });
+        assert!(events
+            .borrow()
+            .iter()
+            .all(|event| !matches!(event, SemanticInspectorEvent::RunGeneration { .. })));
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn inspector_hands_off_confirmation_only_plans_with_a_run_bar_notice(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let mut descriptor = ProviderDescriptor::new("studio", "Studio", "1.0.0");
+        descriptor.requires_secret = false;
+        descriptor.models = vec![ProviderModel::new(
+            "image-preview",
+            "Image Preview",
+            ProviderModelType::Image,
+        )];
+        let provider = Arc::new(
+            ScriptedMediaProvider::new(descriptor).with_enum_parameter(
+                "image-preview",
+                MediaType::Image,
+                "resolution",
+                Some("Resolution"),
+                &["1080p", "720p"],
+                Some("1080p"),
+                true,
+            ),
+        );
+        project.harness.install_media_provider(provider);
+        write_inspector_source(
+            &project,
+            "canvases/main/nodes/confirm.xml",
+            r#"<image-gen id="confirm" name="Confirm">
+  <params provider="studio" model="image-preview" resolution="1080p" />
+  <prompt>paint a doorway</prompt>
+</image-gen>
+"#,
+            cx,
+        );
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        let _subscription = window.update(|_, cx| {
+            let sink = events.clone();
+            cx.subscribe(&inspector, move |_, event: &SemanticInspectorEvent, _| {
+                sink.borrow_mut().push(event.clone());
+            })
+        });
+        window.simulate_resize(size(px(960.), px(1600.)));
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("confirm", window, cx));
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            inspector
+                .generation_schema()
+                .is_some_and(|schema| schema.model() == "image-preview")
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.click("generation-generate", cx);
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            inspector.generation_notice.is_some()
+        });
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            assert!(inspector.generation_error.is_none());
+            assert!(inspector.generation_notice.is_some());
+            assert!(!inspector.is_saving());
+        });
+        assert!(events.borrow().iter().any(|event| matches!(
+            event,
+            SemanticInspectorEvent::RunGeneration { node } if node == "confirm"
+        )));
         project
             .runtime
             .block_on(project.harness.shutdown())

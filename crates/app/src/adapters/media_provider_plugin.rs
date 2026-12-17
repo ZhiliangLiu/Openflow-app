@@ -1106,6 +1106,8 @@ struct ExclusiveRolePairDocument {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ParameterDocument {
     key: String,
+    #[serde(default)]
+    label: Option<String>,
     #[serde(rename = "type")]
     kind: String,
     #[serde(default)]
@@ -1252,6 +1254,9 @@ fn build_model_schema(
         }
         let value_type = parameter_value_type(parameter)?;
         let mut spec = ParameterSpec::new(parameter.key.clone(), value_type);
+        if let Some(label) = parameter.label.as_deref().map(str::trim).filter(|label| !label.is_empty()) {
+            spec = spec.with_label(label);
+        }
         if let Some(default) = &parameter.default {
             spec = spec.with_default(default.clone());
         }

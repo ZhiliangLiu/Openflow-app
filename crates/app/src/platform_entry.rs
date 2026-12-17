@@ -1172,6 +1172,7 @@ pub enum SemanticModelParameterType {
 #[non_exhaustive]
 pub struct SemanticModelParameter {
     key: String,
+    label: Option<String>,
     value_type: SemanticModelParameterType,
     required: bool,
     default: Option<String>,
@@ -1184,6 +1185,14 @@ pub struct SemanticModelParameter {
 impl SemanticModelParameter {
     pub fn key(&self) -> &str {
         &self.key
+    }
+
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    pub fn display_name(&self) -> &str {
+        self.label().filter(|label| !label.trim().is_empty()).unwrap_or(&self.key)
     }
 
     pub fn value_type(&self) -> SemanticModelParameterType {
@@ -1262,6 +1271,11 @@ impl SemanticModelParameter {
             };
         Self {
             key: spec.key.clone(),
+            label: spec
+                .label()
+                .map(str::trim)
+                .filter(|label| !label.is_empty())
+                .map(str::to_owned),
             value_type,
             required: spec.required,
             default: spec.default.as_ref().and_then(scalar_text),
@@ -2072,15 +2086,27 @@ fn explicit_parameter_names(scope: &SemanticRunScope, node: &NodeKey) -> BTreeSe
 }
 
 fn schema_failure(diagnostic: &SchemaDiagnostic) -> AppError {
+    let mut builder = AppError::builder(ErrorCode::from_static(diagnostic.code.as_str()));
     if diagnostic.code == SchemaDiagnosticCode::MutuallyExclusiveRoles {
-        return AppError::builder(ErrorCode::from_static(diagnostic.code.as_str()))
+        return builder
             .param("field", diagnostic.parameter.as_str())
             .param("expected", diagnostic.location.as_str())
             .build();
     }
-    AppError::builder(ErrorCode::from_static(diagnostic.code.as_str()))
-        .param("parameter", diagnostic.parameter.as_str())
-        .build()
+    builder = builder.param("parameter", diagnostic.parameter.as_str());
+    if let Some(label) = diagnostic.label.as_deref() {
+        builder = builder.param("label", label);
+    }
+    if let Some(value) = diagnostic.value.as_deref() {
+        builder = builder.param("value", value);
+    }
+    if !diagnostic.allowed_values.is_empty() {
+        builder = builder.param("allowed_values", diagnostic.allowed_values.join(", "));
+    }
+    if let Some(expected) = schema_diagnostic_expected(diagnostic) {
+        builder = builder.param("expected", expected);
+    }
+    builder.build()
 }
 
 fn slot_source_path(snapshot: &CoreSemanticSnapshot, source: &SlotSource) -> Option<String> {
@@ -2239,12 +2265,33 @@ impl AppHandle {
         &self,
         node: NodeKey,
     ) -> Result<SemanticModelSchema, AppError> {
+        self.semantic_model_schema_with_selection(node, None).await
+    }
+
+    pub async fn semantic_model_schema_for(
+        &self,
+        node: NodeKey,
+        provider: String,
+        model: String,
+    ) -> Result<SemanticModelSchema, AppError> {
+        self.semantic_model_schema_with_selection(node, Some((provider, model)))
+            .await
+    }
+
+    async fn semantic_model_schema_with_selection(
+        &self,
+        node: NodeKey,
+        selection: Option<(String, String)>,
+    ) -> Result<SemanticModelSchema, AppError> {
         let handle = self.clone();
         self.on_runtime(async move {
             let scope = handle.capture_semantic_run_scope()?;
             let cancel = CancellationToken::new();
+            let selection = selection
+                .as_ref()
+                .map(|(provider, model)| (provider.as_str(), model.as_str()));
             match handle
-                .resolve_semantic_node_schema(&scope, &node, &cancel)
+                .resolve_semantic_node_schema_with_selection(&scope, &node, &cancel, selection)
                 .await?
             {
                 Ok(resolved) => {
@@ -2623,6 +2670,17 @@ impl AppHandle {
         node: &NodeKey,
         cancel: &CancellationToken,
     ) -> Result<Result<SemanticNodeSchema, Vec<Diagnostic>>, AppError> {
+        self.resolve_semantic_node_schema_with_selection(scope, node, cancel, None)
+            .await
+    }
+
+    async fn resolve_semantic_node_schema_with_selection(
+        &self,
+        scope: &SemanticRunScope,
+        node: &NodeKey,
+        cancel: &CancellationToken,
+        selection: Option<(&str, &str)>,
+    ) -> Result<Result<SemanticNodeSchema, Vec<Diagnostic>>, AppError> {
         let snapshot = scope.snapshot();
         let core = snapshot.core();
         let Some(row) = core.row_in_scope(node.scope(), node.id().as_str()) else {
@@ -2645,33 +2703,49 @@ impl AppHandle {
         let defaults = manifest.model_defaults().get(model_task(kind));
         let explicit_provider = parameters.and_then(|parameters| parameters.provider());
         let explicit_model = parameters.and_then(|parameters| parameters.model());
-        if explicit_provider.is_some() != explicit_model.is_some() {
-            let diagnostic = Diagnostic::new(
-                DiagnosticCode::MODEL_UNAVAILABLE,
-                Severity::Error,
-                row.definition().clone(),
-                row.revision().to_owned(),
-            )
-            .with_field("model")
-            .with_expected("both provider and model on the node or both in the manifest");
-            return Ok(Err(vec![diagnostic]));
-        }
-        let provider = explicit_provider
-            .map(str::to_owned)
-            .or_else(|| defaults.map(|selection| selection.provider().to_string()));
-        let model = explicit_model
-            .map(str::to_owned)
-            .or_else(|| defaults.map(|selection| selection.model().to_string()));
-        let (Some(provider), Some(model)) = (provider, model) else {
-            let diagnostic = Diagnostic::new(
-                DiagnosticCode::MODEL_UNAVAILABLE,
-                Severity::Error,
-                row.definition().clone(),
-                row.revision().to_owned(),
-            )
-            .with_field("model")
-            .with_expected("a model pair for this generation type");
-            return Ok(Err(vec![diagnostic]));
+        let (provider, model) = if let Some((provider, model)) = selection {
+            if provider.trim().is_empty() || model.trim().is_empty() {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Severity::Error,
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                )
+                .with_field("model")
+                .with_expected("a model pair for this generation type");
+                return Ok(Err(vec![diagnostic]));
+            }
+            (provider.to_owned(), model.to_owned())
+        } else {
+            if explicit_provider.is_some() != explicit_model.is_some() {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Severity::Error,
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                )
+                .with_field("model")
+                .with_expected("both provider and model on the node or both in the manifest");
+                return Ok(Err(vec![diagnostic]));
+            }
+            let provider = explicit_provider
+                .map(str::to_owned)
+                .or_else(|| defaults.map(|selection| selection.provider().to_string()));
+            let model = explicit_model
+                .map(str::to_owned)
+                .or_else(|| defaults.map(|selection| selection.model().to_string()));
+            let (Some(provider), Some(model)) = (provider, model) else {
+                let diagnostic = Diagnostic::new(
+                    DiagnosticCode::MODEL_UNAVAILABLE,
+                    Severity::Error,
+                    row.definition().clone(),
+                    row.revision().to_owned(),
+                )
+                .with_field("model")
+                .with_expected("a model pair for this generation type");
+                return Ok(Err(vec![diagnostic]));
+            };
+            (provider, model)
         };
         let (provider_schema, identity) = if kind == GenerationKind::Text {
             let selection = match self.resolve_text_selection(&provider, &model, cancel).await {
@@ -3432,6 +3506,51 @@ async fn probe_semantic_fact(
     })
 }
 
+fn schema_diagnostic_expected(diagnostic: &SchemaDiagnostic) -> Option<String> {
+    if diagnostic.code == SchemaDiagnosticCode::InvalidValue
+        || diagnostic.code == SchemaDiagnosticCode::InvalidDefault
+    {
+        return diagnostic.expected_text();
+    }
+    (!diagnostic.location.is_empty()).then(|| diagnostic.location.clone())
+}
+
+fn schema_diagnostic_to_plan(
+    diagnostic: &SchemaDiagnostic,
+    resolved: &SemanticNodeSchema,
+) -> Diagnostic {
+    let code = if diagnostic.code == SchemaDiagnosticCode::InvalidValue
+        && is_creative_parameter(&diagnostic.parameter)
+        && !resolved.explicit_parameters.contains(&diagnostic.parameter)
+    {
+        DiagnosticCode::INVALID_CREATIVE_DEFAULT
+    } else {
+        DiagnosticCode::new(diagnostic.code.as_str())
+    };
+    let mut converted = Diagnostic::new(
+        code,
+        Severity::Error,
+        resolved.definition.clone(),
+        resolved.revision.clone(),
+    );
+    if !diagnostic.parameter.is_empty() {
+        converted = converted.with_field(diagnostic.parameter.clone());
+    }
+    if let Some(label) = diagnostic.label.as_deref() {
+        converted = converted.with_label(label);
+    }
+    if let Some(value) = diagnostic.value.as_deref() {
+        converted = converted.with_value(value);
+    }
+    if !diagnostic.allowed_values.is_empty() {
+        converted = converted.with_allowed_values(diagnostic.allowed_values.iter().cloned());
+    }
+    if let Some(expected) = schema_diagnostic_expected(diagnostic) {
+        converted = converted.with_expected(expected);
+    }
+    converted
+}
+
 fn build_semantic_price_request(
     provider_schema: &ModelParameterSchema,
     plan: &CompilePlan,
@@ -3463,19 +3582,7 @@ fn build_semantic_price_request(
         return Err(parameters
             .diagnostics
             .iter()
-            .map(|diagnostic| {
-                let field =
-                    (!diagnostic.parameter.is_empty()).then_some(diagnostic.parameter.as_str());
-                let code = if diagnostic.code == SchemaDiagnosticCode::InvalidValue
-                    && is_creative_parameter(&diagnostic.parameter)
-                    && !resolved.explicit_parameters.contains(&diagnostic.parameter)
-                {
-                    DiagnosticCode::INVALID_CREATIVE_DEFAULT
-                } else {
-                    DiagnosticCode::new(diagnostic.code.as_str())
-                };
-                resolved.diagnostic(code, field, diagnostic.location.clone())
-            })
+            .map(|diagnostic| schema_diagnostic_to_plan(diagnostic, resolved))
             .collect());
     }
     let mut price = PriceRequest::new(schema.provider(), schema.model());

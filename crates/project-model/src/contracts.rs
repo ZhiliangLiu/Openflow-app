@@ -152,6 +152,21 @@ impl TextEdit {
 }
 
 const MAX_DIAGNOSTIC_EXTERNAL_MESSAGE_CHARS: usize = 1024;
+const MAX_DIAGNOSTIC_DETAIL_TEXT_CHARS: usize = 256;
+const MAX_DIAGNOSTIC_ALLOWED_VALUES: usize = 24;
+const MAX_DIAGNOSTIC_ALLOWED_VALUE_CHARS: usize = 64;
+
+fn bounded_diagnostic_text(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let mut truncated: String = text
+        .chars()
+        .take(max_chars.saturating_sub(1))
+        .collect();
+    truncated.push('…');
+    truncated
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct DiagnosticError {
@@ -229,6 +244,9 @@ impl DiagnosticError {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct DiagnosticDetail {
     field: Option<String>,
+    label: Option<String>,
+    value: Option<String>,
+    allowed_values: Vec<String>,
     expected: Option<String>,
     related: Vec<RelatedLocation>,
     fix: Option<TextEdit>,
@@ -267,6 +285,38 @@ impl Diagnostic {
 
     pub fn with_field(mut self, field: impl Into<String>) -> Self {
         self.detail_mut().field = Some(field.into());
+        self
+    }
+
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        let label = label.into();
+        if !label.trim().is_empty() {
+            self.detail_mut().label = Some(bounded_diagnostic_text(
+                label.trim(),
+                MAX_DIAGNOSTIC_DETAIL_TEXT_CHARS,
+            ));
+        }
+        self
+    }
+
+    pub fn with_value(mut self, value: impl Into<String>) -> Self {
+        self.detail_mut().value = Some(bounded_diagnostic_text(
+            &value.into(),
+            MAX_DIAGNOSTIC_DETAIL_TEXT_CHARS,
+        ));
+        self
+    }
+
+    pub fn with_allowed_values(mut self, values: impl IntoIterator<Item = String>) -> Self {
+        let bounded = values
+            .into_iter()
+            .take(MAX_DIAGNOSTIC_ALLOWED_VALUES)
+            .map(|value| {
+                bounded_diagnostic_text(value.trim(), MAX_DIAGNOSTIC_ALLOWED_VALUE_CHARS)
+            })
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>();
+        self.detail_mut().allowed_values = bounded;
         self
     }
 
@@ -315,6 +365,24 @@ impl Diagnostic {
         self.detail
             .as_ref()
             .and_then(|detail| detail.field.as_deref())
+    }
+
+    pub fn label(&self) -> Option<&str> {
+        self.detail
+            .as_ref()
+            .and_then(|detail| detail.label.as_deref())
+    }
+
+    pub fn value(&self) -> Option<&str> {
+        self.detail
+            .as_ref()
+            .and_then(|detail| detail.value.as_deref())
+    }
+
+    pub fn allowed_values(&self) -> &[String] {
+        self.detail
+            .as_ref()
+            .map_or(&[], |detail| detail.allowed_values.as_slice())
     }
 
     pub fn expected(&self) -> Option<&str> {
