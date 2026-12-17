@@ -626,7 +626,13 @@ fn center_now(
 ) {
     let size = inputs.bounds.size;
     let view = Size::new(f32::from(size.width), f32::from(size.height));
-    let viewport = center_viewport(world, zoom, view, ZoomRange::from_config(&inputs.config));
+    let viewport = center_viewport(
+        world,
+        zoom,
+        view,
+        ZoomRange::from_config(&inputs.config),
+        controller.viewport_insets(),
+    );
     controller.emit(GraphEvent::ViewportChanged(viewport), window, cx);
 }
 

@@ -811,6 +811,7 @@ impl WorkspaceShell {
             |this, _, event: &OpenSearchDocument, window, cx| {
                 this.open_target(WorkspaceTabTarget::Document(event.0.clone()), window, cx);
                 this.show_search = false;
+                this.sync_canvas_insets(cx);
                 cx.notify();
             },
         );
@@ -820,6 +821,7 @@ impl WorkspaceShell {
             window,
             |this, _, _: &CloseSearch, _, cx| {
                 this.show_search = false;
+                this.sync_canvas_insets(cx);
                 cx.notify();
             },
         );
@@ -1197,6 +1199,7 @@ impl WorkspaceShell {
         let canvas_observation =
             cx.observe(&panel, |this, _, cx| this.sync_inspector_canvas_media(cx));
         self.semantic_canvas = Some(panel);
+        self.sync_canvas_insets(cx);
         self.refresh_status_nodes_edges_cache(cx);
         self.canvas_observation = Some(observation);
         self.sync_inspector_run_bar(cx);
@@ -1246,6 +1249,7 @@ impl WorkspaceShell {
         if widths_changed {
             self.reset_columns(cx);
         }
+        self.sync_canvas_insets(cx);
     }
 
     fn apply_local_state(&mut self, cx: &mut Context<Self>) {
@@ -1271,6 +1275,7 @@ impl WorkspaceShell {
             self.left.update(cx, |left, cx| left.set_tab_key(tab, cx));
         }
         self.apply_compact_widths(cx);
+        self.sync_canvas_insets(cx);
     }
 
     fn apply_compact_widths(&mut self, cx: &App) {
@@ -1285,7 +1290,26 @@ impl WorkspaceShell {
 
     fn reset_columns(&self, cx: &mut Context<Self>) {
         self.columns_state.update(cx, |state, _| state.clear());
+        self.sync_canvas_insets(cx);
         cx.notify();
+    }
+
+    fn apply_live_overlay_resize(&mut self, sizes: &[Pixels], cx: &mut Context<Self>) {
+        if self.is_compact() {
+            return;
+        }
+        let (left_width, right_width) = column_widths(sizes);
+        if let Some(width) = left_width {
+            if self.left_tab_key(cx) == "library" {
+                self.library_width = width.clamp(LIBRARY_WIDTH_MIN, LIBRARY_WIDTH_MAX);
+            } else {
+                self.layout.left_width = width.clamp(LEFT_WIDTH_MIN, LEFT_WIDTH_MAX);
+            }
+        }
+        if let Some(width) = right_width {
+            self.layout.right_width = width.clamp(RIGHT_WIDTH_MIN, RIGHT_WIDTH_MAX);
+        }
+        self.sync_canvas_insets(cx);
     }
 
     fn project_key(&self, cx: &App) -> Option<String> {
@@ -2566,6 +2590,84 @@ impl WorkspaceShell {
             .update(cx, |trash, cx| trash.set_active(false, cx));
     }
 
+    fn panel_geometry(&self, cx: &App) -> WorkspacePanelGeometry {
+        let theme = cx.global::<AppTheme>();
+        let available = self.viewport_width - theme.style.space.panel_inset * 2.;
+        let compact = self.is_compact();
+        let drawer_open = self.creative_studio.read(cx).is_drawer_open();
+        let studio_forces_collapse = drawer_open && self.studio_drawer_left_collapse_needed(cx);
+        let show_left = if compact {
+            !self.compact_right_open
+                && !self.library_overlay
+                && !self.left_auto_collapsed
+                && self.compact_left_visible
+                && !self.compact_left_overlay
+                && !studio_forces_collapse
+        } else {
+            workspace_left_open(self.layout.left_collapsed, self.left_auto_collapsed)
+                && !studio_forces_collapse
+        };
+        let show_right = if compact {
+            self.compact_right_open
+                || (self.right_tab == WorkspaceRightTab::Inspector && !self.layout.right_collapsed)
+        } else {
+            !self.layout.right_collapsed
+        };
+        let right_width = if compact && self.right_tab != WorkspaceRightTab::Inspector {
+            RIGHT_WIDTH_MIN
+        } else {
+            self.right_width()
+        };
+        let left = if show_left { self.left_width(cx) } else { 0. };
+        let right = if show_right { right_width } else { 0. };
+        let drawer_width = creative_studio_drawer_width(
+            theme.style.layout.creative_studio_width,
+            available,
+            px(left),
+            px(right),
+        );
+        let drawer_inset = creative_drawer_inset(
+            drawer_open,
+            drawer_width,
+            show_right.then_some(px(right_width)),
+        );
+        let canvas_overlay = canvas_overlay_active(self.mode, compact, self.show_search);
+        let canvas_left_inset = if canvas_overlay { px(left) } else { px(0.) };
+        let canvas_right_inset = if canvas_overlay {
+            px(right) + drawer_inset
+        } else {
+            px(0.)
+        };
+        WorkspacePanelGeometry {
+            available,
+            drawer_open,
+            show_left,
+            show_right,
+            right_width,
+            left,
+            right,
+            drawer_width,
+            drawer_inset,
+            canvas_overlay,
+            canvas_left_inset,
+            canvas_right_inset,
+        }
+    }
+
+    fn sync_canvas_insets(&self, cx: &mut Context<Self>) {
+        let Some(canvas) = self.semantic_canvas.clone() else {
+            return;
+        };
+        let geometry = self.panel_geometry(cx);
+        canvas.update(cx, |canvas, cx| {
+            canvas.set_canvas_insets(
+                geometry.canvas_left_inset,
+                geometry.canvas_right_inset,
+                cx,
+            );
+        });
+    }
+
     fn needs_left_collapse(&self, cx: &App) -> bool {
         if self.layout.left_collapsed {
             return false;
@@ -2729,6 +2831,7 @@ impl WorkspaceShell {
         cx: &mut Context<Self>,
     ) {
         self.show_search = false;
+        self.sync_canvas_insets(cx);
         if is_canvas_path(path.as_str()) {
             self.open_target(WorkspaceTabTarget::Canvas(path), window, cx);
             return;
@@ -2775,6 +2878,7 @@ impl WorkspaceShell {
                 self.open_document(path.clone(), window, cx);
             }
         }
+        self.sync_canvas_insets(cx);
         cx.notify();
         self.arm_save_badge_settle(cx);
     }
@@ -3187,6 +3291,7 @@ impl WorkspaceShell {
             }
         }
         self.mode = mode;
+        self.sync_canvas_insets(cx);
         cx.notify();
     }
 
@@ -3194,6 +3299,7 @@ impl WorkspaceShell {
         self.sync_file_tree_tab(cx);
         let Some(target) = self.tabs.active_target().cloned() else {
             self.mode = CenterMode::Canvas;
+            self.sync_canvas_insets(cx);
             cx.notify();
             return;
         };
@@ -3207,6 +3313,7 @@ impl WorkspaceShell {
                 self.open_document(path.clone(), window, cx);
             }
         }
+        self.sync_canvas_insets(cx);
         cx.notify();
         self.arm_save_badge_settle(cx);
     }
@@ -3259,6 +3366,7 @@ impl WorkspaceShell {
 
     fn toggle_search(&mut self, cx: &mut Context<Self>) {
         self.show_search = !self.show_search;
+        self.sync_canvas_insets(cx);
         cx.notify();
     }
 
@@ -3821,55 +3929,41 @@ impl WorkspaceShell {
             .map(|key| format!("workspace-columns-{key}"))
             .unwrap_or_else(|| "workspace-columns".to_owned());
         let workspace = cx.entity().downgrade();
+        let live_workspace = workspace.clone();
         let theme = SharedAppTheme::get(cx);
-        let available = self.viewport_width - theme.style.space.panel_inset * 2.;
+        let geometry = self.panel_geometry(cx);
+        let available = geometry.available;
         let canvas_surface = theme.colors.surface.canvas;
         let inspector = self.inspector_active(cx);
-        let compact = self.is_compact();
-        let drawer_open = self.creative_studio.read(cx).is_drawer_open();
-        let studio_forces_collapse = drawer_open && self.studio_drawer_left_collapse_needed(cx);
-        let show_left = if compact {
-            !self.compact_right_open
-                && !self.library_overlay
-                && !self.left_auto_collapsed
-                && self.compact_left_visible
-                && !self.compact_left_overlay
-                && !studio_forces_collapse
+        let drawer_open = geometry.drawer_open;
+        let show_left = geometry.show_left;
+        let show_right = geometry.show_right;
+        let right_width = geometry.right_width;
+        let left = geometry.left;
+        let right = geometry.right;
+        let drawer_width = geometry.drawer_width;
+        let drawer_inset = geometry.drawer_inset;
+        let canvas_overlay = geometry.canvas_overlay;
+        let canvas_left_inset = geometry.canvas_left_inset;
+        let canvas_right_inset = geometry.canvas_right_inset;
+        let center_width =
+            workspace_center_width(canvas_overlay, available, left, right, drawer_inset);
+        let left_range_min = if self.left_tab_key(cx) == "library" {
+            LIBRARY_WIDTH_MIN
         } else {
-            workspace_left_open(self.layout.left_collapsed, self.left_auto_collapsed)
-                && !studio_forces_collapse
+            LEFT_WIDTH_MIN
         };
-        let show_right = if compact {
-            self.compact_right_open
-                || (self.right_tab == WorkspaceRightTab::Inspector && !self.layout.right_collapsed)
+        let left_range_max = if self.left_tab_key(cx) == "library" {
+            LIBRARY_WIDTH_MAX
         } else {
-            !self.layout.right_collapsed
+            LEFT_WIDTH_MAX
         };
-        let right_width = if compact && self.right_tab != WorkspaceRightTab::Inspector {
-            RIGHT_WIDTH_MIN
-        } else {
-            self.right_width()
-        };
-        let left = if show_left { self.left_width(cx) } else { 0. };
-        let right = if show_right { right_width } else { 0. };
-        let drawer_width = creative_studio_drawer_width(
-            theme.style.layout.creative_studio_width,
-            available,
-            px(left),
-            px(right),
-        );
-        let drawer_inset = creative_drawer_inset(
-            drawer_open,
-            drawer_width,
-            show_right.then_some(px(right_width)),
-        );
-        let center_width = (available - px(left + right)).max(px(CENTER_WIDTH_MIN)) - drawer_inset;
         let main = v_flex()
             .size_full()
             .min_w_0()
             .min_h_0()
             .overflow_hidden()
-            .pr(drawer_inset)
+            .when(!canvas_overlay, |main| main.pr(drawer_inset))
             .bg(canvas_surface)
             .id("workspace-center")
             .track_focus(&self.main_focus)
@@ -3879,12 +3973,13 @@ impl WorkspaceShell {
         let right_priority = if inspector { 1 } else { 0 };
         let split = AppSplit::horizontal(group_id, &self.columns_state)
             .available(available)
+            .overlay(canvas_overlay)
             .main(px(CENTER_WIDTH_MIN), main)
             .panel(
                 SplitPanel::new("workspace-left")
                     .side(Side::Left)
                     .default(px(self.left_width(cx)))
-                    .range(px(LEFT_WIDTH_MIN)..px(LEFT_WIDTH_MAX))
+                    .range(px(left_range_min)..px(left_range_max))
                     .collapsed(!show_left)
                     .priority(left_priority)
                     .child(
@@ -3934,6 +4029,17 @@ impl WorkspaceShell {
                     workspace.persist_local_state(cx);
                     workspace.persist_layout(cx);
                     workspace.sync_creative_drawer_left_collapse(cx);
+                    workspace.sync_canvas_insets(cx);
+                });
+            })
+            .on_overlay_resize(move |sizes, cx| {
+                let Some(workspace) = live_workspace.upgrade() else {
+                    return;
+                };
+                let sizes = sizes.to_vec();
+                workspace.update(cx, |workspace, cx| {
+                    workspace.apply_live_overlay_resize(&sizes, cx);
+                    cx.notify();
                 });
             });
         let mut container = div().relative().size_full().child(split);
@@ -3961,11 +4067,16 @@ impl WorkspaceShell {
                 div()
                     .absolute()
                     .bottom(px(48.0))
-                    .left_0()
-                    .right_0()
+                    .left(canvas_left_inset)
+                    .right(canvas_right_inset)
                     .flex()
                     .justify_center()
-                    .child(div().w(px(560.0)).child(inline_bar)),
+                    .child(
+                        div()
+                            .w(px(560.0))
+                            .when(canvas_overlay, |bar| bar.max_w_full())
+                            .child(inline_bar),
+                    ),
             );
         }
         if self.template_preview_open {
@@ -4177,6 +4288,7 @@ impl WorkspaceShell {
                     return;
                 };
                 self.mode = CenterMode::Canvas;
+                self.sync_canvas_insets(cx);
                 if let Some(canvas) = &self.semantic_canvas {
                     canvas.update(cx, |panel, cx| panel.focus_node(&node, window, cx));
                 }
@@ -4781,6 +4893,7 @@ impl WorkspaceShell {
             }
             self.reset_columns(cx);
         }
+        self.sync_canvas_insets(cx);
     }
 
     fn selected_symbol_ids(&self, cx: &App) -> Vec<app::SymbolId> {
@@ -5847,6 +5960,40 @@ fn creative_drawer_inset(
     px((drawer_width.as_f32() - visible).max(0.))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WorkspacePanelGeometry {
+    available: Pixels,
+    drawer_open: bool,
+    show_left: bool,
+    show_right: bool,
+    right_width: f32,
+    left: f32,
+    right: f32,
+    drawer_width: Pixels,
+    drawer_inset: Pixels,
+    canvas_overlay: bool,
+    canvas_left_inset: Pixels,
+    canvas_right_inset: Pixels,
+}
+
+fn canvas_overlay_active(mode: CenterMode, compact: bool, show_search: bool) -> bool {
+    !compact && !show_search && mode == CenterMode::Canvas
+}
+
+fn workspace_center_width(
+    canvas_overlay: bool,
+    available: Pixels,
+    left: f32,
+    right: f32,
+    drawer_inset: Pixels,
+) -> Pixels {
+    if canvas_overlay {
+        available
+    } else {
+        (available - px(left + right)).max(px(CENTER_WIDTH_MIN)) - drawer_inset
+    }
+}
+
 fn save_status_tone(state: WorkspaceSaveState, highlight: bool) -> StatusTone {
     match state {
         WorkspaceSaveState::Saved if highlight => StatusTone::Success,
@@ -6490,6 +6637,7 @@ impl Render for WorkspaceShell {
                 }
                 if this.show_search {
                     this.show_search = false;
+                    this.sync_canvas_insets(cx);
                     cx.notify();
                     cx.stop_propagation();
                     return;
@@ -6621,8 +6769,9 @@ mod tests {
     use super::{
         ToggleLeftPanel, WORKSPACE_MODE_CONTROLS, WORKSPACE_MORE_ACTIONS, WorkspaceChromeSurface,
         WorkspaceMoreAction, WorkspaceRegion, WorkspaceRightTab, WorkspaceShell, column_widths,
-        creative_drawer_inset, creative_drawer_left_collapse_needed, creative_studio_drawer_width,
-        workspace_left_open, workspace_panel_toggle, workspace_surface_selected,
+        canvas_overlay_active, creative_drawer_inset, creative_drawer_left_collapse_needed,
+        creative_studio_drawer_width, workspace_center_width, workspace_left_open,
+        workspace_panel_toggle, workspace_surface_selected,
     };
     use crate::design::StatusTone;
     use crate::design::icons::{Concept, concept};
@@ -7064,6 +7213,29 @@ mod tests {
     }
 
     #[test]
+    fn canvas_overlay_keeps_center_width_when_side_panels_toggle() {
+        let available = px(1400.);
+        let drawer_inset = px(120.);
+        let canvas_overlay = canvas_overlay_active(CenterMode::Canvas, false, false);
+        assert!(canvas_overlay);
+        assert!(!canvas_overlay_active(CenterMode::Document, false, false));
+        assert!(!canvas_overlay_active(CenterMode::Canvas, true, false));
+        assert!(!canvas_overlay_active(CenterMode::Canvas, false, true));
+        for (show_left, show_right) in [(false, false), (true, false), (false, true), (true, true)] {
+            let left = if show_left { 232. } else { 0. };
+            let right = if show_right { 400. } else { 0. };
+            assert_eq!(
+                workspace_center_width(canvas_overlay, available, left, right, drawer_inset),
+                available
+            );
+        }
+        assert_eq!(
+            workspace_center_width(false, available, 232., 400., drawer_inset),
+            px(648.)
+        );
+    }
+
+    #[test]
     fn creative_drawer_inset_accounts_for_the_visible_right_panel() {
         assert_eq!(
             creative_drawer_inset(true, px(460.), Some(px(400.))),
@@ -7164,6 +7336,7 @@ mod tests {
             let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
             let prefs = cx.new(|cx| UiPreferences::new(handle, None, cx));
             let mut shell = WorkspaceShell::new(app_state, prefs, window, cx);
+            shell.mode = CenterMode::Document;
             shell.layout.left_width = 330.;
             shell.layout.right_width = 530.;
             shell

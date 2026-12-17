@@ -83,6 +83,28 @@ const MEDIA_WAVEFORM_PATTERN: [f32; 15] = [
     0.30, 0.55, 0.85, 0.45, 0.95, 0.65, 0.40, 0.80, 0.60, 1.0, 0.70, 0.45, 0.75, 0.50, 0.35,
 ];
 
+fn sanitize_canvas_inset(value: Pixels) -> Pixels {
+    let value = f32::from(value);
+    if value.is_finite() {
+        px(value.max(0.0))
+    } else {
+        px(0.0)
+    }
+}
+
+fn visible_surface_range(width: f32, left_inset: Pixels, right_inset: Pixels) -> (f32, f32) {
+    let width = if width.is_finite() {
+        width.max(0.0)
+    } else {
+        0.0
+    };
+    let left = f32::from(left_inset).max(0.0).min(width);
+    let right = f32::from(right_inset)
+        .max(0.0)
+        .min((width - left).max(0.0));
+    (left, (width - left - right).max(0.0))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProjectionPurpose {
     Input,
@@ -2445,6 +2467,8 @@ pub struct SemanticCanvasPanel {
     graph_built: bool,
     surface_origin: Rc<Cell<Option<(f32, f32)>>>,
     surface_size: Rc<Cell<Option<(f32, f32)>>>,
+    inset_left: Pixels,
+    inset_right: Pixels,
     menu: Option<SemanticOverlayMenu>,
     pending_prompt: Option<PendingPromptDrop>,
     pending_role: Option<PendingRoleDrop>,
@@ -2602,6 +2626,8 @@ impl SemanticCanvasPanel {
             graph_built: false,
             surface_origin: Rc::new(Cell::new(None)),
             surface_size: Rc::new(Cell::new(None)),
+            inset_left: px(0.),
+            inset_right: px(0.),
             menu: None,
             pending_prompt: None,
             pending_role: None,
@@ -2979,6 +3005,8 @@ impl SemanticCanvasPanel {
             graph_built: false,
             surface_origin: Rc::new(Cell::new(None)),
             surface_size: Rc::new(Cell::new(None)),
+            inset_left: px(0.),
+            inset_right: px(0.),
             menu: None,
             pending_prompt: None,
             pending_role: None,
@@ -3009,6 +3037,19 @@ impl SemanticCanvasPanel {
 
     pub fn path(&self) -> &WorkspacePath {
         &self.path
+    }
+
+    pub fn set_canvas_insets(&mut self, left: Pixels, right: Pixels, cx: &mut Context<Self>) {
+        let left = sanitize_canvas_inset(left);
+        let right = sanitize_canvas_inset(right);
+        if left == self.inset_left && right == self.inset_right {
+            return;
+        }
+        self.inset_left = left;
+        self.inset_right = right;
+        self.controller
+            .set_viewport_insets(f32::from(left), f32::from(right));
+        cx.notify();
     }
 
     pub fn shared_document(&self) -> Option<Arc<CanvasDocument>> {
@@ -3760,7 +3801,9 @@ impl SemanticCanvasPanel {
 
     pub(crate) fn viewport_center(&self) -> Option<Point> {
         let (width, height) = self.surface_size.get()?;
-        let x = (width / 2.0 - self.viewport.offset.x) / self.viewport.zoom;
+        let (left, visible_width) =
+            visible_surface_range(width, self.inset_left, self.inset_right);
+        let x = (left + visible_width / 2.0 - self.viewport.offset.x) / self.viewport.zoom;
         let y = (height / 2.0 - self.viewport.offset.y) / self.viewport.zoom;
         Point::new(f64::from(x), f64::from(y)).ok()
     }
@@ -6226,11 +6269,15 @@ impl SemanticCanvasPanel {
             }
         });
         let margin = theme.style.layout.canvas_edge_margin;
+        let inset_left = self.inset_left;
+        let inset_right = self.inset_right;
+        let left_margin = margin + inset_left;
+        let right_margin = margin + inset_right;
         let minimap_width = minimap_required_width(&theme);
-        let show_minimap = self
-            .surface_size
-            .get()
-            .is_some_and(|(width, _)| width >= minimap_width);
+        let show_minimap = self.surface_size.get().is_some_and(|(width, _)| {
+            let (_, visible_width) = visible_surface_range(width, inset_left, inset_right);
+            visible_width >= minimap_width
+        });
         let in_motion = self.viewport_flush_active;
         let panel = cx.weak_entity();
         div()
@@ -6254,7 +6301,8 @@ impl SemanticCanvasPanel {
                     );
                     let width = f32::from(bounds.size.width);
                     surface_size.set(Some((width, f32::from(bounds.size.height))));
-                    if !empty && show_minimap != (width >= minimap_width) {
+                    let (_, visible_width) = visible_surface_range(width, inset_left, inset_right);
+                    if !empty && show_minimap != (visible_width >= minimap_width) {
                         let panel = panel.clone();
                         window.defer(cx, move |_, cx| {
                             if let Some(panel) = panel.upgrade() {
@@ -6328,7 +6376,10 @@ impl SemanticCanvasPanel {
                 surface.child(
                     div()
                         .absolute()
-                        .inset_0()
+                        .top_0()
+                        .bottom_0()
+                        .left(inset_left)
+                        .right(inset_right)
                         .flex()
                         .items_center()
                         .justify_center()
@@ -6345,7 +6396,7 @@ impl SemanticCanvasPanel {
                 )
             })
             .child(
-                div().absolute().top(margin).left(margin).occlude().child(
+                div().absolute().top(margin).left(left_margin).occlude().child(
                     FloatingToolbar::new("semantic-canvas-toolbar")
                         .child(
                             action_button("semantic-canvas-add", self.document.is_some(), cx)
@@ -6385,7 +6436,7 @@ impl SemanticCanvasPanel {
                         div()
                             .absolute()
                             .bottom(margin)
-                            .left(margin)
+                            .left(left_margin)
                             .occlude()
                             .child(
                                 FloatingToolbar::new("semantic-canvas-zoom")
@@ -6482,7 +6533,7 @@ impl SemanticCanvasPanel {
                             div()
                                 .absolute()
                                 .bottom(margin)
-                                .right(margin)
+                                .right(right_margin)
                                 .w(px(MINIMAP_WIDTH))
                                 .h(px(MINIMAP_HEIGHT))
                                 .child(
@@ -6503,8 +6554,8 @@ impl SemanticCanvasPanel {
                                 v_flex()
                                     .absolute()
                                     .bottom(bar_bottom)
-                                    .left(margin)
-                                    .right(margin)
+                                    .left(left_margin)
+                                    .right(right_margin)
                                     .items_start()
                                     .child(
                                         div()
@@ -6523,7 +6574,7 @@ impl SemanticCanvasPanel {
                     div()
                         .absolute()
                         .top(margin)
-                        .right(margin)
+                        .right(right_margin)
                         .occlude()
                         .id("semantic-canvas-notice")
                         .test_support()
@@ -6545,23 +6596,29 @@ impl SemanticCanvasPanel {
             let (origin_x, origin_y) = self.surface_origin.get().unwrap_or((0.0, 0.0));
             let margin = f32::from(theme.style.layout.canvas_edge_margin);
             let anchor = self.surface_size.get().map_or(menu.position, |surface| {
-                let visible = surface.0 >= minimap_required_width(&theme)
+                let (left, visible_width) =
+                    visible_surface_range(surface.0, self.inset_left, self.inset_right);
+                let visible = visible_width >= minimap_required_width(&theme)
                     && self
                         .graph
                         .read(cx)
                         .content_bounds(None)
                         .is_some_and(|bounds| {
                             let viewport = node_graph::Rect::from_corners(
-                                self.controller
-                                    .screen_to_world(node_graph::Point::new(origin_x, origin_y)),
                                 self.controller.screen_to_world(node_graph::Point::new(
-                                    origin_x + surface.0,
+                                    origin_x + left,
+                                    origin_y,
+                                )),
+                                self.controller.screen_to_world(node_graph::Point::new(
+                                    origin_x + left + visible_width,
                                     origin_y + surface.1,
                                 )),
                             );
                             !viewport.contains_rect(&bounds)
                         });
-                menu_anchor(menu.position, surface, margin, visible)
+                let local = node_graph::Point::new(menu.position.x - left, menu.position.y);
+                let clamped = menu_anchor(local, (visible_width, surface.1), margin, visible);
+                node_graph::Point::new(clamped.x + left, clamped.y)
             });
             let position = point(px(origin_x + anchor.x), px(origin_y + anchor.y));
             overlays.push(
@@ -6593,7 +6650,7 @@ impl SemanticCanvasPanel {
         div()
             .absolute()
             .top(theme.style.layout.canvas_edge_margin)
-            .right(theme.style.layout.canvas_edge_margin)
+            .right(theme.style.layout.canvas_edge_margin + self.inset_right)
             .occlude()
             .id("semantic-prompt-preview")
             .test_support()

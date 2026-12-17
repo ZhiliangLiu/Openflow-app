@@ -6,6 +6,65 @@ pub(crate) struct ZoomRange {
     max: f32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ViewportInsets {
+    left: f32,
+    right: f32,
+}
+
+impl ViewportInsets {
+    pub(crate) fn new(left: f32, right: f32) -> Self {
+        Self {
+            left: sanitize_inset(left),
+            right: sanitize_inset(right),
+        }
+    }
+
+    fn clamped(self, view_width: f32) -> (f32, f32) {
+        let width = if view_width.is_finite() {
+            view_width.max(0.0)
+        } else {
+            0.0
+        };
+        let left = self.left.min(width).max(0.0);
+        let right = self.right.min((width - left).max(0.0)).max(0.0);
+        (left, right)
+    }
+
+    pub(crate) fn visible_width(self, view_width: f32) -> f32 {
+        let width = if view_width.is_finite() {
+            view_width.max(0.0)
+        } else {
+            0.0
+        };
+        let (left, right) = self.clamped(width);
+        (width - left - right).max(0.0)
+    }
+
+    pub(crate) fn visible_center(self, view: Size) -> Point {
+        let width = if view.width.is_finite() {
+            view.width.max(0.0)
+        } else {
+            0.0
+        };
+        let height = if view.height.is_finite() {
+            view.height.max(0.0)
+        } else {
+            0.0
+        };
+        let (left, right) = self.clamped(width);
+        Point::new(left + (width - left - right).max(0.0) / 2.0, height / 2.0)
+    }
+}
+
+fn sanitize_inset(value: f32) -> f32 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConfigIssue {
     ZoomRange,
@@ -283,15 +342,22 @@ pub(crate) fn pinch_zoom_factor(delta: f32) -> Option<f32> {
     }
 }
 
-pub(crate) fn fit_viewport(bounds: Rect, view: Size, padding: f32, range: ZoomRange) -> Viewport {
+pub(crate) fn fit_viewport(
+    bounds: Rect,
+    view: Size,
+    padding: f32,
+    range: ZoomRange,
+    insets: ViewportInsets,
+) -> Viewport {
     let padding = if padding.is_finite() && padding >= 0.0 {
         padding
     } else {
         0.0
     };
-    let pad_x = ((view.width - view.width / (1.0 + padding)) * 0.5).floor();
+    let visible_width = insets.visible_width(view.width);
+    let pad_x = ((visible_width - visible_width / (1.0 + padding)) * 0.5).floor();
     let pad_y = ((view.height - view.height / (1.0 + padding)) * 0.5).floor();
-    let available_width = view.width - pad_x * 2.0;
+    let available_width = visible_width - pad_x * 2.0;
     let available_height = view.height - pad_y * 2.0;
     let zoom_x = if bounds.size.width > 0.0 {
         available_width / bounds.size.width
@@ -305,21 +371,29 @@ pub(crate) fn fit_viewport(bounds: Rect, view: Size, padding: f32, range: ZoomRa
     };
     let zoom = range.clamp(zoom_x.min(zoom_y));
     let center = bounds.center();
+    let view_center = insets.visible_center(view);
     Viewport {
         offset: Point::new(
-            view.width / 2.0 - center.x * zoom,
-            view.height / 2.0 - center.y * zoom,
+            view_center.x - center.x * zoom,
+            view_center.y - center.y * zoom,
         ),
         zoom,
     }
 }
 
-pub(crate) fn center_viewport(center: Point, zoom: f32, view: Size, range: ZoomRange) -> Viewport {
+pub(crate) fn center_viewport(
+    center: Point,
+    zoom: f32,
+    view: Size,
+    range: ZoomRange,
+    insets: ViewportInsets,
+) -> Viewport {
     let zoom = range.clamp(zoom);
+    let view_center = insets.visible_center(view);
     Viewport {
         offset: Point::new(
-            view.width / 2.0 - center.x * zoom,
-            view.height / 2.0 - center.y * zoom,
+            view_center.x - center.x * zoom,
+            view_center.y - center.y * zoom,
         ),
         zoom,
     }
@@ -525,11 +599,11 @@ mod tests {
     fn fit_matches_master_padding_formula() {
         let range = ZoomRange::from_config(&GraphConfig::default());
         let bounds = Rect::new(Point::default(), Size::new(1000.0, 500.0));
-        let viewport = fit_viewport(bounds, Size::new(800.0, 600.0), 0.1, range);
+        let viewport = fit_viewport(bounds, Size::new(800.0, 600.0), 0.1, range, ViewportInsets::default());
         assert_close(viewport.zoom, 0.728, 1e-4);
         assert_close(viewport.offset.x, 36.0, 1e-3);
         assert_close(viewport.offset.y, 118.0, 1e-3);
-        let zero_bounds = fit_viewport(Rect::default(), Size::new(800.0, 600.0), 0.0, range);
+        let zero_bounds = fit_viewport(Rect::default(), Size::new(800.0, 600.0), 0.0, range, ViewportInsets::default());
         assert_eq!(zero_bounds.zoom, 8.0);
     }
 
@@ -547,7 +621,7 @@ mod tests {
         let range = ZoomRange::from_config(&GraphConfig::default());
         let view = Size::new(800.0, 600.0);
         let center = Point::new(500.0, 250.0);
-        let viewport = center_viewport(center, 20.0, view, range);
+        let viewport = center_viewport(center, 20.0, view, range, ViewportInsets::default());
         assert_eq!(viewport.zoom, 8.0);
         let screen = world_to_screen(viewport, center);
         assert_close(screen.x, 400.0, 1e-4);
@@ -568,10 +642,27 @@ mod tests {
     }
 
     #[test]
+    fn viewport_insets_center_and_fit_inside_the_uncovered_region() {
+        let range = ZoomRange::from_config(&GraphConfig::default());
+        let view = Size::new(800.0, 600.0);
+        let insets = ViewportInsets::new(200.0, 100.0);
+        let center = Point::new(0.0, 0.0);
+        let viewport = center_viewport(center, 1.0, view, range, insets);
+        let screen = world_to_screen(viewport, center);
+        assert_close(screen.x, 450.0, 1e-4);
+        assert_close(screen.y, 300.0, 1e-4);
+        let bounds = Rect::new(Point::default(), Size::new(100.0, 100.0));
+        let fit = fit_viewport(bounds, view, 0.0, range, insets);
+        let screen = world_to_screen(fit, bounds.center());
+        assert_close(screen.x, 450.0, 1e-3);
+        assert_close(screen.y, 300.0, 1e-3);
+    }
+
+    #[test]
     fn fit_viewport_respects_capped_max_zoom() {
         let range = ZoomRange::from_config(&GraphConfig::default()).with_max_zoom(1.4);
         let bounds = Rect::new(Point::default(), Size::new(100.0, 50.0));
-        let viewport = fit_viewport(bounds, Size::new(800.0, 600.0), 0.4, range);
+        let viewport = fit_viewport(bounds, Size::new(800.0, 600.0), 0.4, range, ViewportInsets::default());
         assert_eq!(viewport.zoom, 1.4);
         let screen = world_to_screen(viewport, bounds.center());
         assert_close(screen.x, 400.0, 1e-3);
