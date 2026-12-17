@@ -3403,6 +3403,11 @@ pub enum MediaProviderChange {
         plugin: plugins::PluginId,
         package_digest: String,
     },
+    RebindPlugin {
+        provider: String,
+        plugin: plugins::PluginId,
+        package_digest: String,
+    },
     Clear {
         provider: String,
     },
@@ -3437,6 +3442,16 @@ impl std::fmt::Debug for MediaProviderChange {
                 package_digest,
             } => f
                 .debug_struct("SelectPlugin")
+                .field("provider", provider)
+                .field("plugin", plugin)
+                .field("package_digest", package_digest)
+                .finish(),
+            Self::RebindPlugin {
+                provider,
+                plugin,
+                package_digest,
+            } => f
+                .debug_struct("RebindPlugin")
                 .field("provider", provider)
                 .field("plugin", plugin)
                 .field("package_digest", package_digest)
@@ -3699,6 +3714,7 @@ pub struct MediaProviderEntry {
     pub(crate) available_models: Vec<String>,
     pub(crate) cost_reminder: CostReminder,
     pub(crate) source: MediaProviderSource,
+    pub(crate) plugin_sourced: bool,
     pub(crate) missing_fields: Vec<String>,
 }
 
@@ -3725,6 +3741,10 @@ impl MediaProviderEntry {
 
     pub fn source(&self) -> &MediaProviderSource {
         &self.source
+    }
+
+    pub fn is_plugin_sourced(&self) -> bool {
+        self.plugin_sourced
     }
 
     pub fn missing_fields(&self) -> &[String] {

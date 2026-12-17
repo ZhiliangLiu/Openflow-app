@@ -714,6 +714,10 @@ impl PluginCoordinator {
         Ok(PluginInventory::new(state.generation, plugins))
     }
 
+    pub(crate) fn plugin_installed(&self, plugin: &plugins::PluginId) -> bool {
+        self.state().plugins.contains_key(plugin)
+    }
+
     pub(crate) fn media_provider_instances(&self) -> Vec<MediaProviderInstance> {
         let state = self.state();
         let mut instances = Vec::new();
@@ -2882,6 +2886,21 @@ impl PluginCoordinator {
         };
         let summary = record.summary();
         self.finish_publish(handle, record).await;
+        let installed_generation = {
+            let state = self.state();
+            state
+                .plugins
+                .contains_key(&plugin)
+                .then_some(state.generation)
+        };
+        if let Some(generation) = installed_generation {
+            logging::info!(
+                target: "plugins",
+                plugin_id = %plugin,
+                generation = generation.get(),
+                "plugins.installed"
+            );
+        }
         Ok(summary)
     }
 
@@ -3156,6 +3175,12 @@ impl PluginCoordinator {
         let retained = storage.retained_data(request.plugin(), &cancel).await?;
         let generation = self.bump_inventory();
         emit_plugins_changed(handle, generation);
+        logging::info!(
+            target: "plugins",
+            plugin_id = %request.plugin(),
+            generation = generation.get(),
+            "plugins.uninstalled"
+        );
         Ok(PluginUninstallReport::new(
             request.plugin().clone(),
             generation,

@@ -949,6 +949,7 @@ async fn malformed_catalog_and_unknown_staging_leave_stable_failures() {
         .find(|entry| entry.descriptor().id == PROVIDER)
         .expect("malformed provider entry");
     assert!(!entry.is_ready());
+    assert!(entry.is_plugin_sourced());
     match entry.source() {
         MediaProviderSource::Unavailable { reason } => {
             assert_eq!(reason.code().as_str(), "providers.invalid_config");

@@ -248,24 +248,6 @@ impl AppHandle {
     ) -> Result<MediaProviderSettings, AppError> {
         let store = self.settings_store()?;
         let change = match change {
-            MediaProviderChange::SelectPlugin {
-                provider,
-                plugin,
-                package_digest,
-            } => {
-                select_plugin_provider(
-                    self,
-                    &store,
-                    &expected,
-                    &provider,
-                    &plugin,
-                    &package_digest,
-                )
-                .await?;
-                self.0.media_registry.invalidate().await;
-                publish_settings(self);
-                return media_provider_settings_from(self, &store).await;
-            }
             MediaProviderChange::RemoveLegacy {
                 file_name,
                 confirmation,
@@ -331,7 +313,20 @@ impl AppHandle {
                         MediaProviderChange::Clear { provider } => {
                             logging::info!(provider_id = %provider, "app.provider_settings_cleared");
                         }
-                        _ => {}
+                        MediaProviderChange::SelectPlugin {
+                            provider, plugin, ..
+                        }
+                        | MediaProviderChange::RebindPlugin {
+                            provider, plugin, ..
+                        } => {
+                            logging::info!(
+                                provider_id = %provider,
+                                plugin_id = plugin.as_str(),
+                                "media provider source selected"
+                            );
+                        }
+                        MediaProviderChange::SetCostReminder { .. }
+                        | MediaProviderChange::RemoveLegacy { .. } => {}
                     }
                     publish_settings(self);
                     return media_provider_settings_from(self, &store).await;
@@ -528,14 +523,14 @@ fn prepare_text_provider_change(
     Ok((values, pending_credential))
 }
 
-async fn select_plugin_provider(
+fn select_plugin_provider_write<'a>(
     app: &AppHandle,
     store: &workspace::SettingsStore,
-    expected: &SettingsRevision,
-    provider: &str,
+    provider: &'a str,
     plugin: &plugins::PluginId,
     package_digest: &str,
-) -> Result<(), AppError> {
+    confirmed_switch: bool,
+) -> Result<(Vec<&'a str>, Value), AppError> {
     if provider.trim().is_empty() || package_digest.trim().is_empty() {
         return Err(provider_error("providers.invalid_config"));
     }
@@ -559,10 +554,21 @@ async fn select_plugin_provider(
     if let Some(existing) = configs.get(provider) {
         match existing.get("source").and_then(Value::as_object) {
             Some(source) => {
-                if source.get("kind").and_then(Value::as_str) != Some("plugin")
-                    || source.get("plugin").and_then(Value::as_str) != Some(plugin.as_str())
-                {
+                if source.get("kind").and_then(Value::as_str) != Some("plugin") {
                     return Err(provider_error("providers.invalid_config"));
+                }
+                let Some(source_plugin) = source.get("plugin").and_then(Value::as_str) else {
+                    return Err(provider_error("providers.invalid_config"));
+                };
+                if source_plugin != plugin.as_str() {
+                    let source_installed = plugins::PluginId::parse(source_plugin)
+                        .ok()
+                        .is_some_and(|source_plugin| {
+                            app.0.plugins.plugin_installed(&source_plugin)
+                        });
+                    if source_installed && !confirmed_switch {
+                        return Err(provider_error("providers.invalid_config"));
+                    }
                 }
             }
             None if !existing.is_empty() => {
@@ -578,23 +584,13 @@ async fn select_plugin_provider(
             "kind": "plugin",
             "plugin": plugin.as_str(),
             "provider": provider,
-            "digest": package_digest,
+            "digest": digest.to_hex(),
         }),
     );
-    store
-        .set_if(
-            expected,
-            &["settings", "mediaProviderConfigs", provider],
-            Value::Object(entry),
-        )
-        .await
-        .map_err(map_settings_error)?;
-    logging::info!(
-        provider_id = %provider,
-        plugin_id = plugin.as_str(),
-        "media provider source selected"
-    );
-    Ok(())
+    Ok((
+        vec!["settings", "mediaProviderConfigs", provider],
+        Value::Object(entry),
+    ))
 }
 
 impl AppHandle {
@@ -974,6 +970,12 @@ fn media_provider_entry(
     missing_fields: Vec<String>,
     reminder: Option<&Map<String, Value>>,
 ) -> MediaProviderEntry {
+    let plugin_sourced = settings
+        .get("source")
+        .and_then(Value::as_object)
+        .and_then(|source| source.get("kind"))
+        .and_then(Value::as_str)
+        == Some("plugin");
     let has_api_key = resolve_api_key(app, &Value::Object(settings.clone()))
         .ok()
         .flatten()
@@ -1003,6 +1005,7 @@ fn media_provider_entry(
         settings: filtered,
         has_api_key,
         source,
+        plugin_sourced,
         missing_fields,
     }
 }
@@ -1200,7 +1203,28 @@ async fn prepare_media_provider_write<'a>(
                 None,
             )
         }
-        MediaProviderChange::SelectPlugin { .. } | MediaProviderChange::RemoveLegacy { .. } => {
+        MediaProviderChange::SelectPlugin {
+            provider,
+            plugin,
+            package_digest,
+        }
+        | MediaProviderChange::RebindPlugin {
+            provider,
+            plugin,
+            package_digest,
+        } => {
+            let confirmed_switch = matches!(change, MediaProviderChange::RebindPlugin { .. });
+            let (path, value) = select_plugin_provider_write(
+                app,
+                store,
+                provider.as_str(),
+                plugin,
+                package_digest.as_str(),
+                confirmed_switch,
+            )?;
+            (path, value, None)
+        }
+        MediaProviderChange::RemoveLegacy { .. } => {
             return Ok(None);
         }
     };
@@ -1607,6 +1631,85 @@ mod app_tests {
         harness
     }
 
+    fn media_plugin_package(plugin: &str, name: &str) -> Vec<u8> {
+        let manifest = format!(
+            "schema_version = 1\nid = \"{plugin}\"\nname = \"{name}\"\nversion = \"1.0.0\"\nworld = \"media-provider-plugin\"\nwit_version = \"1.0.0\"\n\n[permissions]\nnetwork_origins = [\"https://media.example.com\"]\n\n[contributions]\n[[contributions.media_providers]]\nid = \"example-media\"\n"
+        );
+        plugins::test_support::package(
+            &manifest,
+            &plugins::test_support::media_minimal(),
+            &[("en", plugins::test_support::MEDIA_LOCALE_EN)],
+        )
+    }
+
+    async fn configure_plugin_media_provider(
+        handle: &crate::AppHandle,
+        api_key: &str,
+    ) -> crate::MediaProviderSettings {
+        let media = handle
+            .media_provider_settings()
+            .await
+            .expect("media settings");
+        handle
+            .apply_media_provider_settings(
+                media.revision().clone(),
+                MediaProviderChange::Configure {
+                    provider: "example-media".to_owned(),
+                    settings: Map::new(),
+                    api_key: Some(api_key.to_owned()),
+                    confirm_loopback: false,
+                },
+            )
+            .await
+            .expect("configure plugin media provider")
+    }
+
+    async fn select_media_plugin(
+        handle: &crate::AppHandle,
+        installed: &crate::InstalledPlugin,
+        change: impl FnOnce(String, plugins::PluginId, String) -> MediaProviderChange,
+    ) -> crate::MediaProviderSettings {
+        let media = handle
+            .media_provider_settings()
+            .await
+            .expect("media settings");
+        handle
+            .apply_media_provider_settings(
+                media.revision().clone(),
+                change(
+                    "example-media".to_owned(),
+                    installed.plugin().clone(),
+                    installed.digest().to_hex(),
+                ),
+            )
+            .await
+            .expect("select plugin source")
+    }
+
+    fn select_plugin_change(
+        provider: String,
+        plugin: plugins::PluginId,
+        package_digest: String,
+    ) -> MediaProviderChange {
+        MediaProviderChange::SelectPlugin {
+            provider,
+            plugin,
+            package_digest,
+        }
+    }
+
+    fn rebind_plugin_change(
+        provider: String,
+        plugin: plugins::PluginId,
+        package_digest: String,
+    ) -> MediaProviderChange {
+        MediaProviderChange::RebindPlugin {
+            provider,
+            plugin,
+            package_digest,
+        }
+    }
+
     fn configure_change(
         settings: Map<String, Value>,
         api_key: Option<String>,
@@ -1800,6 +1903,7 @@ mod app_tests {
             .find(|entry| entry.descriptor().id == "scripted-media")
             .expect("test provider remains registered");
         assert!(!entry.has_api_key());
+        assert!(!entry.is_plugin_sourced());
         assert!(
             harness
                 .credentials()
@@ -1835,7 +1939,7 @@ mod app_tests {
     }
 
     #[tokio::test]
-    async fn selecting_a_plugin_source_checks_the_contribution_digest_and_revision() {
+    async fn selecting_a_plugin_source_checks_the_contribution_digest_and_retries_stale_revision() {
         let harness = TestAppHarness::start().await.expect("harness");
         let installed = harness
             .install_plugin_fixture("example.media")
@@ -1868,7 +1972,7 @@ mod app_tests {
             )
             .await
             .expect("settings write");
-        let error = handle
+        let applied = handle
             .apply_media_provider_settings(
                 media.revision().clone(),
                 MediaProviderChange::SelectPlugin {
@@ -1878,8 +1982,25 @@ mod app_tests {
                 },
             )
             .await
-            .expect_err("stale revision");
-        assert_eq!(error.code().as_str(), "app.conflict");
+            .expect("select after stale revision");
+        let entry = applied
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "example-media")
+            .expect("selected provider");
+        assert!(entry.is_plugin_sourced());
+        match entry.source() {
+            MediaProviderSource::Plugin {
+                plugin, digest, ..
+            } => {
+                assert_eq!(plugin, installed.plugin());
+                assert_eq!(digest, &installed.digest().to_hex());
+            }
+            other => panic!("unexpected source: {other:?}"),
+        }
+        let settings = handle.settings().await.expect("settings");
+        assert_eq!(applied.revision(), settings.revision());
+        assert_eq!(settings.value("selectionProbe"), Some(&json!(true)));
     }
 
     #[tokio::test]
@@ -1922,11 +2043,271 @@ mod app_tests {
             }
             other => panic!("unexpected source: {other:?}"),
         }
+        assert!(entry.is_plugin_sourced());
         assert!(!entry.is_ready());
         assert_eq!(
             entry.settings().get("region").and_then(Value::as_str),
             Some("global")
         );
+    }
+
+    #[tokio::test]
+    async fn a_failed_plugin_provider_stays_deletable() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let settings = handle.settings().await.expect("settings");
+        let patch = SettingsPatch::new(Map::new()).with_path(
+            vec![
+                "settings".to_owned(),
+                "mediaProviderConfigs".to_owned(),
+                "broken".to_owned(),
+            ],
+            json!({
+                "source": {
+                    "kind": "plugin",
+                    "plugin": "not a plugin id",
+                    "provider": "broken",
+                    "digest": "0".repeat(64),
+                },
+                "region": "global",
+            }),
+        );
+        handle
+            .update_settings(settings.revision().clone(), patch)
+            .await
+            .expect("settings");
+        let media = handle
+            .media_provider_settings()
+            .await
+            .expect("media settings");
+        let entry = media
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "broken")
+            .expect("failed plugin entry");
+        match entry.source() {
+            MediaProviderSource::Unavailable { reason } => {
+                assert_eq!(reason.code().as_str(), "providers.invalid_config");
+            }
+            other => panic!("unexpected source: {other:?}"),
+        }
+        assert!(entry.is_plugin_sourced());
+        assert!(!entry.is_ready());
+    }
+
+    #[tokio::test]
+    async fn rebinding_an_uninstalled_plugin_source_keeps_settings_and_key() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let original = harness
+            .install_plugin_package(media_plugin_package("example.media-a", "Media A"))
+            .await
+            .expect("install original");
+        select_media_plugin(&handle, &original, select_plugin_change).await;
+        configure_plugin_media_provider(&handle, "sk-rebind").await;
+        let settings = handle.settings().await.expect("settings");
+        let patch = SettingsPatch::new(Map::new()).with_path(
+            vec![
+                "settings".to_owned(),
+                "mediaProviderConfigs".to_owned(),
+                "example-media".to_owned(),
+                "region".to_owned(),
+            ],
+            json!("global"),
+        );
+        handle
+            .update_settings(settings.revision().clone(), patch)
+            .await
+            .expect("seed provider setting");
+        let generation = handle.plugin_inventory().expect("inventory").generation();
+        handle
+            .uninstall_plugin(crate::PluginUninstallRequest::new(
+                original.plugin().clone(),
+                generation,
+            ))
+            .await
+            .expect("uninstall original");
+        let disabled = handle
+            .media_provider_settings()
+            .await
+            .expect("media settings");
+        let entry = disabled
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "example-media")
+            .expect("disabled provider");
+        match entry.source() {
+            MediaProviderSource::Unavailable { reason } => {
+                assert_eq!(reason.code().as_str(), "providers.source_disabled");
+            }
+            other => panic!("unexpected source: {other:?}"),
+        }
+        assert!(entry.is_plugin_sourced());
+        let replacement = harness
+            .install_plugin_package(media_plugin_package("example.media-b", "Media B"))
+            .await
+            .expect("install replacement");
+        let rebound = select_media_plugin(&handle, &replacement, select_plugin_change).await;
+        let entry = rebound
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "example-media")
+            .expect("rebound provider");
+        assert!(entry.is_plugin_sourced());
+        match entry.source() {
+            MediaProviderSource::Plugin {
+                plugin, digest, ..
+            } => {
+                assert_eq!(plugin, replacement.plugin());
+                assert_eq!(digest, &replacement.digest().to_hex());
+            }
+            other => panic!("unexpected source: {other:?}"),
+        }
+        let stored: Value = serde_json::from_str(
+            &std::fs::read_to_string(handle.storage_paths().data().join("settings.json"))
+                .expect("settings file"),
+        )
+        .expect("settings json");
+        let config = &stored["settings"]["mediaProviderConfigs"]["example-media"];
+        assert_eq!(config["source"]["plugin"], json!("example.media-b"));
+        assert_eq!(config["source"]["digest"], json!(replacement.digest().to_hex()));
+        assert_eq!(config["region"], json!("global"));
+        assert!(config.get("apiKeyRef").is_some());
+        assert_eq!(
+            harness.credentials().value("media-provider:example-media"),
+            Some("sk-rebind".to_owned())
+        );
+        assert!(!stored.to_string().contains("sk-rebind"));
+    }
+
+    #[tokio::test]
+    async fn switching_from_an_installed_plugin_requires_confirmation() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let first = harness
+            .install_plugin_package(media_plugin_package("example.media-a", "Media A"))
+            .await
+            .expect("install first");
+        let second = harness
+            .install_plugin_package(media_plugin_package("example.media-b", "Media B"))
+            .await
+            .expect("install second");
+        select_media_plugin(&handle, &first, select_plugin_change).await;
+        configure_plugin_media_provider(&handle, "sk-confirm").await;
+        let media = handle
+            .media_provider_settings()
+            .await
+            .expect("media settings");
+        let error = handle
+            .apply_media_provider_settings(
+                media.revision().clone(),
+                MediaProviderChange::SelectPlugin {
+                    provider: "example-media".to_owned(),
+                    plugin: second.plugin().clone(),
+                    package_digest: second.digest().to_hex(),
+                },
+            )
+            .await
+            .expect_err("unconfirmed switch");
+        assert_eq!(error.code().as_str(), "providers.invalid_config");
+        let unchanged = handle
+            .media_provider_settings()
+            .await
+            .expect("media settings");
+        assert_eq!(unchanged.revision(), media.revision());
+        let entry = unchanged
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "example-media")
+            .expect("configured provider");
+        assert!(entry.is_plugin_sourced());
+        match entry.source() {
+            MediaProviderSource::Plugin { plugin, .. } => {
+                assert_eq!(plugin, first.plugin());
+            }
+            other => panic!("unexpected source: {other:?}"),
+        }
+        let rebound = select_media_plugin(&handle, &second, rebind_plugin_change).await;
+        let entry = rebound
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "example-media")
+            .expect("rebound provider");
+        assert!(entry.is_plugin_sourced());
+        match entry.source() {
+            MediaProviderSource::Plugin {
+                plugin, digest, ..
+            } => {
+                assert_eq!(plugin, second.plugin());
+                assert_eq!(digest, &second.digest().to_hex());
+            }
+            other => panic!("unexpected source: {other:?}"),
+        }
+        let stored: Value = serde_json::from_str(
+            &std::fs::read_to_string(handle.storage_paths().data().join("settings.json"))
+                .expect("settings file"),
+        )
+        .expect("settings json");
+        let config = &stored["settings"]["mediaProviderConfigs"]["example-media"];
+        assert!(config.get("apiKeyRef").is_some());
+        assert_eq!(
+            harness.credentials().value("media-provider:example-media"),
+            Some("sk-confirm".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn clearing_a_plugin_sourced_provider_removes_its_configuration_and_key() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let installed = harness
+            .install_plugin_package(media_plugin_package("example.media-a", "Media A"))
+            .await
+            .expect("install");
+        select_media_plugin(&handle, &installed, select_plugin_change).await;
+        configure_plugin_media_provider(&handle, "sk-clear-plugin").await;
+        let generation = handle.plugin_inventory().expect("inventory").generation();
+        handle
+            .uninstall_plugin(crate::PluginUninstallRequest::new(
+                installed.plugin().clone(),
+                generation,
+            ))
+            .await
+            .expect("uninstall");
+        let media = handle
+            .media_provider_settings()
+            .await
+            .expect("media settings");
+        let entry = media
+            .providers()
+            .iter()
+            .find(|entry| entry.descriptor().id == "example-media")
+            .expect("disabled plugin provider");
+        assert!(entry.is_plugin_sourced());
+        let cleared = handle
+            .apply_media_provider_settings(
+                media.revision().clone(),
+                MediaProviderChange::Clear {
+                    provider: "example-media".to_owned(),
+                },
+            )
+            .await
+            .expect("clear provider");
+        assert!(
+            cleared
+                .providers()
+                .iter()
+                .all(|entry| entry.descriptor().id != "example-media")
+        );
+        assert_eq!(
+            harness.credentials().value("media-provider:example-media"),
+            None
+        );
+        let stored =
+            std::fs::read_to_string(handle.storage_paths().data().join("settings.json"))
+                .expect("settings file");
+        assert!(!stored.contains("example-media"));
+        assert!(!stored.contains("sk-clear-plugin"));
     }
 
     fn loopback_descriptor() -> ProviderDescriptor {
