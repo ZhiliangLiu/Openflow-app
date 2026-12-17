@@ -6,9 +6,9 @@ This file provides **recommended values and field descriptions**, not preference
 
 - **One canvas per production unit.** A production unit is one episode, sequence, or standalone video; each gets its own canvas `canvases/<canvas>/` (for example `canvases/ep01/`). Do not put several episodes, asset areas, or style areas in one canvas.
 - **Characters, locations, props, styles, voices, and scripts live in the Library.** Entities live in `entities/**/*.xml` and documents in `docs/**/*.md`; both are global and visible from every canvas. Do not create asset copies or style cards on a canvas.
-- **Canvas contents:** the production unit's shot generation nodes (`canvases/<canvas>/nodes/<id>.xml`) and free-form `media`, `note`, and `previz` cards only. Canvas has no `ref` or `group` cards; Library objects used by nodes appear in the derived reference rail automatically.
+- **Canvas contents:** the production unit's shot generation nodes (`canvases/<canvas>/nodes/<id>.xml`) and free-form `media`, `note`, and `previz` cards only. Canvas has no `ref` or `group` cards; Library entities used by nodes appear in the derived reference rail automatically.
 - **Sharing is promotion.** To reuse a generated result in another canvas, save it into an entity variant (Save to entity or Save as new variant), then reference the entity with `@{...}`. Never copy node IDs or node files between canvases.
-- **Scripts and shots:** script documents live in `docs/`. A shot references the script section it adapts (`@{<script-id>}` or `@{<script-id>/<anchor>}`); scripts never reference shots.
+- **Scripts and shots:** script documents live in `docs/`. Image, video, and audio generation nodes write their prompts from the script and never reference documents or document sections; write the needed dialogue, action, and setting content directly into the prompt. Text generation nodes may reference documents with `@{<doc-id>}` or `@{<doc-id>/<anchor>}`; documents never reference shots.
 
 ## Confirming preferences at project entry
 
@@ -89,15 +89,15 @@ One canvas per production unit: each episode, sequence, or standalone video has 
 |---|---|---|
 | Production-unit canvas | `canvases/<canvas>/canvas.json`, `canvases/<canvas>/nodes/<id>.xml` | Holds that unit's shot generation nodes and local notes/previz/media |
 | Characters, locations, props, styles, voices | `entities/**/*.xml` (Library) | Global; referenced with `@{...}` in prompts and inputs |
-| Scripts, storyboards, lore, notes | `docs/**/*.md` (Library) | Global; shot nodes reference document roots or anchored sections |
+| Scripts, storyboards, lore, notes | `docs/**/*.md` (Library) | Global; text generation nodes may reference document roots or anchored sections |
 
-- **Do not create asset areas or style areas on the canvas.** Global entities and documents used by generation nodes appear automatically in the canvas reference rail; never create `ref` or `group` cards.
+- **Do not create asset areas or style areas on the canvas.** Global entities used by generation nodes appear automatically in the canvas reference rail; never create `ref` or `group` cards.
 - **Promote results instead of sharing nodes.** To reuse a shot result in another production unit, save it into the entity variant that should own it (Save to entity or Save as new variant) and reference the entity. Never copy node IDs between canvases.
 - Asset library: keep one copy of each character, scene, prop, and style as a Library entity; adopt chosen results into its variants. The canvas keeps references, not duplicated copies.
 
 ## 2. Canvas layout
 
-- Each production-unit canvas arranges its own shot generation nodes from left to right in story order; use `<ref role="sequence" target="..." />` for ordering when shots share a flow. The style entity, character entities, and other Library objects do not occupy cards on the canvas; reference them so they appear in the derived reference rail.
+- Each production-unit canvas arranges its own shot generation nodes from left to right in story order; use `<ref role="sequence" target="..." />` for ordering when shots share a flow. The style entity, character entities, and other Library entities do not occupy cards on the canvas; reference them so they appear in the derived reference rail.
 - Place each shot card beside its downstream video node in sequence. Wire only inputs the generation actually uses, since connected text and media are passed into the generation prompt.
 - When content grows, separate it by shot order and zoom out to view; do not split a production-unit canvas into asset areas. Create another canvas only for another production unit or when the user asks.
 - Create one generation node per finalized prompt by writing `canvases/<canvas>/nodes/<id>.xml`; the node file itself is the card. Use `moveCanvasNodes` when an explicit layout position is needed. When the canvas also needs a readable copy, add a `note` node with the complete text in `data.text`; the node XML is the source of truth. Follow [saving finalized work](methods/canvasAndDelivery.md#6-saving-finalized-work) for saving, timing, and verification.
@@ -112,7 +112,7 @@ One canvas per production unit: each episode, sequence, or standalone video has 
 ## 4. Asset library and references
 
 - Library entities are the single source for characters, locations, props, styles, and voices; each has one base variant plus state variants.
-- Use references in prompts and `<inputs>` (`@{...}`); do not copy nodes or duplicate entity files onto a canvas.
+- Use entity references in prompts and `<inputs>` (`@{...}`); text generation nodes may reference documents with `@{...}`, but image, video, and audio generation prompts never reference documents or document sections. Do not copy nodes or duplicate entity files onto a canvas.
 - Promote a chosen result into the owning entity variant rather than copying a node to another canvas; then reference the entity from any canvas.
 - When a Library entity is revised, redo only the affected shots or episodes by impact scope, not the whole film.
 

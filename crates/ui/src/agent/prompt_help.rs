@@ -15,7 +15,7 @@ use gpui_kit::{
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     TestSupportExt as _, TextRun, Window, deferred, div, font, rems,
 };
-use project_model::{SemanticSnapshot, SymbolId, completion_context};
+use project_model::{GenerationKind, SemanticSnapshot, SymbolId, completion_context};
 use rich_text::{EditorEvent, RichTextEditor, SourceHighlight, SourceHighlightTone};
 use rust_i18n::t;
 use theme::{AppTheme, FocusRingPlacement, TypographyRole};
@@ -37,6 +37,7 @@ use crate::design::mention_picker::{
     completion_with_recency_in_scope, format_diagnostic_parts, mention_refinement_marker,
     reference_addresses, reference_catalog_in_scope,
     reopen_closed_chip_for_refinement_in_scope, with_description_only,
+    without_document_references,
 };
 use crate::design::reference_details::AttachedOverlay;
 use crate::design::toast::Toast;
@@ -1746,7 +1747,16 @@ impl PromptHelpBar {
             caret.offset(),
             &recency,
         );
-        if result.candidates().is_empty() {
+        let generation_kind = snapshot
+            .core()
+            .row_in_scope(&scope, self.node.as_str())
+            .and_then(|row| row.generation_kind());
+        let candidates = if generation_kind == Some(GenerationKind::Text) {
+            result.candidates().to_vec()
+        } else {
+            without_document_references(result.candidates().to_vec())
+        };
+        if candidates.is_empty() {
             return None;
         }
         Some(BarMentionContext::Completion(result.range().clone()))
@@ -1761,6 +1771,17 @@ impl PromptHelpBar {
 
     fn refresh_mention(&mut self, cx: &mut Context<Self>) {
         let mention_scope = self.mention_scope(cx);
+        let documents_allowed = self
+            .app_state
+            .read(cx)
+            .semantic_snapshot()
+            .and_then(|snapshot| {
+                snapshot
+                    .core()
+                    .row_in_scope(&mention_scope, self.node.as_str())
+                    .and_then(|row| row.generation_kind())
+            })
+            == Some(GenerationKind::Text);
         let Some(input) = self.input.clone() else {
             self.dismiss_mention();
             cx.notify();
@@ -1808,7 +1829,11 @@ impl PromptHelpBar {
                     let mut symbols = result
                         .as_ref()
                         .map(|result| {
-                            let candidates = result.candidates().to_vec();
+                            let candidates = if documents_allowed {
+                                result.candidates().to_vec()
+                            } else {
+                                without_document_references(result.candidates().to_vec())
+                            };
                             match snapshot.as_ref() {
                                 Some(snapshot) => {
                                     with_description_only(snapshot.core(), candidates)
@@ -1875,11 +1900,15 @@ impl PromptHelpBar {
             caret.offset(),
             &recency,
         );
-        if result.candidates().is_empty() {
+        let candidates = if documents_allowed {
+            result.candidates().to_vec()
+        } else {
+            without_document_references(result.candidates().to_vec())
+        };
+        if candidates.is_empty() {
             self.mention.clear();
         } else {
-            let mut candidates =
-                with_description_only(snapshot.core(), result.candidates().to_vec());
+            let mut candidates = with_description_only(snapshot.core(), candidates);
             let context = completion_context(caret.text(), caret.offset());
             if let Some(context) = context.as_ref()
                 && !context.body().contains('/')

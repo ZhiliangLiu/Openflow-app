@@ -20,7 +20,7 @@ Write or minimally edit the prompt of one generation node. The node kind, provid
 
 ## Openflow reference rules
 
-Keep the neutral `@{...}` DSL in the source prompt. The compiler translates references into model-native markers; never hand-write native tokens or paste resolved reference descriptions as plain text. References resolve in the node's canvas scope: same-canvas nodes and Global Library entities/documents; never reference a node in another canvas. To reuse a result elsewhere, save it into an entity variant and reference the entity (see `protocol/mentions`).
+Keep the neutral `@{...}` DSL in the source prompt. The compiler translates references into model-native markers; never hand-write native tokens or paste resolved reference descriptions as plain text. References resolve in the node's canvas scope: same-canvas nodes and Global Library entities; text generation nodes may also reference documents and sections. Never reference a node in another canvas. Image, video, and audio prompts never reference documents or document sections. To reuse a result elsewhere, save it into an entity variant and reference the entity (see `protocol/mentions`).
 
 | Form | Prompt text | Media binding |
 |---|---|---|
@@ -32,7 +32,7 @@ Keep the neutral `@{...}` DSL in the source prompt. The compiler translates refe
 | `@{text-node}` or `@{text-node#output}` | Expands the adopted text output | Binds no media |
 | `@{node#name}` | Exact display name only | Binds no media |
 | `@{node#output}` on an image, video or audio node, `@{node#image}`, `@{node#first}`, `@{node#last}`, `@{node#t=...}`, `@{node#f=...}`, `@{node#at=...}` | Replaces the reference with the neutral slot token for the explicit output or frame | Binds the explicit output or frame |
-| `@{doc}` or `@{doc/section}` | Expands the document or section body; references inside expand as names without binding slots | Binds no media |
+| `@{doc}` or `@{doc/section}` (text generation nodes only) | Expands the document or section body; references inside expand as names without binding slots. Never use in image, video, or audio prompts. | Binds no media |
 | `@{media:imports/...}`, `@{media:outputs/...}` | Replaces the reference with the neutral slot token for the media | Binds the media path directly; image and video frame selectors apply |
 
 Rules that follow from the table:
@@ -86,6 +86,7 @@ The editing intent is in the turn block of the context pack.
 ## Pitfalls checklist
 
 - Inlining an entity or variant description as plain text instead of keeping `@{...}`.
+- Putting a document or section reference in an image, video, or audio prompt instead of writing the needed content into the prompt.
 - Deleting or dropping existing references, or adding references with invented IDs.
 - Adding `#desc` when the primary image slot must stay bound, or duplicating a prompt reference in `<inputs>`.
 - Hand-writing model-native markers or placeholders (`Image 1`, `<image1>`, `<Picture 1>`, `{{ref 1}}`, `<<<image_N>>>`).

@@ -419,27 +419,6 @@ studio.recipes.instantiate:
 studio.recipes.node_count:
   en: '%{nodes} nodes · %{edges} edges'
   zh-CN: '%{nodes} 个节点 · %{edges} 条连线'
-studio.script_sync.title:
-  en: 'Script-Canvas Sync'
-  zh-CN: '剧本-画布双向联动'
-studio.script_sync.empty:
-  en: 'No script-to-canvas links indexed yet'
-  zh-CN: '尚未建立剧本与画布节点的联动索引'
-studio.script_sync.summary:
-  en: '%{count} linked segments'
-  zh-CN: '共 %{count} 处剧本-镜头联动'
-studio.script_sync.focus_node:
-  en: 'Focus Shot'
-  zh-CN: '定位镜头'
-studio.script_sync.focus_shot:
-  en: 'Focus shot · %{name}'
-  zh-CN: '定位镜头 · %{name}'
-studio.script_sync.focus_entity:
-  en: 'Focus entity · %{name}'
-  zh-CN: '定位实体 · %{name}'
-studio.script_sync.locate_tooltip:
-  en: 'Locate %{name} on the canvas (%{id})'
-  zh-CN: '在画布中定位 %{name}（%{id}）'
 studio.title:
   en: 'Creative Studio'
   zh-CN: '创意工作室'

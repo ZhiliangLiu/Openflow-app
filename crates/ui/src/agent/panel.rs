@@ -890,7 +890,6 @@ impl AgentPanel {
                     panel.restore_reference_focus_without_reveal(source.clone(), window, cx);
                     panel.clear_tracked_reference(cx);
                 }
-                ReferenceDetailsEvent::ReverseLink { .. } => {}
             },
         );
         panel._subscriptions.push(details_subscription);

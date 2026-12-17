@@ -1577,7 +1577,7 @@ impl Tool for SemanticCanvasQueryTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "getCanvas",
-            "Get a semantic canvas overview and its cards. Each generation node file under canvases/<canvas>/nodes/ is one card whose id is the node id; media, note, and previz cards come from canvas.json. There are no ref cards, and global entities and documents appear in the reference rail automatically.",
+            "Get a semantic canvas overview and its cards. Each generation node file under canvases/<canvas>/nodes/ is one card whose id is the node id; media, note, and previz cards come from canvas.json. There are no ref cards, and global entities used by generation nodes appear in the reference rail automatically; documents and document sections do not become rail cards.",
             json!({
                 "type": "object",
                 "properties": { "canvasId": { "type": "string" } }
@@ -1776,7 +1776,7 @@ impl Tool for SemanticCanvasTool {
         };
         ToolDefinition::new(
             name,
-            "Apply a layout change to a semantic canvas. Generation node files are cards whose id is the node id and are never added or mounted as ref cards: create a generation node by writing canvases/<canvas>/nodes/<id>.xml, and it appears on the canvas automatically. Global entities and documents appear in the reference rail automatically. addCanvasNode and updateCanvasNode only accept media, note, and previz cards.",
+            "Apply a layout change to a semantic canvas. Generation node files are cards whose id is the node id and are never added or mounted as ref cards: create a generation node by writing canvases/<canvas>/nodes/<id>.xml, and it appears on the canvas automatically. Global entities used by generation nodes appear in the reference rail automatically; documents and document sections do not become rail cards. addCanvasNode and updateCanvasNode only accept media, note, and previz cards.",
             parameters,
         )
         .with_access(ToolAccess::Mutating)

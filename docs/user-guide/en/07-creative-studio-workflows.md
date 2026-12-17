@@ -1,13 +1,13 @@
 # Creative Studio Workflows
 
-This chapter explains how to open the Creative Studio drawer dock inside a project workspace and run end-to-end production workflows across its eight specialized drawers, from rough-cut assembly and multi-take triage to matrix parameter shoots, entity visual bibles, audio-first timing, staleness cascades, reusable subgraph recipes, and script-to-canvas sync.
+This chapter explains how to open the Creative Studio drawer dock inside a project workspace and run end-to-end production workflows across its seven specialized drawers, from rough-cut assembly and multi-take triage to matrix parameter shoots, entity visual bibles, audio-first timing, staleness cascades, and reusable subgraph recipes.
 
 ## Opening Creative Studio
 
 Choose `More` → `Creative Studio` in the workspace. The same panel stays open as you switch workflows, and the header names the active drawer. When the window is compact, opening the drawer collapses the left panel so the canvas keeps at least 420 px; the left panel returns when you close the drawer or widen the window again.
 
 - Press `Cmd+Shift+S` on macOS or `Ctrl+Shift+S` on Windows and Linux to toggle the Creative Studio dock.
-- Select any of the eight drawer tabs along the top of the dock to switch workflows.
+- Select any of the seven drawer tabs along the top of the dock to switch workflows.
 - Press `Esc` to close the inline prompt overlay or dismiss active drawer focus.
 
 ### Inline Canvas Prompt
@@ -29,7 +29,6 @@ When one or more unlocked nodes are selected on the canvas, press `Cmd+K` (macOS
 | **Audio-First Timing & SRT** | Extract script dialogue, compute shot target durations, write placeholder WAVs, and export subtitles | Scratch `.wav` tracks, `.srt` subtitle files |
 | **Staleness & Cascade** | Diagnose why downstream nodes are stale and rerun unlocked stale nodes in dependency order | Updated downstream takes while preserving locked nodes |
 | **Subgraph Recipes** | Save and instantiate reusable parameterized node subgraphs onto the canvas | Atomic multi-node subgraphs with preserved wiring |
-| **Script-Canvas Sync** | Maintain a reverse index from script sections to canvas shot nodes that reference them | Linked shot highlights and focus chips |
 
 ---
 
@@ -218,19 +217,6 @@ The **Subgraph Recipes** drawer lets you capture proven multi-node patterns—su
 - Each saved recipe lists its structure (`{nodes} nodes · {edges} edges`) and exposed parameters. Parametrized recipes open a form from **Configure**: **Choice** parameters use a select menu, and **EntityRef** parameters pick a project entity by display name while storing its reference; recipes without parameters hide **Configure**. Required and invalid parameter errors appear under the affected field.
 - If no recipes have been saved yet, the drawer displays `No saved subgraph recipes yet`.
 - Click **Instantiate to Canvas** to place a fresh, atomically wired copy of the recipe onto the active canvas without manually recreating nodes or connections.
-
----
-
-## 8. Script-Canvas Sync
-
-The **Script-Canvas Sync** drawer maintains a live reverse index from segments of your script documents to the shot nodes on your canvas that reference them in `<prompt>` or `<inputs>`.
-
-![Script-Canvas Sync drawer in Creative Studio](../assets/screenshots/en/creative-studio-script-sync.png)
-
-- The summary bar displays the total number of indexed links (`{count} linked segments`), or `No script-to-canvas links indexed yet` if no script segments are referenced.
-- Click a `Focus shot · <name>` chip on any indexed segment (hover to see the raw node ID) to highlight and center its linked shot node on the canvas.
-- Moving the script cursor highlights the shots on the currently open canvas that reference the current section, and selecting linked shot nodes on the canvas highlights their corresponding script segments so writers and directors stay synchronized during revisions.
-- Document-side references to generation nodes are diagnosed and can be fixed from the reference popover with `Link from the shot instead`, which moves the link into the shot prompt.
 
 ---
 

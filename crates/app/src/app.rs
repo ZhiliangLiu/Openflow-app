@@ -48,7 +48,6 @@ pub use creative_workflow::{
     AudioFirstPlan, BudgetedMatrixPlan, CascadeRerunDispatch, CreativeWorkflowService,
     MatrixShootDispatchResult, NleExportFormat, ScratchAudioTrack,
 };
-pub use project_model::IncrementalScriptCanvasIndex;
 pub use project_history::{
     CheckpointOrigin, HistoryEntry, HistoryPage, HistoryQuery, IDLE_CHECKPOINT_DELAY,
     RepositoryStatus, RestoreAction, RestoreChange, RestoreMedia, RestoreMediaStatus, RestorePlan,

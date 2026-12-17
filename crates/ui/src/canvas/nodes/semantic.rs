@@ -891,10 +891,7 @@ fn rail_address_for_resolved(resolved: &app::ResolvedTarget) -> Option<String> {
         return None;
     }
     match resolved.category() {
-        SymbolCategory::Entity
-        | SymbolCategory::Variant
-        | SymbolCategory::Document
-        | SymbolCategory::Section => Some(resolved.address().to_owned()),
+        SymbolCategory::Entity | SymbolCategory::Variant => Some(resolved.address().to_owned()),
         SymbolCategory::Media => {
             let root = resolved.target().root()?;
             let variant = resolved.target().members().first()?;
@@ -905,6 +902,8 @@ fn rail_address_for_resolved(resolved: &app::ResolvedTarget) -> Option<String> {
             }
         }
         SymbolCategory::Project
+        | SymbolCategory::Document
+        | SymbolCategory::Section
         | SymbolCategory::GenerationNode
         | SymbolCategory::TimeMarker => None,
         _ => None,

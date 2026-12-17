@@ -274,7 +274,7 @@ fn rail_cards_are_absent_from_saved_bytes_and_cannot_be_deleted(cx: &mut TestApp
         panel: panel.clone(),
     });
     let (_, window) = cx.add_window_view(|window, cx| Root::new(host, window, cx));
-    wait_for_projection_cards(window, &runtime, &panel, 4);
+    wait_for_projection_cards(window, &runtime, &panel, 3);
     let rail_entity = app::NodeId::parse("rail:linxiao").expect("rail node id");
     window.update(|window, cx| {
         panel.update(cx, |panel, cx| panel.focus_node(&rail_entity, window, cx));
@@ -329,7 +329,10 @@ fn rail_cards_are_absent_from_saved_bytes_and_cannot_be_deleted(cx: &mut TestApp
                 .iter()
                 .any(|card| card.id() == &expected_bottom && !card.derived()));
             let rail_cards: Vec<_> = cards.iter().filter(|card| card.derived()).collect();
-            assert_eq!(rail_cards.len(), 2);
+            assert_eq!(rail_cards.len(), 1);
+            assert!(rail_cards
+                .iter()
+                .all(|card| card.address() != Some("script/s01")));
             let leftmost = cards
                 .iter()
                 .filter(|card| !card.derived())
@@ -374,21 +377,22 @@ fn reference_rail_derives_global_objects_in_first_use_order_with_lines() {
         .iter()
         .filter(|card| card.derived())
         .collect();
-    assert_eq!(rail_cards.len(), 2);
+    assert_eq!(rail_cards.len(), 1);
     assert_eq!(rail_cards[0].address(), Some("linxiao"));
     assert_eq!(rail_cards[0].title().as_ref(), "林霄");
     assert_eq!(rail_cards[0].id().as_str(), "rail:linxiao");
     assert_eq!(rail_cards[0].thumbnail(), Some("media/imports/linxiao.png"));
-    assert_eq!(rail_cards[1].address(), Some("script/s01"));
-    assert_eq!(rail_cards[1].title().as_ref(), "Opening");
-    assert_eq!(rail_cards[1].id().as_str(), "rail:script~s01");
     assert_eq!(projection.cards().first().map(SemanticCard::derived), Some(true));
-    assert!(rail_cards[1].thumbnail().is_none());
     assert!(rail_cards[0].position().x() < 420.0);
-    assert!(rail_cards[0].position().y() < rail_cards[1].position().y());
+    assert!(projection.cards().iter().all(|card| {
+        !matches!(card.address(), Some("script") | Some("script/s01"))
+    }));
+    assert!(projection
+        .lines()
+        .iter()
+        .all(|line| line.address() != "script/s01"));
 
     let rail_entity = rail_cards[0].id().as_str();
-    let rail_section = rail_cards[1].id().as_str();
     let lines: Vec<(String, String, ProjectionPurpose, String)> = projection
         .lines()
         .iter()
@@ -417,12 +421,6 @@ fn reference_rail_derives_global_objects_in_first_use_order_with_lines() {
         }),
         "missing rail entity input line: {lines:?}"
     );
-    assert!(lines.contains(&(
-        rail_section.to_owned(),
-        "rail-bottom".to_owned(),
-        ProjectionPurpose::Prompt,
-        "script/s01".to_owned(),
-    )));
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
@@ -457,7 +455,7 @@ fn projection_ignores_stale_layout_entries_and_creates_cards_without_layout() {
         .iter()
         .filter(|card| card.derived())
         .collect();
-    assert_eq!(rail_cards.len(), 2);
+    assert_eq!(rail_cards.len(), 1);
     assert!(projection.lines().iter().any(|line| {
         line.source().as_str() == "rail:linxiao"
             && line.target().as_str() == "rail-top"
@@ -1035,7 +1033,7 @@ fn rail_cards_focus_before_stored_cards_and_enter_opens_the_inspector(cx: &mut T
         panel: panel.clone(),
     });
     let (_, window) = cx.add_window_view(|window, cx| Root::new(host, window, cx));
-    wait_for_projection_cards(window, &runtime, &panel, 4);
+    wait_for_projection_cards(window, &runtime, &panel, 3);
     let events = Rc::new(RefCell::new(Vec::new()));
     let sink = events.clone();
     let _subscription = window.update(|_, cx| {
@@ -1051,10 +1049,6 @@ fn rail_cards_focus_before_stored_cards_and_enter_opens_the_inspector(cx: &mut T
     });
     let expected = [
         ("linxiao", SemanticInspectorTarget::Address("linxiao".to_owned())),
-        (
-            "script/s01",
-            SemanticInspectorTarget::Address("script/s01".to_owned()),
-        ),
         (
             "rail-top",
             SemanticInspectorTarget::Address("rail-top".to_owned()),
@@ -1168,12 +1162,15 @@ fn dropping_a_document_section_on_empty_canvas_creates_a_text_node_with_a_prompt
     let node_text = String::from_utf8(node_bytes).expect("node text");
     assert!(node_text.contains("<text-gen"), "{node_text}");
     assert!(node_text.contains("@{script/s01}"), "{node_text}");
-    let rail = window.update(|_, cx| {
+    let rail_document = window.update(|_, cx| {
         panel.read(cx).projection().cards().iter().any(|card| {
             card.derived() && card.address() == Some("script/s01")
         })
     });
-    assert!(rail, "the referenced document section appears in the rail");
+    assert!(
+        !rail_document,
+        "document sections are not derived as reference-rail cards"
+    );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

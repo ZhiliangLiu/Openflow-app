@@ -11,14 +11,14 @@ metadata:
 
 ## Scope
 
-Use for converting confirmed scripts into structured shot tables as global Library documents under `docs/**/*.md`, and translating approved shots into generation nodes under `canvases/<canvas>/nodes/<id>.xml` on the production unit's canvas. Scripts never reference shots; shots reference script sections.
+Use for converting confirmed scripts into structured shot tables as global Library documents under `docs/**/*.md`, and translating approved shots into generation nodes under `canvases/<canvas>/nodes/<id>.xml` on the production unit's canvas. Scripts never reference shots; image, video, and audio generation prompts never reference documents or document sections—write the needed script and storyboard content directly into the prompt.
 
 ## Rules
 
 1. Read `protocol/doc`, `protocol/gen-node`, and `protocol/mentions` before writing files. Run `semantic_query` to verify referenced entity and document IDs; pass `canvas` when checking nodes on a production-unit canvas.
 2. Write the shot table as a Markdown document under `docs/` with required front matter (`id`, `kind: storyboard` or the script's document, `name`). Required columns per shot:
    - Shot ID, duration, shot size, camera angle, camera movement, visible action, dialogue/audio cue, referenced assets (`@{...}`).
-3. Script ↔ shot link: each shot node references its script document or anchored section with `@{<script-id>}` or `@{<script-id>/<anchor>}`, for example `@{ep01-script/s02}`. Add an explicit ` {#anchor}` on the script heading; never write a shot reference into the script.
+3. Shot prompts: image, video, and audio generation prompts never reference scripts, storyboards, or other documents. Write the shot's action, dialogue, and continuity notes directly into its `<prompt>`. Document references belong in text generation nodes only; never write a shot reference into a document.
 4. Continuity checks:
    - Maintain screen direction (180-degree line), character wardrobe/prop state, lighting direction, and spatial landmarks across adjacent shots.
    - Specify exact entry/exit framing when cutting between wide, medium, and close-up shots.

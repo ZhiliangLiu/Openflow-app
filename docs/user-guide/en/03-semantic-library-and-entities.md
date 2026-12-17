@@ -140,7 +140,7 @@ When an entity, node, or document has unresolved references, the Inspector displ
 
 ## The `@{...}` Semantic Reference Language
 
-Openflow uses a single unified reference syntax—`@{...}`—across generation prompts, Markdown scripts, storyboard tables, and canvas projections. References resolve at compile time against the live project model so changes to an entity automatically propagate downstream.
+Openflow uses a single unified reference syntax—`@{...}`—across generation prompts, Markdown scripts, storyboard tables, and canvas projections. References resolve at compile time against the live project model so changes to an entity automatically propagate downstream. Image, video, and audio generation prompts write their prompts from the script and never reference script or storyboard documents; document references belong in text generation nodes only, where the referenced document or section body is expanded into the prompt.
 
 ### Reference Forms
 
@@ -150,6 +150,8 @@ Openflow uses a single unified reference syntax—`@{...}`—across generation p
 | Member reference | `@{id/member}` | `@{lin/raincoat}` or `@{ep01/scene-2}` | A specific variant or named media member of an entity, or a section of a document |
 | Direct media (imports) | `@{media:imports/<path>}` | `@{media:imports/ref-alley.png}` | A file stored under `media/imports/` |
 | Direct media (outputs) | `@{media:outputs/<path>}` | `@{media:outputs/shot-01-take-2.mp4}` | A generated file stored under `media/outputs/` |
+
+Document roots and anchored sections can be referenced only by text generation nodes; the document body or anchored section body is expanded into the prompt.
 
 ### Selectors (`#...`)
 
@@ -172,9 +174,9 @@ When a video frame selector (`#first`, `#last`, `#t=`, `#f=`, or `#at=`) is comp
 
 ### Mention Picker and Refinement
 
-The `@` mention picker appears in generation prompt editors, Inspector fields, the Document editor, and the AI Assistant composer. Completion is scope-aware: Document and entity editors are global and offer only global symbols (entities, variants, media, documents, and sections, never generation nodes); a generation node prompt editor offers global symbols plus nodes from that node's own canvas (or scratch session), never nodes from another canvas; the Assistant composer offers global symbols plus nodes from the active canvas when a canvas is open, otherwise global symbols only.
+The `@` mention picker appears in generation prompt editors, Inspector fields, the Document editor, and the AI Assistant composer. Completion is scope-aware: Document and entity editors are global and offer only global symbols (entities, variants, media, documents, and sections, never generation nodes); a text generation node prompt editor offers global symbols (including documents and document sections) plus nodes from that node's own canvas (or scratch session), never nodes from another canvas; an image, video, or audio generation prompt editor offers global entities, variants, and media plus nodes from its own canvas and never documents or document sections; the Assistant composer offers global symbols plus nodes from the active canvas when a canvas is open, otherwise global symbols only.
 
-- **Top-level search**: Type `@` or `@{` on its own to list root symbols visible in the editing scope; in a generation prompt editor, the picker also lists the current canvas's image nodes as described below. Starting a query searches both root symbols and nested variants, media, and document sections; root matches rank above nested matches in the same tier, and nested results show their parent path (for example `林霄 / 少年`) as muted metadata.
+- **Top-level search**: Type `@` or `@{` on its own to list root symbols visible in the editing scope; in a generation prompt editor, the picker also lists the current canvas's image nodes as described below. Starting a query searches both root symbols and nested variants, media, and document sections (documents and sections are offered only by the Document editor, text generation node prompts, and the Assistant composer); root matches rank above nested matches in the same tier, and nested results show their parent path (for example `林霄 / 少年`) as muted metadata.
 - **Searching and ranking**: Type Chinese characters, full pinyin, initials, or a mix such as `lin霄`, or a same-sound character to find a name, and heteronym readings are included. Results rank exact name, alias, or ID matches first, then name or alias prefix, full-pinyin or initials prefix, name or alias substring, pinyin starting at a syllable boundary, fuzzy match, and summary or description text. Among ties, recently used mentions rank first, followed by earlier match positions and shorter names; an empty query lists recent mentions first and the rest in pinyin-aware alphabetical order. Matched characters are highlighted in the label, and pinyin-only matches show a small `Pinyin` tag. Direct character matches rank above matches found only through converted pinyin.
 - **Result list**: The picker keeps up to 200 results in a scrollable list and scrolls the selected row into view. When the results reach the limit, the last non-selectable row reads `More results, keep typing to narrow down`. Group headers such as `This canvas` separate groups and are not selectable.
 - **This canvas images**: In a generation prompt editor whose node belongs to the active canvas, the picker adds a `This canvas` group listing that canvas's image nodes (not video or audio nodes, and not images from other canvases). Each row shows the node's label, falling back to the file name, and matches label and file name with the same ranking rules, including Chinese and pinyin input. Choosing it inserts the node's direct media reference such as `@{media:imports/outfit.png}`. The group matches the node's own canvas and is omitted when the node belongs to another canvas or a scratch session.

@@ -304,12 +304,6 @@ chapter = "07-creative-studio-workflows.md"
 shows = "Creative Studio 子图配方库（Recipe Library）抽屉：列出可复用多节点子图配方、必填参数列表与原子实例化到画布动作。"
 
 [[screenshot]]
-id = "creative-studio-script-sync"
-route = "creative-studio-script-sync"
-chapter = "07-creative-studio-workflows.md"
-shows = "Creative Studio 剧本-画布双向联动（Script-Canvas Sync）抽屉：按剧本章节点列出绑定的画布节点与实体标签，支持双向定位。"
-
-[[screenshot]]
 id = "previz-view"
 route = "previz"
 chapter = "08-previz.md"
