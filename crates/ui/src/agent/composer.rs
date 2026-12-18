@@ -1990,10 +1990,11 @@ impl Composer {
                 && model.selection.model_id == saved.model_id
         })?;
         let mut selection = model.selection.clone();
-        selection.thinking_level = saved
-            .thinking_level
-            .filter(|level| model.thinking_levels.contains(level))
-            .or(model.selection.thinking_level);
+        selection.thinking_level = match saved.thinking_level {
+            Some(level) if model.thinking_levels.contains(&level) => Some(level),
+            Some(_) => model.selection.thinking_level,
+            None => None,
+        };
         Some(selection)
     }
 
