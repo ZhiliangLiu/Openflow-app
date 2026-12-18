@@ -681,6 +681,7 @@ pub struct LeftSidebarPanel {
     refresh_hold_until: Option<Instant>,
     explicit_loads: HashSet<u64>,
     explicit_dirty: HashSet<String>,
+    pending_reveal: Option<String>,
     reload_task: Option<Task<()>>,
     focus_handle: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -757,6 +758,7 @@ impl LeftSidebarPanel {
             refresh_hold_until: None,
             explicit_loads: HashSet::new(),
             explicit_dirty: HashSet::new(),
+            pending_reveal: None,
             reload_task: None,
             focus_handle,
             scroll: UniformListScrollHandle::new(),
@@ -904,6 +906,36 @@ impl LeftSidebarPanel {
         }
     }
 
+    pub(crate) fn select_in_tree(
+        &mut self,
+        path: &app::WorkspacePath,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_tab_key("files", cx);
+        let target = path.as_str().to_owned();
+        let mut directories = Vec::new();
+        let mut directory = directory_of(&target, false);
+        while !directory.is_empty() {
+            self.tree.set_expanded(&directory, true);
+            if !self.tree.children.contains_key(&directory)
+                && !self.tree.loading.contains(&directory)
+            {
+                directories.push(directory.clone());
+            }
+            directory = directory_of(&directory, false);
+        }
+        if !self.tree.children.contains_key("") && !self.tree.root_loading() {
+            directories.push(String::new());
+        }
+        if !directories.is_empty() {
+            self.refresh_directories(directories, cx);
+        }
+        self.set_selected_path(Some(target.clone()));
+        self.pending_reveal = Some(target);
+        self.scroll_pending_reveal();
+        cx.notify();
+    }
+
     fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.filter.update(cx, |input, cx| {
             input.set_value("", window, cx);
@@ -962,6 +994,7 @@ impl LeftSidebarPanel {
                     }
                     panel.filtered_rows = Arc::new(rows);
                     panel.filtered_path_index = path_index;
+                    panel.scroll_pending_reveal();
                     cx.notify();
                 });
             }
@@ -1104,6 +1137,7 @@ impl LeftSidebarPanel {
             self.reload_task = None;
             self.explicit_loads.clear();
             self.explicit_dirty.clear();
+            self.pending_reveal = None;
         }
         let directories = self.tree.start_reload(reset_expansion);
         self.refresh_directories(directories, cx);
@@ -1140,6 +1174,7 @@ impl LeftSidebarPanel {
         self.refresh_hold_until = None;
         self.explicit_loads.clear();
         self.explicit_dirty.clear();
+        self.pending_reveal = None;
         cx.notify();
     }
 
@@ -1172,6 +1207,7 @@ impl LeftSidebarPanel {
         }
         self.explicit_dirty
             .retain(|directory| self.tree.dirty.contains(directory));
+        self.scroll_pending_reveal();
     }
 
     fn ensure_directory_loaded(
@@ -1843,6 +1879,21 @@ impl LeftSidebarPanel {
         } else {
             self.filtered_path_index.get(path).copied()
         }
+    }
+
+    fn scroll_pending_reveal(&mut self) {
+        let Some(path) = self.pending_reveal.clone() else {
+            return;
+        };
+        if self.tree.selected.as_deref() != Some(path.as_str()) {
+            self.pending_reveal = None;
+            return;
+        }
+        let Some(index) = self.visible_row_index(&path) else {
+            return;
+        };
+        self.scroll.scroll_to_item(index, ScrollStrategy::Center);
+        self.pending_reveal = None;
     }
 
     fn compute_creation_directory(&self) -> String {
@@ -4094,5 +4145,50 @@ mod tests {
         assert_eq!(diff.file_tree_full_flattens, 0);
         assert_eq!(diff.file_tree_global_sorts, 0);
         assert_eq!(diff.file_tree_path_index_rebuilds, 0);
+    }
+
+    #[gpui_kit::test]
+    fn select_in_tree_switches_tabs_expands_ancestors_and_selects_nested_path(
+        cx: &mut TestAppContext,
+    ) {
+        let (_runtime, harness, _project) = start_project();
+        cx.update(install_theme);
+        let (panel, _state) = file_tree_panel(cx, &harness.handle());
+        let path = app::WorkspacePath::parse("media/imports/portrait.png").expect("media path");
+        cx.update(|cx| {
+            panel.update(cx, |panel, cx| {
+                panel.tree.reset();
+                let root_token = panel.tree.begin_load("", false).expect("root load");
+                panel
+                    .tree
+                    .finish_load("", root_token, listing(&[("media", true)]));
+                let media_token = panel.tree.begin_load("media", false).expect("media load");
+                panel.tree.finish_load(
+                    "media",
+                    media_token,
+                    listing(&[("media/imports", true)]),
+                );
+                let imports_token = panel
+                    .tree
+                    .begin_load("media/imports", false)
+                    .expect("imports load");
+                panel.tree.finish_load(
+                    "media/imports",
+                    imports_token,
+                    listing(&[("media/imports/portrait.png", false)]),
+                );
+                panel.set_tab_key("library", cx);
+                panel.select_in_tree(&path, cx);
+                assert_eq!(panel.tab_key(), "files");
+                assert!(panel.tree.expanded.contains("media"));
+                assert!(panel.tree.expanded.contains("media/imports"));
+                assert_eq!(
+                    panel.tree.selected.as_deref(),
+                    Some("media/imports/portrait.png")
+                );
+                assert_eq!(panel.visible_row_index("media/imports/portrait.png"), Some(2));
+                assert!(panel.pending_reveal.is_none());
+            });
+        });
     }
 }

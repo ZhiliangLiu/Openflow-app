@@ -335,6 +335,9 @@ workspace.inspector.not_on_canvas:
 workspace.inspector.no_canvas:
   en: 'Open a canvas to locate or run this node.'
   zh-CN: '请先打开画布，再定位或运行此节点。'
+workspace.reference.jump_unavailable:
+  en: 'Could not find where this reference is defined.'
+  zh-CN: '找不到这个引用的定义位置。'
 workspace.inspector.scope_canvas:
   en: 'Canvas: %{name}'
   zh-CN: '画布：%{name}'

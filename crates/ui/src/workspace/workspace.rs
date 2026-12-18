@@ -29,6 +29,7 @@ use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::canvas::CanvasInsets;
 use crate::canvas::nodes::semantic::{
     ProjectionPurpose, SemanticCanvasEvent, SemanticCanvasPanel, SemanticInspectorTarget,
+    media_preview_path,
 };
 use crate::canvas::run_bar::RunBarPhase;
 use crate::design::icons::{Concept, concept};
@@ -2297,18 +2298,26 @@ impl WorkspaceShell {
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
             return Ok(());
         };
-        let resolved = snapshot.resolve_reference_in_scope(scope, source)?;
+        let resolved = match snapshot.resolve_reference_in_scope(scope, source) {
+            Ok(resolved) => resolved,
+            Err(diagnostic) => {
+                show_reference_jump_unavailable(window, cx);
+                return Err(diagnostic);
+            }
+        };
         match resolved.category() {
             app::SymbolCategory::Entity | app::SymbolCategory::Variant => {
-                self.open_inspector(resolved.address(), window, cx);
                 let library_address = resolved
                     .source_symbol()
                     .map(app::SymbolId::as_str)
-                    .unwrap_or_else(|| resolved.address());
-                self.left.update(cx, |left, cx| left.show_library(cx));
-                self.library.update(cx, |library, cx| {
-                    library.reveal(library_address, window, cx)
-                });
+                    .unwrap_or_else(|| resolved.address())
+                    .to_owned();
+                self.reveal_entity_reference(
+                    resolved.address(),
+                    &library_address,
+                    window,
+                    cx,
+                );
             }
             app::SymbolCategory::Document | app::SymbolCategory::Section => {
                 self.reveal_definition(&resolved, window, cx);
@@ -2348,19 +2357,60 @@ impl WorkspaceShell {
                 }
             }
             app::SymbolCategory::Media => {
-                let library_address = resolved
-                    .source_symbol()
-                    .map(app::SymbolId::as_str)
-                    .unwrap_or_else(|| resolved.address());
-                self.left.update(cx, |left, cx| left.show_library(cx));
-                self.library.update(cx, |library, cx| {
-                    library.reveal(library_address, window, cx)
+                let canvas_can_locate = self.semantic_canvas.as_ref().is_some_and(|canvas| {
+                    canvas.read(cx).can_locate_address(resolved.address())
                 });
+                match media_jump_target(&resolved, snapshot.as_ref(), canvas_can_locate) {
+                    MediaJump::Canvas => {
+                        if self.mode == CenterMode::Document {
+                            self.set_mode(CenterMode::Canvas, cx);
+                        }
+                        let revealed = self.semantic_canvas.clone().is_some_and(|canvas| {
+                            canvas.update(cx, |panel, cx| {
+                                panel.reveal_address(resolved.address(), window, cx)
+                            })
+                        });
+                        if !revealed {
+                            show_reference_jump_unavailable(window, cx);
+                        }
+                    }
+                    MediaJump::Entity(address) => {
+                        let library_address = resolved
+                            .source_symbol()
+                            .map(app::SymbolId::as_str)
+                            .unwrap_or(&address)
+                            .to_owned();
+                        self.reveal_entity_reference(
+                            &address,
+                            &library_address,
+                            window,
+                            cx,
+                        );
+                    }
+                    MediaJump::File(path) => {
+                        self.left.update(cx, |left, cx| left.select_in_tree(&path, cx));
+                    }
+                    MediaJump::Unavailable => show_reference_jump_unavailable(window, cx),
+                }
             }
             app::SymbolCategory::Project => {}
             _ => self.reveal_definition(&resolved, window, cx),
         }
         Ok(())
+    }
+
+    fn reveal_entity_reference(
+        &mut self,
+        address: &str,
+        library_address: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_inspector(address.to_owned(), window, cx);
+        self.left.update(cx, |left, cx| left.show_library(cx));
+        self.library.update(cx, |library, cx| {
+            library.reveal(library_address, window, cx);
+        });
     }
 
     fn reveal_definition(
@@ -5438,6 +5488,46 @@ impl WorkspaceShell {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MediaJump {
+    Canvas,
+    Entity(String),
+    File(app::WorkspacePath),
+    Unavailable,
+}
+
+fn media_jump_target(
+    resolved: &app::ResolvedTarget,
+    snapshot: &app::SemanticSnapshot,
+    canvas_can_locate: bool,
+) -> MediaJump {
+    if canvas_can_locate {
+        return MediaJump::Canvas;
+    }
+    let root = resolved
+        .source_symbol()
+        .or_else(|| resolved.target().root());
+    if let Some(root) = root
+        && let Some(row) = snapshot.resolve_row_in_scope(resolved.scope(), root.as_str())
+        && matches!(
+            row.category(),
+            app::SymbolCategory::Entity | app::SymbolCategory::Variant
+        )
+    {
+        return MediaJump::Entity(root.as_str().to_owned());
+    }
+    if resolved.target().media_path().is_some()
+        && let Some((path, _)) = media_preview_path(resolved.address())
+    {
+        return MediaJump::File(path);
+    }
+    MediaJump::Unavailable
+}
+
+fn show_reference_jump_unavailable(window: &mut Window, cx: &mut App) {
+    Toast::info(t!("workspace.reference.jump_unavailable").into_owned()).push(window, cx);
+}
+
 async fn mount_recipe_nodes(
     handle: &app::AppHandle,
     path: &app::WorkspacePath,
@@ -6482,11 +6572,12 @@ mod tests {
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{
-        ToggleLeftPanel, WORKSPACE_MODE_CONTROLS, WORKSPACE_MORE_ACTIONS, WorkspaceChromeSurface,
-        WorkspaceMoreAction, WorkspaceRegion, WorkspaceRightTab, WorkspaceShell, column_widths,
-        canvas_overlay_active, creative_drawer_inset, creative_drawer_left_collapse_needed,
-        creative_studio_drawer_width, workspace_center_width, workspace_left_open,
-        workspace_panel_toggle, workspace_surface_selected,
+        MediaJump, ToggleLeftPanel, WORKSPACE_MODE_CONTROLS, WORKSPACE_MORE_ACTIONS,
+        WorkspaceChromeSurface, WorkspaceMoreAction, WorkspaceRegion, WorkspaceRightTab,
+        WorkspaceShell, column_widths, canvas_overlay_active, creative_drawer_inset,
+        creative_drawer_left_collapse_needed, creative_studio_drawer_width, media_jump_target,
+        workspace_center_width, workspace_left_open, workspace_panel_toggle,
+        workspace_surface_selected,
     };
     use crate::design::StatusTone;
     use crate::design::icons::{Concept, concept};
@@ -7622,6 +7713,68 @@ mod tests {
                 Some("Second Project")
             );
         });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[test]
+    fn media_jump_order_prefers_canvas_then_entity_then_project_file_then_unavailable() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(handle.create_semantic_project(app::NewSemanticProject::new(
+                directory.path().to_path_buf(),
+                "Media jump",
+            )))
+            .expect("project created");
+        let entity_path = app::WorkspacePath::parse("entities/hero.xml").expect("entity path");
+        runtime
+            .block_on(handle.write_project_file(
+                &entity_path,
+                "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc /><media id=\"portrait\" src=\"media/imports/hero.png\" /></variant></entity>",
+                None,
+            ))
+            .expect("entity written");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        let snapshot = handle.semantic_snapshot().expect("snapshot");
+        let entity_media = snapshot
+            .resolve_reference("@{hero/default/portrait}")
+            .expect("entity media");
+        assert_eq!(
+            media_jump_target(&entity_media, snapshot.as_ref(), true),
+            MediaJump::Canvas
+        );
+        assert_eq!(
+            media_jump_target(&entity_media, snapshot.as_ref(), false),
+            MediaJump::Entity("hero".to_owned())
+        );
+        let project_media = snapshot
+            .resolve_reference("@{media:imports/portrait.png}")
+            .expect("project media");
+        assert_eq!(
+            media_jump_target(&project_media, snapshot.as_ref(), false),
+            MediaJump::File(
+                app::WorkspacePath::parse("media/imports/portrait.png").expect("media path")
+            )
+        );
+        let second_directory = tempfile::tempdir().expect("second project directory");
+        runtime
+            .block_on(handle.create_semantic_project(app::NewSemanticProject::new(
+                second_directory.path().to_path_buf(),
+                "Empty",
+            )))
+            .expect("second project created");
+        let empty_snapshot = handle.semantic_snapshot().expect("empty snapshot");
+        assert_eq!(
+            media_jump_target(&entity_media, empty_snapshot.as_ref(), false),
+            MediaJump::Unavailable
+        );
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 }

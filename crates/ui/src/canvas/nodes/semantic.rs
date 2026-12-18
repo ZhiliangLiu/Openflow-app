@@ -1440,7 +1440,7 @@ fn inspector_target(card: &SemanticCard) -> Option<SemanticInspectorTarget> {
     }
 }
 
-fn media_preview_path(address: &str) -> Option<(WorkspacePath, String)> {
+pub(crate) fn media_preview_path(address: &str) -> Option<(WorkspacePath, String)> {
     let target = Target::parse(address).ok()?;
     let media_path = target.media_path()?.to_owned();
     let path = if media_path.starts_with("media/") {
