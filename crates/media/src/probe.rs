@@ -949,7 +949,6 @@ fn parse_rational_fps(raw: &str) -> Option<f64> {
 
 pub fn find_executable(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH");
-    // GUI apps launched from Finder/Dock get a minimal PATH without Homebrew/MacPorts directories.
     #[cfg(target_os = "macos")]
     {
         find_in(
