@@ -10,8 +10,13 @@ use app::playback::{
     ExtractionId, ExtractionRequest, ExtractionResult, PixelSize, PlaybackError, PlaybackMetadata,
 };
 use app::{AppHandle, AssetType};
-use gpui::{App, AppContext as _, Context, ElementId, Entity, Global, RenderImage, Subscription};
+use gpui::{
+    App, AppContext as _, Context, ElementId, Entity, Global, RenderImage, SharedString,
+    Subscription,
+};
 
+use super::cache::{ThumbnailCache, ThumbnailPresentation, ThumbnailRequest};
+use super::card::frame_presentation;
 use super::frame::{MediaItem, MediaSource};
 use super::playback::{PlaybackRuntime, PlaybackState};
 
@@ -102,7 +107,8 @@ pub struct ExtractionService {
     requested: HashSet<(ItemKey, ExtractionKind)>,
     failed: HashSet<(ItemKey, ExtractionKind)>,
     pending: HashMap<ExtractionId, PendingRequest>,
-    active: HashMap<&'static str, HashSet<ElementId>>,
+    active: HashMap<SharedString, HashSet<ElementId>>,
+    activity_scoped: bool,
     bytes: usize,
     touched: u64,
     writes: u64,
@@ -147,6 +153,7 @@ impl ExtractionService {
             failed: HashSet::new(),
             pending: HashMap::new(),
             active: HashMap::new(),
+            activity_scoped: false,
             bytes: 0,
             touched: 0,
             writes: 0,
@@ -162,6 +169,11 @@ impl ExtractionService {
 
     pub fn poster(&self, item: &MediaItem) -> Option<Arc<RenderImage>> {
         self.entry(item).and_then(|entry| entry.poster.clone())
+    }
+
+    pub(crate) fn poster_failed(&self, item: &MediaItem) -> bool {
+        self.failed
+            .contains(&(ItemKey::new(item), ExtractionKind::Poster))
     }
 
     pub fn frames(&self, item: &MediaItem) -> Option<ScrubFrames> {
@@ -218,12 +230,18 @@ impl ExtractionService {
 
     pub fn set_active(
         &mut self,
-        owner: &'static str,
+        owner: impl Into<SharedString>,
         ids: Vec<ElementId>,
         cx: &mut Context<Self>,
     ) {
+        let owner = owner.into();
         let active: HashSet<ElementId> = ids.into_iter().collect();
-        let previous = self.active.insert(owner, active.clone()).unwrap_or_default();
+        let previous = if active.is_empty() {
+            self.active.remove(&owner).unwrap_or_default()
+        } else {
+            self.active.insert(owner, active.clone()).unwrap_or_default()
+        };
+        self.activity_scoped = true;
         if previous == active {
             return;
         }
@@ -274,6 +292,7 @@ impl ExtractionService {
         self.requested.clear();
         self.failed.clear();
         self.active.clear();
+        self.activity_scoped = false;
         let images = self.take_images();
         for image in images {
             cx.drop_image(image, None);
@@ -285,7 +304,7 @@ impl ExtractionService {
     fn is_request_current(&self, generation: u64, key: &ItemKey, kind: ExtractionKind) -> bool {
         self.generation == generation
             && self.requested.contains(&(key.clone(), kind))
-            && (self.active.is_empty() || self.is_active(&key.id))
+            && (!self.activity_scoped || self.is_active(&key.id))
     }
 
     fn request(&mut self, item: MediaItem, kind: ExtractionKind, cx: &mut Context<Self>) {
@@ -301,7 +320,7 @@ impl ExtractionService {
         let app = self.app.clone();
         cx.spawn(async move |this, cx| {
             let Some(stamp) = resolve_stamp(app.as_ref(), &item).await else {
-                let result = this.update(cx, |service, _| {
+                let result = this.update(cx, |service, cx| {
                     if service.generation != generation {
                         return;
                     }
@@ -311,6 +330,7 @@ impl ExtractionService {
                     }
                     service.requested.remove(&(key.clone(), kind));
                     service.failed.insert((key, kind));
+                    cx.notify();
                 });
                 if let Err(error) = result {
                     logging::debug!(reason = %error, "media extraction request dropped");
@@ -397,6 +417,7 @@ impl ExtractionService {
         let Some(extraction) = extraction else {
             self.requested.remove(&(key.clone(), kind));
             self.failed.insert((key, kind));
+            cx.notify();
             return;
         };
         self.pending.insert(
@@ -448,6 +469,7 @@ impl ExtractionService {
             Err(error) => {
                 logging::debug!(error = ?error, "media extraction failed");
                 self.failed.insert((pending.key, pending.kind));
+                cx.notify();
                 return;
             }
         };
@@ -573,6 +595,20 @@ impl ExtractionService {
     fn take_images(&mut self) -> Vec<Arc<RenderImage>> {
         self.entries.values().flat_map(ItemEntry::images).collect()
     }
+}
+
+pub(crate) fn semantic_thumbnail_presentation(
+    request: &ThumbnailRequest,
+    thumbnails: &Entity<ThumbnailCache>,
+    extraction: &Entity<ExtractionService>,
+    cx: &App,
+) -> ThumbnailPresentation {
+    if request.item.asset_type() == AssetType::Video
+        && let Some(poster) = extraction.read(cx).poster(&request.item)
+    {
+        return frame_presentation(&poster);
+    }
+    thumbnails.read(cx).presentation(request)
 }
 
 impl ItemEntry {
@@ -1004,6 +1040,12 @@ mod tests {
             fake.extraction_ids().is_empty(),
             "retiring an owner's items cancels pending extractions no other view needs"
         );
+        cx.update(|cx| {
+            service.update(cx, |service, cx| {
+                service.set_active("inspector", Vec::new(), cx);
+            });
+        });
+        assert!(cx.update(|cx| service.read(cx).active.is_empty()));
     }
 
     #[test]
