@@ -8,7 +8,7 @@ Open **Settings** at any time by pressing `Cmd+,` (macOS) or `Ctrl+,` (Windows/L
 
 | Section | Purpose |
 | --- | --- |
-| **General** | Language, appearance mode, notifications, asset folders and canvas connections |
+| **General** | Language, appearance mode, notifications, restore last project, asset folders and canvas connections |
 | **Text models** | Language model providers, API keys, model discovery, token limits, and reasoning levels (see [Chapter 10](10-models-connectors-and-plugins.md#text-models)) |
 | **Media models** | Image/video/audio providers, balances, cost reminders, and legacy `.ts` provider cleanup (see [Chapter 10](10-models-connectors-and-plugins.md#media-models)) |
 | **Appearance** | Style, palette, mode, accent color, interface scale, motion preferences, startup animation, and live preview |
@@ -27,13 +27,14 @@ Open **Settings** at any time by pressing `Cmd+,` (macOS) or `Ctrl+,` (Windows/L
 
 ![General settings page in Openflow](../assets/screenshots/en/settings-general.png)
 
-Use `Preferences` for language, appearance, notifications and asset folders. The `Canvas` card controls connection animation and highlighting.
+Use `Preferences` for language, appearance, notifications, restore last project, and asset folders. The `Canvas` card controls connection animation and highlighting.
 
 | Setting | Description |
 | --- | --- |
 | **Language** | Choose **Follow system**, **English**, or **简体中文** for menus and controls. |
 | **Appearance mode** | Quick switch between **System**, **Light**, and **Dark** (synchronized with **Appearance**). |
 | **Assistant notifications** | Toggle desktop notifications for AI assistant activity and completed long-running tasks. |
+| **Restore last project on launch** | Off by default. Turn it on to reopen the project you last worked on when Openflow starts; when off, Openflow opens on `Home`. |
 | **Expand asset folders** | Automatically expand folder trees when opening the **Asset library**. |
 | **Connection animation** | Animate active edges and data flow connections on the canvas. |
 | **Connection highlight** | Choose how canvas connections highlight: **None**, **Theme**, or **Custom**. When **Custom** is selected, enter a `#rrggbb` color; the swatch previews the last valid color and invalid values show `Enter a color as #rrggbb.` |

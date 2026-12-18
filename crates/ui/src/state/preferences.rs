@@ -142,6 +142,7 @@ pub struct UiPreferences {
     primary_color: Option<String>,
     startup_animation: bool,
     notifications_enabled: bool,
+    restore_last_project: bool,
     asset_folders_expanded: bool,
     edge_animation_enabled: bool,
     edge_color_mode: String,
@@ -191,6 +192,7 @@ impl UiPreferences {
             primary_color: None,
             startup_animation: true,
             notifications_enabled: true,
+            restore_last_project: false,
             asset_folders_expanded: false,
             edge_animation_enabled: true,
             edge_color_mode: "theme".to_owned(),
@@ -353,6 +355,10 @@ impl UiPreferences {
         if let Some(bridge) = &self.port_bridge {
             bridge.set_notifications_enabled(self.notifications_enabled);
         }
+        self.restore_last_project = general
+            .and_then(|value| value.get("restoreLastProject"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         self.asset_folders_expanded = general
             .and_then(|value| value.get("assetFoldersExpanded"))
             .and_then(Value::as_bool)
@@ -644,6 +650,10 @@ impl UiPreferences {
         self.notifications_enabled
     }
 
+    pub fn restore_last_project(&self) -> bool {
+        self.restore_last_project
+    }
+
     pub fn asset_folders_expanded(&self) -> bool {
         self.asset_folders_expanded
     }
@@ -908,6 +918,19 @@ impl UiPreferences {
                 "settings".to_owned(),
                 "general".to_owned(),
                 "agentNotificationsEnabled".to_owned(),
+            ],
+            Value::Bool(enabled),
+            cx,
+        );
+    }
+
+    pub fn set_restore_last_project(&mut self, enabled: bool, cx: &mut gpui_kit::Context<Self>) {
+        self.restore_last_project = enabled;
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "general".to_owned(),
+                "restoreLastProject".to_owned(),
             ],
             Value::Bool(enabled),
             cx,

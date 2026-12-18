@@ -119,6 +119,12 @@ settings.developer.system_prompt:
 settings.general.asset_folders:
   en: 'Expand asset folders'
   zh-CN: '素材库文件夹默认展开'
+settings.general.restore_last_project:
+  en: 'Restore last project on launch'
+  zh-CN: '启动时恢复上次的项目'
+settings.general.restore_last_project_description:
+  en: 'Reopen the project you last worked on when Openflow starts. When off, Openflow opens on Home.'
+  zh-CN: '启动 Openflow 时重新打开上次使用的项目。关闭时启动后进入首页。'
 settings.general.edge_animation:
   en: 'Connection animation'
   zh-CN: '连线动画'

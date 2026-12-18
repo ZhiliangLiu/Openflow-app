@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+use serde_json::{Map, Value};
+
 use crate::*;
 
 pub struct App {
@@ -83,6 +85,9 @@ impl App {
         let (events, _) = broadcast::channel(256);
         let storage = StoragePaths::from_app_config(&config);
         let semantic_settings = settings.as_ref().map(|store| store.snapshot());
+        let reopen_last_project = semantic_settings
+            .as_ref()
+            .is_some_and(|settings| restore_last_project(settings));
         let ports = crate::media_generation::install_semantic_media_ports(
             ports,
             &config.data_directory,
@@ -169,7 +174,7 @@ impl App {
         if let Some(error) = settings_error {
             handle.state().capability_unavailable(error);
         }
-        if let Some(registry) = &handle.0.registry {
+        if reopen_last_project && let Some(registry) = &handle.0.registry {
             match registry.current() {
                 Ok(Some(project)) => {
                     let location = ProjectLocation::new(project.directory().to_path_buf());
@@ -270,6 +275,17 @@ fn logging_worker_failure(error: AppError) -> AppError {
     AppError::builder(ErrorCode::from_static("app.logging_unavailable"))
         .source(error)
         .build()
+}
+
+fn restore_last_project(settings: &Map<String, Value>) -> bool {
+    let root = settings
+        .get("settings")
+        .and_then(Value::as_object)
+        .unwrap_or(settings);
+    root.get("general")
+        .and_then(|general| general.get("restoreLastProject"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 impl AppHandle {
@@ -433,5 +449,28 @@ mod tests {
             .expect_err("empty patch revision");
         assert_eq!(conflict.code().as_str(), "app.conflict");
         app.shutdown().await.expect("shutdown");
+    }
+
+    #[test]
+    fn restore_last_project_reads_both_settings_root_shapes() {
+        let settings = |nested: bool, restore: Option<bool>| {
+            let mut general = Map::new();
+            if let Some(restore) = restore {
+                general.insert("restoreLastProject".to_owned(), Value::Bool(restore));
+            }
+            let mut root = Map::new();
+            root.insert("general".to_owned(), Value::Object(general));
+            if !nested {
+                return root;
+            }
+            let mut wrapper = Map::new();
+            wrapper.insert("settings".to_owned(), Value::Object(root));
+            wrapper
+        };
+        for nested in [true, false] {
+            assert!(!restore_last_project(&settings(nested, None)));
+            assert!(!restore_last_project(&settings(nested, Some(false))));
+            assert!(restore_last_project(&settings(nested, Some(true))));
+        }
     }
 }
