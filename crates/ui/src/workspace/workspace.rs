@@ -2388,7 +2388,9 @@ impl WorkspaceShell {
                         );
                     }
                     MediaJump::File(path) => {
-                        self.left.update(cx, |left, cx| left.select_in_tree(&path, cx));
+                        self.left.update(cx, |left, cx| {
+                            left.select_in_tree(&path, window, cx)
+                        });
                     }
                     MediaJump::Unavailable => show_reference_jump_unavailable(window, cx),
                 }

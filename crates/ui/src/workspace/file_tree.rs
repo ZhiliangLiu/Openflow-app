@@ -909,10 +909,14 @@ impl LeftSidebarPanel {
     pub(crate) fn select_in_tree(
         &mut self,
         path: &app::WorkspacePath,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.set_tab_key("files", cx);
         let target = path.as_str().to_owned();
+        if !self.filter_query.is_empty() && !target.to_lowercase().contains(&self.filter_query) {
+            self.clear_filter(window, cx);
+        }
         let mut directories = Vec::new();
         let mut directory = directory_of(&target, false);
         while !directory.is_empty() {
@@ -4153,9 +4157,14 @@ mod tests {
     ) {
         let (_runtime, harness, _project) = start_project();
         cx.update(install_theme);
-        let (panel, _state) = file_tree_panel(cx, &harness.handle());
+        let handle = harness.handle();
+        let (panel, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let library = cx.new(|cx| SemanticLibrary::new(app_state.clone(), window, cx));
+            LeftSidebarPanel::new(app_state, library, window, cx)
+        });
         let path = app::WorkspacePath::parse("media/imports/portrait.png").expect("media path");
-        cx.update(|cx| {
+        window.update(|window, cx| {
             panel.update(cx, |panel, cx| {
                 panel.tree.reset();
                 let root_token = panel.tree.begin_load("", false).expect("root load");
@@ -4177,9 +4186,15 @@ mod tests {
                     imports_token,
                     listing(&[("media/imports/portrait.png", false)]),
                 );
+                panel
+                    .filter
+                    .update(cx, |input, cx| input.set_value("elsewhere", window, cx));
+                panel.filter_query = "elsewhere".to_owned();
                 panel.set_tab_key("library", cx);
-                panel.select_in_tree(&path, cx);
+                panel.select_in_tree(&path, window, cx);
                 assert_eq!(panel.tab_key(), "files");
+                assert!(panel.filter_query.is_empty());
+                assert!(panel.filter.read(cx).value().is_empty());
                 assert!(panel.tree.expanded.contains("media"));
                 assert!(panel.tree.expanded.contains("media/imports"));
                 assert_eq!(
