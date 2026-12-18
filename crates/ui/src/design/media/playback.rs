@@ -12,8 +12,12 @@ use app::playback::{
     PlaybackArbiter, PlaybackBackend, PlaybackError, PlaybackEvent, PlaybackEventSink,
     PlaybackRate, PlaybackSnapshot, PlaybackStatus, PlaybackWork, SeekMode, SessionId, VideoPixels,
 };
-use gpui::{App, AppContext as _, Context, Entity, Global, RenderImage, SharedString, Window};
+use gpui::{
+    App, AppContext as _, Context, Entity, Global, RenderImage, SharedString, Subscription, Window,
+};
 use tokio::sync::mpsc::error::TrySendError;
+
+use crate::state::UiPreferences;
 
 pub const AUTOPLAY_MAX: Duration = Duration::new(15, 0);
 pub const FRAME_SEEK: Duration = Duration::new(5, 0);
@@ -189,7 +193,6 @@ impl PlaybackSource {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AutoplayPolicy {
     pub autoplay: bool,
-    pub muted: bool,
     pub looping: bool,
 }
 
@@ -204,7 +207,6 @@ pub fn autoplay_policy(
     match duration {
         Some(duration) if duration <= AUTOPLAY_MAX => AutoplayPolicy {
             autoplay: true,
-            muted: true,
             looping: true,
         },
         Some(_) | None => AutoplayPolicy::default(),
@@ -457,6 +459,7 @@ pub struct PlaybackRuntime {
     notifications: u64,
     next_extraction: u64,
     extractions: VecDeque<(ExtractionId, Result<ExtractionResult, PlaybackError>)>,
+    preferences_observer: Option<Subscription>,
 }
 
 impl PlaybackRuntime {
@@ -469,11 +472,30 @@ impl PlaybackRuntime {
             next_session: 1,
             current: None,
             preferred_volume: 1.,
-            preferred_muted: false,
+            preferred_muted: true,
             notifications: 0,
             next_extraction: 1,
             extractions: VecDeque::new(),
+            preferences_observer: None,
         }
+    }
+
+    fn follow_preferences(&mut self, preferences: Entity<UiPreferences>, cx: &mut Context<Self>) {
+        if self.preferences_observer.is_some() {
+            return;
+        }
+        let (muted, volume) = {
+            let preferences = preferences.read(cx);
+            (preferences.media_muted(), preferences.media_volume())
+        };
+        self.remember_audio(muted, volume);
+        self.preferences_observer = Some(cx.observe(&preferences, |runtime, preferences, cx| {
+            let (muted, volume) = {
+                let preferences = preferences.read(cx);
+                (preferences.media_muted(), preferences.media_volume())
+            };
+            runtime.remember_audio(muted, volume);
+        }));
     }
 
     fn attach(
@@ -1018,7 +1040,14 @@ impl Global for PlaybackState {}
 impl PlaybackState {
     pub fn ensure(cx: &mut App) -> Entity<PlaybackRuntime> {
         if let Some(state) = cx.try_global::<PlaybackState>() {
-            return state.runtime.clone();
+            let runtime = state.runtime.clone();
+            let follows_preferences = runtime.read(cx).preferences_observer.is_some();
+            if !follows_preferences && let Some(preferences) = UiPreferences::global(cx) {
+                runtime.update(cx, |runtime, cx| {
+                    runtime.follow_preferences(preferences, cx);
+                });
+            }
+            return runtime;
         }
         if cx.is_test() {
             return Self::install_with_backend(cx, |sink| {
@@ -1055,6 +1084,11 @@ impl PlaybackState {
         cx.set_global(PlaybackState {
             runtime: runtime.clone(),
         });
+        if let Some(preferences) = UiPreferences::global(cx) {
+            runtime.update(cx, |runtime, cx| {
+                runtime.follow_preferences(preferences, cx);
+            });
+        }
         runtime
     }
 
@@ -1141,6 +1175,15 @@ pub async fn reveal_source(
             app::ErrorCode::from_static("app.invalid_path"),
         )),
     }
+}
+
+pub(crate) fn persist_audio_preference(muted: bool, volume: f32, cx: &mut App) {
+    let Some(preferences) = UiPreferences::global(cx) else {
+        return;
+    };
+    preferences.update(cx, |preferences, cx| {
+        preferences.set_media_audio(muted, volume, cx);
+    });
 }
 
 pub fn stop_current(cx: &mut App) {
@@ -1238,6 +1281,13 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_ever_playback_preference_is_muted() {
+        let runtime = PlaybackRuntime::new();
+        assert!(runtime.preferred_muted());
+        assert_eq!(runtime.preferred_volume(), 1.);
+    }
 
     #[test]
     fn new_source_requests_a_default_frame_target() {
