@@ -23,9 +23,9 @@ use theme::{AppTheme, MediaBackdrop, ResolvedMode, TypographyRole};
 
 use super::playback::{
     DisplayFrame, FRAME_SEEK, INACTIVITY, LOADING_DELAY, PlaybackAlert, PlaybackAlertTone,
-    PlaybackKind, PlaybackOrigin, PlaybackRecovery, PlaybackRuntime, PlaybackSource, PlaybackState,
-    SeekNote, SeekOutcome, autoplay_policy, clamp_duration, drop_display_frame, loop_default,
-    rate_label, rate_step, seek_target,
+    PlaybackKind, PlaybackRecovery, PlaybackRuntime, PlaybackSource, PlaybackState, SeekNote,
+    SeekOutcome, autoplay_policy, clamp_duration, drop_display_frame, loop_default,
+    persist_audio_preference, rate_label, rate_step, seek_target,
 };
 use crate::design::icons::{Concept, concept};
 use crate::design::{
@@ -552,16 +552,9 @@ impl VideoPlayer {
         if self.loop_override.is_none() {
             self.loop_override = Some(looping);
         }
-        if forced {
-            self.runtime.update(cx, |runtime, cx| {
-                runtime.set_muted(session, true, cx);
-                runtime.play(session, cx);
-            });
-        } else if self.autoplay_enabled && policy.autoplay {
-            self.runtime.update(cx, |runtime, cx| {
-                runtime.set_muted(session, true, cx);
-                runtime.play(session, cx);
-            });
+        if forced || (self.autoplay_enabled && policy.autoplay) {
+            self.runtime
+                .update(cx, |runtime, cx| runtime.play(session, cx));
         }
     }
 
@@ -836,13 +829,6 @@ impl VideoPlayer {
                 self.controls_task = None;
             }
             PlaybackStatus::Ready => {
-                if matches!(
-                    self.source.origin_ref(),
-                    PlaybackOrigin::Card | PlaybackOrigin::Canvas
-                ) {
-                    self.runtime
-                        .update(cx, |runtime, cx| runtime.set_muted(session, true, cx));
-                }
                 self.runtime
                     .update(cx, |runtime, cx| runtime.play(session, cx));
                 self.reveal_controls(cx);
@@ -868,6 +854,7 @@ impl VideoPlayer {
             runtime.set_muted(session, muted, cx);
             runtime.remember_audio(muted, volume);
         });
+        persist_audio_preference(muted, volume, cx);
         self.reveal_controls(cx);
     }
 
@@ -1506,6 +1493,17 @@ mod tests {
         assert!(state.muted);
         assert!(state.looping);
 
+        focus_player(window, &short);
+        press(window, "m");
+        assert!(!snapshot(window, &short).muted);
+
+        let unmuted = spawn_video(window, &host, viewer.clone());
+        ready_video(window, &unmuted, &fake, Some(Duration::new(15, 0)));
+        let state = snapshot(window, &unmuted);
+        assert_eq!(state.status, PlaybackStatus::Playing);
+        assert!(!state.muted);
+        assert!(state.looping);
+
         let long = spawn_video(window, &host, viewer.clone());
         ready_video(
             window,
@@ -1551,8 +1549,9 @@ mod tests {
             Ok(test_support::audio_metadata(Some(Duration::new(15, 0)))),
         );
         window.run_until_parked();
-        let status = window.update(|_, cx| audio.read(cx).snapshot().status);
-        assert_ne!(status, PlaybackStatus::Playing);
+        let audio_state = window.update(|_, cx| audio.read(cx).snapshot().clone());
+        assert_ne!(audio_state.status, PlaybackStatus::Playing);
+        assert!(!audio_state.muted);
     }
 
     #[gpui_kit::test]
@@ -1607,6 +1606,9 @@ mod tests {
         assert_eq!(state.status, PlaybackStatus::Paused);
         assert!(state.position > Duration::ZERO);
 
+        assert!(snapshot(window, &player).muted);
+        press(window, "m");
+        assert!(!snapshot(window, &player).muted);
         press(window, "m");
         assert!(snapshot(window, &player).muted);
         press(window, "m");

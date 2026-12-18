@@ -107,6 +107,7 @@ Openflow embeds a native **VideoPlayer** and **AudioPlayer** across the Asset li
 ### VideoPlayer and AudioPlayer Controls
 
 - **Playback Speed**: Adjust **Playback speed** from `0.5×` up to `2×` (`0.5×`, `0.75×`, `1×`, `1.25×`, `1.5×`, `2×`) from the speed menu.
+- **Mute and Volume Memory**: Mute (`M` or the mute button) and volume are remembered for all video and audio players and kept after restart; previews start muted until you unmute once.
 - **Hover Scrub Frames**: Hover across the video timeline bar to preview scrubbed frames before clicking to seek.
 - **Audio Waveform**: The **AudioPlayer** renders a peak amplitude waveform along the scrub bar so you can spot dialogue cues, silence, and transients visually.
 - **Frame Capture & Transcription**: Use **Capture frame** on a video node to save the current frame as an image asset, or **Transcribe to text** on audio assets when supported.

@@ -80,6 +80,18 @@ fn stored_canvas_perf_detailed(value: Option<&Value>) -> bool {
     value.and_then(Value::as_bool).unwrap_or(false)
 }
 
+fn parse_media_muted(value: Option<&Value>) -> bool {
+    value.and_then(Value::as_bool).unwrap_or(true)
+}
+
+fn parse_media_volume(value: Option<&Value>) -> f32 {
+    value
+        .and_then(Value::as_f64)
+        .filter(|volume| volume.is_finite())
+        .map(|volume| volume.clamp(0., 1.) as f32)
+        .unwrap_or(1.)
+}
+
 fn pending_canvas_perf_detailed(pending: &BTreeMap<Vec<String>, Value>) -> Option<bool> {
     pending
         .iter()
@@ -132,6 +144,10 @@ pub struct WindowGeometryState {
     pub fullscreen: bool,
 }
 
+struct UiPreferencesGlobal(gpui_kit::Entity<UiPreferences>);
+
+impl gpui_kit::Global for UiPreferencesGlobal {}
+
 pub struct UiPreferences {
     handle: AppHandle,
     revision: Option<SettingsRevision>,
@@ -141,6 +157,8 @@ pub struct UiPreferences {
     system_mode: Option<ResolvedMode>,
     primary_color: Option<String>,
     startup_animation: bool,
+    media_muted: bool,
+    media_volume: f32,
     notifications_enabled: bool,
     asset_folders_expanded: bool,
     edge_animation_enabled: bool,
@@ -171,6 +189,15 @@ pub struct UiPreferences {
 }
 
 impl UiPreferences {
+    pub(crate) fn install_global(prefs: gpui_kit::Entity<Self>, cx: &mut gpui_kit::App) {
+        cx.set_global(UiPreferencesGlobal(prefs));
+    }
+
+    pub(crate) fn global(cx: &gpui_kit::App) -> Option<gpui_kit::Entity<Self>> {
+        cx.try_global::<UiPreferencesGlobal>()
+            .map(|global| global.0.clone())
+    }
+
     pub fn new(
         handle: AppHandle,
         initial_settings: Option<Settings>,
@@ -190,6 +217,8 @@ impl UiPreferences {
             system_mode: None,
             primary_color: None,
             startup_animation: true,
+            media_muted: true,
+            media_volume: 1.,
             notifications_enabled: true,
             asset_folders_expanded: false,
             edge_animation_enabled: true,
@@ -346,6 +375,8 @@ impl UiPreferences {
             .and_then(|value| value.get("startupAnimation"))
             .and_then(Value::as_bool)
             .unwrap_or(true);
+        self.media_muted = parse_media_muted(ui.and_then(|value| value.get("mediaMuted")));
+        self.media_volume = parse_media_volume(ui.and_then(|value| value.get("mediaVolume")));
         self.notifications_enabled = general
             .and_then(|value| value.get("agentNotificationsEnabled"))
             .and_then(Value::as_bool)
@@ -638,6 +669,44 @@ impl UiPreferences {
 
     pub fn startup_animation(&self) -> bool {
         self.startup_animation
+    }
+
+    pub fn media_muted(&self) -> bool {
+        self.media_muted
+    }
+
+    pub fn media_volume(&self) -> f32 {
+        self.media_volume
+    }
+
+    pub fn set_media_audio(
+        &mut self,
+        muted: bool,
+        volume: f32,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        self.media_muted = muted;
+        if volume.is_finite() {
+            self.media_volume = volume.clamp(0., 1.);
+        }
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "ui".to_owned(),
+                "mediaMuted".to_owned(),
+            ],
+            Value::Bool(self.media_muted),
+            cx,
+        );
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "ui".to_owned(),
+                "mediaVolume".to_owned(),
+            ],
+            serde_json::json!(self.media_volume),
+            cx,
+        );
     }
 
     pub fn notifications_enabled(&self) -> bool {
@@ -1199,8 +1268,8 @@ mod tests {
     use super::{
         AGENT_DEFAULT_MODEL_KEY, AGENT_THINKING_LEVEL_CAPACITY, UiPreferences, agent_model_key,
         format_hex, parse_agent_approval_policy, parse_agent_model_preference,
-        parse_agent_thinking_levels, parse_hex, stored_canvas_perf_detailed,
-        trim_agent_thinking_levels,
+        parse_agent_thinking_levels, parse_hex, parse_media_muted, parse_media_volume,
+        stored_canvas_perf_detailed, trim_agent_thinking_levels,
     };
 
     #[gpui_kit::test]
@@ -1295,6 +1364,103 @@ mod tests {
         assert!(!stored_canvas_perf_detailed(Some(&json!(false))));
         assert!(!stored_canvas_perf_detailed(None));
         assert!(!stored_canvas_perf_detailed(Some(&json!("yes"))));
+    }
+
+    #[test]
+    fn media_audio_preferences_default_and_clamp() {
+        assert!(parse_media_muted(None));
+        assert!(parse_media_muted(Some(&json!("yes"))));
+        assert!(!parse_media_muted(Some(&json!(false))));
+        assert_eq!(parse_media_volume(None), 1.);
+        assert_eq!(parse_media_volume(Some(&json!(0.35))), 0.35);
+        assert_eq!(parse_media_volume(Some(&json!(1.5))), 1.);
+        assert_eq!(parse_media_volume(Some(&json!(-0.5))), 0.);
+        assert_eq!(parse_media_volume(Some(&json!("loud"))), 1.);
+    }
+
+    #[gpui_kit::test]
+    fn media_audio_preferences_round_trip(cx: &mut gpui_kit::TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let initial = runtime.block_on(handle.settings()).expect("settings");
+        let defaults =
+            cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), Some(initial), cx)));
+        cx.update(|cx| {
+            assert!(defaults.read(cx).media_muted());
+            assert_eq!(defaults.read(cx).media_volume(), 1.);
+        });
+        drop(defaults);
+        let current = runtime.block_on(handle.settings()).expect("settings");
+        let updated = runtime
+            .block_on(handle.update_settings(
+                current.revision().clone(),
+                SettingsPatch::default()
+                    .with_path(
+                        vec![
+                            "settings".to_owned(),
+                            "ui".to_owned(),
+                            "mediaMuted".to_owned(),
+                        ],
+                        json!(false),
+                    )
+                    .with_path(
+                        vec![
+                            "settings".to_owned(),
+                            "ui".to_owned(),
+                            "mediaVolume".to_owned(),
+                        ],
+                        json!(0.25),
+                    ),
+            ))
+            .expect("persist media preferences");
+        let prefs =
+            cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), Some(updated), cx)));
+        cx.update(|cx| {
+            prefs.update(cx, |prefs, cx| {
+                assert!(!prefs.media_muted());
+                assert_eq!(prefs.media_volume(), 0.25);
+                prefs.set_media_audio(true, 2.5, cx);
+                assert!(prefs.media_muted());
+                assert_eq!(prefs.media_volume(), 1.);
+                assert_eq!(
+                    prefs
+                        .pending
+                        .get(&vec![
+                            "settings".to_owned(),
+                            "ui".to_owned(),
+                            "mediaMuted".to_owned(),
+                        ])
+                        .and_then(serde_json::Value::as_bool),
+                    Some(true)
+                );
+                assert_eq!(
+                    prefs
+                        .pending
+                        .get(&vec![
+                            "settings".to_owned(),
+                            "ui".to_owned(),
+                            "mediaVolume".to_owned(),
+                        ])
+                        .and_then(serde_json::Value::as_f64),
+                    Some(1.)
+                );
+                prefs.pending.clear();
+            });
+        });
+        drop(prefs);
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
     #[test]

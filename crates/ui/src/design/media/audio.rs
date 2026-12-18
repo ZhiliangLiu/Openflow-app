@@ -19,7 +19,7 @@ use theme::{AppTheme, TypographyRole};
 
 use super::playback::{
     PlaybackAlert, PlaybackAlertTone, PlaybackKind, PlaybackRecovery, PlaybackRuntime,
-    PlaybackSource, PlaybackState, rate_label, rate_step, seek_target,
+    PlaybackSource, PlaybackState, persist_audio_preference, rate_label, rate_step, seek_target,
 };
 use super::video::{TRANSPORT_CONTROL_SIZE, transport_timecode};
 use super::waveform::Waveform;
@@ -268,6 +268,7 @@ impl AudioPlayer {
             runtime.set_muted(session, muted, cx);
             runtime.remember_audio(muted, volume);
         });
+        persist_audio_preference(muted, volume, cx);
         cx.notify();
     }
 
