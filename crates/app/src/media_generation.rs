@@ -86,6 +86,7 @@ struct CachedFactProbe {
 pub(crate) struct MediaCoordinator {
     state: StdMutex<CoordinatorState>,
     write_lock: AsyncMutex<()>,
+    candidate_events_lock: AsyncMutex<()>,
     writes_notify: Arc<tokio::sync::Notify>,
     fact_probes: StdMutex<HashMap<FactProbeKey, SharedFactProbe>>,
     fact_cache: StdMutex<HashMap<FactProbeKey, CachedFactProbe>>,
@@ -102,6 +103,7 @@ impl MediaCoordinator {
         Self {
             state: StdMutex::new(CoordinatorState::default()),
             write_lock: AsyncMutex::new(()),
+            candidate_events_lock: AsyncMutex::new(()),
             writes_notify: Arc::new(tokio::sync::Notify::new()),
             fact_probes: StdMutex::new(HashMap::new()),
             fact_cache: StdMutex::new(HashMap::new()),
@@ -1893,19 +1895,41 @@ impl SemanticTaskStore {
                 adopted,
             )
         };
-        if let Some(node) = node
-            && let Ok(semantic) = handle.semantic_project()
-            && semantic.epoch() == &self.epoch
-        {
-            let version = semantic.snapshot().version();
-            let mut app_state = handle.state();
-            app_state.emit(AppEvent::SemanticCandidatesChanged {
-                project: self.project.clone(),
-                epoch: self.epoch.session(),
-                version,
-                node,
-                candidates: takes.clone(),
-            });
+        if let Some(node) = node {
+            let _event = self.coordinator.candidate_events_lock.lock().await;
+            if let Ok(semantic) = handle.semantic_project()
+                && semantic.epoch() == &self.epoch
+            {
+                let version = semantic.snapshot().version();
+                let full_takes = {
+                    let _lane = self.coordinator.write_lock.lock().await;
+                    semantic_node_candidate_takes(
+                        &self.workspace,
+                        &self.project,
+                        &node,
+                        &CancellationToken::new(),
+                    )
+                    .await
+                };
+                let candidates = match full_takes {
+                    Ok(candidates) => candidates,
+                    Err(error) => {
+                        logging::warn!(
+                            error.code = %error.code(),
+                            "app.semantic_task_record_skipped"
+                        );
+                        takes.clone()
+                    }
+                };
+                let mut app_state = handle.state();
+                app_state.emit(AppEvent::SemanticCandidatesChanged {
+                    project: self.project.clone(),
+                    epoch: self.epoch.session(),
+                    version,
+                    node,
+                    candidates,
+                });
+            }
         }
         Ok(takes)
     }
@@ -2069,6 +2093,21 @@ impl SemanticTaskStore {
     }
 
     async fn candidates(&self, cancel: &CancellationToken) -> Result<Vec<CandidateTake>, AppError> {
+        let node = {
+            let state = self.inner.lock().await;
+            state.record.node_key()
+        };
+        let Some(node) = node else {
+            return Ok(Vec::new());
+        };
+        let _lane = self.coordinator.write_lock.lock().await;
+        semantic_node_candidate_takes(&self.workspace, &self.project, &node, cancel).await
+    }
+
+    async fn task_candidates(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<CandidateTake>, AppError> {
         let node = {
             let state = self.inner.lock().await;
             state.record.node_key()
@@ -3067,7 +3106,7 @@ impl AppHandle {
             return Err(app_error("app.task_not_resumable"));
         }
         if state.exposes_candidates() {
-            return Ok(store.candidates(&cancel).await?);
+            return Ok(store.task_candidates(&cancel).await?);
         }
         let checkpoint = store.checkpoint().await;
         let accepted = checkpoint.as_ref().is_some_and(|checkpoint| {
@@ -3431,60 +3470,67 @@ impl AppHandle {
         cancel: CancellationToken,
     ) -> Result<Vec<CandidateTake>, AppError> {
         let (workspace, semantic) = self.semantic_workspace()?;
-        if cancel.is_cancelled() {
-            return Err(app_error("app.cancelled"));
-        }
         let project = semantic.manifest().id().clone();
-        let binding =
-            crate::adoption_binding::read_adoption_binding(&workspace, &project, &node, &cancel)
-                .await?;
-        let adopted = adopted_candidate_target(binding.as_ref().map(|(binding, _)| binding));
-        let directory = WorkspacePath::parse(SEMANTIC_TASKS_DIRECTORY)?;
         let _lane = self.0.media.write_lock.lock().await;
-        let entries = match workspace.list(&directory).await {
-            Ok(entries) => entries,
-            Err(WorkspaceError::NotFound) => return Ok(Vec::new()),
-            Err(error) => return Err(error.into()),
-        };
-        let mut takes = Vec::new();
-        for entry in entries {
-            if entry.entry_type() != EntryType::File {
-                continue;
-            }
-            let path = entry.path();
-            let Some(file_name) = path.as_str().rsplit('/').next() else {
-                continue;
-            };
-            let Some(stem) = file_name.strip_suffix(".json") else {
-                continue;
-            };
-            let Ok(task_id) = TaskId::parse(stem) else {
-                continue;
-            };
-            let Ok(Some(loaded)) =
-                read_semantic_record(&workspace, project.as_str(), &task_id).await
-            else {
-                continue;
-            };
-            if loaded.record.node_key().as_ref() != Some(&node)
-                || !loaded.record.state.exposes_candidates()
-            {
-                continue;
-            }
-            takes.extend(stored_candidate_takes(
-                &loaded.record,
-                now_milliseconds(),
-                &project,
-                adopted,
-            ));
-        }
-        takes.sort_by(|left, right| {
-            left.created_at_milliseconds()
-                .cmp(&right.created_at_milliseconds())
-                .then_with(|| left.id().to_string().cmp(&right.id().to_string()))
-        });
-        Ok(takes)
+        semantic_node_candidate_takes(&workspace, &project, &node, &cancel).await
     }
+}
+
+async fn semantic_node_candidate_takes(
+    workspace: &Workspace,
+    project: &ProjectId,
+    node: &NodeKey,
+    cancel: &CancellationToken,
+) -> Result<Vec<CandidateTake>, AppError> {
+    if cancel.is_cancelled() {
+        return Err(app_error("app.cancelled"));
+    }
+    let binding = crate::adoption_binding::read_adoption_binding(workspace, project, node, cancel)
+        .await?;
+    let adopted = adopted_candidate_target(binding.as_ref().map(|(binding, _)| binding));
+    let directory = WorkspacePath::parse(SEMANTIC_TASKS_DIRECTORY)?;
+    let entries = match workspace.list(&directory).await {
+        Ok(entries) => entries,
+        Err(WorkspaceError::NotFound) => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut takes = Vec::new();
+    for entry in entries {
+        if entry.entry_type() != EntryType::File {
+            continue;
+        }
+        let path = entry.path();
+        let Some(file_name) = path.as_str().rsplit('/').next() else {
+            continue;
+        };
+        let Some(stem) = file_name.strip_suffix(".json") else {
+            continue;
+        };
+        let Ok(task_id) = TaskId::parse(stem) else {
+            continue;
+        };
+        let Ok(Some(loaded)) = read_semantic_record(workspace, project.as_str(), &task_id).await
+        else {
+            continue;
+        };
+        if loaded.record.node_key().as_ref() != Some(node)
+            || !loaded.record.state.exposes_candidates()
+        {
+            continue;
+        }
+        takes.extend(stored_candidate_takes(
+            &loaded.record,
+            now_milliseconds(),
+            project,
+            adopted,
+        ));
+    }
+    takes.sort_by(|left, right| {
+        left.created_at_milliseconds()
+            .cmp(&right.created_at_milliseconds())
+            .then_with(|| left.id().to_string().cmp(&right.id().to_string()))
+    });
+    Ok(takes)
 }
 
 pub(crate) async fn active_semantic_media_inputs(
@@ -4253,40 +4299,50 @@ impl AppHandle {
                 Err(error) => log_semantic_terminal(Err(error)),
             }
         }
-        if let Ok(current) = self.semantic_project()
-            && current.epoch() == request.epoch()
         {
-            let version = current.snapshot().version();
-            let candidates = match self
-                .semantic_candidate_takes_inner(request.node().clone(), CancellationToken::new())
-                .await
+            let _event = self.0.media.candidate_events_lock.lock().await;
+            if let Ok(current) = self.semantic_project()
+                && current.epoch() == request.epoch()
             {
-                Ok(candidates) => candidates,
-                Err(error) => {
-                    logging::warn!(
-                        error.code = %error.code(),
-                        "app.semantic_task_record_skipped"
-                    );
-                    match store.candidates(&cancel).await {
-                        Ok(candidates) => candidates,
-                        Err(error) => {
-                            logging::warn!(
-                                error.code = %error.code(),
-                                "app.semantic_task_record_skipped"
-                            );
-                            Vec::new()
+                let version = current.snapshot().version();
+                let full_takes = {
+                    let _lane = self.0.media.write_lock.lock().await;
+                    semantic_node_candidate_takes(
+                        &workspace,
+                        &project,
+                        request.node(),
+                        &CancellationToken::new(),
+                    )
+                    .await
+                };
+                let candidates = match full_takes {
+                    Ok(candidates) => candidates,
+                    Err(error) => {
+                        logging::warn!(
+                            error.code = %error.code(),
+                            "app.semantic_task_record_skipped"
+                        );
+                        match store.candidates(&cancel).await {
+                            Ok(candidates) => candidates,
+                            Err(error) => {
+                                logging::warn!(
+                                    error.code = %error.code(),
+                                    "app.semantic_task_record_skipped"
+                                );
+                                Vec::new()
+                            }
                         }
                     }
-                }
-            };
-            let mut app_state = self.state();
-            app_state.emit(AppEvent::SemanticCandidatesChanged {
-                project: project.clone(),
-                epoch: request.epoch().session(),
-                version,
-                node: request.node().clone(),
-                candidates,
-            });
+                };
+                let mut app_state = self.state();
+                app_state.emit(AppEvent::SemanticCandidatesChanged {
+                    project: project.clone(),
+                    epoch: request.epoch().session(),
+                    version,
+                    node: request.node().clone(),
+                    candidates,
+                });
+            }
         }
         Ok((receipt, saved_meta))
     }
@@ -5518,6 +5574,203 @@ mod staging_tests {
         assert_eq!(error.code().as_str(), "app.conflict");
         assert_eq!(std::fs::read(&full_output).expect("read"), existing_bytes);
         app.shutdown().await.expect("shutdown");
+    }
+}
+
+#[cfg(test)]
+mod semantic_candidate_tests {
+    use super::*;
+    use crate::adoption_binding::{
+        ADOPTION_BINDING_VERSION, AdoptedNodeBinding, encode_adoption_binding,
+    };
+
+    async fn write_candidate_file(workspace: &Workspace, path: &WorkspacePath) {
+        let directory = WorkspacePath::parse(
+            path.as_str()
+                .rsplit_once('/')
+                .expect("candidate directory")
+                .0,
+        )
+        .expect("candidate directory path");
+        workspace
+            .create_directory(&directory)
+            .await
+            .expect("candidate directory");
+        workspace
+            .write_with_options(
+                path,
+                b"data",
+                WriteMode::CreateNew,
+                WriteOptions::default().owner_only(),
+            )
+            .await
+            .expect("write candidate");
+    }
+
+    fn candidate_record(
+        project: &ProjectId,
+        task_id: &TaskId,
+        node: &NodeKey,
+        state: SemanticTaskState,
+        adopted: bool,
+        candidate_path: String,
+        hash: String,
+        created_at_milliseconds: i64,
+    ) -> SemanticTaskRecord {
+        SemanticTaskRecord {
+            version: SEMANTIC_RECORD_VERSION,
+            project_id: project.as_str().to_owned(),
+            task_id: task_id.as_str().to_owned(),
+            run_id: "run".to_owned(),
+            node: node.id().as_str().to_owned(),
+            scope: node.scope().to_string(),
+            fingerprint: "fingerprint".to_owned(),
+            legacy_fingerprint: None,
+            provider: StoredProviderIdentity {
+                provider_id: "studio".to_owned(),
+                adapter_identity: "adapter".to_owned(),
+                connection_revision: "revision".to_owned(),
+            },
+            model: "video-preview".to_owned(),
+            engine: StoredSemanticEngine::Media,
+            request: StoredSemanticRequest {
+                compiled_text: "a prompt".to_owned(),
+                parameters: json!({}),
+            },
+            state,
+            error_code: None,
+            created_at_milliseconds,
+            updated_at_milliseconds: created_at_milliseconds,
+            fence: None,
+            checkpoint: None,
+            sources: Vec::new(),
+            outputs: Vec::new(),
+            candidates: vec![StoredSemanticCandidate {
+                index: 0,
+                path: candidate_path,
+                mime_type: "video/mp4".to_owned(),
+                media_type: MediaType::Video,
+                size: 4,
+                hash,
+                adopted,
+                created_at_milliseconds,
+                expires_at_milliseconds: semantic_candidate_expiry(created_at_milliseconds),
+                cost_total: None,
+                cost_price: None,
+                text_path: None,
+                text_characters: None,
+                text_excerpt: None,
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn semantic_node_candidate_takes_include_existing_adopted_and_new_ready_tasks() {
+        let temp = tempfile::tempdir().expect("temp");
+        let root = WorkspaceRoot::open_or_create(temp.path())
+            .await
+            .expect("root");
+        let workspace = Workspace::new(root);
+        let project = ProjectId::new();
+        let node = NodeKey::new(
+            SymbolScope::scratch("test").expect("scope"),
+            SymbolId::parse("shot01").expect("node"),
+        );
+        let first_task = TaskId::new();
+        let second_task = TaskId::new();
+        let now = now_milliseconds();
+        let first_hash = "a".repeat(64);
+        let second_hash = "b".repeat(64);
+        let first_path = semantic_output_path(node.id().as_str(), &first_hash, "mp4")
+            .expect("first candidate path");
+        let second_path = semantic_candidate_path(node.id().as_str(), &second_task, 0, "mp4")
+            .expect("second candidate path");
+        write_candidate_file(&workspace, &first_path).await;
+        write_candidate_file(&workspace, &second_path).await;
+        let first = candidate_record(
+            &project,
+            &first_task,
+            &node,
+            SemanticTaskState::Adopted,
+            true,
+            first_path.as_str().to_owned(),
+            first_hash,
+            now.saturating_sub(2_000),
+        );
+        let second = candidate_record(
+            &project,
+            &second_task,
+            &node,
+            SemanticTaskState::Ready,
+            false,
+            second_path.as_str().to_owned(),
+            second_hash,
+            now.saturating_sub(1_000),
+        );
+        let tasks_directory =
+            WorkspacePath::parse(SEMANTIC_TASKS_DIRECTORY).expect("tasks directory");
+        workspace
+            .create_directory(&tasks_directory)
+            .await
+            .expect("tasks directory");
+        for (task_id, record) in [(&first_task, &first), (&second_task, &second)] {
+            let path = semantic_task_record_path(task_id).expect("record path");
+            let encoded = serde_json::to_vec_pretty(record).expect("encode record");
+            write_semantic_file(
+                &workspace,
+                &path,
+                &encoded,
+                WriteMode::CreateNew,
+                WriteOptions::default().owner_only(),
+            )
+            .await
+            .expect("write record");
+        }
+        let binding = AdoptedNodeBinding {
+            version: ADOPTION_BINDING_VERSION,
+            project_id: project.as_str().to_owned(),
+            node_id: node.id().as_str().to_owned(),
+            scope: node.scope().to_string(),
+            task_id: first_task.as_str().to_owned(),
+            output_index: 0,
+        };
+        let binding_path =
+            AdoptedNodeBinding::path_for_key(&node).expect("adoption binding path");
+        let binding_directory = WorkspacePath::parse(
+            binding_path
+                .as_str()
+                .rsplit_once('/')
+                .expect("binding directory")
+                .0,
+        )
+        .expect("binding directory path");
+        workspace
+            .create_directory(&binding_directory)
+            .await
+            .expect("adoption binding directory");
+        let encoded_binding = encode_adoption_binding(&binding).expect("encode adoption binding");
+        write_semantic_file(
+            &workspace,
+            &binding_path,
+            &encoded_binding,
+            WriteMode::CreateNew,
+            WriteOptions::default().owner_only(),
+        )
+        .await
+        .expect("write adoption binding");
+        let takes = semantic_node_candidate_takes(
+            &workspace,
+            &project,
+            &node,
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("candidate takes");
+        assert_eq!(takes.len(), 2);
+        assert_eq!(takes[0].id(), &CandidateTakeId::new(first_task, 0));
+        assert!(takes[0].is_adopted());
+        assert_eq!(takes[1].id(), &CandidateTakeId::new(second_task, 0));
+        assert!(!takes[1].is_adopted());
     }
 }
 
