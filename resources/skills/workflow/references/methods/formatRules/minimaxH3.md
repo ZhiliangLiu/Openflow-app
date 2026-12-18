@@ -209,7 +209,7 @@ Map each failure to one line below, and change only the root cause of that line.
 | Wanted a locked frame but it moves | `Static Shot` not written | Add `Static Shot` |
 | Wrong music | Score written with abstract words, or the audio keys contradict each other | Write instruments, rhythm, dynamics, or `N/A` |
 | Background flips | Rotation camera movement given only one background reference | Add a mid-frame anchor |
-| Person oversized against the room, furniture tiny | Size taken from each reference's framing; no frame share or same-depth comparison | Add frame share and a centimetre comparison with a fixed object in that `[Shot N]`; for exact scale anchor a composited first frame |
+| Person oversized against the room, furniture tiny | Size taken from each reference's framing; no frame share or same-depth comparison | Add frame share and a centimeter comparison with a fixed object in that `[Shot N]`; for exact scale anchor a composited first frame |
 
 One-sentence final check: mentally walk through shot by shot; in every shot you can see the picture, hear the sound, and know how the camera moves.
 

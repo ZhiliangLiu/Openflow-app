@@ -123,7 +123,7 @@ A reference image supplies identity, shape and material only, never size or fram
 
 1. Shot size and camera distance.
 2. The person's share of frame height (for example "standing full body, about half of the frame height").
-3. At least one comparison against a fixed-size object of the location, at the same depth, in centimetres plus a body landmark (for example "the window sill is at her hip, the window top about 40 cm above her head"; "the bathtub rim reaches just below his knee, the tub is as long as he is tall").
+3. At least one comparison against a fixed-size object of the location, at the same depth, in centimeters plus a body landmark (for example "the window sill is at her hip, the window top about 40 cm above her head"; "the bathtub rim reaches just below his knee, the tub is as long as he is tall").
 
 When the person and the object are at different depths, state both distances from the camera instead of comparing heights directly.
 
