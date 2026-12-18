@@ -2375,25 +2375,40 @@ impl AgentPanel {
         }
     }
 
+    fn refreshed_selection(
+        &self,
+        saved: Option<&app::ModelSelection>,
+        cx: &App,
+    ) -> Option<app::ModelSelection> {
+        saved.map(|saved| {
+            self.composer
+                .read(cx)
+                .refresh_selection(saved)
+                .unwrap_or_else(|| saved.clone())
+        })
+    }
+
     fn retry(&mut self, cx: &mut Context<Self>) {
         let Some(last) = self.last_message.clone() else {
             return;
         };
         self.retry_task = None;
         self.error = None;
-        self.send(last.text, last.mentions, last.selection, cx);
+        let selection = self.refreshed_selection(last.selection.as_ref(), cx);
+        self.send(last.text, last.mentions, selection, cx);
     }
 
     fn continue_limited_run(&mut self, cx: &mut Context<Self>) {
+        let saved = self
+            .last_message
+            .as_ref()
+            .and_then(|last| last.selection.as_ref());
+        let fallback = self.refreshed_selection(saved, cx);
         let selection = self
             .composer
             .read(cx)
             .selection()
-            .or_else(|| {
-                self.last_message
-                    .as_ref()
-                    .and_then(|last| last.selection.clone())
-            })
+            .or(fallback)
             .or_else(|| self.default_selection.clone());
         let prompt = t!("agent.continue.prompt").into_owned();
         self.retry_task = None;
@@ -2706,9 +2721,8 @@ impl AgentPanel {
         let handle = self.app_state.read(cx).handle().clone();
         let generation = self.generation;
         let project_generation = self.project_generation;
-        let selection = message
-            .selection
-            .clone()
+        let selection = self
+            .refreshed_selection(message.selection.as_ref(), cx)
             .or_else(|| self.default_selection.clone());
         self.retry_task = None;
         self.error = None;
@@ -2762,9 +2776,8 @@ impl AgentPanel {
         let handle = self.app_state.read(cx).handle().clone();
         let generation = self.generation;
         let project_generation = self.project_generation;
-        let selection = message
-            .selection
-            .clone()
+        let selection = self
+            .refreshed_selection(message.selection.as_ref(), cx)
             .or_else(|| self.default_selection.clone());
         self.retry_task = None;
         self.error = None;

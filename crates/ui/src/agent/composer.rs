@@ -1981,6 +1981,22 @@ impl Composer {
         self.models.get(index).map(|model| model.selection.clone())
     }
 
+    pub(crate) fn refresh_selection(
+        &self,
+        saved: &app::ModelSelection,
+    ) -> Option<app::ModelSelection> {
+        let model = self.models.iter().find(|model| {
+            model.selection.provider_id == saved.provider_id
+                && model.selection.model_id == saved.model_id
+        })?;
+        let mut selection = model.selection.clone();
+        selection.thinking_level = saved
+            .thinking_level
+            .filter(|level| model.thinking_levels.contains(level))
+            .or(model.selection.thinking_level);
+        Some(selection)
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.has_text(cx) {
             return;
@@ -4878,6 +4894,77 @@ mod tests {
                 Some(app::ThinkingLevel::High)
             );
             assert_eq!(composer.models[1].selection.thinking_level, None);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn refresh_selection_uses_the_current_connection_revision_and_saved_thinking_level(
+        cx: &mut TestAppContext,
+    ) {
+        install_test_theme(cx);
+        let (composer, window) = composer_at_width(cx, px(720.));
+        let kept = app::ModelSelection::new(
+            "local-test",
+            app::Protocol::OpenAiCompletions,
+            "kept-model",
+            128_000,
+            4_096,
+        )
+        .with_connection_revision("old")
+        .with_thinking(app::ThinkingLevel::High);
+        let removed = app::ModelSelection::new(
+            "local-test",
+            app::Protocol::OpenAiCompletions,
+            "removed-model",
+            128_000,
+            4_096,
+        )
+        .with_connection_revision("old");
+        composer.update_in(window, |composer, _window, cx| {
+            composer.set_models(
+                vec![
+                    ComposerModel::new(
+                        "Kept",
+                        kept,
+                        vec![app::ThinkingLevel::Off, app::ThinkingLevel::High],
+                    ),
+                    ComposerModel::new(
+                        "Removed",
+                        removed.clone(),
+                        vec![app::ThinkingLevel::Off],
+                    ),
+                ],
+                Some(("local-test", "kept-model")),
+                &BTreeMap::new(),
+                cx,
+            );
+            let saved = composer.selection().expect("saved selection");
+            assert_eq!(saved.connection_revision, "old");
+            assert_eq!(saved.thinking_level, Some(app::ThinkingLevel::High));
+            let current = app::ModelSelection::new(
+                "local-test",
+                app::Protocol::OpenAiCompletions,
+                "kept-model",
+                128_000,
+                4_096,
+            )
+            .with_connection_revision("new");
+            composer.set_models(
+                vec![ComposerModel::new(
+                    "Kept",
+                    current,
+                    vec![app::ThinkingLevel::Off, app::ThinkingLevel::High],
+                )],
+                Some(("local-test", "kept-model")),
+                &BTreeMap::new(),
+                cx,
+            );
+            let refreshed = composer
+                .refresh_selection(&saved)
+                .expect("refreshed selection");
+            assert_eq!(refreshed.connection_revision, "new");
+            assert_eq!(refreshed.thinking_level, Some(app::ThinkingLevel::High));
+            assert!(composer.refresh_selection(&removed).is_none());
         });
     }
 }
