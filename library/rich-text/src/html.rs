@@ -345,10 +345,7 @@ fn code_block_from_element(
         code = Some(BlockContent::CodeBlock {
             fence: None,
             info,
-            text: Leaf {
-                text,
-                ..Leaf::default()
-            },
+            text: Leaf::plain(&text),
         });
     }
     code
@@ -368,7 +365,11 @@ fn append_inline(node: &Handle, leaf: &mut Leaf) -> Option<()> {
         NodeData::Text { contents } => {
             let text = contents.borrow();
             if !(text.trim().is_empty() && text.contains('\n')) {
-                leaf.text.push_str(&text);
+                for character in text.chars() {
+                    if character != OBJECT_REPLACEMENT {
+                        leaf.text.push(character);
+                    }
+                }
             }
             Some(())
         }
@@ -844,5 +845,25 @@ mod tests {
             }),
             "a&lt;b&amp;c"
         );
+    }
+
+    #[test]
+    fn html_strips_literal_object_replacement_from_text_and_code() {
+        let paragraph = parse_legacy_block("<p>a\u{FFFC}b<img src=\"x.png\" alt=\"x\"></p>")
+            .expect("paragraph parses");
+        let BlockContent::Paragraph(leaf) = paragraph else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(leaf.text, format!("ab{OBJECT_REPLACEMENT}"));
+        assert_eq!(leaf.atoms.len(), 1);
+        assert_eq!(leaf.atoms[0].src, "x.png");
+
+        let code =
+            parse_legacy_block("<pre><code>foo\u{FFFC}bar</code></pre>").expect("code parses");
+        let BlockContent::CodeBlock { text, .. } = code else {
+            panic!("expected code block");
+        };
+        assert_eq!(text.text, "foobar");
+        assert!(text.atoms.is_empty());
     }
 }

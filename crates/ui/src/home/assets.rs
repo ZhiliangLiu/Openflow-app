@@ -1853,14 +1853,25 @@ impl AssetLibraryView {
             .read(cx)
             .project()
             .map(|project| project.directory().to_path_buf());
-        self.import_error = None;
         let handle = self.app_state.read(cx).handle().clone();
+        let Ok(epoch) = handle.project_epoch() else {
+            return;
+        };
+        self.import_error = None;
         let view = cx.weak_entity();
         cx.spawn(async move |_this, cx| {
             let mut imported = 0usize;
             let mut failed = 0usize;
             let mut first_error = None;
+            let mut interrupted = false;
             for source in sources {
+                let same_project = handle.project_epoch().is_ok_and(|current| {
+                    current.project() == epoch.project() && current.session() == epoch.session()
+                });
+                if !same_project {
+                    interrupted = true;
+                    break;
+                }
                 let request = SemanticMediaImport::new(source);
                 match handle
                     .import_semantic_media(request, Default::default())
@@ -1875,6 +1886,9 @@ impl AssetLibraryView {
                         }
                     }
                 }
+            }
+            if interrupted {
+                return;
             }
             if let Some(view) = view.upgrade() {
                 view.update(cx, |view, cx| {
@@ -2020,6 +2034,17 @@ impl AssetLibraryView {
                 return;
             };
             let opened = cx.update(|window, cx| {
+                let same_project = handle.project_epoch().is_ok_and(|current| {
+                    current.project() == epoch.project() && current.session() == epoch.session()
+                });
+                let still_current = same_project
+                    && view.upgrade().is_some_and(|view| {
+                        let state = view.read(cx);
+                        state.current == directory && state.page.generation == generation
+                    });
+                if !still_current {
+                    return;
+                }
                 let confirm_view = view.clone();
                 let confirm_target = target.clone();
                 let confirm_directory = directory.clone();
@@ -2113,6 +2138,17 @@ impl AssetLibraryView {
                 }
             };
             let opened = cx.update(|window, cx| {
+                let same_project = handle.project_epoch().is_ok_and(|current| {
+                    current.project() == epoch.project() && current.session() == epoch.session()
+                });
+                let still_current = same_project
+                    && view.upgrade().is_some_and(|view| {
+                        let state = view.read(cx);
+                        state.current == directory && state.page.generation == generation
+                    });
+                if !still_current {
+                    return;
+                }
                 let confirm_view = view.clone();
                 let confirm_targets = targets.clone();
                 let confirm_directory = directory.clone();
@@ -2340,13 +2376,23 @@ impl AssetLibraryView {
                         if !trashed.is_empty() {
                             let restore_handle = handle.clone();
                             let restore_view = view.clone();
+                            let restore_epoch = epoch.clone();
                             let entries = trashed.clone();
                             toast = toast.action(t!("assets.action.undo"), move |_, cx| {
                                 let handle = restore_handle.clone();
                                 let view = restore_view.clone();
+                                let restore_epoch = restore_epoch.clone();
                                 let entries = entries.clone();
                                 cx.spawn(async move |cx| {
                                     for entry in entries {
+                                        let same_project =
+                                            handle.project_epoch().is_ok_and(|current| {
+                                                current.project() == restore_epoch.project()
+                                                    && current.session() == restore_epoch.session()
+                                            });
+                                        if !same_project {
+                                            return;
+                                        }
                                         if let Err(error) =
                                             handle.restore_trashed_media(entry).await
                                         {

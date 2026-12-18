@@ -423,23 +423,51 @@ impl ClipboardAccess for DesktopClipboard {
 }
 
 pub fn reveal_path(path: &Path) {
-    let command = if cfg!(target_os = "macos") {
-        "open"
-    } else if cfg!(target_os = "windows") {
-        "explorer.exe"
-    } else {
-        "xdg-open"
-    };
     let path = path.to_path_buf();
     if let Err(error) = std::thread::Builder::new()
         .name("openflow-reveal-path".to_owned())
         .spawn(move || {
-            if let Err(error) = std::process::Command::new(command).arg(&path).status() {
-                logging::warn!(
-                    kind = "reveal",
-                    reason = ?error.kind(),
-                    "failed to open file manager"
-                );
+            if !path.exists() {
+                logging::warn!(kind = "reveal", "path does not exist");
+                return;
+            }
+            let result = if cfg!(target_os = "macos") {
+                Command::new("open")
+                    .arg("-R")
+                    .arg(&path)
+                    .status()
+                    .map(|status| status.success())
+            } else if cfg!(target_os = "windows") {
+                Command::new("explorer.exe")
+                    .arg(format!("/select,{}", path.display()))
+                    .spawn()
+                    .map(|_| true)
+            } else {
+                let target = if path.is_dir() {
+                    path.as_path()
+                } else {
+                    match path.parent() {
+                        Some(parent) if !parent.as_os_str().is_empty() => parent,
+                        _ => Path::new("."),
+                    }
+                };
+                Command::new("xdg-open")
+                    .arg(target)
+                    .status()
+                    .map(|status| status.success())
+            };
+            match result {
+                Ok(true) => {}
+                Ok(false) => {
+                    logging::warn!(kind = "reveal", "file manager exited with failure");
+                }
+                Err(error) => {
+                    logging::warn!(
+                        kind = "reveal",
+                        reason = ?error.kind(),
+                        "failed to open file manager"
+                    );
+                }
             }
         })
     {

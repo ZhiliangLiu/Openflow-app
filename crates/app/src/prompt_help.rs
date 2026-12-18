@@ -1938,9 +1938,9 @@ pub(crate) async fn build_turn_context(
     let mut input_lines = Vec::new();
     if let Some(node_value) = node_value {
         for binding in node_value.inputs() {
-            let resolved = parse_target(binding.target())
-                .ok()
-                .and_then(|target| resolve(core, &target).ok());
+            let resolved = parse_target(binding.target()).ok().and_then(|target| {
+                project_model::resolve_in_scope(core, row.scope(), &target).ok()
+            });
             let name = resolved
                 .as_ref()
                 .map(|target| target.display_name().to_owned())

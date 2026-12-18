@@ -6033,7 +6033,7 @@ fn resolve_media_artifact(
             Some(file) => Ok(ProviderArtifact::Staged {
                 staging: file.clone(),
             }),
-            None => Err(stale_handle()),
+            None => Err(stale_handle().with_domain_code("providers.task_failed")),
         },
     }
 }

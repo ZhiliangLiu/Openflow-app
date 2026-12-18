@@ -777,10 +777,15 @@ impl WgpuCanvasRenderer {
             .poll(wgpu::PollType::wait_indefinitely())
             .is_err()
         {
+            target.staging.unmap();
             return None;
         }
-        let map_result = receiver.recv().ok()?;
+        let Ok(map_result) = receiver.recv() else {
+            target.staging.unmap();
+            return None;
+        };
         if map_result.is_err() {
+            target.staging.unmap();
             return None;
         }
 

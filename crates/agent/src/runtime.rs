@@ -5951,7 +5951,7 @@ fn select_first_kept_entry(
         .collect::<Vec<_>>();
     if users.len() >= 2 {
         let second_last = users[users.len() - 2];
-        if second_last >= 1 && suffix[second_last] <= half && valid_cut(second_last) {
+        if second_last > first_message && suffix[second_last] <= half && valid_cut(second_last) {
             index = index.min(second_last);
         }
     }
@@ -6186,6 +6186,62 @@ mod compaction_tests {
         assert_eq!(branch[kept_start].role(), Some("assistant"));
         assert!(entry_has_tool_calls(branch[kept_start]));
         assert_eq!(branch[kept_start + 1].role(), Some("toolResult"));
+    }
+
+    #[test]
+    fn select_first_kept_entry_never_cuts_at_first_message_after_leading_metadata() {
+        let mut document = SessionDocument::new(
+            "s-meta".to_owned(),
+            "2026-01-01T00:00:00.000Z".to_owned(),
+            "/tmp".to_owned(),
+        );
+        let timestamp = "2026-01-01T00:00:01.000Z";
+        document
+            .append_custom(
+                "openflowProjectContext",
+                json!({"payload": "x".repeat(40_000)}),
+                timestamp,
+            )
+            .expect("custom");
+        let first_user = document
+            .append_message("user", Value::String("first user".to_owned()), timestamp)
+            .expect("u1");
+        document
+            .append_message(
+                "assistant",
+                Value::String("first reply".to_owned()),
+                timestamp,
+            )
+            .expect("a1");
+        document
+            .append_message("user", Value::String("second user".to_owned()), timestamp)
+            .expect("u2");
+        document
+            .append_message(
+                "assistant",
+                Value::String("second reply".to_owned()),
+                timestamp,
+            )
+            .expect("a2");
+        let branch = document.branch();
+        let tokens = branch
+            .iter()
+            .map(|entry| estimate_entry_tokens(entry))
+            .sum::<u64>();
+        let budget = ContextBudget::new(100_000, 4_096);
+        let first_kept =
+            select_first_kept_entry(&branch, &HashSet::new(), &budget, tokens).expect("boundary");
+        assert_ne!(first_kept, first_user);
+        let kept_start = branch
+            .iter()
+            .position(|entry| entry.id == first_kept)
+            .expect("kept start");
+        assert!(kept_start > 1);
+        assert!(
+            branch[..kept_start]
+                .iter()
+                .any(|entry| entry.id == first_user)
+        );
     }
 
     #[test]

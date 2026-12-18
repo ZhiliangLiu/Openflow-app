@@ -3734,34 +3734,41 @@ fn push_dashed_edge_instances(
 ) {
     const DASH_LENGTH: f32 = 8.0;
     const GAP_LENGTH: f32 = 6.0;
+    const MAX_DASH_INSTANCES: usize = 4096;
     let Some(first) = geometry.samples.first() else {
         return;
     };
     let mut cursor = *first;
     let mut pen_down = true;
     let mut remaining = DASH_LENGTH;
+    let mut emitted = 0usize;
     for sample in geometry.samples.iter().skip(1) {
+        if emitted >= MAX_DASH_INSTANCES {
+            break;
+        }
         let target = *sample;
         let dx = target.x - cursor.x;
         let dy = target.y - cursor.y;
-        let length = (dx * dx + dy * dy).sqrt();
-        if length <= 0.0001 {
+        let length = dx.hypot(dy);
+        if !length.is_finite() || length <= 0.0001 {
+            cursor = target;
             continue;
         }
         let mut consumed = 0.0_f32;
-        while consumed < length {
+        while consumed < length && emitted < MAX_DASH_INSTANCES {
             let step = remaining.min(length - consumed);
-            if step > 0.0001 && pen_down {
+            if !step.is_finite() || step <= 0.0001 {
+                break;
+            }
+            let next_consumed = consumed + step;
+            if next_consumed <= consumed {
+                break;
+            }
+            if pen_down {
                 let start_ratio = consumed / length;
-                let end_ratio = (consumed + step) / length;
-                let start = [
-                    cursor.x + dx * start_ratio,
-                    cursor.y + dy * start_ratio,
-                ];
-                let end = [
-                    cursor.x + dx * end_ratio,
-                    cursor.y + dy * end_ratio,
-                ];
+                let end_ratio = (next_consumed / length).min(1.0);
+                let start = [cursor.x + dx * start_ratio, cursor.y + dy * start_ratio];
+                let end = [cursor.x + dx * end_ratio, cursor.y + dy * end_ratio];
                 out.push(EdgeInstance {
                     point0: start,
                     point1: start,
@@ -3770,8 +3777,9 @@ fn push_dashed_edge_instances(
                     color,
                     width_and_style: [width, dynamic_offset],
                 });
+                emitted += 1;
             }
-            consumed += step;
+            consumed = next_consumed;
             remaining -= step;
             if remaining <= 0.0001 {
                 pen_down = !pen_down;
@@ -4484,6 +4492,63 @@ mod tests {
         assert!(!painted_nodes[0].ports.is_empty());
         assert!(!painted_nodes[1].ports.is_empty());
         assert_eq!(counters.fallback_recoveries, 1);
+    }
+
+    #[test]
+    fn push_dashed_edge_instances_terminates_and_caps_huge_or_overflowing_segments() {
+        let huge = EdgeGeometry {
+            style: crate::EdgeStyle::Dashed,
+            from: Point::new(0.0, 0.0),
+            from_side: PortSide::Right,
+            to: Point::new(1.0e8, 0.0),
+            to_side: PortSide::Left,
+            points: vec![Point::new(0.0, 0.0), Point::new(1.0e8, 0.0)],
+            samples: vec![Point::new(0.0, 0.0), Point::new(1.0e8, 0.0)],
+            bounds: Rect::new(Point::new(0.0, 0.0), Size::new(1.0e8, 1.0)),
+        };
+        let mut out = Vec::new();
+        push_dashed_edge_instances(&mut out, &huge, [1.0, 1.0, 1.0, 1.0], 2.0, 0.0);
+        assert_eq!(out.len(), 4096);
+
+        let overflowing = EdgeGeometry {
+            style: crate::EdgeStyle::Dashed,
+            from: Point::new(-1.0e20, 0.0),
+            from_side: PortSide::Right,
+            to: Point::new(1.0e20, 0.0),
+            to_side: PortSide::Left,
+            points: vec![Point::new(-1.0e20, 0.0), Point::new(1.0e20, 0.0)],
+            samples: vec![Point::new(-1.0e20, 0.0), Point::new(1.0e20, 0.0)],
+            bounds: Rect::new(Point::new(-1.0e20, 0.0), Size::new(2.0e20, 1.0)),
+        };
+        let mut out_overflow = Vec::new();
+        push_dashed_edge_instances(
+            &mut out_overflow,
+            &overflowing,
+            [1.0, 1.0, 1.0, 1.0],
+            2.0,
+            0.0,
+        );
+        assert!(out_overflow.len() <= 4096);
+
+        let non_finite = EdgeGeometry {
+            style: crate::EdgeStyle::Dashed,
+            from: Point::new(0.0, 0.0),
+            from_side: PortSide::Right,
+            to: Point::new(f32::INFINITY, 0.0),
+            to_side: PortSide::Left,
+            points: vec![Point::new(0.0, 0.0), Point::new(f32::INFINITY, 0.0)],
+            samples: vec![Point::new(0.0, 0.0), Point::new(f32::INFINITY, 0.0)],
+            bounds: Rect::new(Point::new(0.0, 0.0), Size::new(1.0, 1.0)),
+        };
+        let mut out_non_finite = Vec::new();
+        push_dashed_edge_instances(
+            &mut out_non_finite,
+            &non_finite,
+            [1.0, 1.0, 1.0, 1.0],
+            2.0,
+            0.0,
+        );
+        assert!(out_non_finite.is_empty());
     }
 
     #[expect(

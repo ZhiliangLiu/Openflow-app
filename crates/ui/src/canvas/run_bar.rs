@@ -350,6 +350,7 @@ pub struct RunBar {
     task: Option<app::TaskId>,
     active_nodes: Vec<app::SymbolId>,
     gate: Option<RunBarGate>,
+    answered_approvals: Vec<app::ApprovalId>,
     outcomes: Vec<RunBarOutcome>,
     error: Option<SharedString>,
     last_mode: app::CascadeMode,
@@ -378,6 +379,7 @@ impl RunBar {
                     this.plan = None;
                     this.outcomes.clear();
                     this.gate = None;
+                    this.answered_approvals.clear();
                     this.task = None;
                     this.active_nodes.clear();
                     this.pause_after_each_layer = false;
@@ -400,6 +402,7 @@ impl RunBar {
             task: None,
             active_nodes: Vec::new(),
             gate: None,
+            answered_approvals: Vec::new(),
             outcomes: Vec::new(),
             error: None,
             last_mode: app::CascadeMode::Automatic,
@@ -486,6 +489,7 @@ impl RunBar {
             self.plan = None;
             self.outcomes.clear();
             self.gate = None;
+            self.answered_approvals.clear();
             self.task = None;
             self.active_nodes.clear();
             self.phase = RunBarPhase::Idle;
@@ -510,6 +514,7 @@ impl RunBar {
         self.outcomes.clear();
         self.error = None;
         self.gate = None;
+        self.answered_approvals.clear();
         self.task = None;
         self.pause_after_each_layer = false;
         cx.notify();
@@ -615,6 +620,7 @@ impl RunBar {
                 self.phase = RunBarPhase::Running;
                 self.outcomes.clear();
                 self.gate = None;
+                self.answered_approvals.clear();
                 self.error = None;
                 self.register_generation_tasks(scheduled_nodes, cx);
                 cx.notify();
@@ -764,9 +770,13 @@ impl RunBar {
         };
         let next_nodes = self.nodes_after_layer(gate.layer);
         let handle = self.app_state.read(cx).handle().clone();
+        let approval_id = gate.approval.clone();
         if let Err(error) = handle.answer_approval(gate.approval, app::ApprovalDecision::Approve) {
             self.fail(error, cx);
             return;
+        }
+        if !self.answered_approvals.contains(&approval_id) {
+            self.answered_approvals.push(approval_id);
         }
         self.phase = RunBarPhase::Running;
         self.register_generation_tasks(next_nodes, cx);
@@ -778,9 +788,13 @@ impl RunBar {
             return;
         };
         let handle = self.app_state.read(cx).handle().clone();
+        let approval_id = gate.approval.clone();
         if let Err(error) = handle.answer_approval(gate.approval, app::ApprovalDecision::Abort) {
             self.fail(error, cx);
             return;
+        }
+        if !self.answered_approvals.contains(&approval_id) {
+            self.answered_approvals.push(approval_id);
         }
         self.phase = RunBarPhase::Running;
         cx.notify();
@@ -792,8 +806,11 @@ impl RunBar {
             return;
         };
         let approvals = self.app_state.read(cx).approvals().to_vec();
+        self.answered_approvals
+            .retain(|answered| approvals.iter().any(|pending| pending.id() == answered));
         let gate = approvals
             .iter()
+            .filter(|pending| !self.answered_approvals.contains(pending.id()))
             .find_map(|pending| match pending.request() {
                 app::ApprovalRequest::SemanticGenerationGate {
                     quote,

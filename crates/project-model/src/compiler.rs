@@ -210,13 +210,18 @@ fn parse_source_with_scope(
     }
 }
 
-fn file_scope(snapshot: &SemanticSnapshot, path: &str) -> SymbolScope {
+pub(crate) fn file_scope(snapshot: &SemanticSnapshot, path: &str) -> SymbolScope {
     if let Some(addresses) = snapshot.rows_by_file.get(path)
         && let Some(row) = addresses
             .iter()
             .filter_map(|address| snapshot.rows.get(address))
             .find(|row| row.members.is_empty())
-            .or_else(|| addresses.iter().filter_map(|address| snapshot.rows.get(address)).next())
+            .or_else(|| {
+                addresses
+                    .iter()
+                    .filter_map(|address| snapshot.rows.get(address))
+                    .next()
+            })
     {
         return row.scope.clone();
     }
@@ -1584,9 +1589,24 @@ pub fn update_snapshot(
         apply_delta(&mut snapshot, delta, &mut impacted, &mut changed_roots);
     }
     if !facts.is_empty() {
+        let mut raw_fact_paths = BTreeSet::new();
         let entries = Arc::make_mut(&mut snapshot.facts);
         for result in facts {
-            entries.insert(result.path.clone(), result.entry.clone());
+            raw_fact_paths.insert(result.path.clone());
+            entries.insert(result.path, result.entry);
+        }
+        for row in snapshot.symbols() {
+            if row
+                .media_source()
+                .is_some_and(|source| raw_fact_paths.contains(source))
+            {
+                impacted.insert(row.node_key());
+            }
+        }
+        for (node, output_path) in &snapshot.media_outputs {
+            if raw_fact_paths.contains(output_path) {
+                impacted.insert(node.clone());
+            }
         }
     }
     let mut affected: BTreeSet<String> = changed_paths.into_iter().collect();
@@ -1903,8 +1923,7 @@ fn rebuild_cross_diagnostics(snapshot: &mut SemanticSnapshot) {
             collected.push((path.clone(), diagnostic));
         }
         if path.ends_with(".json")
-            && has_media
-            && let Some(source) = snapshot.media_outputs.get(node)
+            && let Some((_, source)) = snapshot.media_outputs_by_file.get(path)
         {
             if let Some((first_node, first)) = media_owners.get(source) {
                 conflicted.insert(node.clone());
@@ -6823,6 +6842,7 @@ mod tests {
         DiagnosticCode, FileDelta, MediaType, NodeKey, SemanticUpdate, SourceFile, SymbolId,
         SymbolScope,
     };
+    use crate::{MediaFactEntry, MediaFactResult};
     use std::sync::Arc;
 
     #[test]
@@ -7129,5 +7149,144 @@ mod tests {
         assert_eq!(after_removing_all.output_media_in(&media_key), None);
         assert!(after_removing_all.text_outputs.get(&text_key).is_none());
         Ok(())
+    }
+
+    #[test]
+    fn media_output_src_conflict_uses_per_file_source() -> Result<(), String> {
+        let scope =
+            SymbolScope::canvas(SymbolId::parse("main").map_err(|error| format!("{error:?}"))?);
+        let out_a = parse_source_in_scope(
+            SourceFile::new(
+                "canvases/a/results/shota.json".to_owned(),
+                "r1".to_owned(),
+                Arc::from(r#"{"version":2,"node":"shota","src":"media/outputs/a.png"}"#.as_bytes()),
+            ),
+            None,
+            scope.clone(),
+        );
+        let out_b = parse_source_in_scope(
+            SourceFile::new(
+                "canvases/b/results/shota.json".to_owned(),
+                "r1".to_owned(),
+                Arc::from(r#"{"version":2,"node":"shota","src":"media/outputs/b.png"}"#.as_bytes()),
+            ),
+            None,
+            scope.clone(),
+        );
+        let out_c = parse_source_in_scope(
+            SourceFile::new(
+                "canvases/a/results/shotb.json".to_owned(),
+                "r1".to_owned(),
+                Arc::from(r#"{"version":2,"node":"shotb","src":"media/outputs/a.png"}"#.as_bytes()),
+            ),
+            None,
+            scope,
+        );
+        let snapshot = update_snapshot(
+            None,
+            SemanticUpdate::new()
+                .with_file(out_a)
+                .with_file(out_b)
+                .with_file(out_c),
+        );
+        assert!(
+            !snapshot
+                .diagnostics("canvases/a/results/shota.json")
+                .iter()
+                .any(|diagnostic| {
+                    diagnostic.code() == DiagnosticCode::OUTPUT_OWNER_CONFLICT
+                        && diagnostic.field() == Some("src")
+                })
+        );
+        assert!(
+            !snapshot
+                .diagnostics("canvases/b/results/shota.json")
+                .iter()
+                .any(|diagnostic| {
+                    diagnostic.code() == DiagnosticCode::OUTPUT_OWNER_CONFLICT
+                        && diagnostic.field() == Some("src")
+                })
+        );
+        let c_src_conflict = snapshot
+            .diagnostics("canvases/a/results/shotb.json")
+            .iter()
+            .find(|diagnostic| {
+                diagnostic.code() == DiagnosticCode::OUTPUT_OWNER_CONFLICT
+                    && diagnostic.field() == Some("src")
+            })
+            .ok_or_else(|| {
+                "expected OUTPUT_OWNER_CONFLICT with field src on shotb.json".to_owned()
+            })?;
+        assert!(
+            c_src_conflict
+                .related()
+                .iter()
+                .any(|related| related.path() == Some("canvases/a/results/shota.json"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn update_snapshot_refreshes_symbol_reference_diagnostics_on_media_fact_change() {
+        let entity = "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc>Base</desc><media id=\"portrait\" src=\"media/imports/hero.png\" name=\"Portrait\" /></variant></entity>\n";
+        let node = "<image-gen id=\"shot01\" name=\"Shot 01\"><params provider=\"studio\" model=\"image-preview\" /><prompt>@{hero#image}</prompt></image-gen>\n";
+        let snapshot = update_snapshot(
+            None,
+            SemanticUpdate::new()
+                .with_file(parse_source(
+                    SourceFile::new(
+                        "entities/hero.xml".to_owned(),
+                        "r1".to_owned(),
+                        Arc::from(entity.as_bytes()),
+                    ),
+                    None,
+                ))
+                .with_file(parse_source(
+                    SourceFile::new(
+                        "canvases/main/nodes/shot01.xml".to_owned(),
+                        "r1".to_owned(),
+                        Arc::from(node.as_bytes()),
+                    ),
+                    None,
+                )),
+        );
+        assert!(
+            snapshot
+                .reference_diagnostics
+                .get("canvases/main/nodes/shot01.xml")
+                .is_none_or(Vec::is_empty)
+        );
+        let after_audio = update_snapshot(
+            Some(&snapshot),
+            SemanticUpdate::new().with_media_facts(MediaFactResult::new(
+                "media/imports/hero.png",
+                "r1",
+                MediaFactEntry::new().with_media_type(MediaType::Audio),
+            )),
+        );
+        assert!(
+            after_audio
+                .reference_diagnostics
+                .get("canvases/main/nodes/shot01.xml")
+                .is_some_and(|diagnostics| {
+                    diagnostics.iter().any(|diagnostic| {
+                        diagnostic.code() == DiagnosticCode::new("project_model.ref.media_missing")
+                    })
+                })
+        );
+        let after_image = update_snapshot(
+            Some(&after_audio),
+            SemanticUpdate::new().with_media_facts(MediaFactResult::new(
+                "media/imports/hero.png",
+                "r2",
+                MediaFactEntry::new().with_media_type(MediaType::Image),
+            )),
+        );
+        assert!(
+            after_image
+                .reference_diagnostics
+                .get("canvases/main/nodes/shot01.xml")
+                .is_none_or(Vec::is_empty)
+        );
     }
 }

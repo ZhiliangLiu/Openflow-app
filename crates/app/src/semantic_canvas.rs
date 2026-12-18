@@ -1696,16 +1696,18 @@ impl AppHandle {
                 .iter()
                 .map(|node| (**node).clone())
                 .collect::<Vec<_>>();
+            let layouts = document
+                .layouts()
+                .iter()
+                .map(|layout| (**layout).clone())
+                .collect::<Vec<_>>();
             let copy = CanvasDocument::new(new_id.as_str().to_owned(), trimmed)?
                 .with_aliases(document.aliases().to_vec())?
-                .with_nodes(nodes)?;
+                .with_nodes(nodes)?
+                .with_layout(layouts)?;
             let copy_bytes = copy.to_bytes()?;
-            let files = directory_files(
-                &workspace,
-                &WorkspacePath::parse(&source_dir)?,
-                &cancel,
-            )
-            .await?;
+            let files =
+                directory_files(&workspace, &WorkspacePath::parse(&source_dir)?, &cancel).await?;
             let mut patches = vec![ProjectPatch::write(new_path.clone(), copy_bytes, None)];
             for file in files {
                 if file == canvas {
@@ -3238,5 +3240,41 @@ mod tests {
         for path in &imported {
             assert!(handle.read_project_file(path).await.is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn duplicating_semantic_canvas_preserves_generation_node_layouts() {
+        let (_harness, handle, canvas) = start_project().await;
+        let shot_xml = "<image-gen id=\"shot\" name=\"Opening Shot\">\n  <params model=\"image-preview\" provider=\"studio\" />\n  <prompt>Neon rain.</prompt>\n</image-gen>\n";
+        write_new(&handle, "canvases/main/nodes/shot.xml", shot_xml).await;
+        handle
+            .refresh_semantic_snapshot()
+            .await
+            .expect("refresh snapshot");
+        let main_json = r#"{"openflowCanvas":true,"version":3,"id":"main","name":"Canvas Test","layout":{"shot":{"position":{"x":120,"y":240},"size":{"width":360,"height":420},"collapsed":true}},"nodes":[{"id":"note-1","type":"note","position":{"x":10,"y":20},"data":{"text":"keep"}}]}"#;
+        overwrite_canvas(&handle, "canvases/main/canvas.json", main_json).await;
+        handle
+            .refresh_semantic_snapshot()
+            .await
+            .expect("refresh snapshot after layout");
+        let duplicated = handle
+            .duplicate_semantic_canvas(&canvas, "Duplicated Scene", CancellationToken::new())
+            .await
+            .expect("duplicate semantic canvas");
+        let shot_id = NodeId::parse("shot").expect("shot node id");
+        let layout = duplicated
+            .document()
+            .layout(&shot_id)
+            .expect("preserved generation node layout");
+        assert_eq!(
+            layout.position(),
+            canvas::Point::new(120.0, 240.0).expect("point")
+        );
+        assert_eq!(
+            layout.size(),
+            Some(canvas::Size::new(360.0, 420.0).expect("size"))
+        );
+        assert!(layout.collapsed());
+        assert_eq!(duplicated.document().nodes().len(), 1);
     }
 }

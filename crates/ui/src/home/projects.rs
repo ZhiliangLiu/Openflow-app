@@ -240,6 +240,7 @@ pub struct ProjectsView {
     open_menu: Option<PathBuf>,
     initial_registry: InitialRegistry,
     saw_registry_event: bool,
+    opening_project: bool,
     window_handle: AnyWindowHandle,
     _new_project_dialog: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -507,6 +508,7 @@ impl ProjectsView {
             open_menu: None,
             initial_registry,
             saw_registry_event: false,
+            opening_project: false,
             window_handle: window.window_handle(),
             _new_project_dialog: None,
             _subscriptions: subscriptions,
@@ -768,11 +770,21 @@ impl ProjectsView {
     }
 
     fn open_project(&mut self, directory: PathBuf, cx: &mut Context<Self>) {
+        if self.opening_project {
+            return;
+        }
+        self.opening_project = true;
         let handle = self.app_state.read(cx).handle().clone();
         let app_state = self.app_state.clone();
         let window_handle = self.window_handle;
         cx.spawn(async move |this, cx| {
-            match open_project_request(&handle, directory.clone()).await {
+            let outcome = open_project_request(&handle, directory.clone()).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |view, _| {
+                    view.opening_project = false;
+                });
+            }
+            match outcome {
                 Ok(()) => {
                     if let Some(this) = this.upgrade() {
                         this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));

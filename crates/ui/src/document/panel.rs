@@ -935,9 +935,12 @@ impl DocumentPanel {
     }
 
     fn clear_mention(&mut self, cx: &mut Context<Self>) {
-        let had_mention = self.mention.is_active() || self.mention_target.is_some();
+        let had_mention = self.mention.is_active()
+            || self.mention_target.is_some()
+            || self.source_mention_range.is_some();
         self.mention.clear();
         self.mention_target = None;
+        self.source_mention_range = None;
         if had_mention {
             cx.notify();
         }
@@ -1425,6 +1428,9 @@ impl DocumentPanel {
                 self.conflict = false;
                 self.error = None;
                 self.refresh_dirty(cx);
+                if self.dirty {
+                    self.schedule_autosave(cx);
+                }
             }
             Err(error) => {
                 if error.code().as_str() == "app.conflict" {

@@ -988,15 +988,7 @@ impl RuntimeInner {
                 }
             }
             let retried = collect_retried_message_ids(&branch, excluded_message_id);
-            let mut image_references = HashMap::new();
-            for entry in &branch {
-                if entry.custom_type() == Some("openflowImageAttachment")
-                    && let Some(data) = entry.data()
-                    && let Ok(reference) = serde_json::from_value::<ImageReference>(data.clone())
-                {
-                    image_references.insert(reference.id.clone(), reference);
-                }
-            }
+            let image_references = collect_image_references(&branch);
             let (offloaded_images, offloaded_thinking) = document.offloaded_images();
             let project_contexts = stored_project_contexts_for_epoch(
                 document,
@@ -2111,6 +2103,21 @@ fn build_system_prompt(
     prompt
 }
 
+fn collect_image_references(branch: &[SessionEntry]) -> HashMap<String, ImageReference> {
+    let mut image_references = HashMap::new();
+    for entry in branch {
+        if entry.custom_type() == Some("openflowImageAttachment")
+            && let Some(data) = entry.data()
+        {
+            let candidate = data.get("image").unwrap_or(data);
+            if let Ok(reference) = serde_json::from_value::<ImageReference>(candidate.clone()) {
+                image_references.insert(reference.id.clone(), reference);
+            }
+        }
+    }
+    image_references
+}
+
 fn escape_xml(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -2882,5 +2889,51 @@ mod tests {
         );
         assert!(thinking_tokens > 1_000, "thinking {thinking_tokens}");
         assert!(result_tokens > 1_000, "result {result_tokens}");
+    }
+
+    #[test]
+    fn collect_image_references_accepts_flat_and_wrapped_attachment_entries() {
+        let mut document = SessionDocument::new(
+            "s-img".to_owned(),
+            COMPACTION_TS.to_owned(),
+            "/tmp".to_owned(),
+        );
+        let flat = ImageReference {
+            id: "tool:1:0".to_owned(),
+            path: ".openflow/tool.png".to_owned(),
+            source_path: "tool.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            bytes: 128,
+            note: None,
+        };
+        let wrapped = ImageReference {
+            id: "user:1:0".to_owned(),
+            path: ".openflow/user.png".to_owned(),
+            source_path: "user.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            bytes: 256,
+            note: Some("updated".to_owned()),
+        };
+        document
+            .append_custom(
+                "openflowImageAttachment",
+                serde_json::to_value(&flat).expect("flat"),
+                COMPACTION_TS,
+            )
+            .expect("append flat");
+        document
+            .append_custom(
+                "openflowImageAttachment",
+                json!({
+                    "messageId": "msg-1",
+                    "image": serde_json::to_value(&wrapped).expect("wrapped"),
+                }),
+                COMPACTION_TS,
+            )
+            .expect("append wrapped");
+        let branch: Vec<SessionEntry> = document.branch().into_iter().cloned().collect();
+        let references = collect_image_references(&branch);
+        assert_eq!(references.get("tool:1:0"), Some(&flat));
+        assert_eq!(references.get("user:1:0"), Some(&wrapped));
     }
 }

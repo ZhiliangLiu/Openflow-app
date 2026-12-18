@@ -681,6 +681,7 @@ pub struct LeftSidebarPanel {
     refresh_hold_until: Option<Instant>,
     explicit_loads: HashSet<u64>,
     explicit_dirty: HashSet<String>,
+    pending_reveal: Option<String>,
     reload_task: Option<Task<()>>,
     focus_handle: FocusHandle,
     scroll: UniformListScrollHandle,
@@ -757,6 +758,7 @@ impl LeftSidebarPanel {
             refresh_hold_until: None,
             explicit_loads: HashSet::new(),
             explicit_dirty: HashSet::new(),
+            pending_reveal: None,
             reload_task: None,
             focus_handle,
             scroll: UniformListScrollHandle::new(),
@@ -904,6 +906,40 @@ impl LeftSidebarPanel {
         }
     }
 
+    pub(crate) fn select_in_tree(
+        &mut self,
+        path: &app::WorkspacePath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_tab_key("files", cx);
+        let target = path.as_str().to_owned();
+        if !self.filter_query.is_empty() && !target.to_lowercase().contains(&self.filter_query) {
+            self.clear_filter(window, cx);
+        }
+        let mut directories = Vec::new();
+        let mut directory = directory_of(&target, false);
+        while !directory.is_empty() {
+            self.tree.set_expanded(&directory, true);
+            if !self.tree.children.contains_key(&directory)
+                && !self.tree.loading.contains(&directory)
+            {
+                directories.push(directory.clone());
+            }
+            directory = directory_of(&directory, false);
+        }
+        if !self.tree.children.contains_key("") && !self.tree.root_loading() {
+            directories.push(String::new());
+        }
+        if !directories.is_empty() {
+            self.refresh_directories(directories, cx);
+        }
+        self.set_selected_path(Some(target.clone()));
+        self.pending_reveal = Some(target);
+        self.scroll_pending_reveal();
+        cx.notify();
+    }
+
     fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.filter.update(cx, |input, cx| {
             input.set_value("", window, cx);
@@ -962,6 +998,7 @@ impl LeftSidebarPanel {
                     }
                     panel.filtered_rows = Arc::new(rows);
                     panel.filtered_path_index = path_index;
+                    panel.scroll_pending_reveal();
                     cx.notify();
                 });
             }
@@ -1104,6 +1141,7 @@ impl LeftSidebarPanel {
             self.reload_task = None;
             self.explicit_loads.clear();
             self.explicit_dirty.clear();
+            self.pending_reveal = None;
         }
         let directories = self.tree.start_reload(reset_expansion);
         self.refresh_directories(directories, cx);
@@ -1140,6 +1178,7 @@ impl LeftSidebarPanel {
         self.refresh_hold_until = None;
         self.explicit_loads.clear();
         self.explicit_dirty.clear();
+        self.pending_reveal = None;
         cx.notify();
     }
 
@@ -1172,6 +1211,7 @@ impl LeftSidebarPanel {
         }
         self.explicit_dirty
             .retain(|directory| self.tree.dirty.contains(directory));
+        self.scroll_pending_reveal();
     }
 
     fn ensure_directory_loaded(
@@ -1845,6 +1885,21 @@ impl LeftSidebarPanel {
         }
     }
 
+    fn scroll_pending_reveal(&mut self) {
+        let Some(path) = self.pending_reveal.clone() else {
+            return;
+        };
+        if self.tree.selected.as_deref() != Some(path.as_str()) {
+            self.pending_reveal = None;
+            return;
+        }
+        let Some(index) = self.visible_row_index(&path) else {
+            return;
+        };
+        self.scroll.scroll_to_item(index, ScrollStrategy::Center);
+        self.pending_reveal = None;
+    }
+
     fn compute_creation_directory(&self) -> String {
         let Some(selected) = self.tree.selected.as_deref() else {
             return String::new();
@@ -2027,6 +2082,10 @@ impl LeftSidebarPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(expected_epoch) = self.project_epoch.clone() else {
+            return;
+        };
+        let expected_generation = self.project_generation;
         let name = leaf_name(source);
         let stem_len = split_extension(name).0.len();
         let input = cx.new(|cx| {
@@ -2055,6 +2114,7 @@ impl LeftSidebarPanel {
             let input = input.clone();
             let panel = panel.clone();
             let source = source.clone();
+            let expected_epoch = expected_epoch.clone();
             AppDialog::new("file-tree-rename")
                 .variant(DialogVariant::Form)
                 .size(DialogSize::Small)
@@ -2082,7 +2142,15 @@ impl LeftSidebarPanel {
                     if !valid_rename(&source, &name) {
                         return false;
                     }
-                    panel.update(cx, |this, cx| this.rename_entry(&source, &name, cx));
+                    panel.update(cx, |this, cx| {
+                        this.rename_entry(
+                            &source,
+                            &name,
+                            expected_generation,
+                            expected_epoch.clone(),
+                            cx,
+                        )
+                    });
                     true
                 })
         });
@@ -2091,7 +2159,19 @@ impl LeftSidebarPanel {
         });
     }
 
-    fn rename_entry(&mut self, source: &str, name: &str, cx: &mut Context<Self>) {
+    fn rename_entry(
+        &mut self,
+        source: &str,
+        name: &str,
+        expected_generation: u64,
+        expected_epoch: app::ProjectEpoch,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project_generation != expected_generation
+            || self.project_epoch.as_ref() != Some(&expected_epoch)
+        {
+            return;
+        }
         let target = join_path(&directory_of(source, false), name);
         let (from, to) = match (
             app::WorkspacePath::parse(source),
@@ -2109,15 +2189,12 @@ impl LeftSidebarPanel {
         };
         let generation = self.project_generation;
         let handle = self.app_state.read(cx).handle().clone();
-        let Some(epoch) = self.project_epoch.clone() else {
-            return;
-        };
         let source = source.to_owned();
         let event_source = source.clone();
         let event_target = target.clone();
         cx.spawn(async move |this, cx| {
             let result = handle
-                .rename_project_entry_for_epoch(epoch, &from, &to)
+                .rename_project_entry_for_epoch(expected_epoch, &from, &to)
                 .await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
@@ -2163,12 +2240,17 @@ impl LeftSidebarPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(expected_epoch) = self.project_epoch.clone() else {
+            return;
+        };
+        let expected_generation = self.project_generation;
         let name = leaf_name(path).to_owned();
         let panel = cx.entity();
         let target = path.to_owned();
         window.open_app_dialog(cx, move |_, cx| {
             let panel = panel.clone();
             let target = target.clone();
+            let expected_epoch = expected_epoch.clone();
             let title = t!("file_tree.delete.title", name = name.clone()).into_owned();
             AppDialog::new("file-tree-delete")
                 .variant(DialogVariant::Destructive)
@@ -2199,14 +2281,32 @@ impl LeftSidebarPanel {
                 )
                 .on_confirm(move |_, _, cx| {
                     panel.update(cx, |this, cx| {
-                        this.delete_entry(&target, is_directory, cx);
+                        this.delete_entry(
+                            &target,
+                            is_directory,
+                            expected_generation,
+                            expected_epoch.clone(),
+                            cx,
+                        );
                     });
                     true
                 })
         });
     }
 
-    fn delete_entry(&mut self, path: &str, is_directory: bool, cx: &mut Context<Self>) {
+    fn delete_entry(
+        &mut self,
+        path: &str,
+        is_directory: bool,
+        expected_generation: u64,
+        expected_epoch: app::ProjectEpoch,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project_generation != expected_generation
+            || self.project_epoch.as_ref() != Some(&expected_epoch)
+        {
+            return;
+        }
         let target = match app::WorkspacePath::parse(path) {
             Ok(target) => target,
             Err(error) => {
@@ -2216,13 +2316,10 @@ impl LeftSidebarPanel {
         };
         let generation = self.project_generation;
         let handle = self.app_state.read(cx).handle().clone();
-        let Some(epoch) = self.project_epoch.clone() else {
-            return;
-        };
         let path = path.to_owned();
         cx.spawn(async move |this, cx| {
             let result = handle
-                .delete_project_entry_for_epoch(epoch, &target, is_directory)
+                .delete_project_entry_for_epoch(expected_epoch, &target, is_directory)
                 .await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
@@ -4093,5 +4190,61 @@ mod tests {
         assert_eq!(diff.file_tree_full_flattens, 0);
         assert_eq!(diff.file_tree_global_sorts, 0);
         assert_eq!(diff.file_tree_path_index_rebuilds, 0);
+    }
+
+    #[gpui_kit::test]
+    fn select_in_tree_switches_tabs_expands_ancestors_and_selects_nested_path(
+        cx: &mut TestAppContext,
+    ) {
+        let (_runtime, harness, _project) = start_project();
+        cx.update(install_theme);
+        let handle = harness.handle();
+        let (panel, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let library = cx.new(|cx| SemanticLibrary::new(app_state.clone(), window, cx));
+            LeftSidebarPanel::new(app_state, library, window, cx)
+        });
+        let path = app::WorkspacePath::parse("media/imports/portrait.png").expect("media path");
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.tree.reset();
+                let root_token = panel.tree.begin_load("", false).expect("root load");
+                panel
+                    .tree
+                    .finish_load("", root_token, listing(&[("media", true)]));
+                let media_token = panel.tree.begin_load("media", false).expect("media load");
+                panel.tree.finish_load(
+                    "media",
+                    media_token,
+                    listing(&[("media/imports", true)]),
+                );
+                let imports_token = panel
+                    .tree
+                    .begin_load("media/imports", false)
+                    .expect("imports load");
+                panel.tree.finish_load(
+                    "media/imports",
+                    imports_token,
+                    listing(&[("media/imports/portrait.png", false)]),
+                );
+                panel
+                    .filter
+                    .update(cx, |input, cx| input.set_value("elsewhere", window, cx));
+                panel.filter_query = "elsewhere".to_owned();
+                panel.set_tab_key("library", cx);
+                panel.select_in_tree(&path, window, cx);
+                assert_eq!(panel.tab_key(), "files");
+                assert!(panel.filter_query.is_empty());
+                assert!(panel.filter.read(cx).value().is_empty());
+                assert!(panel.tree.expanded.contains("media"));
+                assert!(panel.tree.expanded.contains("media/imports"));
+                assert_eq!(
+                    panel.tree.selected.as_deref(),
+                    Some("media/imports/portrait.png")
+                );
+                assert_eq!(panel.visible_row_index("media/imports/portrait.png"), Some(2));
+                assert!(panel.pending_reveal.is_none());
+            });
+        });
     }
 }

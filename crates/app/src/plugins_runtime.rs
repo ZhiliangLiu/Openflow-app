@@ -3604,9 +3604,11 @@ impl PluginCoordinator {
         if scope.epoch() != &before {
             return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
         }
+        let key = node_key_for_canvas(request.canvas(), request.node());
         let row = scope
             .snapshot()
-            .resolve_row(request.node().as_str())
+            .core()
+            .row_in_scope(key.scope(), key.id().as_str())
             .ok_or_else(|| plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle))?;
         if row.category() != SymbolCategory::GenerationNode {
             return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());

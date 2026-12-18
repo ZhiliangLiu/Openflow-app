@@ -1,7 +1,9 @@
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::Size as GeometrySize;
 use gpui_kit::base::{Selectable as _, h_flex, v_flex};
+use gpui_kit::component::Icon;
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Sizable as _, Size as ComponentSize};
@@ -14,7 +16,11 @@ use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{
     DecodeTier, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest,
 };
-use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
+use crate::design::media::card::frame_presentation;
+use crate::design::media::extract::{ExtractionService, semantic_thumbnail_presentation};
+use crate::design::media::frame::{
+    MediaBadge, MediaFit, MediaFrame, MediaItem, MediaSource, MediaState,
+};
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult, ViewerOrigin};
 use crate::design::toast::Toast;
 use crate::design::{
@@ -255,6 +261,24 @@ struct PreviewImage {
     item: MediaItem,
 }
 
+#[derive(Clone)]
+struct CandidateVideoThumbnail {
+    presentation: Option<ThumbnailPresentation>,
+    duration: Option<Duration>,
+    failed: bool,
+}
+
+fn candidate_video_thumbnail(
+    extraction: &ExtractionService,
+    item: &MediaItem,
+) -> CandidateVideoThumbnail {
+    CandidateVideoThumbnail {
+        presentation: extraction.poster(item).as_ref().map(frame_presentation),
+        duration: extraction.duration(item),
+        failed: extraction.poster_failed(item),
+    }
+}
+
 struct PreviewTarget {
     items: Vec<MediaItem>,
     index: usize,
@@ -273,16 +297,17 @@ fn preview_candidate_label(take: &app::CandidateTake, now: i64) -> SharedString 
     ))
 }
 
-fn preview_image(
+fn preview_media(
     node: &app::SymbolId,
     candidate_index: usize,
     take_id: &app::CandidateTakeId,
     preview: &app::CandidateTakePreview,
     media_path: Option<&str>,
     label: SharedString,
+    asset_type: app::AssetType,
 ) -> Option<PreviewImage> {
     let media = candidate_media_source(preview, media_path)?;
-    if media.asset_type != app::AssetType::Image || !media.is_previewable() {
+    if media.asset_type != asset_type || !media.is_previewable() {
         return None;
     }
     let item = MediaItem::new(
@@ -295,6 +320,25 @@ fn preview_image(
         candidate_index,
         item,
     })
+}
+
+fn preview_image(
+    node: &app::SymbolId,
+    candidate_index: usize,
+    take_id: &app::CandidateTakeId,
+    preview: &app::CandidateTakePreview,
+    media_path: Option<&str>,
+    label: SharedString,
+) -> Option<PreviewImage> {
+    preview_media(
+        node,
+        candidate_index,
+        take_id,
+        preview,
+        media_path,
+        label,
+        app::AssetType::Image,
+    )
 }
 
 fn preview_images(
@@ -316,6 +360,42 @@ fn preview_images(
             )
         })
         .collect()
+}
+
+fn preview_videos(
+    candidates: &[app::CandidateTake],
+    node: &app::SymbolId,
+    now: i64,
+) -> Vec<PreviewImage> {
+    candidates
+        .iter()
+        .enumerate()
+        .filter_map(|(index, take)| {
+            preview_media(
+                node,
+                index,
+                take.id(),
+                take.preview(),
+                take.media_path(),
+                preview_candidate_label(take, now),
+                app::AssetType::Video,
+            )
+        })
+        .collect()
+}
+
+fn request_video_posters(
+    extraction: &mut ExtractionService,
+    owner: &SharedString,
+    items: &[MediaItem],
+    cx: &mut Context<ExtractionService>,
+) {
+    extraction.set_active(
+        owner.clone(),
+        items.iter().map(|item| item.id().clone()).collect(),
+        cx,
+    );
+    extraction.request_items(items, cx);
 }
 
 fn preview_media_item(
@@ -415,7 +495,7 @@ fn candidate_metadata(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "the thumbnail receives its candidate identity, media source, presentation, frame and interaction inputs"
+    reason = "the thumbnail receives its candidate identity, media source, presentation, video poster, frame and interaction inputs"
 )]
 fn candidate_thumbnail(
     node: &app::SymbolId,
@@ -423,6 +503,7 @@ fn candidate_thumbnail(
     preview: &app::CandidateTakePreview,
     media_path: Option<&str>,
     presentation: Option<ThumbnailPresentation>,
+    video: Option<CandidateVideoThumbnail>,
     frame_size: GeometrySize<Pixels>,
     theme: &AppTheme,
     previewable: bool,
@@ -434,6 +515,24 @@ fn candidate_thumbnail(
         ElementId::Name(format!("candidate-preview-{}-{take_id}", node.as_str()).into());
     let tooltip_label = SharedString::from(t!("node.candidate.open_preview").into_owned());
     let focus_ring = theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.sunken);
+    let video_active = previewable && media.asset_type == app::AssetType::Video;
+    let video_presentation = if video_active {
+        video.as_ref().and_then(|video| video.presentation.clone())
+    } else {
+        None
+    };
+    let video_failed = video_active && video.as_ref().is_none_or(|video| video.failed);
+    let video_loading = video_active && !video_failed && video_presentation.is_none();
+    let duration = video
+        .as_ref()
+        .and_then(|video| video.duration)
+        .filter(|_| !video_failed);
+    let show_play = video_active && !video_failed;
+    let presentation = if media.asset_type == app::AssetType::Video {
+        video_presentation
+    } else {
+        presentation
+    };
     let frame = MediaFrame::new(frame_id, media.source)
         .asset_type(media.asset_type)
         .fit(MediaFit::Contain)
@@ -441,10 +540,53 @@ fn candidate_thumbnail(
         .paint_size(Some(frame_size))
         .fill_container()
         .when(
-            previewable && media.asset_type != app::AssetType::Image,
+            previewable
+                && media.asset_type != app::AssetType::Image
+                && media.asset_type != app::AssetType::Video,
             |frame| frame.state(MediaState::PosterUnavailable),
         )
-        .when_some(presentation, MediaFrame::presentation);
+        .when(video_failed, |frame| {
+            frame.state(MediaState::PosterUnavailable)
+        })
+        .when(video_loading, |frame| {
+            frame
+                .state(MediaState::Loading)
+                .show_state_icon(false)
+                .show_state_copy(false)
+        })
+        .when_some(presentation, MediaFrame::presentation)
+        .when_some(duration, |frame, duration| {
+            frame.badge(MediaBadge::Duration(duration))
+        });
+    let play_overlay = show_play.then(|| {
+        div()
+            .id(ElementId::Name(
+                format!("candidate-video-play-{}-{take_id}", node.as_str()).into(),
+            ))
+            .test_support()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(36.))
+                    .rounded(theme.style.radius.full)
+                    .bg(theme.colors.surface.node.opacity(0.84))
+                    .border(theme.style.border.width)
+                    .border_color(theme.colors.border.default)
+                    .child(
+                        Icon::new(concept(Concept::Run))
+                            .size(px(16.))
+                            .text_color(theme.colors.text.primary),
+                    ),
+            )
+            .into_any_element()
+    });
     let on_click = Rc::new(on_click);
     let click_handler = on_click.clone();
     let key_click_handler = on_click;
@@ -475,7 +617,8 @@ fn candidate_thumbnail(
                 })
                 .tooltip(move |window, cx| Tooltip::new(tooltip_copy.clone()).build(window, cx))
         })
-        .child(frame);
+        .child(frame)
+        .when_some(play_overlay, |trigger, overlay| trigger.child(overlay));
     Some(trigger.into_any_element())
 }
 
@@ -545,9 +688,13 @@ pub struct CandidateStrip {
     focus_handle: FocusHandle,
     error: Option<SharedString>,
     thumbnail_cache: Entity<ThumbnailCache>,
+    extraction: Entity<ExtractionService>,
+    extraction_owner: SharedString,
     _subscription: Subscription,
     _observed: Subscription,
     _thumbnail_observed: Subscription,
+    _extraction_observed: Subscription,
+    _extraction_release: Subscription,
 }
 
 impl CandidateStrip {
@@ -562,9 +709,28 @@ impl CandidateStrip {
             this.sync_from_state(cx);
         });
         let handle = app_state.read(cx).handle().clone();
-        let thumbnail_cache =
-            cx.new(|cx| ThumbnailCache::new(handle, CANDIDATE_THUMBNAIL_CACHE_BYTES, cx));
+        let thumbnail_cache = cx.new(|cx| {
+            ThumbnailCache::new(handle.clone(), CANDIDATE_THUMBNAIL_CACHE_BYTES, cx)
+        });
         let thumbnail_observed = cx.observe(&thumbnail_cache, |_, _, cx| cx.notify());
+        let extraction = ExtractionService::ensure(cx, Some(handle));
+        let extraction_observed = cx.observe(&extraction, |_, _, cx| cx.notify());
+        let extraction_owner = SharedString::from(format!(
+            "candidate-strip-{:x}",
+            cx.entity_id().as_u64()
+        ));
+        let release_extraction = extraction.downgrade();
+        let release_owner = extraction_owner.clone();
+        let extraction_release = cx.on_release(move |_strip, cx| {
+            if let Err(error) = release_extraction.update(cx, |service, cx| {
+                service.set_active(release_owner.clone(), Vec::new(), cx);
+            }) {
+                logging::debug!(
+                    reason = %error,
+                    "candidate strip extraction owner release skipped"
+                );
+            }
+        });
         let focus_handle = cx.focus_handle().tab_stop(true);
         let mut strip = Self {
             app_state,
@@ -582,9 +748,13 @@ impl CandidateStrip {
             focus_handle,
             error: None,
             thumbnail_cache,
+            extraction,
+            extraction_owner,
             _subscription: subscription,
             _observed: observed,
             _thumbnail_observed: thumbnail_observed,
+            _extraction_observed: extraction_observed,
+            _extraction_release: extraction_release,
         };
         strip.sync_from_state(cx);
         strip.refresh(cx);
@@ -1127,7 +1297,12 @@ impl CandidateStrip {
             MediaFit::Contain,
             DecodeTier::Thumbnail,
         );
-        let presentation = self.thumbnail_cache.read(cx).presentation(&request);
+        let presentation = semantic_thumbnail_presentation(
+            &request,
+            &self.thumbnail_cache,
+            &self.extraction,
+            cx,
+        );
         presentation.image().is_some().then_some(presentation)
     }
 
@@ -1177,7 +1352,10 @@ impl CandidateStrip {
                 return;
             };
             let item_id = item.id().clone();
-            let origin = Some(self.preview_origin(item_id, None));
+            let presentation = (media.asset_type == app::AssetType::Video)
+                .then(|| self.thumbnail_presentation(&item, window, cx))
+                .flatten();
+            let origin = Some(self.preview_origin(item_id, presentation));
             MediaViewer::open(handle, vec![item], 0, origin, window, cx)
         } else {
             return;
@@ -1450,6 +1628,11 @@ impl Render for CandidateStrip {
             height: thumbnail_height,
         };
         let image_previews = preview_images(&self.candidates, &self.node, now);
+        let video_previews = preview_videos(&self.candidates, &self.node, now);
+        let video_items = video_previews
+            .iter()
+            .map(|preview| preview.item.clone())
+            .collect::<Vec<_>>();
         let thumbnail_requests = image_previews
             .iter()
             .map(|image| {
@@ -1470,6 +1653,8 @@ impl Render for CandidateStrip {
             .map(|(_, request)| request.clone())
             .collect::<Vec<_>>();
         let interest_cache = self.thumbnail_cache.clone();
+        let render_extraction = self.extraction.clone();
+        let extraction_owner = self.extraction_owner.clone();
         let recommended = self.recommended_entity_target(cx);
         let saves_to_entity = self
             .app_state
@@ -1499,6 +1684,12 @@ impl Render for CandidateStrip {
                     .iter()
                     .find(|(candidate_index, _)| *candidate_index == index)
                     .map(|(_, request)| self.thumbnail_cache.read(cx).presentation(request));
+                let video = video_previews
+                    .iter()
+                    .find(|preview| preview.candidate_index == index)
+                    .map(|preview| {
+                        candidate_video_thumbnail(self.extraction.read(cx), &preview.item)
+                    });
                 let card_body = if let Some(media) = media {
                     let previewable = media.is_previewable();
                     let spec_label = candidate_spec_label(take.preview());
@@ -1518,6 +1709,7 @@ impl Render for CandidateStrip {
                                 take.preview(),
                                 take.media_path(),
                                 presentation,
+                                video,
                                 thumbnail_size,
                                 &theme,
                                 previewable,
@@ -1635,17 +1827,22 @@ impl Render for CandidateStrip {
             .collect::<Vec<_>>();
         v_flex()
             .on_children_prepainted(move |_, window, cx| {
-                if interest_cache
+                let interest_current = interest_cache
                     .read(cx)
-                    .matches_interest(&interest_requests, &[])
-                {
-                    return;
-                }
+                    .matches_interest(&interest_requests, &[]);
                 let interest_cache = interest_cache.clone();
                 let interest_requests = interest_requests.clone();
+                let extraction = render_extraction.clone();
+                let extraction_owner = extraction_owner.clone();
+                let video_items = video_items.clone();
                 window.defer(cx, move |window, cx| {
-                    interest_cache.update(cx, |cache, cx| {
-                        cache.replace_interest(interest_requests, Vec::new(), window, cx)
+                    if !interest_current {
+                        interest_cache.update(cx, |cache, cx| {
+                            cache.replace_interest(interest_requests, Vec::new(), window, cx)
+                        });
+                    }
+                    extraction.update(cx, |extraction, cx| {
+                        request_video_posters(extraction, &extraction_owner, &video_items, cx);
                     });
                 });
             })
@@ -1902,6 +2099,7 @@ mod tests {
         take_id: CandidateTakeId,
         preview: CandidateTakePreview,
         media_path: Option<String>,
+        extraction: Option<(Entity<ExtractionService>, MediaItem)>,
     }
 
     impl Render for ThumbnailHost {
@@ -1915,6 +2113,10 @@ mod tests {
                     .max(Pixels::ZERO),
                 height: theme.style.layout.candidate_thumbnail_height,
             };
+            let video = self
+                .extraction
+                .as_ref()
+                .map(|(extraction, item)| candidate_video_thumbnail(extraction.read(cx), item));
             div().size(px(320.)).when_some(
                 candidate_thumbnail(
                     &self.node,
@@ -1922,6 +2124,7 @@ mod tests {
                     &self.preview,
                     self.media_path.as_deref(),
                     None,
+                    video,
                     frame_size,
                     &theme,
                     true,
@@ -1945,6 +2148,7 @@ mod tests {
             take_id: image_take.clone(),
             preview: CandidateTakePreview::media(MediaType::Image, "image/png", 2048),
             media_path: Some("media/outputs/frame.png".to_owned()),
+            extraction: None,
         });
         image_window.update(|window, cx| {
             window.activate_window();
@@ -1966,6 +2170,7 @@ mod tests {
             take_id: text_take.clone(),
             preview: CandidateTakePreview::text(12, "a short excerpt"),
             media_path: None,
+            extraction: None,
         });
         text_window.update(|window, cx| {
             window.activate_window();
@@ -1976,6 +2181,141 @@ mod tests {
             window.render_frame(cx);
             let preview_id = format!("candidate-preview-{}-{}", node.as_str(), text_take);
             assert!(window.try_find(preview_id).is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn video_candidate_requests_extraction_and_renders_poster_then_falls_back_without_poster(
+        cx: &mut TestAppContext,
+    ) {
+        install_test_theme(cx);
+        let (_, fake) = cx.update(crate::design::media::playback::test_support::install);
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("clip.mp4");
+        std::fs::write(&path, b"video-fixture").expect("fixture");
+        let extraction = cx.update(|cx| ExtractionService::ensure(cx, None));
+        let node = SymbolId::parse("shot").expect("node");
+        let task = TaskId::new();
+        let take_id = CandidateTakeId::new(task.clone(), 0);
+        let video_item = MediaItem::new(
+            media_item_element_id(&node, &take_id),
+            "clip.mp4",
+            app::AssetType::Video,
+            MediaSource::LocalFile(path),
+        );
+        let owner = SharedString::from("candidate-strip-test");
+        cx.update(|cx| {
+            extraction.update(cx, |extraction, cx| {
+                request_video_posters(extraction, &owner, std::slice::from_ref(&video_item), cx);
+            });
+        });
+        cx.run_until_parked();
+        let extraction_ids = fake.extraction_ids();
+        assert_eq!(
+            extraction_ids.len(),
+            2,
+            "video metadata and poster are requested"
+        );
+        let (_, window) = cx.add_window_view(|_, _| ThumbnailHost {
+            node: node.clone(),
+            take_id: take_id.clone(),
+            preview: CandidateTakePreview::media(MediaType::Video, "video/mp4", 2048),
+            media_path: Some("media/outputs/clip.mp4".to_owned()),
+            extraction: Some((extraction.clone(), video_item.clone())),
+        });
+        window.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let loading = t!("settings.editor.loading").into_owned();
+            assert!(window.try_find_by_label(&loading).is_some());
+            let play_id = format!("candidate-video-play-{}-{}", node.as_str(), take_id);
+            assert!(window.try_find(play_id).is_some());
+        });
+        fake.complete_extraction(
+            extraction_ids[0],
+            Ok(app::playback::ExtractionResult::Metadata(
+                crate::design::media::playback::test_support::metadata(Some(Duration::from_secs(
+                    5,
+                ))),
+            )),
+        );
+        cx.run_until_parked();
+        let poster_ids = fake.extraction_ids();
+        assert_eq!(poster_ids.len(), 1, "the poster should remain queued");
+        fake.complete_extraction(
+            poster_ids[0],
+            Ok(app::playback::ExtractionResult::Poster(
+                Duration::ZERO,
+                app::playback::BgraFrame::new(
+                    app::playback::PixelSize(6, 4),
+                    vec![24u8; 6 * 4 * 4],
+                )
+                .expect("poster frame"),
+            )),
+        );
+        cx.run_until_parked();
+        assert!(cx.update(|cx| extraction.read(cx).poster(&video_item).is_some()));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let loading = t!("settings.editor.loading").into_owned();
+            assert!(window.try_find_by_label(&loading).is_none());
+            let duration = crate::format::media_duration(Duration::from_secs(5));
+            assert!(window.try_find_by_label(&duration).is_some());
+            let play_id = format!("candidate-video-play-{}-{}", node.as_str(), take_id);
+            assert!(window.try_find(play_id).is_some());
+            let fallback = t!("media.type.video").into_owned();
+            assert!(window.try_find_by_label(&fallback).is_none());
+        });
+
+        let failed_take = CandidateTakeId::new(task, 1);
+        let failed_path = directory.path().join("failed.mp4");
+        std::fs::write(&failed_path, b"failed-fixture").expect("fixture");
+        let failed_item = MediaItem::new(
+            media_item_element_id(&node, &failed_take),
+            "failed.mp4",
+            app::AssetType::Video,
+            MediaSource::LocalFile(failed_path),
+        );
+        cx.update(|cx| {
+            extraction.update(cx, |extraction, cx| {
+                request_video_posters(
+                    extraction,
+                    &owner,
+                    std::slice::from_ref(&failed_item),
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        let failed_ids = fake.extraction_ids();
+        assert_eq!(failed_ids.len(), 2);
+        for id in failed_ids {
+            fake.complete_extraction(id, Err(app::playback::PlaybackError::CorruptMedia));
+        }
+        cx.run_until_parked();
+        assert!(cx.update(|cx| extraction.read(cx).poster_failed(&failed_item)));
+        let (_, failed_window) = cx.add_window_view(|_, _| ThumbnailHost {
+            node: node.clone(),
+            take_id: failed_take.clone(),
+            preview: CandidateTakePreview::media(MediaType::Video, "video/mp4", 2048),
+            media_path: Some("media/outputs/failed.mp4".to_owned()),
+            extraction: Some((extraction.clone(), failed_item.clone())),
+        });
+        failed_window.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+        });
+        failed_window.run_until_parked();
+        failed_window.update(|window, cx| {
+            window.render_frame(cx);
+            let fallback = t!("media.type.video").into_owned();
+            assert!(window.try_find_by_label(&fallback).is_some());
+            let play_id = format!("candidate-video-play-{}-{}", node.as_str(), failed_take);
+            assert!(window.try_find(play_id).is_none());
         });
     }
 
@@ -2170,6 +2510,42 @@ mod tests {
         assert_eq!(target.items.len(), 3);
         assert_eq!(target.index, 1);
         assert_eq!(target.item_id, target.items[1].id().clone());
+
+        let video_preview = CandidateTakePreview::media(MediaType::Video, "video/mp4", 4096);
+        let audio_preview = CandidateTakePreview::media(MediaType::Audio, "audio/wav", 4096);
+        let project = ProjectId::new();
+        let node_key = app::NodeKey::global(node.clone());
+        let take = |index: usize, preview: &CandidateTakePreview, path: &str| {
+            app::CandidateTake::new(
+                CandidateTakeId::new(task.clone(), index as u32),
+                project.clone(),
+                node_key.clone(),
+                preview.clone(),
+                0,
+            )
+            .with_media_path(path)
+        };
+        let takes = vec![
+            take(0, &video_preview, "media/outputs/clip.mp4"),
+            take(1, &image_preview, "media/outputs/one.png"),
+            take(2, &audio_preview, "media/outputs/sound.wav"),
+        ];
+        let videos = preview_videos(&takes, &node, 0);
+        assert_eq!(videos.len(), 1);
+        assert_eq!(videos[0].candidate_index, 0);
+        assert_eq!(videos[0].item.asset_type(), app::AssetType::Video);
+        let images = preview_images(&takes, &node, 0);
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].candidate_index, 1);
+        assert!(preview_image(
+            &node,
+            0,
+            &CandidateTakeId::new(task, 0),
+            &video_preview,
+            Some("media/outputs/clip.mp4"),
+            SharedString::from("clip"),
+        )
+        .is_none());
     }
 
     #[test]

@@ -191,9 +191,10 @@ fn write_list(list: &List) -> String {
     let mut items = Vec::new();
     for (index, item) in list.items.iter().enumerate() {
         let marker = if list.ordered {
+            let offset = u32::try_from(index).unwrap_or(u32::MAX);
             format!(
                 "{}{}",
-                list.start + index as u32,
+                list.start.saturating_add(offset),
                 match list.marker {
                     ')' => ')',
                     _ => '.',
@@ -882,5 +883,30 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn write_list_saturates_near_u32_max() {
+        let content = BlockContent::List(List {
+            ordered: true,
+            start: u32::MAX,
+            spread: false,
+            marker: '.',
+            items: vec![
+                ListItem {
+                    checked: None,
+                    children: vec![BlockContent::Paragraph(paragraph("first"))],
+                },
+                ListItem {
+                    checked: None,
+                    children: vec![BlockContent::Paragraph(paragraph("second"))],
+                },
+            ],
+        });
+        let written = write_block(&content, LineEnding::Lf).expect("block writes");
+        assert_eq!(
+            written,
+            format!("{}. first\n{}. second", u32::MAX, u32::MAX)
+        );
     }
 }

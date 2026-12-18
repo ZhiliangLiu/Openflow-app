@@ -1292,9 +1292,9 @@ impl SemanticLibrary {
         }
     }
 
-    pub fn reveal(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn reveal(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.entries.iter().any(|entry| entry.address == address) {
-            return;
+            return false;
         }
         let columns = self.grid_columns(cx);
         let mut index = self
@@ -1320,7 +1320,7 @@ impl SemanticLibrary {
             }
         }
         let Some(index) = index else {
-            return;
+            return false;
         };
         self.selection = Rc::new(vec![address.to_owned()]);
         self.selected = Some(address.to_owned());
@@ -1328,6 +1328,7 @@ impl SemanticLibrary {
         self.scroll
             .scroll_to_item(index / columns, ScrollStrategy::Center);
         cx.notify();
+        true
     }
 
     pub fn move_selection(&mut self, step: isize, cx: &mut Context<Self>) {
@@ -3245,6 +3246,24 @@ mod tests {
             assert!(menu.try_find_by_label("New generation node").is_none());
             assert!(menu.try_find_by_label("Import image").is_some());
             menu.press("escape", cx);
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn reveal_reports_whether_the_address_is_in_the_library(cx: &mut TestAppContext) {
+        let project = start_library_project(cx);
+        let (library, window) = add_library_window(cx, project.state.clone());
+        render_library(window);
+        window.update(|window, cx| {
+            let unknown = library.update(cx, |library, cx| library.reveal("missing", window, cx));
+            assert!(!unknown);
+            let known = library.update(cx, |library, cx| library.reveal("hero", window, cx));
+            assert!(known);
+            assert_eq!(library.read(cx).selected_address(), Some("hero"));
         });
         project
             .runtime

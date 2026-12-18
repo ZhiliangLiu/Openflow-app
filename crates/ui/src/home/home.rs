@@ -482,6 +482,9 @@ impl HomeView {
     }
 
     fn choose_new_project(&mut self, cx: &mut Context<Self>) {
+        if self.starting || self.project_switching {
+            return;
+        }
         self.project_generation = self.project_generation.wrapping_add(1);
         self.create_new_project = true;
         self.attachments.clear();

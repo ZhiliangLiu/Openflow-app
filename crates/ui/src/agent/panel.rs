@@ -2855,7 +2855,11 @@ impl AgentPanel {
             }
             match handle.send_agent_message(request).await {
                 Ok(run) => {
+                    let mut pending_run = Some(run);
                     if let Err(error) = this.update(cx, |panel, _cx| {
+                        let Some(run) = pending_run.take() else {
+                            return;
+                        };
                         if !panel.is_current_generation(generation, project_generation)
                             || panel.stop_generation != stop_generation
                             || panel.submit_serial != submit_serial
@@ -2866,6 +2870,9 @@ impl AgentPanel {
                         }
                         panel.run = Some(run);
                     }) {
+                        if let Some(run) = pending_run.take() {
+                            run.cancel();
+                        }
                         logging::warn!(reason = ?error, "agent panel released after send");
                     }
                 }
@@ -2976,6 +2983,7 @@ impl AgentPanel {
         let handle = self.app_state.read(cx).handle().clone();
         let generation = self.generation;
         let project_generation = self.project_generation;
+        let stop_generation = self.stop_generation;
         self.session_running = true;
         self.error = None;
         self.composer
@@ -2993,15 +3001,24 @@ impl AgentPanel {
                 .await;
             match result {
                 Ok(app::AgentCommandResult::Started(run)) => {
-                    if let Err(error) = this.update(cx, move |panel, cx| {
-                        if !panel.is_current_generation(generation, project_generation) {
+                    let mut pending_run = Some(run);
+                    if let Err(error) = this.update(cx, |panel, cx| {
+                        let Some(run) = pending_run.take() else {
+                            return;
+                        };
+                        if !panel.is_current_generation(generation, project_generation)
+                            || panel.stop_generation != stop_generation
+                            || !panel.session_running
+                        {
+                            run.cancel();
                             return;
                         }
-                        if panel.session_running {
-                            panel.run = Some(run);
-                        }
+                        panel.run = Some(run);
                         cx.notify();
                     }) {
+                        if let Some(run) = pending_run.take() {
+                            run.cancel();
+                        }
                         logging::warn!(
                             reason = ?error,
                             "agent panel released before compact start"

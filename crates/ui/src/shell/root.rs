@@ -378,6 +378,7 @@ impl AppShell {
     ) -> Self {
         ToastLayer::register(cx);
         MediaViewer::register(cx);
+        UiPreferences::install_global(prefs.clone(), cx);
         let palette =
             cx.new(|cx| CommandPalette::new(app_state.clone(), prefs.clone(), window, cx));
         let route = if app_state.read(cx).project().is_some() {

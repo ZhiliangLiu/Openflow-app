@@ -168,10 +168,7 @@ fn block_content(
             Ok(BlockContent::CodeBlock {
                 fence: code_fence(node, source),
                 info,
-                text: Leaf {
-                    text: code.value.replace("\r\n", "\n"),
-                    ..Leaf::default()
-                },
+                text: Leaf::plain(&code.value.replace("\r\n", "\n")),
             })
         }
         Node::Blockquote(quote) => {
@@ -425,7 +422,11 @@ fn append_marked(
 }
 
 fn push_text(leaf: &mut Leaf, text: &str) {
-    leaf.text.push_str(&text.replace("\r\n", "\n"));
+    for character in text.replace("\r\n", "\n").chars() {
+        if character != OBJECT_REPLACEMENT {
+            leaf.text.push(character);
+        }
+    }
 }
 
 fn push_atom(leaf: &mut Leaf, atom: Atom) {
@@ -607,5 +608,22 @@ mod tests {
                 .line_ending,
             LineEnding::Lf
         );
+    }
+
+    #[test]
+    fn parse_strips_literal_object_replacement_from_text_and_code() {
+        let source = "a\u{FFFC}b ![alt](img.png)\n\n```\ncode\u{FFFC}line\n```\n";
+        let document = parse_document(source).expect("document parses");
+        let BlockContent::Paragraph(paragraph) = document.blocks[0].content() else {
+            panic!("expected paragraph");
+        };
+        assert_eq!(paragraph.text, format!("ab {OBJECT_REPLACEMENT}"));
+        assert_eq!(paragraph.atoms.len(), 1);
+        assert_eq!(paragraph.atoms[0].src, "img.png");
+        let BlockContent::CodeBlock { text, .. } = document.blocks[1].content() else {
+            panic!("expected code block");
+        };
+        assert_eq!(text.text, "codeline");
+        assert!(text.atoms.is_empty());
     }
 }

@@ -323,6 +323,7 @@ fn append_dashed_edge(
 ) -> bool {
     const DASH_LENGTH: f32 = 8.0;
     const GAP_LENGTH: f32 = 6.0;
+    const MAX_DASH_SEGMENTS: usize = 4096;
     let Some(first) = samples.first() else {
         return false;
     };
@@ -330,22 +331,31 @@ fn append_dashed_edge(
     let mut pen_down = true;
     let mut remaining = DASH_LENGTH;
     let mut drew = false;
+    let mut emitted = 0usize;
     for sample in samples.iter().skip(1) {
+        if emitted >= MAX_DASH_SEGMENTS {
+            break;
+        }
         let target = screen_point(*sample, viewport, origin);
         let dx = f32::from(target.x) - f32::from(cursor.x);
         let dy = f32::from(target.y) - f32::from(cursor.y);
-        let length = (dx * dx + dy * dy).sqrt();
-        if length <= 0.0001 {
+        let length = dx.hypot(dy);
+        if !length.is_finite() || length <= 0.0001 {
+            cursor = target;
             continue;
         }
         let mut consumed = 0.0_f32;
-        while consumed < length {
+        while consumed < length && emitted < MAX_DASH_SEGMENTS {
             let step = remaining.min(length - consumed);
-            if step <= 0.0001 {
+            if !step.is_finite() || step <= 0.0001 {
+                break;
+            }
+            let next_consumed = consumed + step;
+            if next_consumed <= consumed {
                 break;
             }
             let start_ratio = consumed / length;
-            let end_ratio = (consumed + step) / length;
+            let end_ratio = (next_consumed / length).min(1.0);
             let start = point(
                 px(f32::from(cursor.x) + dx * start_ratio),
                 px(f32::from(cursor.y) + dy * start_ratio),
@@ -358,8 +368,9 @@ fn append_dashed_edge(
                 builder.move_to(start);
                 builder.line_to(end);
                 drew = true;
+                emitted += 1;
             }
-            consumed += step;
+            consumed = next_consumed;
             remaining -= step;
             if remaining <= 0.0001 {
                 pen_down = !pen_down;
@@ -1024,5 +1035,29 @@ mod tests {
         let zero = [Point::new(4.0, 4.0), Point::new(4.0, 4.0)];
         assert_eq!(arc_sample(&zero, 0.5), Some(Point::new(4.0, 4.0)));
         assert_eq!(arc_sample(&[], 0.5), None);
+    }
+
+    #[test]
+    fn append_dashed_edge_terminates_and_caps_huge_or_overflowing_segments() {
+        let viewport = Viewport::default();
+        let origin = point(px(0.0), px(0.0));
+        let mut builder = PathBuilder::stroke(px(1.0));
+        let huge = [Point::new(0.0, 0.0), Point::new(1.0e8, 0.0)];
+        assert!(append_dashed_edge(&mut builder, &huge, viewport, origin));
+        assert!(builder.build().is_ok());
+
+        let mut builder_overflow = PathBuilder::stroke(px(1.0));
+        let overflowing = [Point::new(-1.0e20, 0.0), Point::new(1.0e20, 0.0)];
+        append_dashed_edge(&mut builder_overflow, &overflowing, viewport, origin);
+        assert!(builder_overflow.build().is_ok());
+
+        let mut builder_inf = PathBuilder::stroke(px(1.0));
+        let non_finite = [Point::new(0.0, 0.0), Point::new(f32::INFINITY, 0.0)];
+        assert!(!append_dashed_edge(
+            &mut builder_inf,
+            &non_finite,
+            viewport,
+            origin
+        ));
     }
 }

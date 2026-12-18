@@ -3873,6 +3873,7 @@ impl AppHandle {
         };
         let candidate_trash = semantic_trash_id(&staged);
         let mut patches = Vec::new();
+        let mut result_json_replaced = false;
         let new_output = if candidate.text_path.is_some() {
             let expected = expected_output_revision_for_adoption(
                 &workspace,
@@ -3905,10 +3906,11 @@ impl AppHandle {
                 )
                 .await?
             } else {
-                None
+                managed_result_json_revision.clone()
             };
             if let Some(revision) = delete_revision {
                 patches.push(ProjectPatch::delete(result_json.clone(), revision));
+                result_json_replaced = true;
             }
             append_candidate_trash_entry_delete(
                 &workspace,
@@ -3995,6 +3997,7 @@ impl AppHandle {
                 output_record_bytes(&node, output_path.as_str())?,
                 expected,
             ));
+            result_json_replaced = true;
             let delete_revision = if stored_output_baseline(&loaded.record, &result_markdown)
                 .is_some_and(|baseline| baseline.revision.is_some())
             {
@@ -4007,14 +4010,14 @@ impl AppHandle {
                 )
                 .await?
             } else {
-                None
+                managed_result_markdown_revision.clone()
             };
             if let Some(revision) = delete_revision {
                 patches.push(ProjectPatch::delete(result_markdown.clone(), revision));
             }
             Some(output_path)
         };
-        if let Some((old_source, _, _)) = existing_output {
+        if result_json_replaced && let Some((old_source, _, _)) = existing_output {
             let old_path = WorkspacePath::parse(&old_source)?;
             if new_output.as_ref() != Some(&old_path)
                 && old_path != staged
