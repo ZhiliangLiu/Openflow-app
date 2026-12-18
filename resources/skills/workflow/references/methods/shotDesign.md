@@ -117,6 +117,43 @@ When scale has only one source, the model invents one, and it differs from shot 
 - **More than 15 people in frame**: change the approach; make the crowd an asset, add a few foreground extras, write "bodies at the edges of the frame", and do not write a headcount — "hundreds of people" generates five people.
 - Write prop counts frame by frame in action; name and exclude extra elements with precise counts ("only two rails, no platform or canopy").
 
+### Scale with several references
+
+A reference image supplies identity, shape and material only, never size or framing. A portrait close-up character reference makes the person huge; a wide location reference makes its furniture small. Every shot that combines a person with a location or prop reference must state in the prompt body:
+
+1. Shot size and camera distance.
+2. The person's share of frame height (for example "standing full body, about half of the frame height").
+3. At least one comparison against a fixed-size object of the location, at the same depth, in centimetres plus a body landmark (for example "the window sill is at her hip, the window top about 40 cm above her head"; "the bathtub rim reaches just below his knee, the tub is as long as he is tall").
+
+When the person and the object are at different depths, state both distances from the camera instead of comparing heights directly.
+
+Character references: when the person must appear full body, prefer a full-body sheet over a face close-up; the asset rule in [assets.md](formatRules/assets.md) already requires consistent full-body scale.
+
+### Real sizes to anchor against
+
+| Object | Typical size | Body landmark for an adult of about 170 cm |
+|---|---|---|
+| Adult | Man about 172 cm, woman about 160 cm; head about 1/7.5 of height | — |
+| Ceiling | 260–280 cm | — |
+| Interior door | 200–210 cm high, 80–90 cm wide | — |
+| Window | Sill 80–90 cm, 120–150 cm tall, top near door height | Sill at hip |
+| Bathtub | 150–170 cm long, 70–80 cm wide; rim 50–60 cm | Rim at knee to lower thigh |
+| Dining table or desk | 72–76 cm | Upper thigh / hip crease |
+| Chair seat | 43–46 cm | Knee |
+| Sofa | Seat 40–45 cm, back 80–90 cm | — |
+| Bed | Top 45–60 cm, 200 cm long | — |
+| Kitchen counter | 85–90 cm | Waist |
+| Bathroom sink | 80–85 cm | — |
+| Railing | 105–110 cm | Above the belt |
+| Stair riser | 15–18 cm | — |
+| Sedan | 145–150 cm tall, 450–480 cm long | Roof at shoulder |
+
+These are typical values; a user's script or asset description overrides them.
+
+### When scale must be exact
+
+Generate a first frame first with an image model using the location and character references plus the scale wording; regenerate until the proportions are right, then drive the video from that image with the `first-frame` input role. MiniMax H3 and Seedance do not allow first/last frames together with reference images in one request, so the person must already be in that first frame. See [long-video-chaining](../../../long-video-chaining/SKILL.md) for FL2V vs R2V.
+
 ## 9. Common failures
 
 | Symptom | Cause | Fix |
@@ -130,4 +167,5 @@ When scale has only one source, the model invents one, and it differs from shot 
 | After a reverse angle the sofa moves to the same side and the door disappears | Reverse angle did not rewrite camera relationships | Rewrite the viewing relationship for that shot, not the whole set |
 | Only "he is on the left" written, foreground and background jump around | Missing items among the seven facts | Complete position, orientation, gaze, and layer |
 | The same object is a different size in each shot | Scale has only one source | Use the scale trio |
+| Person huge, room furniture tiny (or the reverse) | Size came from each reference's own framing; no shot size, frame share or same-depth comparison written | Write the three items from Scale with several references; use the real-size table; for exact scale composite a first frame |
 | A crowd collapses into three or five people | Crowds are treated as countable individuals | Treat the crowd as an asset; write bodies at the edges, not a headcount |

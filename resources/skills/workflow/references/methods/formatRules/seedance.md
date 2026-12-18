@@ -26,7 +26,7 @@ Write the 13 blocks in order and delete any block that does not apply entirely, 
 | 1 | 【Scene background】 | Two sentences: what happens + what this clip must deliver | Never omit |
 | 2 | 【Active references】 | Reference summary + per-image responsibilities (see 4) | Omit when there are no references |
 | 3 | 【Shooting mode】 | How many shots, at which second the cuts fall, total duration; aspect ratio see below | Never omit |
-| 4 | 【Spatial geography】 | The nine map items: camera position, facing, foreground/midground/background, landmarks, character positions, paths, light direction | May be abbreviated in a single closed space with no blocking |
+| 4 | 【Spatial geography】 | The nine map items: camera position, facing, foreground/midground/background, landmarks, character positions, paths, light direction; scale anchors: one same-depth size comparison per character against a fixed object, in cm | May be abbreviated in a single closed space with no blocking |
 | 5 | 【Opening state】 | One paragraph per shot: each person's position, facing (which side of frame the face and torso point to; which way a directional object such as a car or door faces), what is in their hands, centre of gravity; the in-position lock "all subjects are in position; no one else enters frame afterwards" | Never omit |
 | 6 | 【Optical lens】 | Per shot: viewing angle + camera distance + visible result + lens lock | Omit when there is no lens-language requirement |
 | 7 | 【Style】 | Values specific to this clip: colour ratio, texture of this scene; do not restate the style, and do not write what the reference images already carry | Omit when the reference images already cover it |
@@ -60,6 +60,7 @@ Insert as the shot needs; if not needed, do not write:
 - Write `{{ref N}}` for every reference; images, videos and audio **share one numbering scheme**, numbered consecutively in binding order, and each number is used only once. Numbering starts from `{{ref 1}}` in every clip and does not reuse the numbers of the film-wide asset table.
 - Summary line: `This segment has {N} references: {{ref 1}} is {what}, {{ref 2}} is {what}.`
 - Scope sentence (immediately after the summary line, written once): `Image and video references control only identity, geometry and appearance, not composition, cropping, camera height or angle.`
+- Reference images do not carry size either; scale comes from 【Spatial geography】 and 【Optical lens】 ([scale rules](../shotDesign.md#8-scale)).
 - Per-image responsibility, one to three sentences, stating what it owns and does not own:
   - Image: `{{ref N}} — {asset name} reference: provides only {face / building and material / object structure}; {camera position and action} come from the prompt.`
   - Video: `{{ref N}} — {asset name} reference: provides only {action rhythm / camera movement}; everything else comes from the prompt.`
@@ -160,7 +161,7 @@ One clip from a vertical short drama: two shots, 10 seconds. The example demonst
 
 【Shooting mode】2 shots. Starts at 0.0 s, hard cut at 5.0 s, total length 10 s.
 
-【Spatial geography】Directions are relative to the frame. The apartment door is on the right side of the frame, with a streetlight beside it. Lao Chen stands under the streetlight with his back to the door; Xiao Zhou is directly opposite him, 1 meter away. The camera is on the south side of the line between them and stays on that side. The streetlight is behind Lao Chen's right shoulder, and the shadow falls toward the front left of the frame.
+【Spatial geography】Directions are relative to the frame. The apartment door is on the right side of the frame, with a streetlight beside it. Lao Chen stands under the streetlight with his back to the door; Xiao Zhou is directly opposite him, 1 meter away. The camera is on the south side of the line between them and stays on that side. The streetlight is behind Lao Chen's right shoulder, and the shadow falls toward the front left of the frame. The streetlight pole is about 4 m tall, more than twice Lao Chen's height; the apartment door top is about 30 cm above his head.
 
 【Opening state】Shot 1: Lao Chen is in the right third of the frame, torso facing Xiao Zhou, right hand holding the envelope up at chest height; Xiao Zhou is in the left third, both hands in her coat pockets, eyes on the envelope. Shot 2: Xiao Zhou is slightly left of the center of the frame, both hands holding the opened envelope, looking down at the flap. All subjects are in position; no one else enters frame afterwards.
 
@@ -211,3 +212,4 @@ Shot 2 | Opening: the phone already rests on his left thigh | First beat 4.5 s: 
 - [ ] Only one person speaks in a shot; for a two-person conversation, split the shots, or write the dialogue cues in order and state that the silent person's lips are closed
 - [ ] Reference numbering in this clip runs consecutively from 1 with no gaps, and the numbering in the summary line, responsibility sentences and body agrees; a reference whose image does not exist yet is written in the summary line as "`{{ref N}}` to be supplied: {asset name}" and is not treated as already bound
 - [ ] The shot seconds add up to this clip's duration; the duration is a whole number of seconds and falls within the chosen model's per-generation range
+- [ ] Every shot in this clip that shows a person together with a location or prop reference states shot size, the person's share of frame height and a same-depth size comparison with a fixed object (shotDesign scale rules)

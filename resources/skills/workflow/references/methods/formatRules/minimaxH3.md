@@ -102,6 +102,7 @@ Missing or non-increasing timestamps will cut it into a slideshow. Express dista
 - When an image is used only to define a character, product, scene or clothing, write it in the `<Subject N>` definition and do not list `<Picture N>` separately; list it separately only when the image itself anchors some frame.
 - One `<Subject N>` can reference images, videos and audio at the same time.
 - In fixed sentences write the bare names `Image 1` / `Video 1`; in other positions write `<Picture N>` / `<Video N>`.
+- A character `<Subject N>` preserves identity and body proportions, but its size in frame comes from `detailed_description`, not from the reference's framing; a location subject keeps its real dimensions. Write the scale items from [shot design section 8](../shotDesign.md#8-scale) inside each `[Shot N]` of `detailed_description` (or `integrated_multimodal_description` for three keys), next to the shot size and camera position.
 
 ## 6. Dialogue and lip sync
 
@@ -208,6 +209,7 @@ Map each failure to one line below, and change only the root cause of that line.
 | Wanted a locked frame but it moves | `Static Shot` not written | Add `Static Shot` |
 | Wrong music | Score written with abstract words, or the audio keys contradict each other | Write instruments, rhythm, dynamics, or `N/A` |
 | Background flips | Rotation camera movement given only one background reference | Add a mid-frame anchor |
+| Person oversized against the room, furniture tiny | Size taken from each reference's framing; no frame share or same-depth comparison | Add frame share and a centimetre comparison with a fixed object in that `[Shot N]`; for exact scale anchor a composited first frame |
 
 One-sentence final check: mentally walk through shot by shot; in every shot you can see the picture, hear the sound, and know how the camera moves.
 
@@ -227,3 +229,4 @@ Check every item before handing off each prompt. Report the result in the reply,
 - [ ] All lines are inside `<d>` and word-for-word identical to the script; at most one line per shot inside `<d>`; shots without dialogue state that the lips are closed
 - [ ] Every line has enough time window to be spoken: characters ÷ seconds of the time window ≤ 5; calculate it sentence by sentence and write it into the self-check; if it exceeds the limit, split the shot or lengthen it
 - [ ] `<Subject N>` and `<Picture N>` are numbered consecutively from 1, with definitions consistent with the body; references that do not yet have an image are written as "to be added: {asset name}" and are not treated as already bound
+- [ ] Every shot that shows a person together with a location or prop reference states shot size, the person's share of frame height and a same-depth size comparison with a fixed object (shotDesign scale rules)
