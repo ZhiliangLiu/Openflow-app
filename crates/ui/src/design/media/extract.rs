@@ -108,6 +108,7 @@ pub struct ExtractionService {
     failed: HashSet<(ItemKey, ExtractionKind)>,
     pending: HashMap<ExtractionId, PendingRequest>,
     active: HashMap<SharedString, HashSet<ElementId>>,
+    activity_scoped: bool,
     bytes: usize,
     touched: u64,
     writes: u64,
@@ -152,6 +153,7 @@ impl ExtractionService {
             failed: HashSet::new(),
             pending: HashMap::new(),
             active: HashMap::new(),
+            activity_scoped: false,
             bytes: 0,
             touched: 0,
             writes: 0,
@@ -232,11 +234,14 @@ impl ExtractionService {
         ids: Vec<ElementId>,
         cx: &mut Context<Self>,
     ) {
+        let owner = owner.into();
         let active: HashSet<ElementId> = ids.into_iter().collect();
-        let previous = self
-            .active
-            .insert(owner.into(), active.clone())
-            .unwrap_or_default();
+        let previous = if active.is_empty() {
+            self.active.remove(&owner).unwrap_or_default()
+        } else {
+            self.active.insert(owner, active.clone()).unwrap_or_default()
+        };
+        self.activity_scoped = true;
         if previous == active {
             return;
         }
@@ -287,6 +292,7 @@ impl ExtractionService {
         self.requested.clear();
         self.failed.clear();
         self.active.clear();
+        self.activity_scoped = false;
         let images = self.take_images();
         for image in images {
             cx.drop_image(image, None);
@@ -298,7 +304,7 @@ impl ExtractionService {
     fn is_request_current(&self, generation: u64, key: &ItemKey, kind: ExtractionKind) -> bool {
         self.generation == generation
             && self.requested.contains(&(key.clone(), kind))
-            && (self.active.is_empty() || self.is_active(&key.id))
+            && (!self.activity_scoped || self.is_active(&key.id))
     }
 
     fn request(&mut self, item: MediaItem, kind: ExtractionKind, cx: &mut Context<Self>) {
@@ -1034,6 +1040,12 @@ mod tests {
             fake.extraction_ids().is_empty(),
             "retiring an owner's items cancels pending extractions no other view needs"
         );
+        cx.update(|cx| {
+            service.update(cx, |service, cx| {
+                service.set_active("inspector", Vec::new(), cx);
+            });
+        });
+        assert!(cx.update(|cx| service.read(cx).active.is_empty()));
     }
 
     #[test]
