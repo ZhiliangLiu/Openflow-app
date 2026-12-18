@@ -39,7 +39,7 @@ The same five-second shot — a woman reads a letter under a doorway awning in t
 
 【Shooting mode】1 shot. Starts at 0.0 s, total length 5 s.
 
-【Spatial geography】Foreground: the three steps at the lower edge of the frame. Midground: Xiao Zhou. Background: the closed apartment door and the wall. The door frame is on the left of the frame, and the awning presses down from the upper edge. Xiao Zhou stands inside the awning, slightly right of center, facing the left of the frame, with no blocking. The camera is outside the awning, slightly right, facing Xiao Zhou. The streetlight is behind her left shoulder, and her shadow falls beside her right foot.
+【Spatial geography】Foreground: the three steps at the lower edge of the frame. Midground: Xiao Zhou. Background: the closed apartment door and the wall. The door frame is on the left of the frame, and the awning presses down from the upper edge. Xiao Zhou stands inside the awning, slightly right of center, facing the left of the frame, with no blocking. The camera is outside the awning, slightly right, facing Xiao Zhou. The streetlight is behind her left shoulder, and her shadow falls beside her right foot. Xiao Zhou is about 163 cm tall; the lower edge of the awning is about 2.2 m high, roughly 60 cm above her head, and the door frame top is about 2.1 m.
 
 【Opening state】Shot 1: Xiao Zhou is slightly right of the center of the frame, body facing the left of the frame, both hands holding an opened letter, thumb pressing the envelope flap. All subjects are in position; no one else enters frame afterwards.
 
@@ -65,7 +65,7 @@ Total duration about 5 s. Shot count 1. Cut count 0.
 
 ```text
 subject_definitions:
-<Subject 1> Xiao Zhou, from <Picture 1>, preserve face shape, short black hair, body proportions and the dark gray coat.
+<Subject 1> Xiao Zhou, from <Picture 1>, preserve face shape, short black hair, body proportions and the dark gray coat; her size in frame follows detailed_description, not the reference framing.
 <Subject 2> The apartment building entrance, from <Picture 2>, preserve the awning, door frame, three steps and streetlight positions; do not provide camera angle or composition.
 
 summary:
@@ -76,7 +76,7 @@ retention_analysis:
 <Subject 2>: weak_reference — only the positions of the awning, door frame, steps and streetlight are kept; camera height, angle and composition follow detailed_description.
 
 detailed_description:
-[Shot 1] Static Shot, fixed camera, eye level, about 29° diagonal field of view, camera 2 meters directly in front of Xiao Zhou and slightly outside the awning, chest-up medium close-up. Xiao Zhou stands inside the awning, slightly right of the center of the frame, torso facing the left of the frame, both hands holding an opened letter at chest height. The door frame is on the left of the frame, the edge of the awning crosses the upper edge of the frame, and the steps are at the lower edge; the streetlight is behind her left shoulder and lights the right side of her face from back left. Behind her is the closed apartment door, and rain falls from the edge of the awning. 0.6 s She pulls out the letter paper with her right hand; 1.8 s She unfolds the letter at chest height and her gaze scans from top to bottom; 3.4 s Her thumb stops at the lower edge of the paper; 4.2 s She looks up toward the off-screen front left of the frame. Her lips stay closed throughout, with no dialogue. The camera does not push in, pull out or pan for the whole shot, and the face and coat always match <Subject 1>.
+[Shot 1] Static Shot, fixed camera, eye level, about 29° diagonal field of view, camera 2 meters directly in front of Xiao Zhou and slightly outside the awning, chest-up medium close-up. Xiao Zhou is about 163 cm tall; the lower edge of the awning is about 2.2 m high, roughly 60 cm above her head, and the door frame top is about 2.1 m. Xiao Zhou stands inside the awning, slightly right of the center of the frame, torso facing the left of the frame, both hands holding an opened letter at chest height. The door frame is on the left of the frame, the edge of the awning crosses the upper edge of the frame, and the steps are at the lower edge; the streetlight is behind her left shoulder and lights the right side of her face from back left. Behind her is the closed apartment door, and rain falls from the edge of the awning. 0.6 s She pulls out the letter paper with her right hand; 1.8 s She unfolds the letter at chest height and her gaze scans from top to bottom; 3.4 s Her thumb stops at the lower edge of the paper; 4.2 s She looks up toward the off-screen front left of the frame. Her lips stay closed throughout, with no dialogue. The camera does not push in, pull out or pan for the whole shot, and the face and coat always match <Subject 1>.
 
 overall_soundscape:
 The close, continuous mid-frequency of raindrops on the awning, the low frequency of distant traffic, letter paper friction at 0.6 s, and the soft press of a thumb on paper at 3.4 s. No dialogue and no other footsteps.

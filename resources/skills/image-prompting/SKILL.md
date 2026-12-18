@@ -66,6 +66,7 @@ Write concrete, observable details and keep them consistent:
 - **Lighting and color**: key, fill and rim light direction; soft or hard light; time of day; practical sources; color temperature; palette, contrast and saturation.
 - **Material and medium**: surfaces, textures, weather, rendering or photographic medium, film grain, painterly or illustrative treatment when it fits the style.
 - **Spatial consistency**: keep left/right placement, light direction, prop positions, costume and geography consistent across references, variants and input frames.
+- **Scale**: when the prompt combines a person with a location or prop reference, state shot size, the person's share of the frame height, and a same-depth comparison against a fixed-size object in centimeters plus a body landmark, because reference images never carry size; see [shot design](../workflow/references/methods/shotDesign.md#8-scale) for the rules and real-size table. Add this wording when writing fully, adding detail, or when the user's request is about composition or scale; a small Refine must still not rewrite unrelated text.
 
 Prefer positive, concrete wording. Replace negations with the desired state ("clear sky" instead of "no clouds") unless the model has a negative prompt. Avoid contradictory lighting, geometry or scale, and keep continuity with the referenced variant and default variant descriptions, the first or last input frame, and the style entities.
 
@@ -95,4 +96,5 @@ The editing intent is in the turn block of the context pack.
 - Ignoring input slot images, their roles or mutual-exclusion rules.
 - Pasting template boilerplate with unresolved placeholders.
 - Rewriting the whole prompt when the request is a small refine, or keeping stale wording when the intent is `write_fully`.
+- Combining a person with a location or prop reference without shot size, frame share and a same-depth size comparison, so the model copies each reference's own framing (person huge, room tiny).
 - Ending a turn without a valid `propose_prompt` call, or stopping after diagnostics without repairing and calling it again.
