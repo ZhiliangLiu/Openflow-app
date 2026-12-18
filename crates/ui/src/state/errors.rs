@@ -293,6 +293,23 @@ const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
     ("plugins.cancelled", ErrorClass::Program),
     ("plugins.legacy_unsupported", ErrorClass::Program),
     ("plugins.invalid_ui", ErrorClass::Program),
+    ("media.capability_unavailable", ErrorClass::Program),
+    ("media.render_failed", ErrorClass::Program),
+    ("media.probe_failed", ErrorClass::Program),
+    ("media.decode_failed", ErrorClass::Program),
+    ("media.clip_invalid_input", ErrorClass::Program),
+    ("media.clip_unavailable", ErrorClass::Program),
+    ("media.clip_cancelled", ErrorClass::Program),
+    ("media.clip_input_unavailable", ErrorClass::Program),
+    ("media.clip_decode_failed", ErrorClass::Program),
+    ("media.clip_encode_failed", ErrorClass::Program),
+    (
+        "media.clip_exact_boundary_unavailable",
+        ErrorClass::Program,
+    ),
+    ("media.clip_audio_missing", ErrorClass::Program),
+    ("media.clip_too_large", ErrorClass::Program),
+    ("media.clip_timeout", ErrorClass::Program),
 ];
 
 impl ErrorClass {

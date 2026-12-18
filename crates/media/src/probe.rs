@@ -947,19 +947,50 @@ fn parse_rational_fps(raw: &str) -> Option<f64> {
         .filter(|v| v.is_finite() && *v > 0.0)
 }
 
-fn find_executable(name: &str) -> Option<PathBuf> {
-    let paths = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&paths) {
-        let candidate = dir.join(name);
-        if is_executable(&candidate) {
-            return Some(candidate);
-        }
-        #[cfg(windows)]
-        {
-            let exe = dir.join(format!("{name}.exe"));
-            if is_executable(&exe) {
-                return Some(exe);
+pub fn find_executable(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH");
+    // GUI apps launched from Finder/Dock get a minimal PATH without Homebrew/MacPorts directories.
+    #[cfg(target_os = "macos")]
+    {
+        find_in(
+            name,
+            path,
+            &[
+                Path::new("/opt/homebrew/bin"),
+                Path::new("/usr/local/bin"),
+                Path::new("/opt/local/bin"),
+            ],
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        find_in(name, path, &[])
+    }
+}
+
+fn find_in(name: &str, path: Option<OsString>, fallbacks: &[&Path]) -> Option<PathBuf> {
+    if let Some(path) = path {
+        for directory in std::env::split_paths(&path) {
+            if let Some(executable) = find_in_dir(name, &directory) {
+                return Some(executable);
             }
+        }
+    }
+    fallbacks
+        .iter()
+        .find_map(|directory| find_in_dir(name, directory))
+}
+
+fn find_in_dir(name: &str, directory: &Path) -> Option<PathBuf> {
+    let candidate = directory.join(name);
+    if is_executable(&candidate) {
+        return Some(candidate);
+    }
+    #[cfg(windows)]
+    {
+        let exe = directory.join(format!("{name}.exe"));
+        if is_executable(&exe) {
+            return Some(exe);
         }
     }
     None
@@ -1201,5 +1232,48 @@ format_duration=\"4.500000\"
         assert_eq!(&wav[8..12], b"WAVE");
         assert_eq!(&wav[36..40], b"data");
         assert_eq!(wav.len(), 44 + 8_000 * 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_executables_in_fallback_directories() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let empty = temp.path().join("empty");
+        let path_dir = temp.path().join("path");
+        let fallback = temp.path().join("fallback");
+        for directory in [empty.as_path(), path_dir.as_path(), fallback.as_path()] {
+            std::fs::create_dir_all(directory).expect("directory");
+        }
+        let fallback_executable = fallback.join("ffmpeg");
+        std::fs::write(&fallback_executable, b"").expect("write");
+        std::fs::set_permissions(
+            &fallback_executable,
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .expect("permissions");
+        let fallbacks = [fallback.as_path()];
+
+        assert_eq!(
+            find_in("ffmpeg", None, &fallbacks),
+            Some(fallback_executable.clone())
+        );
+
+        let empty_path = std::env::join_paths([empty.as_path()]).expect("path");
+        assert_eq!(
+            find_in("ffmpeg", Some(empty_path), &fallbacks),
+            Some(fallback_executable.clone())
+        );
+
+        let path_executable = path_dir.join("ffmpeg");
+        std::fs::write(&path_executable, b"").expect("write");
+        std::fs::set_permissions(&path_executable, std::fs::Permissions::from_mode(0o755))
+            .expect("permissions");
+        let path = std::env::join_paths([path_dir.as_path()]).expect("path");
+        assert_eq!(
+            find_in("ffmpeg", Some(path), &fallbacks),
+            Some(path_executable)
+        );
     }
 }

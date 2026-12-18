@@ -43,7 +43,7 @@
 
 ### 渲染 MP4 预览
 
-点击`渲染 MP4 预览`，Openflow 会调用本地 FFmpeg 将当前时间轴中的视频片段、动态分镜关键帧与占位画面拼接为一条可播放的 MP4 粗剪文件，并在完成后提示输出路径（`预览已生成：…`）。如果尚未安装 FFmpeg，界面会提示下载并安装或指定自定义路径。
+点击`渲染 MP4 预览`，Openflow 会调用本地 FFmpeg 将当前时间轴中的视频片段、动态分镜关键帧与占位画面拼接为一条可播放的 MP4 粗剪文件，并在完成后提示输出路径（`预览已生成：…`）。Openflow 会使用系统 PATH 以及 macOS 上 `/opt/homebrew/bin`、`/usr/local/bin`、`/opt/local/bin` 中的 FFmpeg 与 FFprobe；若任一工具未找到，渲染会停止并显示`找不到 FFmpeg`提示。
 
 ### 导出到专业剪辑软件（NLE）
 

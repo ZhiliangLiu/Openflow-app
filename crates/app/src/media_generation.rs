@@ -357,12 +357,12 @@ pub(crate) fn resolve_ffmpeg_tools(settings: Option<&Map<String, Value>>) -> Opt
 }
 
 pub(crate) fn resolve_ffmpeg(settings: Option<&Map<String, Value>>) -> Option<PathBuf> {
-    configured_ffmpeg_path(settings).or_else(|| find_program("ffmpeg"))
+    configured_ffmpeg_path(settings).or_else(|| media::probe::find_executable("ffmpeg"))
 }
 
 fn system_ffmpeg_tools() -> Option<FfmpegTools> {
-    let ffmpeg = find_program("ffmpeg")?;
-    let ffprobe = find_program("ffprobe")?;
+    let ffmpeg = media::probe::find_executable("ffmpeg")?;
+    let ffprobe = media::probe::find_executable("ffprobe")?;
     Some(FfmpegTools { ffmpeg, ffprobe })
 }
 
@@ -390,15 +390,7 @@ fn ffprobe_path(ffmpeg: &Path) -> Option<PathBuf> {
             return Some(sibling);
         }
     }
-    find_program("ffprobe")
-}
-
-fn find_program(name: &str) -> Option<PathBuf> {
-    let executable = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|directory| directory.join(&executable))
-        .find(|candidate| candidate.is_file())
+    media::probe::find_executable("ffprobe")
 }
 
 fn merge_checkpoint(

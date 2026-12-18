@@ -47,10 +47,10 @@ impl FfmpegClipMaterializer {
     }
 
     pub fn from_system_path(staging_root: PathBuf) -> Result<Self, ClipMaterializationError> {
-        let ffmpeg =
-            find_program("ffmpeg").ok_or(ClipMaterializationError::CapabilityUnavailable)?;
-        let ffprobe =
-            find_program("ffprobe").ok_or(ClipMaterializationError::CapabilityUnavailable)?;
+        let ffmpeg = crate::probe::find_executable("ffmpeg")
+            .ok_or(ClipMaterializationError::CapabilityUnavailable)?;
+        let ffprobe = crate::probe::find_executable("ffprobe")
+            .ok_or(ClipMaterializationError::CapabilityUnavailable)?;
         Ok(Self::new(ffmpeg, ffprobe, staging_root))
     }
 
@@ -586,31 +586,4 @@ fn clip_stem() -> String {
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
     format!("clip-{}-{nanos}-{sequence}", std::process::id())
-}
-
-fn find_program(name: &str) -> Option<PathBuf> {
-    let executable = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|directory| directory.join(&executable))
-        .find(|candidate| is_executable(candidate))
-}
-
-fn is_executable(path: &Path) -> bool {
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return false;
-    };
-    if !metadata.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
 }

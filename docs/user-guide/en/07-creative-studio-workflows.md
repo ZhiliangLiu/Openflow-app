@@ -61,7 +61,7 @@ To check visual continuity across edits:
 
 ### Rendering an MP4 Preview
 
-Click **Render MP4 Preview** to assemble the projected timeline into a playable local MP4 file using FFmpeg. When rendering completes, the drawer displays `Preview ready: <path>` with the generated file path. If FFmpeg is not installed on your system, Openflow prompts you to install or configure it before rendering.
+Click **Render MP4 Preview** to assemble the projected timeline into a playable local MP4 file using FFmpeg. When rendering completes, the drawer displays `Preview ready: <path>` with the generated file path. Openflow uses FFmpeg and FFprobe from your system PATH and, on macOS, also from `/opt/homebrew/bin`, `/usr/local/bin`, and `/opt/local/bin`; if either tool is not found, rendering stops with an `FFmpeg was not found` message.
 
 ### Exporting to External NLEs
 

@@ -660,3 +660,45 @@ error.app.prompt_help_tool_context_missing:
 error.app.prompt_help_session_running:
   en: 'Wait for the current AI help turn to finish.'
   zh-CN: '请等待当前 AI 帮写轮次结束。'
+error.media.capability_unavailable:
+  en: 'FFmpeg was not found. Install FFmpeg (for example with Homebrew: brew install ffmpeg) and try again.'
+  zh-CN: '找不到 FFmpeg。请安装 FFmpeg（例如用 Homebrew 运行 brew install ffmpeg）后重试。'
+error.media.render_failed:
+  en: 'Rendering failed. Check the timeline media and try again.'
+  zh-CN: '渲染失败。请检查时间轴中的媒体后重试。'
+error.media.probe_failed:
+  en: 'Could not read the media file information. Check that the file is accessible and try again.'
+  zh-CN: '无法读取媒体文件信息。请确认文件可访问后重试。'
+error.media.decode_failed:
+  en: 'The media file could not be decoded. Check that it is a supported format and try again.'
+  zh-CN: '无法解码该媒体文件。请确认文件格式受支持后重试。'
+error.media.clip_invalid_input:
+  en: 'The selected media range is invalid. Choose a different start and end time.'
+  zh-CN: '所选媒体范围无效。请选择其他开始和结束时间。'
+error.media.clip_unavailable:
+  en: 'Media clip processing is unavailable. Check that FFmpeg is installed and try again.'
+  zh-CN: '媒体片段处理不可用。请确认已安装 FFmpeg 后重试。'
+error.media.clip_cancelled:
+  en: 'The clip operation was cancelled.'
+  zh-CN: '片段操作已取消。'
+error.media.clip_input_unavailable:
+  en: 'The source media is unavailable for clip processing. Check that the file still exists and try again.'
+  zh-CN: '源媒体不可用于片段处理。请确认文件仍然存在后重试。'
+error.media.clip_decode_failed:
+  en: 'The media could not be decoded for the clip. Check the source file and try again.'
+  zh-CN: '无法为片段解码该媒体。请检查源文件后重试。'
+error.media.clip_encode_failed:
+  en: 'The clip could not be encoded. Check the source media and try again.'
+  zh-CN: '无法编码该媒体片段。请检查源媒体后重试。'
+error.media.clip_exact_boundary_unavailable:
+  en: 'The exact frame boundary is unavailable for this media. Choose a slightly different range and try again.'
+  zh-CN: '此媒体无法定位到精确的帧边界。请选择略有不同的范围后重试。'
+error.media.clip_audio_missing:
+  en: 'The selected clip requires an audio track, but the media has none.'
+  zh-CN: '所选片段需要音轨，但该媒体没有音轨。'
+error.media.clip_too_large:
+  en: 'The clip is too large to process. Choose a shorter range.'
+  zh-CN: '媒体片段过大，无法处理。请选择更短的范围。'
+error.media.clip_timeout:
+  en: 'Clip processing timed out. Choose a shorter range and try again.'
+  zh-CN: '片段处理超时。请选择更短的范围后重试。'
