@@ -282,4 +282,4 @@ Openflow 同时内置 6 个底层协议技能，确保 AI 助手在读写项目�
 
 ---
 
-[← 上一章：文档与剧本编辑](05-documents-and-scripts.md) | [返回目录](README.md) | [下一章：创意工作室与端到端制作流程 →](07-creative-studio-workflows.md)
+[← 上一章：文档与剧本编辑](05-documents-and-scripts.md) | [返回目录](README.md) | [下一章：拼接成片 →](07-creative-studio-workflows.md)

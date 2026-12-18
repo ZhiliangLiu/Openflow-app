@@ -110,7 +110,7 @@ The borderless badge in the center of the titlebar shows the save state. Use the
 - **Home button**: the home icon at the far left of the titlebar returns to `Home`.
 - **Project switcher**: the current project name to the right of the left-sidebar toggle opens a menu listing recent projects (the active project is checked), `New project…`, and `All projects`. Selecting another project opens it in the Workspace; selecting `All projects` opens the `Projects` directory. When `Split` mode is active or more than one tab is open, the active file name appears after the project name separated by `/`.
 - **Sidebar toggles**: the panel buttons near the left edge and at the far right of the titlebar collapse and expand the left and right sidebars. In `Canvas` mode at desktop window widths, the left and right side panels float over the full-width canvas, each with a drag handle on its inner edge; opening, closing or resizing either panel only shows, hides or resizes the overlay, so the canvas content stays exactly where it is on screen. In `Document` and `Split` modes, and in the compact layout, the panels sit beside the center, which animates smoothly to reclaim their width.
-- Open `More` for `Version history`, `Trash` or `Creative Studio`.
+- Open `More` for `Version history`, `Trash` or `Assemble film`.
 - **`Share`**: Triggers project export/sharing options.
 - **`Run` / `Stop`**: Starts or halts active generation runs.
 - **Center modes**

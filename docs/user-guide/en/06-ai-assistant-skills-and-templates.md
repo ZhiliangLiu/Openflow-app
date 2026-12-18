@@ -245,4 +245,4 @@ From the `Automations` sheet, you can create, edit, manually trigger, pause, res
 
 ---
 
-[← Previous: Documents and Scripts](05-documents-and-scripts.md) | [Index](README.md) | [Next: Creative Studio Workflows →](07-creative-studio-workflows.md)
+[← Previous: Documents and Scripts](05-documents-and-scripts.md) | [Index](README.md) | [Next: Assemble Film →](07-creative-studio-workflows.md)

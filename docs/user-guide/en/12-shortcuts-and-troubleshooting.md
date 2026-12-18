@@ -31,7 +31,7 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 | `Cmd/Ctrl+J` | **Toggle right panel** |
 | `Cmd/Ctrl+[` | **Back** in Inspector history (macOS: `Cmd+[`; other platforms: `Ctrl+[`; inactive in text editors and inputs) |
 | `Cmd/Ctrl+]` | **Forward** in Inspector history (macOS: `Cmd+]`; other platforms: `Ctrl+]`; inactive in text editors and inputs) |
-| `Cmd/Ctrl+Shift+S` | Toggle **Creative Studio** dock |
+| `Cmd/Ctrl+Shift+S` | Toggle **Assemble film** panel |
 | `Cmd/Ctrl+Shift+H` | Open **Version history** panel |
 | `Cmd/Ctrl+Shift+R` | Open **Trash** panel |
 | `Cmd/Ctrl+Shift+N` | Start a new conversation in the **Assistant** panel and focus the composer |
@@ -86,17 +86,6 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 | `↑` / `←` | Select previous candidate take |
 | `↓` / `→` | Select next candidate take |
 | `Enter` | Adopt selected candidate take |
-
-### Lightbox Triage (Creative Studio)
-
-| Shortcut | Action |
-| --- | --- |
-| `1` – `4` | Focus take slot 1 through 4 |
-| `S` | Toggle **Shortlisted** status on active take |
-| `X` | Mark active take as **Rejected** |
-| `Enter` | **Adopt** active take |
-| `Space` | Open the active take in the media viewer |
-| `,` / `.` | Step backward / forward one frame |
 
 ### Media Viewer
 

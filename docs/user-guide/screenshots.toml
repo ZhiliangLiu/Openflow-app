@@ -11,7 +11,7 @@
 locales = ["en", "zh-CN"]
 mode = "light"
 # Routes with their own window height (settings-appearance-full,
-# assistant-thinking-tools, creative-studio-lightbox)
+# assistant-thinking-tools)
 # override the height.
 size = "1280x800"
 
@@ -73,7 +73,7 @@ shows = "Legacy project migration 结果摘要对话框：迁移成功状态、�
 id = "workspace-overview"
 route = "workspace"
 chapter = "02-projects-and-workspace.md"
-shows = "Workspace 主视图：Titlebar（搜索、无边框保存徽章、Share、Run、`More` 菜单；Version history / Trash / Creative Studio 收在 `More` 内，不再有单独 History 按钮）、Canvas/Document/Split 分段控件、Tab bar、左面板、中央画布/文档、右面板（Inspector/Assistant）、状态栏。"
+shows = "Workspace 主视图：Titlebar（搜索、无边框保存徽章、Share、Run、`More` 菜单；Version history / Trash / Assemble film 收在 `More` 内，不再有单独 History 按钮）、Canvas/Document/Split 分段控件、Tab bar、左面板、中央画布/文档、右面板（Inspector/Assistant）、状态栏。"
 
 [[screenshot]]
 id = "workspace-split-view"
@@ -260,42 +260,6 @@ id = "templates-tab-preview"
 route = "templates-tab-preview"
 chapter = "06-ai-assistant-skills-and-templates.md"
 shows = "左面板 Templates：筛选条、All/Drafting/Fragment、分组与 scope 徽章；Template preview 抽屉只有一层 overlay 标题，内置模板隐藏刷新与 `builtin://` URI，名称与说明随应用语言本地化。"
-
-[[screenshot]]
-id = "creative-studio-rough-cut"
-route = "creative-studio-rough-cut"
-chapter = "07-creative-studio-workflows.md"
-shows = "Creative Studio 底部抽屉 Rough-Cut & Animatic Strip：单一 shell/close/border、分组 8 图标工具栏与 tooltip、Video/Animatic/Placeholder 片段、Cut-Point Inspector、镜头数/时长/视频覆盖率、MP4 预览与 NLE 导出；画布按抽屉 inset 让出空间。"
-
-[[screenshot]]
-id = "creative-studio-lightbox"
-route = "creative-studio-lightbox"
-chapter = "07-creative-studio-workflows.md"
-shows = "Synced Take Triage lightbox：同一抽屉 shell；多候选 take 的 Adopted/Shortlisted/Rejected/Pending；Pin-to-Fix 3×3 网格与选区块；Check Continuity；快捷键 footer。"
-
-[[screenshot]]
-id = "creative-studio-matrix-shoot"
-route = "creative-studio-matrix-shoot"
-chapter = "07-creative-studio-workflows.md"
-shows = "Matrix Shoot 抽屉：sweep 轴、组合网格（可勾选行、等宽金额）、Estimated total / Projected spend 与 budget cap、A3 Warning InlineAlert、sticky footer 的 Dispatch Matrix Shoot（按选中行派发）。"
-
-[[screenshot]]
-id = "creative-studio-audio-first"
-route = "creative-studio-audio-first"
-chapter = "07-creative-studio-workflows.md"
-shows = "Audio-First Timing & SRT：按镜头分组的对白行、Measured/Estimated 徽章、Entity Voice Binding、Generate Scratch WAVs、Export SRT、SRT 预览。"
-
-[[screenshot]]
-id = "creative-studio-contact-sheet"
-route = "creative-studio-contact-sheet"
-chapter = "07-creative-studio-workflows.md"
-shows = "Creative Studio 实体视觉圣经（Entity Contact Sheet）抽屉：汇总单个实体在全项目各镜头中的采用帧、声线绑定入口与一键定位节点。"
-
-[[screenshot]]
-id = "creative-studio-recipes"
-route = "creative-studio-recipes"
-chapter = "07-creative-studio-workflows.md"
-shows = "Creative Studio 子图配方库（Recipe Library）抽屉：列出可复用多节点子图配方、必填参数列表与原子实例化到画布动作。"
 
 [[screenshot]]
 id = "previz-view"

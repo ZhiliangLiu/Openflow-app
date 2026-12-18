@@ -11,7 +11,7 @@
 | `chapter` | 引用这张截图的章节文件名，`en/` 与 `zh-CN/` 下必须同名 |
 | `shows` | 画面应包含的内容，核对截图时以它为准 |
 
-`[capture]` 段统一规定 locale（`en`、`zh-CN`）、浅色模式和 `1280x800`。`assistant-thinking-tools`、`settings-appearance-full`、`creative-studio-lightbox` 由路由自带的窗口高度覆盖（1150/1400/1600），不需要额外配置。
+`[capture]` 段统一规定 locale（`en`、`zh-CN`）、浅色模式和 `1280x800`。`assistant-thinking-tools`、`settings-appearance-full` 由路由自带的窗口高度覆盖（1150/1400），不需要额外配置。
 
 ## 命令
 

@@ -12,4 +12,4 @@ On the semantic canvas, single-clicking a `Previz` card opens its scene details 
 
 ---
 
-**Navigation:** [Previous: Creative Studio Workflows](07-creative-studio-workflows.md) · [Index](README.md) · [Next: Assets and Media Viewer](09-assets-and-media-viewer.md)
+**Navigation:** [Previous: Assemble Film](07-creative-studio-workflows.md) · [Index](README.md) · [Next: Assets and Media Viewer](09-assets-and-media-viewer.md)
