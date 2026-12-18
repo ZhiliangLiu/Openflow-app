@@ -8,6 +8,15 @@ assemble_film.summary:
 assemble_film.action.assemble:
   en: 'Assemble film'
   zh-CN: '拼接成片'
+assemble_film.action.generate:
+  en: 'Generate video'
+  zh-CN: '生成视频'
+assemble_film.action.preview:
+  en: 'Preview'
+  zh-CN: '预览'
+assemble_film.action.stop_preview:
+  en: 'Stop preview'
+  zh-CN: '停止预览'
 assemble_film.action.reveal:
   en: 'Show in Finder'
   zh-CN: '在 Finder 中显示'
@@ -29,6 +38,12 @@ assemble_film.empty.description:
 assemble_film.disabled.no_clips:
   en: 'Add video shots with adopted clips first'
   zh-CN: '请先添加已有采纳视频的视频镜头'
+assemble_film.disabled.no_selection:
+  en: 'Select at least one clip'
+  zh-CN: '请至少选择一个片段'
+assemble_film.preview.position:
+  en: 'Clip %{index} of %{count}: %{title}'
+  zh-CN: '第 %{index}/%{count} 段：%{title}'
 assemble_film.toast_saved:
   en: 'Film saved: %{path}'
   zh-CN: '成片已保存：%{path}'

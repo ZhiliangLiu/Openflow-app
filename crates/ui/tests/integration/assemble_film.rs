@@ -209,8 +209,11 @@ fn assemble_film_panel_orders_video_clips_and_lists_missing_shots(cx: &mut TestA
                 .all(|clip| clip.node_id != "keyframe")
         );
         assert_eq!(window.find("assemble-film-render").disabled(), None);
+        assert!(window.try_find("assemble-film-preview").is_some());
         assert!(window.try_find("assemble-film-clip-shot_a").is_some());
         assert!(window.try_find("assemble-film-clip-shot_b").is_some());
+        assert!(window.try_find("assemble-film-clip-check-shot_a").is_some());
+        assert!(window.try_find("assemble-film-clip-check-shot_b").is_some());
         assert!(window.try_find("assemble-film-missing-shot_c").is_some());
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");

@@ -3824,9 +3824,12 @@ impl WorkspaceShell {
                 cx.notify();
             }
             AssembleFilmEvent::StartRender => {
-                let Some(timeline) = self.assemble_film.read(cx).state().timeline.clone() else {
+                let Some(timeline) = self.assemble_film.read(cx).state().selected_timeline() else {
                     return;
                 };
+                if timeline.clips.is_empty() {
+                    return;
+                }
                 let Some(cancel) =
                     self.assemble_film.update(cx, |panel, cx| panel.begin_render(cx))
                 else {
@@ -4114,7 +4117,7 @@ impl WorkspaceShell {
         };
         let ordered = self.canvas_ordered_shot_symbols(cx, &snapshot);
         self.assemble_film.update(cx, |panel, cx| {
-            panel.refresh_timeline(snapshot.core(), &ordered);
+            panel.refresh_timeline(snapshot.core(), &ordered, cx);
             cx.notify();
         });
     }

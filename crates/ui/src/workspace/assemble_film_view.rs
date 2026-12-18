@@ -3,13 +3,14 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
+use app::playback::PlaybackStatus;
 use app::{AssetType, CancellationToken, WorkspacePath};
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::{Size as ControlSize, Sizable as _};
+use gpui_kit::component::{Selectable as _, Size as ControlSize, Sizable as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use project_model::{FilmTimeline, SemanticSnapshot, SymbolId};
+use project_model::{FilmClip, FilmTimeline, SemanticSnapshot, SymbolId};
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
@@ -20,9 +21,11 @@ use crate::design::media::extract::ExtractionService;
 use crate::design::media::frame::{
     MediaFit, MediaFrame, MediaItem, MediaSource, MediaState,
 };
+use crate::design::media::playback::{PlaybackOrigin, PlaybackSource, resolve_source_path};
+use crate::design::media::video::VideoPlayer;
 use crate::design::{
-    EmptyState, EmptyStateVariant, IconButton, Row, ScrollRegion, Surface, SurfaceVariant, action_button,
-    action_button_sized, typography,
+    CheckboxField, EmptyState, EmptyStateVariant, IconButton, Row, ScrollRegion, Surface, SurfaceVariant,
+    action_button, action_button_sized, typography,
 };
 use crate::format;
 use crate::state::{AppState, AppStateEvent};
@@ -201,6 +204,14 @@ impl FilmFrames {
     }
 }
 
+struct FilmPreview {
+    clips: Vec<FilmClip>,
+    index: usize,
+    window: AnyWindowHandle,
+    player: Option<Entity<VideoPlayer>>,
+    subscription: Option<Subscription>,
+}
+
 pub struct AssembleFilmPanel {
     app_state: Entity<AppState>,
     cache: Entity<ThumbnailCache>,
@@ -208,6 +219,8 @@ pub struct AssembleFilmPanel {
     state: AssembleFilmState,
     media_revisions: Rc<RefCell<HashMap<String, u64>>>,
     cancel_token: Option<CancellationToken>,
+    preview: Option<FilmPreview>,
+    preview_generation: u64,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -240,6 +253,8 @@ impl AssembleFilmPanel {
             state: AssembleFilmState::new(),
             media_revisions: Rc::new(RefCell::new(HashMap::new())),
             cancel_token: None,
+            preview: None,
+            preview_generation: 0,
             focus_handle: cx.focus_handle().tab_stop(true),
             _subscriptions: subscriptions,
         }
@@ -274,8 +289,20 @@ impl AssembleFilmPanel {
         &mut self,
         snapshot: &SemanticSnapshot,
         ordered_shots: &[SymbolId],
+        cx: &mut Context<Self>,
     ) {
+        let previous_selection = self
+            .state
+            .selected_timeline()
+            .map(|timeline| timeline.clips);
         self.state.refresh_timeline(snapshot, ordered_shots);
+        let selection = self
+            .state
+            .selected_timeline()
+            .map(|timeline| timeline.clips);
+        if previous_selection != selection {
+            self.stop_preview(cx);
+        }
         let active = self
             .state
             .timeline
@@ -303,6 +330,7 @@ impl AssembleFilmPanel {
     }
 
     pub fn close_panel(&mut self, cx: &mut Context<Self>) {
+        self.stop_preview(cx);
         self.state.open = false;
         cx.notify();
     }
@@ -315,12 +343,12 @@ impl AssembleFilmPanel {
         if self.state.rendering
             || self
                 .state
-                .timeline
-                .as_ref()
+                .selected_timeline()
                 .is_none_or(|timeline| timeline.clips.is_empty())
         {
             return None;
         }
+        self.stop_preview(cx);
         let cancel = CancellationToken::new();
         self.cancel_token = Some(cancel.clone());
         self.state.rendering = true;
@@ -348,6 +376,9 @@ impl AssembleFilmPanel {
 
     pub fn sync_panel_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_open() {
+            if self.preview.is_some() {
+                self.stop_preview(cx);
+            }
             self.posters.replace(&[], cx);
             self.cache.update(cx, |cache, cx| {
                 cache.replace_interest(Vec::new(), Vec::new(), window, cx)
@@ -356,6 +387,7 @@ impl AssembleFilmPanel {
     }
 
     pub fn reset_project_state(&mut self, cx: &mut Context<Self>) {
+        self.stop_preview(cx);
         if let Some(cancel) = self.cancel_token.take() {
             cancel.cancel();
         }
@@ -363,6 +395,235 @@ impl AssembleFilmPanel {
         self.media_revisions.borrow_mut().clear();
         self.cache.update(cx, |cache, cx| cache.clear(cx));
         cx.notify();
+    }
+
+    fn start_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(clips) = self
+            .state
+            .selected_timeline()
+            .map(|timeline| timeline.clips)
+            .filter(|clips| !clips.is_empty())
+        else {
+            return;
+        };
+        self.stop_preview(cx);
+        self.preview = Some(FilmPreview {
+            clips,
+            index: 0,
+            window: window.window_handle(),
+            player: None,
+            subscription: None,
+        });
+        self.resolve_preview_clip(0, cx);
+        cx.notify();
+    }
+
+    fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview.is_some() {
+            self.stop_preview(cx);
+        } else {
+            self.start_preview(window, cx);
+        }
+    }
+
+    fn stop_preview(&mut self, cx: &mut Context<Self>) {
+        self.preview_generation = self.preview_generation.wrapping_add(1);
+        let Some(mut preview) = self.preview.take() else {
+            return;
+        };
+        drop(preview.subscription.take());
+        if let Some(player) = preview.player.take() {
+            player.update(cx, |player, cx| player.close(cx));
+        }
+        cx.notify();
+    }
+
+    fn set_clip_selected(&mut self, node_id: &str, selected: bool, cx: &mut Context<Self>) {
+        if self.state.set_clip_selected(node_id, selected) {
+            self.stop_preview(cx);
+            cx.notify();
+        }
+    }
+
+    fn preview_attempt_active(&self, generation: u64, index: usize) -> bool {
+        self.preview_generation == generation
+            && self
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.index == index)
+    }
+
+    fn resolve_preview_clip(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(clip) = self
+            .preview
+            .as_ref()
+            .and_then(|preview| preview.clips.get(index))
+            .cloned()
+        else {
+            self.stop_preview(cx);
+            return;
+        };
+        let Some(window_handle) = self.preview.as_ref().map(|preview| preview.window) else {
+            return;
+        };
+        if let Some(preview) = self.preview.as_mut() {
+            preview.index = index;
+        }
+        self.preview_generation = self.preview_generation.wrapping_add(1);
+        let generation = self.preview_generation;
+        let app_handle = self.app_state.read(cx).handle().clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let path = match WorkspacePath::parse(&clip.visual_path) {
+                Ok(path) => {
+                    resolve_source_path(Some(&app_handle), &MediaSource::ProjectFile(path)).await
+                }
+                Err(_) => None,
+            };
+            let Some(path) = path else {
+                let updated = this.update(cx, |panel, cx| {
+                    panel.skip_preview_clip(generation, index, cx);
+                });
+                if let Err(error) = updated {
+                    logging::debug!(
+                        reason = %error,
+                        "assemble film preview skip update dropped"
+                    );
+                }
+                return;
+            };
+            let active = this
+                .read_with(&*cx, |panel, _| {
+                    panel.preview_attempt_active(generation, index)
+                })
+                .unwrap_or(false);
+            if !active {
+                return;
+            }
+            let element_id = ElementId::Name(
+                format!("assemble-film-preview-player-{}", clip.node_id).into(),
+            );
+            let player = match window_handle.update(cx, |_, window, cx| {
+                let source = PlaybackSource::new(path)
+                    .label(clip.title.clone())
+                    .origin(PlaybackOrigin::Viewer);
+                cx.new(|cx| {
+                    VideoPlayer::new(element_id, source, window, cx)
+                        .play_on_ready()
+                        .loop_(false)
+                })
+            }) {
+                Ok(player) => player,
+                Err(error) => {
+                    logging::debug!(
+                        reason = %error,
+                        "assemble film preview window unavailable"
+                    );
+                    let updated = this.update(cx, |panel, cx| {
+                        panel.abort_preview_attempt(generation, index, cx);
+                    });
+                    if let Err(error) = updated {
+                        logging::debug!(
+                            reason = %error,
+                            "assemble film preview abort update dropped"
+                        );
+                    }
+                    return;
+                }
+            };
+            let updated = this.update(cx, |panel, cx| {
+                panel.install_preview_player(generation, index, player, cx);
+            });
+            if let Err(error) = updated {
+                logging::debug!(
+                    reason = %error,
+                    "assemble film preview install dropped"
+                );
+            }
+        })
+        .detach();
+    }
+
+    fn abort_preview_attempt(&mut self, generation: u64, index: usize, cx: &mut Context<Self>) {
+        if self.preview_attempt_active(generation, index) {
+            self.stop_preview(cx);
+        }
+    }
+
+    fn skip_preview_clip(&mut self, generation: u64, index: usize, cx: &mut Context<Self>) {
+        if !self.preview_attempt_active(generation, index) {
+            return;
+        }
+        let next = index + 1;
+        let has_next = self
+            .preview
+            .as_ref()
+            .is_some_and(|preview| next < preview.clips.len());
+        if has_next {
+            self.resolve_preview_clip(next, cx);
+        } else {
+            self.stop_preview(cx);
+        }
+    }
+
+    fn install_preview_player(
+        &mut self,
+        generation: u64,
+        index: usize,
+        player: Entity<VideoPlayer>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.preview_attempt_active(generation, index) {
+            player.update(cx, |player, cx| player.close(cx));
+            return;
+        }
+        let (previous_player, previous_subscription) = match self.preview.as_mut() {
+            Some(preview) => (preview.player.take(), preview.subscription.take()),
+            None => {
+                player.update(cx, |player, cx| player.close(cx));
+                return;
+            }
+        };
+        drop(previous_subscription);
+        if let Some(previous_player) = previous_player {
+            previous_player.update(cx, |player, cx| player.close(cx));
+        }
+        let subscription = cx.observe(&player, |this, player, cx| {
+            this.preview_player_observed(&player, cx);
+        });
+        if let Some(preview) = self.preview.as_mut() {
+            preview.player = Some(player);
+            preview.subscription = Some(subscription);
+        }
+        cx.notify();
+    }
+
+    fn preview_player_observed(&mut self, player: &Entity<VideoPlayer>, cx: &mut Context<Self>) {
+        let is_current = self
+            .preview
+            .as_ref()
+            .and_then(|preview| preview.player.as_ref())
+            .is_some_and(|current| current.entity_id() == player.entity_id());
+        if !is_current {
+            return;
+        }
+        if player.read(cx).snapshot().status != PlaybackStatus::Ended {
+            return;
+        }
+        let next_index = match self.preview.as_ref() {
+            Some(preview) if preview.index + 1 < preview.clips.len() => preview.index + 1,
+            _ => return,
+        };
+        let (previous_player, previous_subscription) = match self.preview.as_mut() {
+            Some(preview) => (preview.player.take(), preview.subscription.take()),
+            None => return,
+        };
+        drop(previous_subscription);
+        if let Some(previous_player) = previous_player {
+            previous_player.update(cx, |player, cx| player.close(cx));
+            drop(previous_player);
+        }
+        self.resolve_preview_clip(next_index, cx);
     }
 
     fn render_header(&self, summary: String, cx: &mut Context<Self>) -> AnyElement {
@@ -438,6 +699,13 @@ impl AssembleFilmPanel {
         let space = theme.style.space.clone();
         let mut list = v_flex().w_full().gap(space.control_gap);
         for clip in &timeline.clips {
+            let selected = self.state.is_clip_selected(&clip.node_id);
+            let playing = self.preview.as_ref().is_some_and(|preview| {
+                preview
+                    .clips
+                    .get(preview.index)
+                    .is_some_and(|current| current.node_id == clip.node_id)
+            });
             let media_source = studio_media_source(Some(&clip.visual_path));
             let media_id = SharedString::from(format!("assemble-film-media-{}", clip.node_id));
             let duration_label = self
@@ -450,40 +718,127 @@ impl AssembleFilmPanel {
                 )
                 .map(format::media_duration)
                 .unwrap_or_else(|| t!("assemble_film.duration_unknown").to_string());
+            let duration_color = if selected {
+                theme.colors.text.primary
+            } else {
+                theme.colors.text.muted
+            };
             let node_id = clip.node_id.clone();
-            list = list.child(
-                Row::new(SharedString::from(format!(
-                    "assemble-film-clip-{}",
-                    clip.node_id
-                )))
-                .multiline()
-                .label(clip.title.clone())
-                .leading(
-                    div()
-                        .w(ASSEMBLE_THUMBNAIL_WIDTH)
-                        .flex_shrink_0()
-                        .child(frames.frame(
-                            media_id,
-                            media_source,
-                            AssetType::Video,
-                            MediaFit::Cover,
-                            ASSEMBLE_THUMBNAIL_WIDTH,
-                            cx,
-                        )),
-                )
-                .trailing(typography(
+            let check_node_id = clip.node_id.clone();
+            let checkbox = CheckboxField::new(
+                SharedString::from(format!("assemble-film-clip-check-{}", clip.node_id)),
+                selected,
+            )
+            .accessibility_label(clip.title.clone())
+            .with_size(ControlSize::Small)
+            .on_change(cx.listener(move |this, checked, _, cx| {
+                this.set_clip_selected(&check_node_id, *checked, cx);
+            }));
+            let mut row = Row::new(SharedString::from(format!(
+                "assemble-film-clip-{}",
+                clip.node_id
+            )))
+            .multiline()
+            .label(clip.title.clone())
+            .leading(
+                h_flex()
+                    .items_center()
+                    .gap(space.control_gap)
+                    .child(
+                        div()
+                            .id(SharedString::from(format!(
+                                "assemble-film-clip-check-wrap-{}",
+                                clip.node_id
+                            )))
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .child(checkbox),
+                    )
+                    .child(
+                        div()
+                            .w(ASSEMBLE_THUMBNAIL_WIDTH)
+                            .flex_shrink_0()
+                            .when(!selected, |thumbnail| {
+                                thumbnail.opacity(theme.style.disabled_opacity())
+                            })
+                            .child(frames.frame(
+                                media_id,
+                                media_source,
+                                AssetType::Video,
+                                MediaFit::Cover,
+                                ASSEMBLE_THUMBNAIL_WIDTH,
+                                cx,
+                            )),
+                    ),
+            )
+            .trailing(
+                typography(
                     div().whitespace_nowrap().child(duration_label),
                     TypographyRole::Caption,
                     ControlSize::Small,
                     cx,
-                ))
-                .with_size(ControlSize::Small)
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(AssembleFilmEvent::LocateNode(node_id.clone()));
-                })),
-            );
+                )
+                .text_color(duration_color),
+            )
+            .selected(playing)
+            .with_size(ControlSize::Small)
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(AssembleFilmEvent::LocateNode(node_id.clone()));
+            }));
+            if !selected {
+                row = row.hide_label().child(
+                    typography(
+                        div().flex_1().min_w_0(),
+                        TypographyRole::Control,
+                        ControlSize::Small,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.muted)
+                    .child(clip.title.clone()),
+                );
+            }
+            list = list.child(row);
         }
         list.into_any_element()
+    }
+
+    fn render_preview(&self, cx: &App) -> Option<AnyElement> {
+        let preview = self.preview.as_ref()?;
+        let clip = preview.clips.get(preview.index)?;
+        let theme = cx.global::<AppTheme>();
+        let space = theme.style.space.clone();
+        let caption = t!(
+            "assemble_film.preview.position",
+            index = preview.index + 1,
+            count = preview.clips.len(),
+            title = clip.title.clone()
+        )
+        .to_string();
+        Some(
+            v_flex()
+                .w_full()
+                .flex_shrink_0()
+                .gap(space.field_detail_gap)
+                .pb(space.control_gap)
+                .child(
+                    div()
+                        .w_full()
+                        .aspect_ratio(ASSEMBLE_MEDIA_ASPECT)
+                        .overflow_hidden()
+                        .bg(theme.colors.surface.sunken)
+                        .when_some(preview.player.clone(), |area, player| area.child(player)),
+                )
+                .child(
+                    typography(
+                        div().w_full().truncate(),
+                        TypographyRole::Caption,
+                        ControlSize::Small,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.secondary)
+                    .child(caption),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_missing_video(
@@ -578,34 +933,46 @@ impl Render for AssembleFilmPanel {
         let border_width = theme.style.border.width;
         let border_color = theme.colors.border.subtle;
         let timeline = self.state.timeline.clone();
-        let total_duration_ms = timeline
-            .as_ref()
-            .map(|timeline| {
-                timeline
-                    .clips
-                    .iter()
-                    .filter_map(|clip| {
-                        self.clip_duration(
-                            &frames,
-                            &clip.node_id,
-                            &clip.visual_path,
-                            clip.duration_ms,
-                            cx,
-                        )
-                    })
-                    .map(|duration| duration.as_millis() as u64)
-                    .fold(0u64, u64::saturating_add)
-            })
-            .unwrap_or_default();
-        let clip_count = timeline.as_ref().map_or(0, |timeline| timeline.clips.len());
+        let mut selected_clip_count = 0usize;
+        let mut total_duration_ms = 0u64;
+        if let Some(timeline) = &timeline {
+            for clip in &timeline.clips {
+                if !self.state.is_clip_selected(&clip.node_id) {
+                    continue;
+                }
+                selected_clip_count += 1;
+                if let Some(duration) = self.clip_duration(
+                    &frames,
+                    &clip.node_id,
+                    &clip.visual_path,
+                    clip.duration_ms,
+                    cx,
+                ) {
+                    total_duration_ms =
+                        total_duration_ms.saturating_add(duration.as_millis() as u64);
+                }
+            }
+        }
         let summary = t!(
             "assemble_film.summary",
-            clips = clip_count,
+            clips = selected_clip_count,
             duration = format::media_duration(duration_from_milliseconds(total_duration_ms))
         )
         .to_string();
-        let has_clips = clip_count > 0;
+        let has_any_clips = timeline
+            .as_ref()
+            .is_some_and(|timeline| !timeline.clips.is_empty());
+        let has_selection = selected_clip_count > 0;
+        let disabled_tooltip = if !has_any_clips {
+            Some(t!("assemble_film.disabled.no_clips").to_string())
+        } else if !has_selection {
+            Some(t!("assemble_film.disabled.no_selection").to_string())
+        } else {
+            None
+        };
         let rendering = self.state.rendering;
+        let previewing = self.preview.is_some();
+        let preview_area = self.render_preview(cx);
 
         let body = match &timeline {
             None => EmptyState::new(
@@ -642,17 +1009,38 @@ impl Render for AssembleFilmPanel {
             }
         };
 
-        let assemble_button = action_button("assemble-film-render", has_clips && !rendering, cx)
-            .label(t!("assemble_film.action.assemble").to_string())
-            .primary()
-            .loading(rendering)
-            .when(!has_clips, |button| {
-                button.tooltip(t!("assemble_film.disabled.no_clips").to_string())
-            })
+        let preview_label = if previewing {
+            t!("assemble_film.action.stop_preview").to_string()
+        } else {
+            t!("assemble_film.action.preview").to_string()
+        };
+        let preview_button = action_button("assemble-film-preview", has_selection, cx)
+            .label(preview_label)
+            .outline()
             .with_size(ControlSize::Small)
-            .on_click(cx.listener(|_, _, _, cx| {
-                cx.emit(AssembleFilmEvent::StartRender);
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_preview(window, cx);
             }));
+        let preview_button = match disabled_tooltip.as_ref() {
+            Some(tooltip) => preview_button.tooltip(tooltip.clone()),
+            None => preview_button,
+        };
+        let generate_button = action_button(
+            "assemble-film-render",
+            has_selection && !rendering,
+            cx,
+        )
+        .label(t!("assemble_film.action.generate").to_string())
+        .primary()
+        .loading(rendering)
+        .with_size(ControlSize::Small)
+        .on_click(cx.listener(|_, _, _, cx| {
+            cx.emit(AssembleFilmEvent::StartRender);
+        }));
+        let generate_button = match disabled_tooltip {
+            Some(tooltip) => generate_button.tooltip(tooltip),
+            None => generate_button,
+        };
 
         v_flex()
             .size_full()
@@ -660,7 +1048,14 @@ impl Render for AssembleFilmPanel {
             .track_focus(&self.focus_handle)
             .child(frames.commit())
             .child(self.render_header(summary, cx))
-            .child(div().flex_1().min_h_0().child(body))
+            .child(
+                v_flex()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .when_some(preview_area, |area, preview| area.child(preview))
+                    .child(div().flex_1().min_h_0().child(body)),
+            )
             .child(
                 h_flex()
                     .w_full()
@@ -682,7 +1077,8 @@ impl Render for AssembleFilmPanel {
                                 })),
                         )
                     })
-                    .child(assemble_button),
+                    .child(preview_button)
+                    .child(generate_button),
             )
             .into_any_element()
     }
