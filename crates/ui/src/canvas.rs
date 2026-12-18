@@ -1,6 +1,7 @@
 use gpui_kit::{Pixels, px};
 
 pub mod candidate_strip;
+pub mod inline_prompt;
 pub mod nodes;
 pub mod perf;
 pub mod run_bar;

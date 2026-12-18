@@ -1,7 +1,7 @@
 mod agent_transcript;
+mod assemble_film;
 mod canvas_projection;
 mod cli;
-mod creative_studio;
 mod desktop_integration;
 mod e2e_acceptance;
 mod i18n;

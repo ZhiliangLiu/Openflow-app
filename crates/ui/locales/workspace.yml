@@ -852,8 +852,8 @@ workspace.inspector.sequence.title:
   en: 'Shot sequence'
   zh-CN: '镜头顺序'
 workspace.inspector.sequence.hint:
-  en: 'Controls storyboard layout and rough-cut order only; sends no frames to the model.'
-  zh-CN: '仅决定分镜排布与粗剪顺序，不向模型传入画面。'
+  en: 'Controls storyboard layout and film assembly order only; sends no frames to the model.'
+  zh-CN: '仅决定分镜排布与成片拼接顺序，不向模型传入画面。'
 workspace.inspector.sequence.add:
   en: '+ Add previous shot'
   zh-CN: '+ 添加上一镜'
@@ -917,3 +917,6 @@ workspace.inspector.delete_confirm_action:
 workspace.tabs.more:
   en: 'All tabs'
   zh-CN: '全部标签页'
+workspace.titlebar.run_requires_canvas:
+  en: 'Switch to an open canvas to run it.'
+  zh-CN: '请切换到已打开的画布后运行。'

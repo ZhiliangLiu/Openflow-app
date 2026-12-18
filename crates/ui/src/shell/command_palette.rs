@@ -29,7 +29,9 @@ use crate::shell::root::{Route, SettingsSection};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 use crate::workspace::file_tree::{file_icon, is_canvas_path, is_hidden_path};
 use crate::workspace::semantic_library::BeginEntityCreation;
-use crate::workspace::workspace::{OpenInspector, OpenLibrary, ToggleLeftPanel, ToggleRightPanel};
+use crate::workspace::workspace::{
+    OpenInspector, OpenLibrary, ToggleAssembleFilm, ToggleLeftPanel, ToggleRightPanel,
+};
 
 const RECENT_LIMIT: usize = 5;
 const SECTION_LIMIT: usize = 100;
@@ -108,6 +110,7 @@ enum PaletteCommand {
     OpenLibrary,
     NewEntity,
     OpenInspector,
+    ToggleAssembleFilm,
     CycleRegionForward,
     CycleRegionBackward,
     SearchProjectFiles,
@@ -126,6 +129,7 @@ impl PaletteCommand {
             PaletteCommand::OpenLibrary => Some(Box::new(OpenLibrary)),
             PaletteCommand::NewEntity => Some(Box::new(BeginEntityCreation)),
             PaletteCommand::OpenInspector => Some(Box::new(OpenInspector)),
+            PaletteCommand::ToggleAssembleFilm => Some(Box::new(ToggleAssembleFilm)),
             PaletteCommand::CycleRegionForward => Some(Box::new(CycleRegionForward)),
             PaletteCommand::CycleRegionBackward => Some(Box::new(CycleRegionBackward)),
             PaletteCommand::SearchProjectFiles => Some(Box::new(QuickOpen)),
@@ -139,6 +143,7 @@ impl PaletteCommand {
             Self::OpenLibrary => &OpenLibrary,
             Self::NewEntity => &BeginEntityCreation,
             Self::OpenInspector => &OpenInspector,
+            Self::ToggleAssembleFilm => &ToggleAssembleFilm,
             _ => return true,
         };
         focus.is_some_and(|focus| {
@@ -155,6 +160,7 @@ impl PaletteCommand {
             PaletteCommand::Emit(_)
             | PaletteCommand::ToggleLeftPanel
             | PaletteCommand::ToggleRightPanel
+            | PaletteCommand::ToggleAssembleFilm
             | PaletteCommand::CycleRegionForward
             | PaletteCommand::CycleRegionBackward
             | PaletteCommand::SearchProjectFiles => None,
@@ -175,6 +181,7 @@ fn disabled_reason(command: &PaletteCommand, project_open: bool) -> Option<Share
         | PaletteCommand::OpenLibrary
         | PaletteCommand::NewEntity
         | PaletteCommand::OpenInspector
+        | PaletteCommand::ToggleAssembleFilm
             if !project_open =>
         {
             Some(t!("command.disabled.no_project").into_owned().into())
@@ -189,6 +196,7 @@ fn disabled_reason(command: &PaletteCommand, project_open: bool) -> Option<Share
         | PaletteCommand::OpenLibrary
         | PaletteCommand::NewEntity
         | PaletteCommand::OpenInspector
+        | PaletteCommand::ToggleAssembleFilm
         | PaletteCommand::CycleRegionForward
         | PaletteCommand::CycleRegionBackward
         | PaletteCommand::SearchProjectFiles => None,
@@ -697,6 +705,10 @@ impl CommandPalette {
                 self.close(window, cx);
                 window.dispatch_action(Box::new(OpenInspector), cx);
             }
+            PaletteCommand::ToggleAssembleFilm => {
+                self.close(window, cx);
+                window.dispatch_action(Box::new(ToggleAssembleFilm), cx);
+            }
             PaletteCommand::CycleRegionForward => {
                 self.close(window, cx);
                 window.dispatch_action(Box::new(CycleRegionForward), cx);
@@ -902,6 +914,20 @@ fn build_entries(app_state: &AppState) -> Vec<PaletteEntry> {
             PaletteCommand::OpenInspector,
         )
         .aliases(["inspector", "entity", "properties", "检查器", "属性"]),
+        PaletteEntry::new(
+            PaletteSection::Commands,
+            t!("assemble_film.title").into_owned(),
+            concept(Concept::Video),
+            PaletteCommand::ToggleAssembleFilm,
+        )
+        .aliases([
+            "assemble film",
+            "assemble",
+            "film",
+            "拼接成片",
+            "成片",
+            "拼接",
+        ]),
         PaletteEntry::new(
             PaletteSection::Commands,
             t!("command.item.focus_next_region").into_owned(),

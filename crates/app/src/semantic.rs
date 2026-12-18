@@ -540,13 +540,7 @@ impl ProjectLocalState {
         }
     }
 
-    pub(crate) fn from_value(mut value: Value) -> Self {
-        if let Some(studio) = value
-            .get_mut("creative_studio")
-            .and_then(Value::as_object_mut)
-        {
-            studio.remove("adopted_digests");
-        }
+    pub(crate) fn from_value(value: Value) -> Self {
         Self { value }
     }
 
@@ -584,89 +578,6 @@ impl ProjectLocalState {
             (Some(_), None) | (None, Some(_)) | (None, None) => {
                 root.remove("migration");
             }
-        }
-    }
-
-    pub fn creative_studio_value(&self, key: &str) -> Option<&Value> {
-        self.value.get("creative_studio")?.get(key)
-    }
-
-    pub fn set_creative_studio_value(&mut self, key: &str, value: Option<Value>) {
-        let Some(root) = self.root_mut() else {
-            return;
-        };
-        let studio = root
-            .entry("creative_studio".to_owned())
-            .or_insert_with(|| Value::Object(Default::default()));
-        if !studio.is_object() {
-            *studio = Value::Object(Default::default());
-        }
-        let Some(studio) = studio.as_object_mut() else {
-            return;
-        };
-        match value {
-            Some(value) => {
-                studio.insert(key.to_owned(), value);
-            }
-            None => {
-                studio.remove(key);
-            }
-        }
-    }
-
-    pub fn budget_ledger(&self) -> project_model::ProjectBudgetLedger {
-        self.value
-            .get("creative_studio")
-            .and_then(|s| s.get("budget_ledger"))
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or_default()
-    }
-
-    pub fn set_budget_ledger(&mut self, ledger: &project_model::ProjectBudgetLedger) {
-        let Some(root) = self.root_mut() else {
-            return;
-        };
-        let studio = root
-            .entry("creative_studio".to_owned())
-            .or_insert_with(|| Value::Object(Default::default()));
-        if !studio.is_object() {
-            *studio = Value::Object(Default::default());
-        }
-        if let Some(obj) = studio.as_object_mut()
-            && let Ok(val) = serde_json::to_value(ledger)
-        {
-            obj.insert("budget_ledger".to_owned(), val);
-        }
-    }
-
-    pub fn subgraph_recipes(&self) -> Vec<project_model::SubgraphRecipe> {
-        self.value
-            .get("creative_studio")
-            .and_then(|s| s.get("recipes"))
-            .and_then(serde_json::Value::as_array)
-            .map(|recipes| {
-                recipes
-                    .iter()
-                    .filter_map(|recipe| serde_json::from_value(recipe.clone()).ok())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    pub fn set_subgraph_recipes(&mut self, recipes: &[project_model::SubgraphRecipe]) {
-        let Some(root) = self.root_mut() else {
-            return;
-        };
-        let studio = root
-            .entry("creative_studio".to_owned())
-            .or_insert_with(|| Value::Object(Default::default()));
-        if !studio.is_object() {
-            *studio = Value::Object(Default::default());
-        }
-        if let Some(obj) = studio.as_object_mut()
-            && let Ok(val) = serde_json::to_value(recipes)
-        {
-            obj.insert("recipes".to_owned(), val);
         }
     }
 
@@ -5030,78 +4941,6 @@ mod tests {
         assert_eq!(state.panel_width("library"), Some(280));
         assert_eq!(state.panel_tab("inspector"), Some("properties"));
         assert!(state.document_source_mode("docs/script.md"));
-    }
-
-    #[test]
-    fn local_state_round_trips_creative_studio_payloads() {
-        use project_model::{
-            BudgetPolicy, ProjectBudgetLedger, RecipeNodeTemplate, RecipeParamKind, RecipeParamSpec,
-            SpendCategory, SpendEntry, SubgraphRecipe,
-        };
-
-        let mut state = ProjectLocalState::new("project-id");
-        let ledger = ProjectBudgetLedger {
-            policy: BudgetPolicy {
-                per_run_soft_cap_cents: Some(500),
-                project_soft_cap_cents: Some(9000),
-                warn_threshold_percent: 75,
-            },
-            entries: vec![SpendEntry {
-                node_id: "shot_01".into(),
-                take_id: "take-1".into(),
-                category: SpendCategory::Video,
-                cost_cents: 120,
-                adopted: true,
-            }],
-        };
-        state.set_budget_ledger(&ledger);
-
-        let recipe = SubgraphRecipe {
-            id: "cine_still".into(),
-            name: "Cine Still".into(),
-            description: String::new(),
-            params: vec![RecipeParamSpec {
-                key: "hero".into(),
-                label: "Hero".into(),
-                kind: RecipeParamKind::EntityRef,
-                required: true,
-                default_value: None,
-                choices: Vec::new(),
-            }],
-            nodes: vec![RecipeNodeTemplate {
-                slot_id: "key".into(),
-                display_name: "Key".into(),
-                kind: "image-gen".into(),
-                provider: Some("studio".into()),
-                model: Some("image-preview".into()),
-                prompt_template: "@{{{hero}}}".into(),
-                params: BTreeMap::new(),
-                offset_x: 0.0,
-                offset_y: 0.0,
-            }],
-            edges: Vec::new(),
-        };
-        state.set_subgraph_recipes(std::slice::from_ref(&recipe));
-
-        let mut value = state.value().clone();
-        value["creative_studio"]["future_field"] = serde_json::json!("kept");
-        value["creative_studio"]["adopted_digests"] = serde_json::json!({
-            "canvas::main::shot_01": { "prompt_digest": "obsolete" }
-        });
-        let decoded = ProjectLocalState::from_value(value);
-        assert_eq!(decoded.budget_ledger(), ledger);
-        assert_eq!(decoded.subgraph_recipes(), vec![recipe]);
-        assert!(
-            decoded.value()["creative_studio"]
-                .get("adopted_digests")
-                .is_none()
-        );
-        let mut decoded = decoded;
-        decoded.set_budget_ledger(&ledger);
-        assert_eq!(
-            decoded.value()["creative_studio"]["future_field"],
-            serde_json::json!("kept")
-        );
     }
 
     #[test]

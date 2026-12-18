@@ -2859,8 +2859,7 @@ pub(crate) fn file_icon(path: &str, is_canvas: bool) -> IconName {
     if is_canvas {
         concept(Concept::Canvas)
     } else {
-        crate::design::icons::asset_type(crate::workspace::creative_studio::media_asset_type(path))
-            .0
+        crate::design::icons::asset_type(crate::workspace::media_asset_type(path)).0
     }
 }
 

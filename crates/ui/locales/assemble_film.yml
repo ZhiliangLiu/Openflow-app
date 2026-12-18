@@ -1,0 +1,34 @@
+_version: 2
+assemble_film.title:
+  en: 'Assemble film'
+  zh-CN: '拼接成片'
+assemble_film.summary:
+  en: '%{clips} clips · %{duration}'
+  zh-CN: '%{clips} 个片段 · %{duration}'
+assemble_film.action.assemble:
+  en: 'Assemble film'
+  zh-CN: '拼接成片'
+assemble_film.action.reveal:
+  en: 'Show in Finder'
+  zh-CN: '在 Finder 中显示'
+assemble_film.locate:
+  en: 'Locate'
+  zh-CN: '定位'
+assemble_film.duration_unknown:
+  en: '—'
+  zh-CN: '—'
+assemble_film.missing.title:
+  en: '%{count} shots have no video yet'
+  zh-CN: '%{count} 个镜头还没有视频'
+assemble_film.empty.title:
+  en: 'No video shots yet'
+  zh-CN: '还没有视频镜头'
+assemble_film.empty.description:
+  en: 'Add a video generation node on the canvas and adopt a take to assemble a film.'
+  zh-CN: '在画布中添加视频生成节点并采纳一条候选，即可拼接成片。'
+assemble_film.disabled.no_clips:
+  en: 'Add video shots with adopted clips first'
+  zh-CN: '请先添加已有采纳视频的视频镜头'
+assemble_film.toast_saved:
+  en: 'Film saved: %{path}'
+  zh-CN: '成片已保存：%{path}'

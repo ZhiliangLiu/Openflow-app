@@ -65,12 +65,7 @@ pub enum SnapshotFixture {
     DocumentSourceMode,
     DocumentPreviewMode,
     SkillsTab,
-    CreativeStudioRoughCut,
-    CreativeStudioLightbox,
-    CreativeStudioMatrixShoot,
-    CreativeStudioAudioFirst,
-    CreativeStudioContactSheet,
-    CreativeStudioRecipes,
+    AssembleFilm,
 }
 
 impl SnapshotFixture {
@@ -87,12 +82,7 @@ impl SnapshotFixture {
             SnapshotFixture::DocumentSourceMode => "document-source-mode",
             SnapshotFixture::DocumentPreviewMode => "document-preview-mode",
             SnapshotFixture::SkillsTab => "skills-tab",
-            SnapshotFixture::CreativeStudioRoughCut => "creative-studio-rough-cut",
-            SnapshotFixture::CreativeStudioLightbox => "creative-studio-lightbox",
-            SnapshotFixture::CreativeStudioMatrixShoot => "creative-studio-matrix-shoot",
-            SnapshotFixture::CreativeStudioAudioFirst => "creative-studio-audio-first",
-            SnapshotFixture::CreativeStudioContactSheet => "creative-studio-contact-sheet",
-            SnapshotFixture::CreativeStudioRecipes => "creative-studio-recipes",
+            SnapshotFixture::AssembleFilm => "assemble-film",
         }
     }
 }

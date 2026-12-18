@@ -1,5 +1,5 @@
-pub mod creative_studio;
-pub mod creative_studio_view;
+pub mod assemble_film;
+pub mod assemble_film_view;
 pub mod file_tree;
 pub mod project_history;
 pub mod project_trash;
@@ -14,9 +14,23 @@ pub mod template_preview;
 )]
 pub mod workspace;
 
-pub use creative_studio::{CanvasInlinePromptState, CreativeStudioDrawer, CreativeStudioState};
-pub use creative_studio_view::{CreativeStudioEvent, CreativeStudioPanel};
+pub use assemble_film::AssembleFilmState;
+pub use assemble_film_view::{AssembleFilmEvent, AssembleFilmPanel};
 pub use tabs::{CenterMode, TabStripModel, WorkspaceTabTarget};
+
+pub fn media_asset_type(path: &str) -> app::AssetType {
+    let extension = path
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "avif" => app::AssetType::Image,
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" => app::AssetType::Video,
+        "wav" | "mp3" | "flac" | "aac" | "ogg" | "m4a" | "weba" => app::AssetType::Audio,
+        "md" | "markdown" | "txt" => app::AssetType::Document,
+        _ => app::AssetType::Other,
+    }
+}
 pub use workspace::{WorkspaceLocalLayout, WorkspacePanel, WorkspaceRightTab, WorkspaceShell};
 
 #[cfg(test)]

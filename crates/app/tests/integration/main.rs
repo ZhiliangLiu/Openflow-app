@@ -33,7 +33,6 @@ mod common;
 mod connectors_integration;
 mod connectors_tools;
 mod connectors_typed;
-mod creative_workflow;
 mod directories;
 mod documents;
 mod legacy_import;

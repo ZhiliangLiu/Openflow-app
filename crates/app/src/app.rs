@@ -44,10 +44,7 @@ pub mod test_support;
 pub use crate::adapters::plugin_http::PluginHttpCall;
 pub use contracts::*;
 pub use text_search::is_binary_extension;
-pub use creative_workflow::{
-    AudioFirstPlan, BudgetedMatrixPlan, CreativeWorkflowService, MatrixShootDispatchResult,
-    NleExportFormat, ScratchAudioTrack,
-};
+pub use creative_workflow::CreativeWorkflowService;
 pub use project_history::{
     CheckpointOrigin, HistoryEntry, HistoryPage, HistoryQuery, IDLE_CHECKPOINT_DELAY,
     RepositoryStatus, RestoreAction, RestoreChange, RestoreMedia, RestoreMediaStatus, RestorePlan,
@@ -94,6 +91,9 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "app.agent_session_deleted",
     "app.agent_turn_history_exceeded_the_memory_budget",
     "app.agent_turn_history_is_sealed",
+    "app.assemble_film_temporary_cleanup_failed",
+    "app.assemble_film_temporary_inspection_failed",
+    "app.assemble_film_temporary_path_is_invalid",
     "app.asset_import_result_was_not_recorded",
     "app.automation_shutdown_skipped",
     "app.assets_imported",
@@ -156,7 +156,6 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "app.legacy_connector_settings_imported",
     "app.legacy_personalization_document_skipped",
     "app.local_state_update_after_entry_deletion_failed",
-    "app.matrix_shoot_budget_reservation_release_failed",
     "app.media_balance_query_finished",
     "app.media_builtin_provider_registration_skipped",
     "app.media_moved_to_project_trash",
@@ -239,9 +238,6 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "app.refused_unexpected_bundle_directory_removal",
     "app.registered_project_export_finished",
     "app.remembered_project_is_a_legacy_project",
-    "app.rough_cut_preview_temporary_cleanup_failed",
-    "app.rough_cut_preview_temporary_inspection_failed",
-    "app.rough_cut_preview_temporary_path_is_invalid",
     "app.semantic_candidate_trash_update_failed",
     "app.semantic_clip_materializer_unavailable",
     "app.semantic_clip_staging_root_unavailable",

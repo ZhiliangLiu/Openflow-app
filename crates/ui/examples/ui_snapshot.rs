@@ -370,12 +370,7 @@ enum FixtureState {
     DocumentSourceMode,
     DocumentPreviewMode,
     SkillsTab,
-    CreativeStudioRoughCut,
-    CreativeStudioLightbox,
-    CreativeStudioMatrixShoot,
-    CreativeStudioAudioFirst,
-    CreativeStudioContactSheet,
-    CreativeStudioRecipes,
+    AssembleFilm,
     PluginsInstalled,
     MediaAddProvider,
 }
@@ -429,14 +424,7 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
         FixtureState::DocumentSourceMode => Some(SnapshotFixture::DocumentSourceMode),
         FixtureState::DocumentPreviewMode => Some(SnapshotFixture::DocumentPreviewMode),
         FixtureState::SkillsTab => Some(SnapshotFixture::SkillsTab),
-        FixtureState::CreativeStudioRoughCut => Some(SnapshotFixture::CreativeStudioRoughCut),
-        FixtureState::CreativeStudioLightbox => Some(SnapshotFixture::CreativeStudioLightbox),
-        FixtureState::CreativeStudioMatrixShoot => Some(SnapshotFixture::CreativeStudioMatrixShoot),
-        FixtureState::CreativeStudioAudioFirst => Some(SnapshotFixture::CreativeStudioAudioFirst),
-        FixtureState::CreativeStudioContactSheet => {
-            Some(SnapshotFixture::CreativeStudioContactSheet)
-        }
-        FixtureState::CreativeStudioRecipes => Some(SnapshotFixture::CreativeStudioRecipes),
+        FixtureState::AssembleFilm => Some(SnapshotFixture::AssembleFilm),
         FixtureState::Plain
         | FixtureState::DeveloperUnlocked
         | FixtureState::LogsSeeded
@@ -798,44 +786,9 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
     },
     RouteSpec {
         route: Route::Workspace,
-        slug: "creative-studio-rough-cut",
+        slug: "assemble-film",
         aliases: &[],
-        fixture: FixtureState::CreativeStudioRoughCut,
-        window_height: None,
-    },
-    RouteSpec {
-        route: Route::Workspace,
-        slug: "creative-studio-lightbox",
-        aliases: &[],
-        fixture: FixtureState::CreativeStudioLightbox,
-        window_height: Some(1600),
-    },
-    RouteSpec {
-        route: Route::Workspace,
-        slug: "creative-studio-matrix-shoot",
-        aliases: &[],
-        fixture: FixtureState::CreativeStudioMatrixShoot,
-        window_height: None,
-    },
-    RouteSpec {
-        route: Route::Workspace,
-        slug: "creative-studio-audio-first",
-        aliases: &[],
-        fixture: FixtureState::CreativeStudioAudioFirst,
-        window_height: None,
-    },
-    RouteSpec {
-        route: Route::Workspace,
-        slug: "creative-studio-contact-sheet",
-        aliases: &[],
-        fixture: FixtureState::CreativeStudioContactSheet,
-        window_height: None,
-    },
-    RouteSpec {
-        route: Route::Workspace,
-        slug: "creative-studio-recipes",
-        aliases: &[],
-        fixture: FixtureState::CreativeStudioRecipes,
+        fixture: FixtureState::AssembleFilm,
         window_height: None,
     },
 ];
@@ -1392,6 +1345,19 @@ async fn prepare_semantic_sample(handle: &AppHandle, directory: &Path) -> Result
                     .source(error)
                     .build()
             })?;
+    }
+    let outputs = directory.join("media/outputs");
+    std::fs::create_dir_all(&outputs).map_err(|error| {
+        AppError::builder(app::ErrorCode::from_static("app.io"))
+            .source(error)
+            .build()
+    })?;
+    for name in ["shot-a.mp4", "shot-b.mp4"] {
+        std::fs::write(outputs.join(name), snapshot_video_bytes()).map_err(|error| {
+            AppError::builder(app::ErrorCode::from_static("app.io"))
+                .source(error)
+                .build()
+        })?;
     }
     handle.refresh_semantic_snapshot().await?;
     Ok(())
@@ -2362,12 +2328,7 @@ fn capture_route_inner(
                     | FixtureState::DocumentSourceMode
                     | FixtureState::DocumentPreviewMode
                     | FixtureState::SkillsTab
-                    | FixtureState::CreativeStudioRoughCut
-                    | FixtureState::CreativeStudioLightbox
-                    | FixtureState::CreativeStudioMatrixShoot
-                    | FixtureState::CreativeStudioAudioFirst
-                    | FixtureState::CreativeStudioContactSheet
-                    | FixtureState::CreativeStudioRecipes
+                    | FixtureState::AssembleFilm
                     | FixtureState::MediaAddProvider => {}
                 }
             });

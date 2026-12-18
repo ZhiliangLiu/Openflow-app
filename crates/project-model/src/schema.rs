@@ -6,10 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use deunicode::deunicode;
 use pinyin::ToPinyin;
 use roxmltree::{Attribute, Document, Node, NodeType, ParsingOptions};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::audio_first::VoiceBinding;
 use crate::contracts::{
     Diagnostic, DiagnosticCode, Parsed, RelatedLocation, SemanticSnapshot, Severity,
     SourceLocation, SymbolId, SymbolScope, TextEdit, is_valid_id,
@@ -222,6 +221,128 @@ impl Variant {
 
     pub fn primary_media(&self) -> Option<&MediaBinding> {
         self.media.first()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VoiceBinding {
+    pub provider: String,
+    pub voice_id: String,
+    pub reference_audio: Option<String>,
+    pub speech_rate: f32,
+    pub pitch_semitones: f32,
+    pub emotion_default: Option<String>,
+}
+
+impl Default for VoiceBinding {
+    fn default() -> Self {
+        Self {
+            provider: String::new(),
+            voice_id: String::new(),
+            reference_audio: None,
+            speech_rate: 1.0,
+            pitch_semitones: 0.0,
+            emotion_default: None,
+        }
+    }
+}
+
+impl VoiceBinding {
+    pub fn to_xml_tag(&self) -> String {
+        let speech_rate = if self.speech_rate.is_finite() {
+            self.speech_rate.clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
+        let pitch_semitones = if self.pitch_semitones.is_finite() {
+            self.pitch_semitones.clamp(-12.0, 12.0)
+        } else {
+            0.0
+        };
+        let mut tag = format!(
+            "<voice provider=\"{}\" voice-id=\"{}\" speech-rate=\"{:.2}\" pitch-semitones=\"{:.1}\"",
+            escape_xml_attribute(&self.provider),
+            escape_xml_attribute(&self.voice_id),
+            speech_rate,
+            pitch_semitones,
+        );
+        if let Some(ref_audio) = self.reference_audio.as_deref()
+            && !ref_audio.is_empty()
+        {
+            tag.push_str(&format!(
+                " reference-audio=\"{}\"",
+                escape_xml_attribute(ref_audio)
+            ));
+        }
+        if let Some(emotion) = self.emotion_default.as_deref()
+            && !emotion.is_empty()
+        {
+            tag.push_str(&format!(
+                " emotion-default=\"{}\"",
+                escape_xml_attribute(emotion)
+            ));
+        }
+        tag.push_str("/>");
+        tag
+    }
+
+    pub fn parse_from_entity_xml(xml: &str) -> Result<Option<Self>, Diagnostic> {
+        let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
+        let doc = Document::parse(xml).map_err(|_| {
+            Diagnostic::new(
+                DiagnosticCode::new("project_model.voice.invalid_xml"),
+                Severity::Error,
+                0..0,
+                String::new(),
+            )
+            .with_field("voice")
+            .with_expected("valid XML")
+        })?;
+
+        let Some(node) = doc.descendants().find(|node| node.has_tag_name("voice")) else {
+            return Ok(None);
+        };
+
+        let provider = node.attribute("provider").unwrap_or("").trim().to_string();
+        let voice_id = node.attribute("voice-id").unwrap_or("").trim().to_string();
+        if provider.is_empty() || voice_id.is_empty() {
+            return Err(Diagnostic::new(
+                DiagnosticCode::new("project_model.voice.missing_attributes"),
+                Severity::Error,
+                node.range(),
+                String::new(),
+            )
+            .with_field("voice")
+            .with_expected("non-empty provider and voice-id attributes"));
+        }
+
+        let speech_rate = node
+            .attribute("speech-rate")
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|value| value.is_finite())
+            .unwrap_or(1.0)
+            .clamp(0.5, 2.0);
+        let pitch_semitones = node
+            .attribute("pitch-semitones")
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|value| value.is_finite())
+            .unwrap_or(0.0)
+            .clamp(-12.0, 12.0);
+
+        Ok(Some(Self {
+            provider,
+            voice_id,
+            reference_audio: node
+                .attribute("reference-audio")
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+            speech_rate,
+            pitch_semitones,
+            emotion_default: node
+                .attribute("emotion-default")
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty()),
+        }))
     }
 }
 

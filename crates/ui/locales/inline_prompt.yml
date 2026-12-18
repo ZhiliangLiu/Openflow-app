@@ -1,0 +1,19 @@
+_version: 2
+inline_prompt.placeholder:
+  en: 'Edit selected nodes with AI (Cmd/Ctrl+K)…'
+  zh-CN: '对已框选节点下达 AI 修改指令（Cmd/Ctrl+K）…'
+inline_prompt.nodes:
+  en: '%{count} nodes'
+  zh-CN: '%{count} 个节点'
+inline_prompt.invalid:
+  en: 'The selection has no editable unlocked nodes'
+  zh-CN: '选区中没有可编辑的未锁定节点'
+inline_prompt.all_locked:
+  en: 'All selected nodes are locked and protected from edits'
+  zh-CN: '所选节点均已锁定，受保护不可修改'
+inline_prompt.empty_selection:
+  en: 'Select at least one canvas node before editing'
+  zh-CN: '请先在画布中选中至少一个节点'
+inline_prompt.locked:
+  en: 'Locked'
+  zh-CN: '已锁定'

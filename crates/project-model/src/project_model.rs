@@ -1,4 +1,4 @@
-pub mod audio_first;
+pub mod assemble_film;
 pub mod compiler;
 pub mod contracts;
 pub mod creative_ops;
@@ -6,16 +6,10 @@ pub mod entity_media_edit;
 pub mod graph;
 pub mod language;
 mod manifest;
-pub mod recipe;
-pub mod rough_cut;
 pub mod schema;
 pub mod syntax;
-pub mod triage;
 
-pub use audio_first::{
-    DialogueLine, ShotDurationEstimate, TimedCaption, VoiceBinding, estimate_line_speech_ms,
-    estimate_shot_durations, extract_dialogue_lines, format_srt,
-};
+pub use assemble_film::{FilmClip, FilmTimeline, MissingVideoShot};
 pub use compiler::{
     AudioMode, BoundSlot, CandidateSlot, CompileMode, CompilePlan, CompileResult, Consumer,
     EffectFragment, InputRole, MediaFactCategory, MediaFactEntry, MediaFactError,
@@ -26,12 +20,7 @@ pub use compiler::{
     compile_with_mode, parse_source, parse_source_in_scope, reference_effect, resolve, resolve_in_scope, update_snapshot,
 };
 pub use contracts::*;
-pub use creative_ops::{
-    BudgetPolicy, BudgetStatus, CanvasSelectionPrompt, ContactSheetEntry, ContinuityCheck,
-    ContinuityIssue, ContinuityIssueKind, ContinuityProbeMetrics, ContinuityReport,
-    ContinuityThresholds, EntityContactSheet, ProjectBudgetLedger, SpendCategory, SpendEntry,
-    build_entity_contact_sheet, evaluate_continuity,
-};
+pub use creative_ops::CanvasSelectionPrompt;
 pub use graph::{DependencyGraph, NodeState, RunLayers, SkipReason, SkippedNode, plan_run, plan_run_in};
 pub use language::{
     CompletionContext, CompletionItem, CompletionMatch, CompletionQuery, FileTextEdits,
@@ -41,26 +30,19 @@ pub use language::{
     plan_rename, plan_rename_in,
 };
 pub use manifest::{check_manifest_agent_write, parse_manifest, update_manifest};
-pub use recipe::{
-    InstantiatedNodeDraft, InstantiatedSubgraph, RecipeEdgeTemplate, RecipeNodeTemplate,
-    RecipeParamKind, RecipeParamSpec, SubgraphRecipe,
-};
-pub use rough_cut::{
-    CutPointPair, RoughCutShot, RoughCutTimeline, ShotMediaOverlay, ShotSourceKind,
-    export_capcut_draft_json, export_fcpxml, export_otio_json,
-};
 pub use schema::{
     AliasViolation, DuplicateSearchName, ENTITY_FILE_EXTENSION, Entity, EntityKind,
     GENERATION_NODE_FILE_EXTENSION, GenerationInputsSlot, GenerationKind, GenerationNode,
     GenerationParams, GenerationRecipeAttribute, GenerationRecipeSource, IdLocation, InputBinding,
     MarkerTime, MediaBinding, MediaOutput, MediaSourceViolation, NameEntry,
     OUTPUT_MEDIA_FILE_EXTENSION, OUTPUT_RECORD_VERSION, OUTPUT_TEXT_FILE_EXTENSION,
-    OutputRecordRef, TextOutput, TimeMarker, Variant, ascii_short_name, check_duplicate_ids,
-    duplicate_search_names, escape_xml_attribute, escape_xml_text, generate_id,
-    generate_scoped_id, generation_inputs_slot, is_generation_parameter_name, is_object_file_name,
-    normalize_search_text, output_ownership_conflicts, parse_entity, parse_generation_node,
-    parse_generation_recipe_source, parse_media_output, parse_text_output, transliterate,
-    validate_alias_list, validate_alias_value, validate_media_output_source, validate_media_source,
+    OutputRecordRef, TextOutput, TimeMarker, Variant, VoiceBinding, ascii_short_name,
+    check_duplicate_ids, duplicate_search_names, escape_xml_attribute, escape_xml_text,
+    generate_id, generate_scoped_id, generation_inputs_slot, is_generation_parameter_name,
+    is_object_file_name, normalize_search_text, output_ownership_conflicts, parse_entity,
+    parse_generation_node, parse_generation_recipe_source, parse_media_output, parse_text_output,
+    transliterate, validate_alias_list, validate_alias_value, validate_media_output_source,
+    validate_media_source,
 };
 pub use entity_media_edit::{
     EntityMediaInsertResult, EntityMediaPlacement, insert_entity_variant_media,
@@ -73,9 +55,4 @@ pub use syntax::{
     RatioBasisPoints, Reference, ReferenceDiagnosticCode, ReferenceScanner, RewriteError, Selector,
     SelectorValue, SymbolAddress, SyntaxError, TimeMilliseconds, is_identifier, parse_address,
     parse_reference, parse_time_literal, scan_references,
-};
-pub use triage::{
-    AnnotationCategory, LightboxTake, MAX_MATRIX_CELLS, MatrixAxis, MatrixCell, MatrixModelOption,
-    MatrixShootPlan, MatrixShootSpec, NormalizedRect, TakeAnnotation, TakeDecision,
-    TakeLightboxSession, TriageCommand, build_patch_prompt_hint,
 };

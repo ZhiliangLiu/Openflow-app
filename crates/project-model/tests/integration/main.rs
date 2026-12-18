@@ -1,5 +1,5 @@
 mod compile_policy;
-mod creative_workflow;
+mod semantic_creative;
 mod format_eval;
 mod formats;
 mod manifest;
