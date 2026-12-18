@@ -728,11 +728,13 @@ impl Render for DiscoveredModels {
                         .gap_3()
                         .child(
                             typography(
-                                div(),
+                                div().truncate(),
                                 TypographyRole::Caption,
                                 cx.global::<AppTheme>().style.default_size,
                                 cx,
                             )
+                            .flex_1()
+                            .min_w_0()
                             .text_color(cx.global::<AppTheme>().colors.text.secondary)
                             .child(localize_count("models.text.found_models", count)),
                         )
