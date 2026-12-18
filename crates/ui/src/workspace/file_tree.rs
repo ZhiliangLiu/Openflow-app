@@ -2027,6 +2027,10 @@ impl LeftSidebarPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(expected_epoch) = self.project_epoch.clone() else {
+            return;
+        };
+        let expected_generation = self.project_generation;
         let name = leaf_name(source);
         let stem_len = split_extension(name).0.len();
         let input = cx.new(|cx| {
@@ -2055,6 +2059,7 @@ impl LeftSidebarPanel {
             let input = input.clone();
             let panel = panel.clone();
             let source = source.clone();
+            let expected_epoch = expected_epoch.clone();
             AppDialog::new("file-tree-rename")
                 .variant(DialogVariant::Form)
                 .size(DialogSize::Small)
@@ -2082,7 +2087,15 @@ impl LeftSidebarPanel {
                     if !valid_rename(&source, &name) {
                         return false;
                     }
-                    panel.update(cx, |this, cx| this.rename_entry(&source, &name, cx));
+                    panel.update(cx, |this, cx| {
+                        this.rename_entry(
+                            &source,
+                            &name,
+                            expected_generation,
+                            expected_epoch.clone(),
+                            cx,
+                        )
+                    });
                     true
                 })
         });
@@ -2091,7 +2104,19 @@ impl LeftSidebarPanel {
         });
     }
 
-    fn rename_entry(&mut self, source: &str, name: &str, cx: &mut Context<Self>) {
+    fn rename_entry(
+        &mut self,
+        source: &str,
+        name: &str,
+        expected_generation: u64,
+        expected_epoch: app::ProjectEpoch,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project_generation != expected_generation
+            || self.project_epoch.as_ref() != Some(&expected_epoch)
+        {
+            return;
+        }
         let target = join_path(&directory_of(source, false), name);
         let (from, to) = match (
             app::WorkspacePath::parse(source),
@@ -2109,15 +2134,12 @@ impl LeftSidebarPanel {
         };
         let generation = self.project_generation;
         let handle = self.app_state.read(cx).handle().clone();
-        let Some(epoch) = self.project_epoch.clone() else {
-            return;
-        };
         let source = source.to_owned();
         let event_source = source.clone();
         let event_target = target.clone();
         cx.spawn(async move |this, cx| {
             let result = handle
-                .rename_project_entry_for_epoch(epoch, &from, &to)
+                .rename_project_entry_for_epoch(expected_epoch, &from, &to)
                 .await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {
@@ -2163,12 +2185,17 @@ impl LeftSidebarPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let Some(expected_epoch) = self.project_epoch.clone() else {
+            return;
+        };
+        let expected_generation = self.project_generation;
         let name = leaf_name(path).to_owned();
         let panel = cx.entity();
         let target = path.to_owned();
         window.open_app_dialog(cx, move |_, cx| {
             let panel = panel.clone();
             let target = target.clone();
+            let expected_epoch = expected_epoch.clone();
             let title = t!("file_tree.delete.title", name = name.clone()).into_owned();
             AppDialog::new("file-tree-delete")
                 .variant(DialogVariant::Destructive)
@@ -2199,14 +2226,32 @@ impl LeftSidebarPanel {
                 )
                 .on_confirm(move |_, _, cx| {
                     panel.update(cx, |this, cx| {
-                        this.delete_entry(&target, is_directory, cx);
+                        this.delete_entry(
+                            &target,
+                            is_directory,
+                            expected_generation,
+                            expected_epoch.clone(),
+                            cx,
+                        );
                     });
                     true
                 })
         });
     }
 
-    fn delete_entry(&mut self, path: &str, is_directory: bool, cx: &mut Context<Self>) {
+    fn delete_entry(
+        &mut self,
+        path: &str,
+        is_directory: bool,
+        expected_generation: u64,
+        expected_epoch: app::ProjectEpoch,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project_generation != expected_generation
+            || self.project_epoch.as_ref() != Some(&expected_epoch)
+        {
+            return;
+        }
         let target = match app::WorkspacePath::parse(path) {
             Ok(target) => target,
             Err(error) => {
@@ -2216,13 +2261,10 @@ impl LeftSidebarPanel {
         };
         let generation = self.project_generation;
         let handle = self.app_state.read(cx).handle().clone();
-        let Some(epoch) = self.project_epoch.clone() else {
-            return;
-        };
         let path = path.to_owned();
         cx.spawn(async move |this, cx| {
             let result = handle
-                .delete_project_entry_for_epoch(epoch, &target, is_directory)
+                .delete_project_entry_for_epoch(expected_epoch, &target, is_directory)
                 .await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| {

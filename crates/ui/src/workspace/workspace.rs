@@ -6285,6 +6285,7 @@ impl Render for WorkspaceShell {
                     this.creative_studio.update(cx, |panel, cx| {
                         panel.open_drawer(CreativeStudioDrawer::Closed, cx);
                     });
+                    this.sync_creative_drawer_left_collapse(cx);
                     cx.notify();
                 } else {
                     this.open_creative_drawer(CreativeStudioDrawer::RoughCutStrip, window, cx);

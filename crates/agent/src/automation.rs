@@ -1000,37 +1000,37 @@ async fn start_claimed(
         run_id = %run_handle.id(),
         task_id = %task_id
     );
-    let join = tokio::spawn(
-        async move {
-            if task_cancelled(&finish_inner, &task_id) {
-                cancel_run(&finish_inner, &control_run_id);
-            }
-            if let Err(error) = run_handle.start() {
-                logging::warn!(
-                    agent_run_id = %run_handle.id(),
-                    error.code = error.code(),
-                    "agent.automation_run_did_not_start"
-                );
-            }
-            let outcome = run_handle.completion().await;
-            finish_run(
-                finish_inner,
-                task_id,
-                record_run_id,
-                finish_run_id,
-                claimed_revision,
-                started_at,
-                outcome,
-            )
-            .await;
-        }
-        .instrument(span),
-    );
     {
         let mut manager = manager(&inner);
+        let join = tokio::spawn(
+            async move {
+                if task_cancelled(&finish_inner, &task_id) {
+                    cancel_run(&finish_inner, &control_run_id);
+                }
+                if let Err(error) = run_handle.start() {
+                    logging::warn!(
+                        agent_run_id = %run_handle.id(),
+                        error.code = error.code(),
+                        "agent.automation_run_did_not_start"
+                    );
+                }
+                let outcome = run_handle.completion().await;
+                finish_run(
+                    finish_inner,
+                    task_id,
+                    record_run_id,
+                    finish_run_id,
+                    claimed_revision,
+                    started_at,
+                    outcome,
+                )
+                .await;
+            }
+            .instrument(span),
+        );
         manager.active.insert(run_id, join);
+        manager.wake.notify_one();
     }
-    manager(&inner).wake.notify_one();
     ClaimOutcome::Started
 }
 

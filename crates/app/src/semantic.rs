@@ -3336,19 +3336,12 @@ impl AppHandle {
                 project_model::classify_project_path(path.as_str()).0
             }
         };
-        let rekey = match &request {
-            SemanticRenameRequest::Rename {
-                from,
-                to,
-            } => {
-                let target = match from {
-                    RenameSubject::Reference(target)
-                    | RenameSubject::ScopedReference { target, .. } => Some(target),
-                    RenameSubject::Canvas(_) => None,
-                    _ => None,
-                };
-                let root = target.and_then(|target| {
-                    target.root().filter(|root| {
+        let rekey_pairs: Vec<(NodeKey, NodeKey)> = match &request {
+            SemanticRenameRequest::Rename { from, to } => match from {
+                RenameSubject::Reference(target)
+                | RenameSubject::ScopedReference { target, .. } => target
+                    .root()
+                    .filter(|root| {
                         target.members().is_empty()
                             && *root != to
                             && snapshot
@@ -3358,9 +3351,34 @@ impl AppHandle {
                                     row.category() == project_model::SymbolCategory::GenerationNode
                                 })
                     })
-                });
-                root.map(|root| (root.clone(), to.clone()))
-            }
+                    .map(|root| {
+                        vec![(
+                            NodeKey::new(rename_scope.clone(), root.clone()),
+                            NodeKey::new(rename_scope.clone(), to.clone()),
+                        )]
+                    })
+                    .unwrap_or_default(),
+                RenameSubject::Canvas(canvas) if canvas != to => {
+                    let from_scope = SymbolScope::Canvas(canvas.clone());
+                    let to_scope = SymbolScope::Canvas(to.clone());
+                    snapshot
+                        .core()
+                        .rows_in_scope(&from_scope)
+                        .filter(|row| {
+                            row.members().is_empty()
+                                && row.category() == project_model::SymbolCategory::GenerationNode
+                        })
+                        .map(|row| {
+                            (
+                                NodeKey::new(from_scope.clone(), row.root().clone()),
+                                NodeKey::new(to_scope.clone(), row.root().clone()),
+                            )
+                        })
+                        .collect()
+                }
+                RenameSubject::Canvas(_) => Vec::new(),
+                _ => Vec::new(),
+            },
             SemanticRenameRequest::RepairLast { path, .. } => {
                 let evidence = semantic.repair_evidence(path);
                 let pair = evidence.and_then(|evidence| {
@@ -3372,9 +3390,15 @@ impl AppHandle {
                     Some((old, new))
                 });
                 if source_kind(path) == Some(SemanticSourceKind::Node) {
-                    pair
+                    pair.map(|(from, to)| {
+                        vec![(
+                            NodeKey::new(rename_scope.clone(), from),
+                            NodeKey::new(rename_scope.clone(), to),
+                        )]
+                    })
+                    .unwrap_or_default()
                 } else {
-                    None
+                    Vec::new()
                 }
             }
         };
@@ -3400,9 +3424,7 @@ impl AppHandle {
             }
             SemanticRenameRequest::RepairLast { .. } => None,
         };
-        if let Some((from, to)) = rekey {
-            let from_key = NodeKey::new(rename_scope.clone(), from);
-            let to_key = NodeKey::new(rename_scope, to);
+        for (from_key, to_key) in rekey_pairs {
             crate::media_generation::rekey_generation_ownership(
                 &workspace,
                 &self.0.media,

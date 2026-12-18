@@ -664,7 +664,10 @@ async fn run_loop(inner: &Arc<RuntimeInner>, input: &TemporaryRunInput) -> Tempo
                     },
                 };
             }
-            Some(_) | None => return TemporaryOutcome::failed(AgentError::RunFailed),
+            Some(_) | None => {
+                cancel_remaining_calls(input, &turn.calls, &mut tool_results);
+                return TemporaryOutcome::failed(AgentError::RunFailed);
+            }
         }
     }
 }
@@ -683,24 +686,46 @@ fn append_user(session: &TemporarySession, prompt: &str, images: &[providers::Me
 }
 
 fn append_assistant(session: &TemporarySession, selection: &ModelSelection, turn: &TemporaryTurn) {
+    let allow_replay = matches!(
+        turn.reason,
+        Some(providers::FinishReason::Stop | providers::FinishReason::ToolCalls)
+    );
     let blocks = turn
         .blocks
         .iter()
-        .map(|block| match block {
-            TemporaryBlock::Text { text, .. } => providers::MessageBlock::text(text),
+        .filter_map(|block| match block {
+            TemporaryBlock::Text { text, .. } => {
+                if text.is_empty() {
+                    None
+                } else {
+                    Some(providers::MessageBlock::text(text))
+                }
+            }
             TemporaryBlock::Thinking { text, replay, .. } => {
-                let replay = replay.clone().filter(|replay| {
-                    replay.provider_id == selection.provider_id
-                        && replay.protocol == selection.protocol
-                });
-                providers::MessageBlock::thinking(text, replay)
+                let replay = if allow_replay {
+                    replay.clone().filter(|replay| {
+                        replay.provider_id == selection.provider_id
+                            && replay.protocol == selection.protocol
+                    })
+                } else {
+                    None
+                };
+                if text.is_empty() && replay.is_none() {
+                    None
+                } else {
+                    Some(providers::MessageBlock::thinking(text, replay))
+                }
             }
             TemporaryBlock::ToolCall {
                 id,
                 name,
                 arguments,
                 ..
-            } => providers::MessageBlock::tool_call(id, name, arguments.clone()),
+            } => Some(providers::MessageBlock::tool_call(
+                id,
+                name,
+                arguments.clone(),
+            )),
         })
         .collect::<Vec<_>>();
     if blocks.is_empty() {
@@ -721,11 +746,22 @@ fn build_request(
     selection: &ModelSelection,
     tools: &[Arc<dyn crate::contracts::Tool>],
 ) -> providers::TextRequest {
-    let messages = session
+    let mut messages = session
         .history
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone();
+    for message in &mut messages {
+        for block in &mut message.blocks {
+            if let providers::MessageBlock::Thinking { replay, .. } = block
+                && replay.as_ref().is_some_and(|item| {
+                    item.provider_id != selection.provider_id || item.protocol != selection.protocol
+                })
+            {
+                *replay = None;
+            }
+        }
+    }
     let mut sections = vec![
         session
             .system_prompt
@@ -1551,6 +1587,10 @@ fn split_previous_summary(
 
 #[cfg(test)]
 mod tests {
+    use super::{
+        ModelSelection, Mutex, SessionHandle, TemporaryBlock, TemporarySession, TemporaryTurn,
+        WorkspaceId, append_assistant, build_request,
+    };
     use super::{TemporaryCall, TemporaryOutcome, temporary_tool_signature};
     use crate::contracts::{AgentError, RunOutcome};
     use serde_json::json;
@@ -1641,5 +1681,151 @@ mod tests {
         assert!(summary.is_none());
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].blocks.len(), 1);
+    }
+
+    #[test]
+    fn append_assistant_filters_empty_blocks_and_gates_reasoning_replay() {
+        let session = TemporarySession {
+            workspace: WorkspaceId::new(),
+            handle: SessionHandle::for_snapshot(),
+            system_prompt: None,
+            tool_names: Vec::new(),
+            client_tools: Vec::new(),
+            history: Mutex::new(Vec::new()),
+            active: Mutex::new(None),
+            starting: tokio::sync::Mutex::new(()),
+        };
+        let anthropic = ModelSelection::new(
+            "anthropic",
+            providers::Protocol::AnthropicMessages,
+            "claude",
+            100_000,
+            4_096,
+        );
+        let replay = providers::ReasoningReplay::new(
+            "anthropic",
+            providers::Protocol::AnthropicMessages,
+            json!({"signature": "sig-1"}),
+        );
+        let truncated = TemporaryTurn {
+            blocks: vec![
+                TemporaryBlock::Text {
+                    block_id: "t0".to_owned(),
+                    text: String::new(),
+                },
+                TemporaryBlock::Thinking {
+                    block_id: "th0".to_owned(),
+                    text: String::new(),
+                    replay: Some(replay.clone()),
+                },
+                TemporaryBlock::Thinking {
+                    block_id: "th1".to_owned(),
+                    text: "partial thought".to_owned(),
+                    replay: Some(replay.clone()),
+                },
+            ],
+            text: String::new(),
+            calls: Vec::new(),
+            reason: Some(providers::FinishReason::Length),
+        };
+        append_assistant(&session, &anthropic, &truncated);
+        let history = session.history.lock().expect("history");
+        assert_eq!(history.len(), 1);
+        assert_eq!(
+            history[0].blocks,
+            vec![providers::MessageBlock::thinking("partial thought", None)]
+        );
+        drop(history);
+
+        let clean = TemporaryTurn {
+            blocks: vec![
+                TemporaryBlock::Text {
+                    block_id: "t1".to_owned(),
+                    text: String::new(),
+                },
+                TemporaryBlock::Thinking {
+                    block_id: "th2".to_owned(),
+                    text: "thought".to_owned(),
+                    replay: Some(replay.clone()),
+                },
+                TemporaryBlock::Text {
+                    block_id: "t2".to_owned(),
+                    text: "answer".to_owned(),
+                },
+            ],
+            text: "answer".to_owned(),
+            calls: Vec::new(),
+            reason: Some(providers::FinishReason::Stop),
+        };
+        append_assistant(&session, &anthropic, &clean);
+        let history = session.history.lock().expect("history");
+        assert_eq!(history.len(), 2);
+        assert_eq!(
+            history[1].blocks,
+            vec![
+                providers::MessageBlock::thinking("thought", Some(replay)),
+                providers::MessageBlock::text("answer"),
+            ]
+        );
+    }
+
+    #[test]
+    fn build_request_strips_foreign_reasoning_replay_across_provider_switch() {
+        let session = TemporarySession {
+            workspace: WorkspaceId::new(),
+            handle: SessionHandle::for_snapshot(),
+            system_prompt: None,
+            tool_names: Vec::new(),
+            client_tools: Vec::new(),
+            history: Mutex::new(Vec::new()),
+            active: Mutex::new(None),
+            starting: tokio::sync::Mutex::new(()),
+        };
+        let anthropic = ModelSelection::new(
+            "anthropic",
+            providers::Protocol::AnthropicMessages,
+            "claude",
+            100_000,
+            4_096,
+        );
+        let openai = ModelSelection::new(
+            "openai",
+            providers::Protocol::OpenAiResponses,
+            "gpt-5",
+            100_000,
+            4_096,
+        );
+        let replay = providers::ReasoningReplay::new(
+            "anthropic",
+            providers::Protocol::AnthropicMessages,
+            json!({"signature": "sig-2"}),
+        );
+        let turn = TemporaryTurn {
+            blocks: vec![
+                TemporaryBlock::Thinking {
+                    block_id: "th".to_owned(),
+                    text: "thought".to_owned(),
+                    replay: Some(replay.clone()),
+                },
+                TemporaryBlock::Text {
+                    block_id: "t".to_owned(),
+                    text: "done".to_owned(),
+                },
+            ],
+            text: "done".to_owned(),
+            calls: Vec::new(),
+            reason: Some(providers::FinishReason::Stop),
+        };
+        append_assistant(&session, &anthropic, &turn);
+        let same_request = build_request(&session, &anthropic, &[]);
+        assert_eq!(
+            same_request.messages[0].blocks[0],
+            providers::MessageBlock::thinking("thought", Some(replay))
+        );
+        let switched_request = build_request(&session, &openai, &[]);
+        assert_eq!(
+            switched_request.messages[0].blocks[0],
+            providers::MessageBlock::thinking("thought", None)
+        );
     }
 }

@@ -3510,6 +3510,9 @@ impl SemanticCanvasPanel {
     }
 
     pub fn snapshot_set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        if !zoom.is_finite() {
+            return;
+        }
         self.viewport.zoom = zoom.clamp(
             app::Viewport::MIN_ZOOM as f32,
             app::Viewport::MAX_ZOOM as f32,
@@ -3529,6 +3532,9 @@ impl SemanticCanvasPanel {
     }
 
     pub fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
+        if !zoom.is_finite() {
+            return;
+        }
         self.viewport.zoom = zoom.clamp(0.2, 8.0);
         cx.notify();
     }
@@ -4451,9 +4457,13 @@ impl SemanticCanvasPanel {
             return;
         };
         let handle = self.app_state.read(cx).handle().clone();
+        let epoch = handle.project_epoch().ok();
         let key = NodeKey::new(scope, symbol);
         cx.spawn_in(window, async move |this, cx| {
             let result = handle.semantic_symbol_delete_impact(&key).await;
+            if handle.project_epoch().ok() != epoch {
+                return;
+            }
             if let Err(error) = this.update_in(cx, |panel, window, cx| match result {
                 Ok(impact) if impact.reference_count() == 0 => {
                     panel.delete_cards(vec![node.clone()], window, cx);
@@ -4477,6 +4487,8 @@ impl SemanticCanvasPanel {
         let display_name = impact.display_name().to_owned();
         let references = crate::format::integer(impact.reference_count() as i64);
         let panel = cx.weak_entity();
+        let handle = self.app_state.read(cx).handle().clone();
+        let epoch = handle.project_epoch().ok();
         let body = t!(
             "canvas.semantic.library_delete.body",
             name = display_name.clone(),
@@ -4491,6 +4503,8 @@ impl SemanticCanvasPanel {
         window.open_app_dialog(cx, move |_, _| {
             let delete_panel = panel.clone();
             let delete_node = node.clone();
+            let handle = handle.clone();
+            let epoch = epoch.clone();
             AppDialog::new("canvas-delete-generation-node")
                 .variant(DialogVariant::Destructive)
                 .size(DialogSize::Small)
@@ -4502,7 +4516,9 @@ impl SemanticCanvasPanel {
                         .primary(t!("canvas.semantic.library_delete.confirm")),
                 )
                 .on_confirm(move |_, window, cx| {
-                    if let Some(panel) = delete_panel.upgrade() {
+                    if let Some(panel) = delete_panel.upgrade()
+                        && handle.project_epoch().ok() == epoch
+                    {
                         let node = delete_node.clone();
                         panel.update(cx, |panel, cx| {
                             panel.delete_cards(vec![node], window, cx);
@@ -5406,12 +5422,17 @@ impl SemanticCanvasPanel {
             },
             _ => t!("canvas.semantic.generation.image").into_owned(),
         };
+        let expected_epoch = Some(epoch.clone());
+        let check_handle = self.app_state.read(cx).handle().clone();
         let mut request = app::SemanticGenerationNodeRequest::new(epoch, default_name, kind);
         if let Some(mode) = audio_mode {
             request = request.with_audio_mode(mode);
         }
         cx.spawn(async move |this, cx| {
             let result = actions.create_generation_node_and_mount(request, at).await;
+            if check_handle.project_epoch().ok() != expected_epoch {
+                return;
+            }
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| match result {
                     Ok(receipt) => {
@@ -5484,6 +5505,7 @@ impl SemanticCanvasPanel {
         } else {
             format!("@{{{}/{}#desc}}", entity_id.as_str(), variant_id.as_str())
         };
+        let expected_epoch = Some(epoch.clone());
         let mut request = app::SemanticGenerationNodeRequest::new(
             epoch,
             format!(
@@ -5513,9 +5535,13 @@ impl SemanticCanvasPanel {
         };
         let source_entity = entity_id.as_str().to_owned();
         let source_variant = Some(variant_id.as_str().to_owned());
+        let check_handle = handle.clone();
         let actions = self.actions(cx);
         cx.spawn(async move |this, cx| {
             let result = actions.create_generation_node_and_mount(request, at).await;
+            if check_handle.project_epoch().ok() != expected_epoch {
+                return;
+            }
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| match result {
                     Ok(receipt) => {
@@ -5681,11 +5707,16 @@ impl SemanticCanvasPanel {
         self.menu = None;
         let target = target_override.unwrap_or(pending.target);
         let node_address = pending.node.as_str().to_owned();
+        let handle = self.app_state.read(cx).handle().clone();
+        let epoch = handle.project_epoch().ok();
         let actions = self.actions(cx);
         cx.spawn(async move |this, cx| {
             let result = actions
                 .bind_role(pending.node, role.as_str(), &target)
                 .await;
+            if handle.project_epoch().ok() != epoch {
+                return;
+            }
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| match result {
                     Ok(()) => {
@@ -5710,11 +5741,16 @@ impl SemanticCanvasPanel {
         let Some(pending) = self.pending_prompt.take() else {
             return;
         };
+        let handle = self.app_state.read(cx).handle().clone();
+        let epoch = handle.project_epoch().ok();
         let actions = self.actions(cx);
         cx.spawn(async move |this, cx| {
             let result = actions
                 .append_prompt_reference(&pending.file, &pending.address)
                 .await;
+            if handle.project_epoch().ok() != epoch {
+                return;
+            }
             if let Some(this) = this.upgrade() {
                 this.update(cx, |panel, cx| match result {
                     Ok(_) => panel.reload(cx),

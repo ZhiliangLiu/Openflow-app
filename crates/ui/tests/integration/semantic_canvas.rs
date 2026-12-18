@@ -1338,7 +1338,11 @@ fn dropping_a_document_section_on_a_media_card_does_not_offer_prompt_append(
     });
     let target = window.update(|window, cx| {
         window.render_frame(cx);
-        window.find("semantic-card-shot").bounds().center()
+        let bounds = window.find("semantic-card-shot").bounds();
+        point(
+            bounds.origin.x + bounds.size.width * 0.75,
+            bounds.origin.y + bounds.size.height * 0.75,
+        )
     });
     window.update(|window, cx| window.drag(source_center, target, cx));
     window.run_until_parked();

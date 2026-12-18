@@ -1020,6 +1020,11 @@ impl PlaybackState {
         if let Some(state) = cx.try_global::<PlaybackState>() {
             return state.runtime.clone();
         }
+        if cx.is_test() {
+            return Self::install_with_backend(cx, |sink| {
+                Ok(Arc::new(app::playback::FakePlaybackBackend::new(sink)))
+            });
+        }
         Self::install_with_backend(cx, app::playback::native_backend)
     }
 

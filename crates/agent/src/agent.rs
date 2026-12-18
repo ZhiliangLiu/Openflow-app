@@ -113,6 +113,7 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
 ])
 .with_numeric_fields(&[
     "cache_hits",
+    "context_window",
     "line",
     "released_runs",
     "reloads",

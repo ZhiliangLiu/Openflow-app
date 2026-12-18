@@ -1246,11 +1246,11 @@ fn delete_backward_at_start(
     if matches!(blocks[index].content(), BlockContent::Table(_)) {
         return Ok(previous_block_leaf_end(blocks, index, caret).unwrap_or(caret));
     }
-    if index == 0 && caret.leaf == 0 {
-        return Ok(caret);
-    }
     if let Some(position) = lift_list_item(blocks, index, caret, double)? {
         return Ok(position);
+    }
+    if index == 0 && caret.leaf == 0 {
+        return Ok(caret);
     }
     if caret.leaf > 0 {
         let previous = caret.leaf - 1;
@@ -1988,15 +1988,10 @@ fn insert_fragment(
             })
             .collect::<Vec<String>>()
             .join("\n\n");
+        let inserted = Leaf::plain(&text);
+        let length = inserted.text.len();
         let target = leaf_mut_at(blocks, caret).ok_or(EditError::InvalidEdit)?;
-        let length = text.len();
-        target.splice(
-            caret.offset..caret.offset,
-            Leaf {
-                text: text.clone(),
-                ..Leaf::default()
-            },
-        )?;
+        target.splice(caret.offset..caret.offset, inserted)?;
         caret.offset += length;
         return Ok(caret);
     }
@@ -3022,5 +3017,56 @@ mod tests {
             .map(|leaf| leaf.text.clone())
             .collect();
         assert_eq!(remaining, vec!["second", "third"]);
+    }
+
+    #[test]
+    fn insert_fragment_into_code_block_strips_object_replacement() {
+        let mut document = open("```\nab\n```\n");
+        let caret = Position {
+            block: document.blocks[0].id,
+            leaf: 0,
+            offset: 1,
+        };
+        let fragment =
+            crate::parse::parse_fragment("x ![alt](img.png) y").expect("fragment parses");
+        let after = run(
+            &mut document,
+            Selection::caret(caret),
+            None,
+            EditOperation::InsertFragment(fragment),
+        );
+        let leaf = &document.blocks[0].content().leaves()[0];
+        assert_eq!(leaf.text, "ax  yb");
+        assert!(!leaf.text.contains(OBJECT_REPLACEMENT));
+        assert!(leaf.atoms.is_empty());
+        assert_eq!(after.selection_after.head.offset, 5);
+    }
+
+    #[test]
+    fn backspace_at_start_of_first_list_item_in_first_block_lifts_item() {
+        let mut document = open("- first\n- second\n");
+        let caret = Position {
+            block: document.blocks[0].id,
+            leaf: 0,
+            offset: 0,
+        };
+        let after = run(
+            &mut document,
+            Selection::caret(caret),
+            None,
+            EditOperation::Delete(Direction::Backward, Granularity::Grapheme),
+        );
+        assert_eq!(document.blocks.len(), 2);
+        let BlockContent::Paragraph(lifted) = document.blocks[0].content() else {
+            panic!("expected lifted paragraph");
+        };
+        assert_eq!(lifted.text, "first");
+        assert_eq!(after.selection_after.head.block, document.blocks[0].id);
+        assert_eq!(after.selection_after.head.leaf, 0);
+        assert_eq!(after.selection_after.head.offset, 0);
+        let BlockContent::List(remaining) = document.blocks[1].content() else {
+            panic!("expected remaining list");
+        };
+        assert_eq!(remaining.items.len(), 1);
     }
 }

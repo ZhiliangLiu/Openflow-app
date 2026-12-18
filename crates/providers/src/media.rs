@@ -1882,8 +1882,43 @@ fn validate_task_data(data: &ProviderTaskData) -> Result<(), ProviderError> {
     if let Some(remote_id) = &data.remote_id {
         validate_task_value(&Value::String(remote_id.clone()), 0)?;
     }
-    for value in data.extra.values() {
-        validate_task_value(value, 0)?;
+    validate_task_object(&data.extra, 0)?;
+    Ok(())
+}
+
+fn validate_task_object(
+    object: &serde_json::Map<String, Value>,
+    depth: usize,
+) -> Result<(), ProviderError> {
+    if depth > 32 {
+        return Err(ProviderError::invalid_config(
+            "task data must not exceed 32 levels",
+        ));
+    }
+    for (key, value) in object {
+        let normalized = key.replace(['-', '_'], "").to_ascii_lowercase();
+        if matches!(
+            normalized.as_str(),
+            "apikey"
+                | "secret"
+                | "token"
+                | "password"
+                | "authorization"
+                | "cookie"
+                | "credential"
+                | "privatekey"
+                | "accesskey"
+                | "accesstoken"
+                | "refreshtoken"
+                | "clientsecret"
+                | "bearertoken"
+                | "signature"
+        ) {
+            return Err(ProviderError::invalid_config(
+                "task data must not contain credentials",
+            ));
+        }
+        validate_task_value(value, depth + 1)?;
     }
     Ok(())
 }
@@ -1895,33 +1930,7 @@ fn validate_task_value(value: &Value, depth: usize) -> Result<(), ProviderError>
         ));
     }
     match value {
-        Value::Object(object) => {
-            for (key, value) in object {
-                let normalized = key.replace(['-', '_'], "").to_ascii_lowercase();
-                if matches!(
-                    normalized.as_str(),
-                    "apikey"
-                        | "secret"
-                        | "token"
-                        | "password"
-                        | "authorization"
-                        | "cookie"
-                        | "credential"
-                        | "privatekey"
-                        | "accesskey"
-                        | "accesstoken"
-                        | "refreshtoken"
-                        | "clientsecret"
-                        | "bearertoken"
-                        | "signature"
-                ) {
-                    return Err(ProviderError::invalid_config(
-                        "task data must not contain credentials",
-                    ));
-                }
-                validate_task_value(value, depth + 1)?;
-            }
-        }
+        Value::Object(object) => validate_task_object(object, depth)?,
         Value::Array(values) => {
             for value in values {
                 validate_task_value(value, depth + 1)?;
@@ -2360,5 +2369,16 @@ mod tests {
         assert!(message.contains("providers.parameter_invalid"), "{message}");
         assert!(message.contains("at params.duration"), "{message}");
         assert!(!message.contains("waves at sunset"), "{message}");
+    }
+
+    #[test]
+    fn validate_task_data_rejects_top_level_credential_keys() {
+        let mut extra = serde_json::Map::new();
+        extra.insert("apiKey".to_owned(), Value::String("plain-value".to_owned()));
+        let data = ProviderTaskData::new("remote-1").with_extra(extra);
+        assert!(matches!(
+            validate_task_data(&data),
+            Err(ProviderError::InvalidConfig { .. })
+        ));
     }
 }

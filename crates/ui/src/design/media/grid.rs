@@ -107,7 +107,6 @@ pub(crate) fn justify_rows(aspects: &[f32], available: f32, gap: f32) -> Vec<Jus
             let count = end - start + 1;
             let width = available - gap * (count as f32 - 1.);
             if width <= 0. {
-                end += 1;
                 break;
             }
             let height = width / candidate_sum;
@@ -135,7 +134,7 @@ pub(crate) fn justify_rows(aspects: &[f32], available: f32, gap: f32) -> Vec<Jus
         let trailing = end == aspects.len();
         let count = end - start;
         let fits = if sum > 0. {
-            (available - gap * (count as f32 - 1.)) / sum
+            ((available - gap * (count as f32 - 1.)) / sum).max(1.)
         } else {
             ROWS_TARGET_HEIGHT
         };
@@ -1922,5 +1921,19 @@ mod tests {
         let items: Vec<MediaItem> = Vec::new();
         assert_eq!(keyboard_target(&items, None), None);
         assert!(sorted_ids(&items).is_empty());
+    }
+
+    #[test]
+    fn justify_rows_handles_narrow_width_without_negative_height() {
+        let rows = justify_rows(&[0.01, 0.01, 0.01, 0.01], 31.0, 12.0);
+        assert!(!rows.is_empty());
+        let covered: usize = rows.iter().map(|row| row.end - row.start).sum();
+        assert_eq!(covered, 4);
+        for row in &rows {
+            assert!(row.height.is_finite() && row.height > 0.0);
+            for &width in &row.widths {
+                assert!(width.is_finite() && width > 0.0);
+            }
+        }
     }
 }

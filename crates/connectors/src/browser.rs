@@ -4499,6 +4499,9 @@ impl RealBackend {
             command.arg("--window-size=1280,800");
             command.arg(&proxy_server_arg);
             command.arg("--proxy-bypass-list=<-loopback>");
+            command.arg("--disable-webrtc");
+            command.arg("--force-webrtc-ip-handling-policy=disable_non_proxied_udp");
+            command.arg("--disable-quic");
             command.stdin(std::process::Stdio::null());
             command.stdout(std::process::Stdio::null());
             command.stderr(std::process::Stdio::null());

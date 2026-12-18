@@ -1,4 +1,4 @@
-use crate::compiler::{SelectorLabel, classify_path, resolve, resolve_in_scope};
+use crate::compiler::{SelectorLabel, classify_path, file_scope, resolve, resolve_in_scope};
 use crate::contracts::{
     Diagnostic, DiagnosticCode, MediaType, NodeKey, SemanticSnapshot, Severity, SourceLocation,
     SymbolCategory, SymbolId, SymbolRow, SymbolScope, Target, TextEdit, Usage, parse_id,
@@ -1554,6 +1554,16 @@ fn file_matches_diagnostic(
         })
 }
 
+fn resolved_parent_row<'a>(
+    snapshot: &'a SemanticSnapshot,
+    site_scope: &SymbolScope,
+    parent_address: &str,
+) -> Option<&'a SymbolRow> {
+    snapshot
+        .row_in_scope(site_scope, parent_address)
+        .or_else(|| snapshot.row_in_scope(&SymbolScope::Global, parent_address))
+}
+
 fn member_retarget_repairs(snapshot: &SemanticSnapshot, diagnostic: &Diagnostic) -> Vec<Repair> {
     if diagnostic.code() != DiagnosticCode::new("project_model.ref.member_missing") {
         return Vec::new();
@@ -1564,6 +1574,7 @@ fn member_retarget_repairs(snapshot: &SemanticSnapshot, diagnostic: &Diagnostic)
         if !file_matches_diagnostic(snapshot, path, diagnostic) {
             continue;
         }
+        let site_scope = file_scope(snapshot, path);
         for usage in usages {
             let offender = usage
                 .segments
@@ -1573,12 +1584,17 @@ fn member_retarget_repairs(snapshot: &SemanticSnapshot, diagnostic: &Diagnostic)
             if !offender {
                 continue;
             }
-            if resolve(snapshot, &usage.target).is_ok() {
+            if resolve_in_scope(snapshot, &site_scope, &usage.target).is_ok() {
                 continue;
             }
             let Some(parent_address) = raw_parent_address(&usage.target) else {
                 continue;
             };
+            let Some(parent_row) = resolved_parent_row(snapshot, &site_scope, &parent_address)
+            else {
+                continue;
+            };
+            let parent_scope = parent_row.scope().clone();
             let Some(text) = snapshot.text(path) else {
                 continue;
             };
@@ -1586,7 +1602,10 @@ fn member_retarget_repairs(snapshot: &SemanticSnapshot, diagnostic: &Diagnostic)
                 continue;
             };
             let mut best: Option<(u32, SymbolId)> = None;
-            for child in snapshot.symbols() {
+            for child in snapshot.rows_in_scope(&parent_scope) {
+                if !site_allows_row(&site_scope, child) {
+                    continue;
+                }
                 if !snapshot
                     .files
                     .get(child.file())
@@ -1656,6 +1675,7 @@ fn address_section_repairs(snapshot: &SemanticSnapshot, diagnostic: &Diagnostic)
         if !file_matches_diagnostic(snapshot, path, diagnostic) {
             continue;
         }
+        let site_scope = file_scope(snapshot, path);
         for usage in usages {
             if !usage
                 .segments
@@ -1665,13 +1685,14 @@ fn address_section_repairs(snapshot: &SemanticSnapshot, diagnostic: &Diagnostic)
             {
                 continue;
             }
-            if resolve(snapshot, &usage.target).is_ok() {
+            if resolve_in_scope(snapshot, &site_scope, &usage.target).is_ok() {
                 continue;
             }
             let Some(parent_address) = raw_parent_address(&usage.target) else {
                 continue;
             };
-            let Some(parent_row) = snapshot.row(&parent_address) else {
+            let Some(parent_row) = resolved_parent_row(snapshot, &site_scope, &parent_address)
+            else {
                 continue;
             };
             if parent_row.category() != SymbolCategory::Document {
@@ -1929,15 +1950,16 @@ pub fn plan_rename_in(
             address.push_str(member.as_str());
         }
         let parent = snapshot.row_in_scope(&target_scope, &address);
-        let colliding = snapshot.rows_in_scope(&target_scope).any(|row| {
-            row.address().starts_with(&format!("{address}/"))
-                && row
-                    .address()
-                    .get(address.len()..)
-                    .map_or(0, |rest| rest.matches('/').count())
-                    == 1
-                && row.members().last() == Some(to)
-        });
+        let colliding = to != &target.members()[index]
+            && snapshot.rows_in_scope(&target_scope).any(|row| {
+                row.address().starts_with(&format!("{address}/"))
+                    && row
+                        .address()
+                        .get(address.len()..)
+                        .map_or(0, |rest| rest.matches('/').count())
+                        == 1
+                    && row.members().last() == Some(to)
+            });
         if parent.is_none() || colliding {
             return Err(Diagnostic::new(
                 DiagnosticCode::DUPLICATE_ID,
@@ -2253,10 +2275,14 @@ mod tests {
 
     use crate::compiler::{parse_source, update_snapshot};
     use crate::contracts::{
-        CreativeDefaults, DiagnosticCode, SemanticSnapshot, SemanticUpdate, SourceFile,
+        CreativeDefaults, DiagnosticCode, SemanticSnapshot, SemanticUpdate, SourceFile, SymbolId,
+        SymbolScope, Target,
     };
 
-    use super::{CompletionItem, CompletionQuery, SearchForms, code_actions, complete};
+    use super::{
+        CompletionItem, CompletionQuery, RenameSubject, RepairAction, SearchForms, code_actions,
+        complete, plan_rename_in,
+    };
 
     fn snapshot_with_entities(entries: &[(&str, &str, &str)]) -> SemanticSnapshot {
         let mut update = SemanticUpdate::new().with_defaults(CreativeDefaults::default());
@@ -2686,6 +2712,85 @@ mod tests {
                 .flat_map(|repair| repair.edits.iter())
                 .all(|edit| edit.path == "canvases/main/nodes/shota.xml")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn member_retarget_repairs_does_not_suggest_member_from_other_canvas() -> Result<(), String> {
+        let alpha_clip = "<video-gen id=\"clip\" name=\"Clip A\"><params provider=\"studio\" model=\"video-preview\" /><prompt>Alpha</prompt><markers><marker id=\"intro\" name=\"Intro\" t=\"1s\" /></markers></video-gen>\n";
+        let beta_clip = "<video-gen id=\"clip\" name=\"Clip B\"><params provider=\"studio\" model=\"video-preview\" /><prompt>Beta</prompt><markers><marker id=\"outro\" name=\"Outro\" t=\"2s\" /></markers></video-gen>\n";
+        let alpha_shot = "<image-gen id=\"shot\" name=\"Shot\"><params provider=\"studio\" model=\"image-preview\" /><prompt>@{clip/outr}</prompt></image-gen>\n";
+        let snapshot = update_snapshot(
+            None,
+            SemanticUpdate::new()
+                .with_defaults(CreativeDefaults::default())
+                .with_file(parse_source(
+                    SourceFile::new(
+                        "canvases/alpha/nodes/clip.xml".to_owned(),
+                        "rev-1".to_owned(),
+                        Arc::from(alpha_clip.as_bytes()),
+                    ),
+                    None,
+                ))
+                .with_file(parse_source(
+                    SourceFile::new(
+                        "canvases/beta/nodes/clip.xml".to_owned(),
+                        "rev-1".to_owned(),
+                        Arc::from(beta_clip.as_bytes()),
+                    ),
+                    None,
+                ))
+                .with_file(parse_source(
+                    SourceFile::new(
+                        "canvases/alpha/nodes/shot.xml".to_owned(),
+                        "rev-1".to_owned(),
+                        Arc::from(alpha_shot.as_bytes()),
+                    ),
+                    None,
+                )),
+        );
+        let diagnostic = snapshot
+            .diagnostics("canvases/alpha/nodes/shot.xml")
+            .iter()
+            .find(|item| item.code() == DiagnosticCode::new("project_model.ref.member_missing"))
+            .ok_or_else(|| "missing member_missing diagnostic".to_owned())?;
+        let repairs = code_actions(&snapshot, diagnostic);
+        assert!(!repairs.iter().any(|repair| {
+            matches!(
+                &repair.action,
+                RepairAction::RetargetMember { to, .. } if to.as_str() == "outro"
+            )
+        }));
+        Ok(())
+    }
+
+    #[test]
+    fn plan_rename_in_allows_noop_member_rename() -> Result<(), String> {
+        let entity = "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Default\"><desc>Default</desc></variant><variant id=\"rain\" name=\"Rain\"><desc>Rain</desc></variant></entity>\n";
+        let snapshot = update_snapshot(
+            None,
+            SemanticUpdate::new()
+                .with_defaults(CreativeDefaults::default())
+                .with_file(parse_source(
+                    SourceFile::new(
+                        "entities/hero.xml".to_owned(),
+                        "rev-1".to_owned(),
+                        Arc::from(entity.as_bytes()),
+                    ),
+                    None,
+                )),
+        );
+        let target = Target::parse("hero/rain").map_err(|error| format!("{error:?}"))?;
+        let to = SymbolId::parse("rain").map_err(|error| format!("{error:?}"))?;
+        let plan = plan_rename_in(
+            &snapshot,
+            &SymbolScope::Global,
+            &RenameSubject::Reference(target),
+            &to,
+        )
+        .map_err(|error| format!("{error:?}"))?;
+        assert_eq!(plan.to(), &to);
+        assert!(!plan.files.is_empty());
         Ok(())
     }
 }

@@ -986,9 +986,9 @@ async fn malformed_catalog_and_unknown_staging_leave_stable_failures() {
         )
         .await
         .expect_err("unknown staging token");
-    assert_eq!(error.code().as_str(), "providers.result_unknown");
+    assert_eq!(error.code().as_str(), "providers.task_failed");
     let record = record_value(&handle, &task).await;
-    assert_eq!(record["state"], "resultUnknown");
+    assert_eq!(record["state"], "failed");
     assert_eq!(record["checkpoint"]["providerData"]["remoteId"], "task-1");
     assert_eq!(record["candidates"].as_array().map(Vec::len), Some(0));
     let resubmitted = handle

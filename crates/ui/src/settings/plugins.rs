@@ -291,6 +291,7 @@ impl PluginsSettingsPage {
         if self.snapshot.is_none() {
             self.load = PluginPageLoad::Loading;
         }
+        self.pending = None;
         self.error = None;
         let locale = rust_i18n::locale().to_string();
         self.locale = locale.clone();
@@ -314,6 +315,7 @@ impl PluginsSettingsPage {
                     match result {
                         Ok(view) => page.accept_snapshot(view, window, cx),
                         Err(error) => {
+                            page.pending = None;
                             page.load = PluginPageLoad::Failed;
                             page.error = Some(PluginPageError::from_app(&error));
                             cx.notify();

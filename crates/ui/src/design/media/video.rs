@@ -1567,7 +1567,7 @@ mod tests {
                 cx.notify();
             });
         });
-        drop(player);
+        window.update(|_, _| drop(player));
         window.run_until_parked();
         window.update(|_, cx| {
             assert!(runtime.read(cx).session(video_session).is_none());
@@ -1578,7 +1578,7 @@ mod tests {
         let audio_session = window
             .update(|_, cx| audio.read(cx).session())
             .expect("audio session");
-        drop(audio);
+        window.update(|_, _| drop(audio));
         window.run_until_parked();
         window.update(|_, cx| {
             assert!(runtime.read(cx).session(audio_session).is_none());

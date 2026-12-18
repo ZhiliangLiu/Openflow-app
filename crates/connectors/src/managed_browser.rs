@@ -252,7 +252,7 @@ pub fn canonical_origin(
     allow_loopback_for_testing: bool,
 ) -> Result<String, ConnectorError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_URL_LENGTH || trimmed.contains('*') {
+    if trimmed.is_empty() || trimmed.len() > MAX_URL_LENGTH {
         return Err(ConnectorError::invalid_request());
     }
     let parsed = Url::parse(trimmed).map_err(|_| ConnectorError::invalid_request())?;
@@ -264,6 +264,9 @@ pub fn canonical_origin(
         .host_str()
         .ok_or_else(ConnectorError::invalid_request)?
         .to_ascii_lowercase();
+    if host.contains('*') {
+        return Err(ConnectorError::invalid_request());
+    }
     let is_loopback =
         host == "127.0.0.1" || host == "localhost" || host == "[::1]" || host == "::1";
     let port = match scheme {
@@ -2929,5 +2932,16 @@ mod tests {
         let text = String::from_utf8_lossy(&response);
         assert!(text.starts_with("HTTP/1.1 403 Forbidden"));
         proxy.stop().await;
+    }
+
+    #[test]
+    fn canonical_origin_allows_wildcard_in_query_but_rejects_wildcard_host() {
+        assert_eq!(
+            canonical_origin("https://app.example.com/search?filter=*.png", false)
+                .ok()
+                .as_deref(),
+            Some("https://app.example.com")
+        );
+        assert!(canonical_origin("https://*.example.com/", false).is_err());
     }
 }

@@ -424,6 +424,7 @@ impl CreativeStudioPanel {
     pub fn toggle_drawer(&mut self, drawer: CreativeStudioDrawer, cx: &mut Context<Self>) {
         if self.state.active_drawer == drawer {
             self.state.active_drawer = CreativeStudioDrawer::Closed;
+            cx.emit(CreativeStudioEvent::CloseDrawer);
         } else {
             self.request_drawer(drawer, cx);
         }

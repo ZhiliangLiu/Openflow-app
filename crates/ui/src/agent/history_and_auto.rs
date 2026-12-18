@@ -624,9 +624,11 @@ impl HistoryView {
         let view = cx.weak_entity();
         let generation = self.session_generation;
         let handle = self.app_state.read(cx).handle().clone();
+        let epoch = handle.project_epoch().ok();
         window.open_app_dialog(cx, move |_, _| {
             let view = view.clone();
             let handle = handle.clone();
+            let epoch = epoch.clone();
             let file = file.clone();
             AppDialog::new("agent-history-delete")
                 .variant(DialogVariant::Destructive)
@@ -639,7 +641,13 @@ impl HistoryView {
                         .primary(t!("agent.history.delete")),
                 )
                 .on_confirm(move |_, _, cx| {
-                    spawn_delete(view.clone(), handle.clone(), file.clone(), generation, cx);
+                    let still_current = handle.project_epoch().ok() == epoch
+                        && view
+                            .upgrade()
+                            .is_some_and(|entity| entity.read(cx).session_generation == generation);
+                    if still_current {
+                        spawn_delete(view.clone(), handle.clone(), file.clone(), generation, cx);
+                    }
                     true
                 })
         });
