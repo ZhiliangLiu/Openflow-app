@@ -46,8 +46,7 @@ use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{
     DecodeTier, ImageMetadata, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest,
 };
-use crate::design::media::card::frame_presentation;
-use crate::design::media::extract::ExtractionService;
+use crate::design::media::extract::{ExtractionService, semantic_thumbnail_presentation};
 use crate::design::media::frame::{
     MediaBadge, MediaFit, MediaFrame, MediaItem, MediaSource, MediaState, type_label,
 };
@@ -6232,20 +6231,6 @@ fn compiled_prompt_text_view_style(cx: &App) -> TextViewStyle {
 fn fenced_markdown(text: &str) -> String {
     let fence = fence_for(text);
     format!("{fence}\n{text}\n{fence}")
-}
-
-fn semantic_thumbnail_presentation(
-    request: &ThumbnailRequest,
-    thumbnails: &Entity<ThumbnailCache>,
-    extraction: &Entity<ExtractionService>,
-    cx: &App,
-) -> ThumbnailPresentation {
-    if request.item.asset_type() == app::AssetType::Video
-        && let Some(poster) = extraction.read(cx).poster(&request.item)
-    {
-        return frame_presentation(&poster);
-    }
-    thumbnails.read(cx).presentation(request)
 }
 
 #[derive(Clone)]
