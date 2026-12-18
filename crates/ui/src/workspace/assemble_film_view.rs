@@ -199,7 +199,7 @@ pub struct AssembleFilmPanel {
 }
 
 impl AssembleFilmPanel {
-    pub fn new(app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(app_state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let handle = app_state.read(cx).handle().clone();
         let cache = cx.new(|cx| ThumbnailCache::new(handle.clone(), THUMBNAIL_CACHE_BYTES, cx));
         let extractor = ExtractionService::ensure(cx, Some(handle));

@@ -13,7 +13,6 @@ use theme::AppTheme;
 
 use crate::design::{
     InlineAlert, InputField, StatusBadge, StatusTone, Surface, SurfaceVariant, action_button,
-    typography,
 };
 use crate::format;
 

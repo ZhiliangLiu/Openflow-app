@@ -7076,7 +7076,6 @@ fn semantic_card_thumbnail(
                     extraction,
                     measured,
                     perf,
-                    window,
                     cx,
                 )),
                 app::AssetType::Image => Some(semantic_generation_frame(
@@ -7112,7 +7111,6 @@ fn semantic_generation_video_frame(
     extraction: &Entity<ExtractionService>,
     measured: CanvasThumbnails,
     perf: &CanvasPerf,
-    window: &Window,
     cx: &App,
 ) -> AnyElement {
     let theme = SharedAppTheme::get(cx);

@@ -556,10 +556,6 @@ fn panel_slot_present(transition: PanelTransition, progress: f32, include_settle
     }
 }
 
-fn overlay_present(transition: PanelTransition, progress: f32) -> bool {
-    panel_slot_present(transition, progress, false)
-}
-
 fn slot_extent(extent: Pixels, progress: f32) -> Pixels {
     px(f32::from(extent) * progress.clamp(0., 1.))
 }
@@ -1325,7 +1321,7 @@ mod tests {
 
     use super::{
         AppSplit, PanelFit, PanelTransition, PersistHandler, SplitPanel, divider_index, fit_panels,
-        live_panel_width, overlay_present, panel_motion_spec, panel_transition, reset_target,
+        live_panel_width, panel_motion_spec, panel_slot_present, panel_transition, reset_target,
         schedule_persist, slot_extent,
     };
 
@@ -1492,12 +1488,12 @@ mod tests {
 
     #[test]
     fn entering_overlay_mounts_on_frame_zero_and_exiting_unmounts_once_hidden() {
-        assert!(overlay_present(PanelTransition::Entering, 0.));
-        assert!(overlay_present(PanelTransition::Entering, 0.5));
-        assert!(overlay_present(PanelTransition::Exiting, 0.5));
-        assert!(!overlay_present(PanelTransition::Exiting, 0.));
-        assert!(!overlay_present(PanelTransition::SettledHidden, 0.));
-        assert!(!overlay_present(PanelTransition::SettledVisible, 1.));
+        assert!(panel_slot_present(PanelTransition::Entering, 0., false));
+        assert!(panel_slot_present(PanelTransition::Entering, 0.5, false));
+        assert!(panel_slot_present(PanelTransition::Exiting, 0.5, false));
+        assert!(!panel_slot_present(PanelTransition::Exiting, 0., false));
+        assert!(!panel_slot_present(PanelTransition::SettledHidden, 0., false));
+        assert!(!panel_slot_present(PanelTransition::SettledVisible, 1., false));
     }
 
     #[test]

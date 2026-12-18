@@ -389,7 +389,7 @@ impl WorkspaceShell {
         let mini_player_visible = mini_player.read(cx).visible(cx);
         let history = cx.new(|cx| ProjectHistoryPanel::new(app_state.clone(), window, cx));
         let trash = cx.new(|cx| ProjectTrashPanel::new(app_state.clone(), window, cx));
-        let assemble_film = cx.new(|cx| AssembleFilmPanel::new(app_state.clone(), window, cx));
+        let assemble_film = cx.new(|cx| AssembleFilmPanel::new(app_state.clone(), cx));
         let inline_prompt = cx.new(|cx| CanvasInlinePromptPanel::new(window, cx));
         let template_preview = cx.new(|cx| TemplatePreviewPanel::new(app_state.clone(), cx));
         let search_for_subscription = search.clone();

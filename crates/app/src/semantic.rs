@@ -91,17 +91,6 @@ const PROJECT_FILE_DIRECTORIES: [&str; 1] = [".openflow/trash"];
 const CREATED_PARENT_DIRECTORIES: [&str; 2] = ["media", ".openflow"];
 const MAXIMUM_SOURCE_DEPTH: u32 = 32;
 
-pub(crate) fn node_key_text(key: &NodeKey) -> String {
-    key.to_string()
-}
-
-pub(crate) fn parse_node_key_text(value: &str) -> Option<NodeKey> {
-    let (scope, id) = value.split_once("::")?;
-    let scope = SymbolScope::parse(scope).ok()?;
-    let id = SymbolId::parse(id).ok()?;
-    Some(NodeKey::new(scope, id))
-}
-
 fn is_os_metadata_name(name: &str) -> bool {
     matches!(
         name,

@@ -208,7 +208,7 @@ pub(crate) fn open_playback_preview_dialog(
     let preview = cx.new(|cx| PlaybackPreview::new(kind, player_id, source, window, cx));
     let theme = cx.global::<AppTheme>().clone();
     let height = window.viewport_size().height * PREVIEW_CONTENT_HEIGHT_RATIO;
-    window.open_app_dialog(cx, move |window, cx| {
+    window.open_app_dialog(cx, move |window, _cx| {
         let preview = preview.clone();
         let close_preview = preview.clone();
         AppDialog::new(dialog_id.clone())
