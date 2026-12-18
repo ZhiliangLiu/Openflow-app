@@ -359,7 +359,7 @@ impl AssembleFilmPanel {
             AssetType::Video,
         );
         stored_duration_ms
-            .map(Duration::from_millis)
+            .map(duration_from_milliseconds)
             .or_else(|| frames.posters.service.read(cx).duration(&item))
     }
 
@@ -418,7 +418,7 @@ impl AssembleFilmPanel {
                 })),
             );
         }
-        ScrollRegion::new("assemble-film-clips").child(list).into_any_element()
+        list.into_any_element()
     }
 
     fn render_missing_video(
@@ -474,6 +474,13 @@ impl AssembleFilmPanel {
     }
 }
 
+fn duration_from_milliseconds(milliseconds: u64) -> Duration {
+    Duration::new(
+        milliseconds / 1000,
+        ((milliseconds % 1000) * 1_000_000) as u32,
+    )
+}
+
 fn studio_media_source(path: Option<&str>) -> MediaSource {
     path.and_then(|path| {
         let path = WorkspacePath::parse(path).ok()?;
@@ -507,6 +514,8 @@ impl Render for AssembleFilmPanel {
         };
         let theme = cx.global::<AppTheme>();
         let space = theme.style.space.clone();
+        let border_width = theme.style.border.width;
+        let border_color = theme.colors.border.subtle;
         let timeline = self.state.timeline.clone();
         let total_duration_ms = timeline
             .as_ref()
@@ -531,7 +540,7 @@ impl Render for AssembleFilmPanel {
         let summary = t!(
             "assemble_film.summary",
             clips = clip_count,
-            duration = format::media_duration(Duration::from_millis(total_duration_ms))
+            duration = format::media_duration(duration_from_milliseconds(total_duration_ms))
         )
         .to_string();
         let has_clips = clip_count > 0;
@@ -599,8 +608,8 @@ impl Render for AssembleFilmPanel {
                     .justify_end()
                     .gap(space.control_gap)
                     .pt(space.control_gap)
-                    .border_t(theme.style.border.width)
-                    .border_color(theme.colors.border.subtle)
+                    .border_t(border_width)
+                    .border_color(border_color)
                     .when(rendering, |row| {
                         row.child(
                             action_button("assemble-film-cancel", true, cx)

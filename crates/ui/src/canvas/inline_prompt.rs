@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use app::CreativeWorkflowService;
 use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Size as ControlSize, Sizable as _};
 use gpui_kit::prelude::FluentBuilder;

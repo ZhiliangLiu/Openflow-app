@@ -1406,9 +1406,9 @@ impl TranscriptModel {
             ),
             app::ChecklistItem::new(
                 if zh {
-                    "生成候选镜头并导入看片灯箱"
+                    "生成候选镜头并审看"
                 } else {
-                    "Generate candidate takes for Lightbox triage"
+                    "Generate and review candidate takes"
                 },
                 app::ChecklistStatus::Pending,
             ),

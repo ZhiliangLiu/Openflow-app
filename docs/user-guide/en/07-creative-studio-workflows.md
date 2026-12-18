@@ -21,7 +21,7 @@ The panel header shows `{clips} clips · {duration}`. Each clip row shows its vi
 3. While rendering, Openflow shows progress on the button and offers `Cancel` to stop the render.
 4. When rendering finishes, Openflow saves the MP4 at `media/outputs/<project-name>-<YYYYMMDD-HHMMSS>.mp4`, opens it in the **Media viewer**, and shows a success toast with a `Show in Finder` action.
 
-The project name is sanitized for use as a file name; if it contains no usable characters, the file name uses `film` instead. Rendering requires FFmpeg and FFprobe. Openflow uses FFmpeg and FFprobe from your system PATH and, on macOS, also from `/opt/homebrew/bin`, `/usr/local/bin`, and `/opt/local/bin`; if either tool is not found, rendering stops with an `FFmpeg was not found` message.
+The project name is sanitized for use as a file name; if it contains no usable characters, the file name uses `film` instead. If a file with that name already exists, a numeric suffix such as `-2` is appended before `.mp4`. Rendering requires FFmpeg and FFprobe. Openflow uses FFmpeg and FFprobe from your system PATH and, on macOS, also from `/opt/homebrew/bin`, `/usr/local/bin`, and `/opt/local/bin`; if either tool is not found, rendering stops with an `FFmpeg was not found` message.
 
 If the current canvas has no video generation nodes, the panel shows the empty state `No video shots yet`.
 

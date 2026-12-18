@@ -7,7 +7,7 @@ use app::{
     ViewPatch, WorkspacePath,
 };
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{AppContext as _, Entity, TestAppContext, px, size};
+use gpui_kit::{AppContext as _, TestAppContext, px, size};
 use theme::{ThemePreference, ThemeRegistry};
 use ui::state::{AppState, UiPreferences};
 use ui::workspace::WorkspaceShell;

@@ -53,10 +53,20 @@ pub fn assemble_film_timestamp(now: DateTime<Local>) -> String {
 }
 
 pub fn assemble_film_output_relative_path(project_name: &str, timestamp: &str) -> String {
-    format!(
-        "media/outputs/{}-{timestamp}.mp4",
-        sanitize_film_file_stem(project_name)
-    )
+    assemble_film_output_relative_path_with_suffix(project_name, timestamp, 1)
+}
+
+fn assemble_film_output_relative_path_with_suffix(
+    project_name: &str,
+    timestamp: &str,
+    suffix: u32,
+) -> String {
+    let stem = sanitize_film_file_stem(project_name);
+    if suffix <= 1 {
+        format!("media/outputs/{stem}-{timestamp}.mp4")
+    } else {
+        format!("media/outputs/{stem}-{timestamp}-{suffix}.mp4")
+    }
 }
 
 impl AppHandle {
@@ -86,13 +96,10 @@ impl AppHandle {
         }
 
         let timestamp = assemble_film_timestamp(Local::now());
-        let final_relative = assemble_film_output_relative_path(&project_name, &timestamp);
         let batch = new_batch_id();
         let temp_relative = format!("media/outputs/.assemble-film-{batch}.tmp.mp4");
         let temp_workspace_path = WorkspacePath::parse(&temp_relative)?;
-        let final_workspace_path = WorkspacePath::parse(&final_relative)?;
         let temp_path = validate_project_output_path(&root_path, Path::new(&temp_relative))?;
-        validate_project_output_path(&root_path, Path::new(&final_relative))?;
         let width = timeline.width;
         let height = timeline.height;
         let fps = timeline.fps;
@@ -108,6 +115,9 @@ impl AppHandle {
                     let renderer = FfmpegRenderer::new(tools.ffmpeg, tools.ffprobe);
                     let mut resolved = segments;
                     for (index, segment) in resolved.iter_mut().enumerate() {
+                        if render_cancel.is_cancelled() {
+                            return Err(app_error("app.cancelled"));
+                        }
                         let duration = match clip_durations.get(index).copied().flatten() {
                             Some(duration) => duration,
                             None => renderer
@@ -135,14 +145,41 @@ impl AppHandle {
             discard_render_temp(&workspace, &temp_relative).await;
             return Err(error);
         }
-        if let Err(error) = workspace
-            .rename(&temp_workspace_path, &final_workspace_path)
-            .await
-        {
-            discard_render_temp(&workspace, &temp_relative).await;
-            return Err(error.into());
+        let mut suffix = 1u32;
+        loop {
+            let final_relative =
+                assemble_film_output_relative_path_with_suffix(&project_name, &timestamp, suffix);
+            let final_workspace_path = match WorkspacePath::parse(&final_relative) {
+                Ok(path) => path,
+                Err(error) => {
+                    discard_render_temp(&workspace, &temp_relative).await;
+                    return Err(error.into());
+                }
+            };
+            if let Err(error) =
+                validate_project_output_path(&root_path, Path::new(&final_relative))
+            {
+                discard_render_temp(&workspace, &temp_relative).await;
+                return Err(error);
+            }
+            match workspace
+                .rename(&temp_workspace_path, &final_workspace_path)
+                .await
+            {
+                Ok(()) => return Ok(final_workspace_path),
+                Err(WorkspaceError::AlreadyExists) => {
+                    let Some(next) = suffix.checked_add(1) else {
+                        discard_render_temp(&workspace, &temp_relative).await;
+                        return Err(app_error("media.render_failed"));
+                    };
+                    suffix = next;
+                }
+                Err(error) => {
+                    discard_render_temp(&workspace, &temp_relative).await;
+                    return Err(error.into());
+                }
+            }
         }
-        Ok(final_workspace_path)
     }
 }
 
@@ -333,6 +370,7 @@ mod tests {
         assert_eq!(sanitize_film_file_stem("..."), "film");
         assert_eq!(sanitize_film_file_stem("___"), "film");
         assert_eq!(sanitize_film_file_stem("My_Film-01"), "My_Film-01");
+        assert_eq!(sanitize_film_file_stem("雨夜 / 客栈"), "雨夜-客栈");
 
         let now = Local
             .with_ymd_and_hms(2026, 3, 4, 5, 6, 7)
@@ -346,6 +384,14 @@ mod tests {
         assert_eq!(
             assemble_film_output_relative_path("", "20260304-050607"),
             "media/outputs/film-20260304-050607.mp4"
+        );
+        assert_eq!(
+            assemble_film_output_relative_path_with_suffix(
+                "Night / Courier",
+                "20260304-050607",
+                2
+            ),
+            "media/outputs/Night-Courier-20260304-050607-2.mp4"
         );
     }
 

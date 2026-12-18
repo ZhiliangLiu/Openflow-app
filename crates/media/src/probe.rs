@@ -175,10 +175,10 @@ impl FfmpegRenderer {
             .spawn()
             .map_err(|error| {
                 logging::warn!(
-                    operation = "render_rough_cut",
+                    operation = "render_assembled_film",
                     error.code = "media.encode_failed",
                     duration_ms = started.elapsed().as_millis() as u64,
-                    "media.render_rough_cut_failed"
+                    "media.render_assembled_film_failed"
                 );
                 MediaProbeError::IoFailure(error.to_string())
             })?;
@@ -208,10 +208,10 @@ impl FfmpegRenderer {
                 }
                 if !matches!(error, MediaProbeError::Cancelled) {
                     logging::warn!(
-                        operation = "render_rough_cut",
+                        operation = "render_assembled_film",
                         error.code = "media.encode_failed",
                         duration_ms = started.elapsed().as_millis() as u64,
-                        "media.render_rough_cut_failed"
+                        "media.render_assembled_film_failed"
                     );
                 }
                 return Err(error);
@@ -222,10 +222,10 @@ impl FfmpegRenderer {
                 remove_partial_output(output_path);
             }
             logging::warn!(
-                operation = "render_rough_cut",
+                operation = "render_assembled_film",
                 error.code = "media.encode_failed",
                 duration_ms = started.elapsed().as_millis() as u64,
-                "media.render_rough_cut_failed"
+                "media.render_assembled_film_failed"
             );
             return Err(MediaProbeError::CommandFailed {
                 tool: "ffmpeg".into(),
@@ -239,10 +239,10 @@ impl FfmpegRenderer {
                     remove_partial_output(output_path);
                 }
                 logging::warn!(
-                    operation = "render_rough_cut",
+                    operation = "render_assembled_film",
                     error.code = "media.encode_failed",
                     duration_ms = started.elapsed().as_millis() as u64,
-                    "media.render_rough_cut_failed"
+                    "media.render_assembled_film_failed"
                 );
                 return Err(MediaProbeError::IoFailure(error.to_string()));
             }
@@ -252,10 +252,10 @@ impl FfmpegRenderer {
                 remove_partial_output(output_path);
             }
             logging::warn!(
-                operation = "render_rough_cut",
+                operation = "render_assembled_film",
                 error.code = "media.encode_failed",
                 duration_ms = started.elapsed().as_millis() as u64,
-                "media.render_rough_cut_failed"
+                "media.render_assembled_film_failed"
             );
             return Err(MediaProbeError::CommandFailed {
                 tool: "ffmpeg".into(),
@@ -263,11 +263,11 @@ impl FfmpegRenderer {
             });
         }
         logging::info!(
-            operation = "render_rough_cut",
+            operation = "render_assembled_film",
             count = segments.len() as u64,
             bytes = metadata.len(),
             duration_ms = started.elapsed().as_millis() as u64,
-            "media.render_rough_cut_completed"
+            "media.render_assembled_film_completed"
         );
         Ok(output_path.to_path_buf())
     }

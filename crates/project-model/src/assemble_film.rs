@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-use crate::contracts::{GenerationKind, MediaType, NodeKey, SemanticSnapshot, SymbolId};
+use crate::contracts::{MediaType, NodeKey, SemanticSnapshot, SymbolId};
+use crate::schema::GenerationKind;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FilmClip {
@@ -45,7 +46,6 @@ impl FilmTimeline {
             let title = row.display_name().to_owned();
             let key = NodeKey::new(row.scope().clone(), row.root().clone());
             let adopted_video = snapshot
-                .core()
                 .output_media_in(&key)
                 .filter(|(_, media_type)| *media_type == MediaType::Video)
                 .map(|(path, _)| path.to_owned());
@@ -57,7 +57,6 @@ impl FilmTimeline {
                 continue;
             };
             let duration_ms = snapshot
-                .core()
                 .facts()
                 .get(&visual_path)
                 .and_then(|entry| entry.duration())

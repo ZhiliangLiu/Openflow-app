@@ -21,7 +21,7 @@
 3. 渲染期间按钮显示进度，并提供`取消`按钮以停止渲染。
 4. 渲染完成后，Openflow 会将 MP4 保存到 `media/outputs/<project-name>-<YYYYMMDD-HHMMSS>.mp4`，在**媒体查看器**中打开成片，并显示带`在 Finder 中显示`操作的提示。
 
-项目名称会清理为安全的文件名；如果清理后没有可用字符，文件名改用 `film`。拼接成片需要本地 FFmpeg 与 FFprobe。Openflow 会使用系统 PATH 以及 macOS 上 `/opt/homebrew/bin`、`/usr/local/bin`、`/opt/local/bin` 中的 FFmpeg 与 FFprobe；若任一工具未找到，渲染会停止并显示`找不到 FFmpeg`提示。
+项目名称会清理为安全的文件名；如果清理后没有可用字符，文件名改用 `film`。如果同名文件已存在，会在 `.mp4` 前追加 `-2` 之类的数字后缀。拼接成片需要本地 FFmpeg 与 FFprobe。Openflow 会使用系统 PATH 以及 macOS 上 `/opt/homebrew/bin`、`/usr/local/bin`、`/opt/local/bin` 中的 FFmpeg 与 FFprobe；若任一工具未找到，渲染会停止并显示`找不到 FFmpeg`提示。
 
 如果当前画布没有任何视频生成节点，面板会显示`还没有视频镜头`空状态。
 

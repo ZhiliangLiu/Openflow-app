@@ -3885,7 +3885,7 @@ impl WorkspaceShell {
                             )
                             .reveal_target(RevealTarget::ProjectFile(output_path.clone()));
                             let display_path = output_path.as_str().to_owned();
-                            cx.update(|window, cx| {
+                            if let Err(error) = cx.update(|window, cx| {
                                 match open_image_viewer(
                                     viewer_handle,
                                     vec![item],
@@ -3928,7 +3928,12 @@ impl WorkspaceShell {
                                     .detach();
                                 })
                                 .push(window, cx);
-                            });
+                            }) {
+                                logging::warn!(
+                                    reason = ?error,
+                                    "assemble film success view update failed"
+                                );
+                            }
                         }
                         Err(error) => {
                             if let Err(update_error) = this.update(cx, |workspace, cx| {
@@ -4036,7 +4041,6 @@ impl WorkspaceShell {
             })
         };
         let mut ordered = Vec::new();
-        let has_canvas = self.semantic_canvas.is_some();
         if let Some(canvas) = &self.semantic_canvas {
             let panel = canvas.read(cx);
             let projection = panel.projection();
@@ -4095,13 +4099,6 @@ impl WorkspaceShell {
                         break;
                     };
                     ordered.push(remaining.remove(index));
-                }
-            }
-        }
-        if ordered.is_empty() && !has_canvas {
-            for row in snapshot.core().generation_nodes() {
-                if row.generation_kind() == Some(project_model::GenerationKind::Video) {
-                    ordered.push(row.root().clone());
                 }
             }
         }

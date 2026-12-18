@@ -89,7 +89,7 @@ Use the Inspector Inputs panel (or the canvas video wire picker) to switch `#las
 ### Topology C — Angle Cut / Reverse Shot / Voice & Audio Continuity (`sequence` + R2V)
 
 - When a hard cut, push-in, over-the-shoulder angle or occlusion hides the splice, or when voice timbre/audio continuity matters more than pixel-locked frame 0, do not force FL2V.
-- Link `role="sequence"` to keep storyboard/canvas ordering without passing pixels or creating a media dependency. A `sequence` link emits zero media slots, does not pollute the prompt, does not conflict with model role rules, and does not block running the downstream node before the upstream exists. It projects as a dashed secondary canvas edge and participates in left-to-right canvas arrangement and rough-cut ordering.
+- Link `role="sequence"` to keep storyboard/canvas ordering without passing pixels or creating a media dependency. A `sequence` link emits zero media slots, does not pollute the prompt, does not conflict with model role rules, and does not block running the downstream node before the upstream exists. It projects as a dashed secondary canvas edge and participates in left-to-right canvas arrangement and film assembly ordering.
 - Pair canonical entity references in `<prompt>` (and/or `reference-video` or `audio-reference` in `<inputs>`) with the new shot wording. Use R2V roles only, never alongside `first-frame` / `last-frame` on a mutually exclusive model.
 
 ```xml
