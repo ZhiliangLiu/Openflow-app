@@ -8,8 +8,8 @@ use gpui_kit::component::{Icon, Sizable as _, Size, WindowExt as _, h_flex, v_fl
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Div, ElementId, InteractiveElement as _,
-    IntoElement as _, ParentElement, Pixels, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TestSupportExt as _, Window, div,
+    IntoElement as _, ParentElement, Pixels, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div,
 };
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
@@ -257,6 +257,7 @@ pub struct AppDialog {
     dirty: bool,
     hint: Option<SharedString>,
     max_height: Option<Pixels>,
+    body_scroll: Option<ScrollHandle>,
     children: Vec<AnyElement>,
     on_confirm: Option<Rc<DialogConfirm>>,
     on_cancel: Option<Rc<DialogCancel>>,
@@ -277,6 +278,7 @@ impl AppDialog {
             dirty: false,
             hint: None,
             max_height: None,
+            body_scroll: None,
             children: Vec::new(),
             on_confirm: None,
             on_cancel: None,
@@ -292,6 +294,11 @@ impl AppDialog {
 
     pub fn size(mut self, size: DialogSize) -> Self {
         self.size = size;
+        self
+    }
+
+    pub fn body_scroll(mut self, handle: ScrollHandle) -> Self {
+        self.body_scroll = Some(handle);
         self
     }
 
@@ -370,6 +377,7 @@ impl AppDialog {
             dirty,
             hint,
             max_height,
+            body_scroll,
             children,
             on_confirm,
             on_cancel,
@@ -384,7 +392,9 @@ impl AppDialog {
         let viewport = window.viewport_size();
         let has_body = subtitle.is_some() || hint.is_some() || !children.is_empty();
         let body = has_body.then(|| {
-            let scroll = persistent_scroll_handle((id.clone(), "body-scroll"), window, cx);
+            let scroll = body_scroll.unwrap_or_else(|| {
+                persistent_scroll_handle((id.clone(), "body-scroll"), window, cx)
+            });
             v_flex()
                 .id((id.clone(), "body"))
                 .test_support()
@@ -513,6 +523,7 @@ impl AppDialog {
             dirty: _,
             hint: _,
             max_height,
+            body_scroll: _,
             children,
             on_confirm,
             on_cancel,
