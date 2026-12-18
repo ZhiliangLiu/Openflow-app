@@ -592,6 +592,7 @@ struct DiscoveredModels {
     _task: Option<Task<()>>,
     task_id: Option<app::TaskId>,
     error: Option<app::AppError>,
+    completion_generation: u64,
 }
 
 fn valid_api_key_header(key: &str) -> bool {
@@ -617,6 +618,7 @@ impl DiscoveredModels {
             _task: None,
             task_id: None,
             error: None,
+            completion_generation: 0,
         }
     }
 
@@ -663,6 +665,9 @@ impl DiscoveredModels {
             Ok(models) => {
                 self.fetched = true;
                 self.selected = models.iter().map(|model| model.id.clone()).collect();
+                if !models.is_empty() {
+                    self.completion_generation = self.completion_generation.saturating_add(1);
+                }
                 self.models = models;
             }
             Err(error) if error.code().as_str() == "app.cancelled" => self.fetched = false,
@@ -715,14 +720,36 @@ impl Render for DiscoveredModels {
         if !self.discovering && count > 0 {
             view = view
                 .child(
-                    typography(
-                        div(),
-                        TypographyRole::Caption,
-                        cx.global::<AppTheme>().style.default_size,
-                        cx,
-                    )
-                    .text_color(cx.global::<AppTheme>().colors.text.secondary)
-                    .child(localize_count("models.text.found_models", count)),
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            typography(
+                                div(),
+                                TypographyRole::Caption,
+                                cx.global::<AppTheme>().style.default_size,
+                                cx,
+                            )
+                            .text_color(cx.global::<AppTheme>().colors.text.secondary)
+                            .child(localize_count("models.text.found_models", count)),
+                        )
+                        .child(
+                            div().flex_shrink_0().child(
+                                action_button("text-discovery-add", selected_count > 0, cx)
+                                    .label(t!(
+                                        "models.text.add_selected",
+                                        count = selected_count
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.emit(DiscoveredModelsEvent::AddSelected(
+                                            this.selected_models(),
+                                        ));
+                                    })),
+                            ),
+                        ),
                 )
                 .child(
                     uniform_list(
@@ -761,13 +788,6 @@ impl Render for DiscoveredModels {
                         }),
                     )
                     .h(px(220.0)),
-                )
-                .child(
-                    action_button("text-discovery-add", selected_count > 0, cx)
-                        .label(t!("models.text.add_selected", count = selected_count))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.emit(DiscoveredModelsEvent::AddSelected(this.selected_models()));
-                        })),
                 );
         }
         if !self.discovering && count == 0 && self.error.is_none() && self.fetched {
@@ -795,6 +815,8 @@ struct ProviderEditor {
     headers: Entity<TextareaState>,
     protocol: app::Protocol,
     discovered: Entity<DiscoveredModels>,
+    body_scroll: ScrollHandle,
+    scrolled_discovery_generation: u64,
     error: Option<SharedString>,
     key_error: Option<SharedString>,
     key_rejection_generation: u64,
@@ -851,7 +873,14 @@ impl ProviderEditor {
         let subscription = cx.subscribe(&discovered, |editor, _, event, cx| match event {
             DiscoveredModelsEvent::AddSelected(models) => editor.add_discovered(models.clone(), cx),
         });
-        let discovery_observation = cx.observe(&discovered, |_, _, cx| cx.notify());
+        let discovery_observation = cx.observe(&discovered, |editor, discovered, cx| {
+            let generation = discovered.read(cx).completion_generation;
+            if generation > editor.scrolled_discovery_generation {
+                editor.scrolled_discovery_generation = generation;
+                editor.body_scroll.scroll_to_bottom();
+            }
+            cx.notify();
+        });
         Self {
             app_state,
             revision,
@@ -863,6 +892,8 @@ impl ProviderEditor {
             headers,
             protocol,
             discovered,
+            body_scroll: ScrollHandle::new(),
+            scrolled_discovery_generation: 0,
             error: None,
             key_error: None,
             key_rejection_generation: 0,
@@ -1702,6 +1733,7 @@ impl TextModelsPage {
             .map(|config| (config.id.clone(), config.label.clone()));
         let editor = cx
             .new(|cx| ProviderEditor::new(self.app_state.clone(), revision, provider, window, cx));
+        let body_scroll = editor.read(cx).body_scroll.clone();
         let page = cx.entity();
         self._editor_subscription = Some(cx.subscribe(
             &editor,
@@ -1743,6 +1775,7 @@ impl TextModelsPage {
             AppDialog::new("text-provider-editor")
                 .variant(DialogVariant::Form)
                 .size(DialogSize::Large)
+                .body_scroll(body_scroll.clone())
                 .title(title.clone())
                 .child(editor.clone())
                 .actions(actions)
