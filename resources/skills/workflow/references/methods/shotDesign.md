@@ -119,7 +119,18 @@ When scale has only one source, the model invents one, and it differs from shot 
 
 ### Scale with several references
 
-A reference image supplies identity, shape and material only, never size or framing. A portrait close-up character reference makes the person huge; a wide location reference makes its furniture small. Every shot that combines a person with a location or prop reference must state in the prompt body:
+A reference image supplies identity, shape and material only, never size or framing. A portrait close-up character reference makes the person huge; a wide location reference makes its furniture small.
+
+**Read the references first**:
+
+1. Look at every reference image before writing scale (in prompt help the images are attached; otherwise open them with `view_image` when that tool is available).
+2. Location image: list the fixed-size objects that are actually visible (this window, this bathtub, the door, the table) and where they sit relative to each other and to the floor.
+3. Character image: note the framing (face close-up, half body, full body). A close-up or half-body reference never implies the person is that large in the shot; the shot must state shot size and the person's share of frame height.
+4. Choose comparison anchors only from objects visible in the location image or named in the script; estimate their size from the real-size table; values in the script or entity descriptions override the table.
+5. Write what you derived as positive scene facts in the prompt (shot size, frame share, same-depth comparison). Do not describe the reference images themselves ("in the reference picture...") and do not add objects the image and script do not contain.
+6. If no image can be viewed (tool unavailable, image missing), say so in the reply and fall back to anchors named in the script; never guess at unseen contents.
+
+Every shot that combines a person with a location or prop reference must state in the prompt body:
 
 1. Shot size and camera distance.
 2. The person's share of frame height (for example "standing full body, about half of the frame height").
