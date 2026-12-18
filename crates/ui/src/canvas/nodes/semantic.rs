@@ -1521,7 +1521,18 @@ fn output_workspace_path(output: &str) -> Option<WorkspacePath> {
     media_preview_path(Target::media(output).as_str()).map(|(path, _)| path)
 }
 
-fn apply_output_revisions(projection: &mut SemanticProjection, revisions: &HashMap<String, u64>) {
+fn apply_output_revisions(
+    projection: &mut SemanticProjection,
+    revisions: &mut HashMap<String, u64>,
+) {
+    let active = projection
+        .cards
+        .iter()
+        .filter_map(|card| card.output())
+        .filter_map(output_workspace_path)
+        .map(|path| path.as_str().to_owned())
+        .collect::<HashSet<_>>();
+    revisions.retain(|path, _| active.contains(path));
     for card in &mut projection.cards {
         card.output_revision = card
             .output()
@@ -2899,7 +2910,7 @@ impl SemanticCanvasPanel {
         };
         let timer = ScopedTimer::start();
         let mut projection = project_semantic_canvas(&document, &snapshot);
-        apply_output_revisions(&mut projection, &self.output_revisions);
+        apply_output_revisions(&mut projection, &mut self.output_revisions);
         self.install_projection(projection, timer.elapsed());
         self.rebuild_graph(cx);
     }
@@ -3794,6 +3805,7 @@ impl SemanticCanvasPanel {
         }
         if self.document_project != project {
             self.node_sizes.clear();
+            self.output_revisions.clear();
             self.graph.update(cx, |graph, _| graph.clear_raises());
         }
         self.document_project = project;
@@ -9454,9 +9466,9 @@ mod tests {
         EMPTY_CANVAS_VARIANT, GenerationPreview, LoadSequence, PendingPromptDrop, ProjectionLine,
         ProjectionPurpose, Selection, SemanticCanvasEvent, SemanticCanvasPanel, SemanticCard,
         SemanticCardStatus, SemanticCardType, SemanticGenerationCategory, SemanticInspectorTarget,
-        SemanticProjection, accepted_media_paths, canvas_after_patches, card_category,
-        card_concept, card_content, card_focus_visible, card_has_thumbnail, card_metrics,
-        card_output_media_item, card_preview_media, card_size,
+        SemanticProjection, accepted_media_paths, apply_output_revisions, canvas_after_patches,
+        card_category, card_concept, card_content, card_focus_visible, card_has_thumbnail,
+        card_metrics, card_output_media_item, card_preview_media, card_size,
         card_size_signature, card_size_signature_with_aspect, card_title_lines,
         coalesce_move_patches, edge_highlight_color, editing_context_focused, generation_preview,
         locate_card, media_asset_type, media_format_label, media_preview_path, menu_anchor,
@@ -12100,6 +12112,26 @@ mod tests {
         let second_item = card_output_media_item(&second_card).expect("second output media");
         assert_eq!(first_item.id(), second_item.id());
         assert_eq!(first_item.revision_tag(), second_item.revision_tag());
+    }
+
+    #[test]
+    fn output_revisions_apply_and_prune_inactive_paths() {
+        let mut card = projection_card(
+            &NodeId::parse("shot-card").expect("node id"),
+            "Shot",
+            SemanticCardType::Reference,
+            Some(SemanticGenerationCategory::Image),
+        );
+        card.output = Some("media/outputs/shot-1.png".to_owned());
+        let mut projection = canvas_projection(vec![card], Vec::new());
+        let mut revisions = HashMap::from([
+            ("media/outputs/shot-1.png".to_owned(), 2),
+            ("media/outputs/old.png".to_owned(), 5),
+        ]);
+        apply_output_revisions(&mut projection, &mut revisions);
+        assert_eq!(projection.cards[0].output_revision(), 2);
+        assert_eq!(revisions.len(), 1);
+        assert_eq!(revisions.get("media/outputs/shot-1.png"), Some(&2));
     }
 
     #[test]

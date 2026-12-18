@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -9,7 +9,7 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{Size as ControlSize, Sizable as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use project_model::FilmTimeline;
+use project_model::{FilmTimeline, SemanticSnapshot, SymbolId};
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
@@ -224,6 +224,10 @@ impl AssembleFilmPanel {
                 if let AppStateEvent::ExternalChange { path, .. } = event {
                     this.media_file_changed(path, cx);
                 }
+                if let AppStateEvent::ProjectChanged = event {
+                    this.media_revisions.borrow_mut().clear();
+                    cx.notify();
+                }
             }),
         ];
         Self {
@@ -264,6 +268,29 @@ impl AssembleFilmPanel {
 
     pub fn state_mut(&mut self) -> &mut AssembleFilmState {
         &mut self.state
+    }
+
+    pub fn refresh_timeline(
+        &mut self,
+        snapshot: &SemanticSnapshot,
+        ordered_shots: &[SymbolId],
+    ) {
+        self.state.refresh_timeline(snapshot, ordered_shots);
+        let active = self
+            .state
+            .timeline
+            .as_ref()
+            .map(|timeline| {
+                timeline
+                    .clips
+                    .iter()
+                    .map(|clip| clip.visual_path.clone())
+                    .collect::<HashSet<_>>()
+            })
+            .unwrap_or_default();
+        self.media_revisions
+            .borrow_mut()
+            .retain(|path, _| active.contains(path));
     }
 
     pub fn is_open(&self) -> bool {
@@ -333,6 +360,7 @@ impl AssembleFilmPanel {
             cancel.cancel();
         }
         self.state = AssembleFilmState::new();
+        self.media_revisions.borrow_mut().clear();
         self.cache.update(cx, |cache, cx| cache.clear(cx));
         cx.notify();
     }

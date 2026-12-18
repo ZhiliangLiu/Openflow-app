@@ -4114,9 +4114,7 @@ impl WorkspaceShell {
         };
         let ordered = self.canvas_ordered_shot_symbols(cx, &snapshot);
         self.assemble_film.update(cx, |panel, cx| {
-            panel
-                .state_mut()
-                .refresh_timeline(snapshot.core(), &ordered);
+            panel.refresh_timeline(snapshot.core(), &ordered);
             cx.notify();
         });
     }
