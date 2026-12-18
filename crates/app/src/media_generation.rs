@@ -1895,40 +1895,41 @@ impl SemanticTaskStore {
                 adopted,
             )
         };
-        if let Some(node) = node
-            && let Ok(semantic) = handle.semantic_project()
-            && semantic.epoch() == &self.epoch
-        {
-            let version = semantic.snapshot().version();
+        if let Some(node) = node {
             let _event = self.coordinator.candidate_events_lock.lock().await;
-            let full_takes = {
-                let _lane = self.coordinator.write_lock.lock().await;
-                semantic_node_candidate_takes(
-                    &self.workspace,
-                    &self.project,
-                    &node,
-                    &CancellationToken::new(),
-                )
-                .await
-            };
-            let candidates = match full_takes {
-                Ok(candidates) => candidates,
-                Err(error) => {
-                    logging::warn!(
-                        error.code = %error.code(),
-                        "app.semantic_task_record_skipped"
-                    );
-                    takes.clone()
-                }
-            };
-            let mut app_state = handle.state();
-            app_state.emit(AppEvent::SemanticCandidatesChanged {
-                project: self.project.clone(),
-                epoch: self.epoch.session(),
-                version,
-                node,
-                candidates,
-            });
+            if let Ok(semantic) = handle.semantic_project()
+                && semantic.epoch() == &self.epoch
+            {
+                let version = semantic.snapshot().version();
+                let full_takes = {
+                    let _lane = self.coordinator.write_lock.lock().await;
+                    semantic_node_candidate_takes(
+                        &self.workspace,
+                        &self.project,
+                        &node,
+                        &CancellationToken::new(),
+                    )
+                    .await
+                };
+                let candidates = match full_takes {
+                    Ok(candidates) => candidates,
+                    Err(error) => {
+                        logging::warn!(
+                            error.code = %error.code(),
+                            "app.semantic_task_record_skipped"
+                        );
+                        takes.clone()
+                    }
+                };
+                let mut app_state = handle.state();
+                app_state.emit(AppEvent::SemanticCandidatesChanged {
+                    project: self.project.clone(),
+                    epoch: self.epoch.session(),
+                    version,
+                    node,
+                    candidates,
+                });
+            }
         }
         Ok(takes)
     }
@@ -2101,6 +2102,36 @@ impl SemanticTaskStore {
         };
         let _lane = self.coordinator.write_lock.lock().await;
         semantic_node_candidate_takes(&self.workspace, &self.project, &node, cancel).await
+    }
+
+    async fn task_candidates(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<CandidateTake>, AppError> {
+        let node = {
+            let state = self.inner.lock().await;
+            state.record.node_key()
+        };
+        let binding = match &node {
+            Some(node) => {
+                crate::adoption_binding::read_adoption_binding(
+                    &self.workspace,
+                    &self.project,
+                    node,
+                    cancel,
+                )
+                .await?
+            }
+            None => None,
+        };
+        let adopted = adopted_candidate_target(binding.as_ref().map(|(binding, _)| binding));
+        let state = self.inner.lock().await;
+        Ok(stored_candidate_takes(
+            &state.record,
+            now_milliseconds(),
+            &self.project,
+            adopted,
+        ))
     }
 }
 
@@ -3075,7 +3106,7 @@ impl AppHandle {
             return Err(app_error("app.task_not_resumable"));
         }
         if state.exposes_candidates() {
-            return Ok(store.candidates(&cancel).await?);
+            return Ok(store.task_candidates(&cancel).await?);
         }
         let checkpoint = store.checkpoint().await;
         let accepted = checkpoint.as_ref().is_some_and(|checkpoint| {
@@ -4268,48 +4299,50 @@ impl AppHandle {
                 Err(error) => log_semantic_terminal(Err(error)),
             }
         }
-        if let Ok(current) = self.semantic_project()
-            && current.epoch() == request.epoch()
         {
-            let version = current.snapshot().version();
             let _event = self.0.media.candidate_events_lock.lock().await;
-            let full_takes = {
-                let _lane = self.0.media.write_lock.lock().await;
-                semantic_node_candidate_takes(
-                    &workspace,
-                    &project,
-                    request.node(),
-                    &CancellationToken::new(),
-                )
-                .await
-            };
-            let candidates = match full_takes {
-                Ok(candidates) => candidates,
-                Err(error) => {
-                    logging::warn!(
-                        error.code = %error.code(),
-                        "app.semantic_task_record_skipped"
-                    );
-                    match store.candidates(&cancel).await {
-                        Ok(candidates) => candidates,
-                        Err(error) => {
-                            logging::warn!(
-                                error.code = %error.code(),
-                                "app.semantic_task_record_skipped"
-                            );
-                            Vec::new()
+            if let Ok(current) = self.semantic_project()
+                && current.epoch() == request.epoch()
+            {
+                let version = current.snapshot().version();
+                let full_takes = {
+                    let _lane = self.0.media.write_lock.lock().await;
+                    semantic_node_candidate_takes(
+                        &workspace,
+                        &project,
+                        request.node(),
+                        &CancellationToken::new(),
+                    )
+                    .await
+                };
+                let candidates = match full_takes {
+                    Ok(candidates) => candidates,
+                    Err(error) => {
+                        logging::warn!(
+                            error.code = %error.code(),
+                            "app.semantic_task_record_skipped"
+                        );
+                        match store.candidates(&cancel).await {
+                            Ok(candidates) => candidates,
+                            Err(error) => {
+                                logging::warn!(
+                                    error.code = %error.code(),
+                                    "app.semantic_task_record_skipped"
+                                );
+                                Vec::new()
+                            }
                         }
                     }
-                }
-            };
-            let mut app_state = self.state();
-            app_state.emit(AppEvent::SemanticCandidatesChanged {
-                project: project.clone(),
-                epoch: request.epoch().session(),
-                version,
-                node: request.node().clone(),
-                candidates,
-            });
+                };
+                let mut app_state = self.state();
+                app_state.emit(AppEvent::SemanticCandidatesChanged {
+                    project: project.clone(),
+                    epoch: request.epoch().session(),
+                    version,
+                    node: request.node().clone(),
+                    candidates,
+                });
+            }
         }
         Ok((receipt, saved_meta))
     }
@@ -5632,7 +5665,7 @@ mod semantic_candidate_tests {
     }
 
     #[tokio::test]
-    async fn node_candidate_takes_include_existing_adopted_and_new_ready_tasks() {
+    async fn semantic_node_candidate_takes_include_existing_adopted_and_new_ready_tasks() {
         let temp = tempfile::tempdir().expect("temp");
         let root = WorkspaceRoot::open_or_create(temp.path())
             .await
