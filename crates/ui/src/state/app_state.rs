@@ -324,10 +324,12 @@ impl AppState {
                 self.semantic_snapshot = Some(snapshot);
                 let open_documents = self.handle.open_document_paths();
                 for path in paths {
-                    if !is_template_path(&path) || open_documents.contains(&path) {
+                    if open_documents.contains(&path) {
                         continue;
                     }
-                    cx.emit(AppStateEvent::ExternalChange { path, change: None });
+                    if is_template_path(&path) || path.as_str().starts_with("media/") {
+                        cx.emit(AppStateEvent::ExternalChange { path, change: None });
+                    }
                 }
                 true
             }

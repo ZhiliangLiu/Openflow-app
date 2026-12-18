@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{Size as ControlSize, Sizable as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use project_model::FilmTimeline;
+use project_model::{FilmTimeline, SemanticSnapshot, SymbolId};
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
@@ -24,7 +25,7 @@ use crate::design::{
     action_button_sized, typography,
 };
 use crate::format;
-use crate::state::AppState;
+use crate::state::{AppState, AppStateEvent};
 use crate::workspace::assemble_film::AssembleFilmState;
 
 const ASSEMBLE_THUMBNAIL_WIDTH: Pixels = px(64.);
@@ -69,7 +70,7 @@ impl FilmPosters {
 
 struct FilmFrames {
     project: Option<String>,
-    revision: u64,
+    media_revisions: Rc<RefCell<HashMap<String, u64>>>,
     cache: Entity<ThumbnailCache>,
     posters: FilmPosters,
     interest: Rc<RefCell<FilmInterest>>,
@@ -92,7 +93,19 @@ impl FilmFrames {
             )),
             _ => id.clone(),
         };
-        MediaItem::new(key, id, kind, source).revision(self.revision)
+        let revision = match &source {
+            MediaSource::ProjectFile(path) => self
+                .media_revisions
+                .borrow()
+                .get(path.as_str())
+                .copied()
+                .unwrap_or_default(),
+            MediaSource::Asset(_)
+            | MediaSource::LocalFile(_)
+            | MediaSource::Encoded(_)
+            | MediaSource::Placeholder(_) => 0,
+        };
+        MediaItem::new(key, id, kind, source).revision(revision)
     }
 
     fn frame(
@@ -193,6 +206,7 @@ pub struct AssembleFilmPanel {
     cache: Entity<ThumbnailCache>,
     posters: FilmPosters,
     state: AssembleFilmState,
+    media_revisions: Rc<RefCell<HashMap<String, u64>>>,
     cancel_token: Option<CancellationToken>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -206,6 +220,15 @@ impl AssembleFilmPanel {
         let subscriptions = vec![
             cx.observe(&cache, |_, _, cx| cx.notify()),
             cx.observe(&extractor, |_, _, cx| cx.notify()),
+            cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
+                if let AppStateEvent::ExternalChange { path, .. } = event {
+                    this.media_file_changed(path, cx);
+                }
+                if let AppStateEvent::ProjectChanged = event {
+                    this.media_revisions.borrow_mut().clear();
+                    cx.notify();
+                }
+            }),
         ];
         Self {
             app_state,
@@ -215,10 +238,28 @@ impl AssembleFilmPanel {
                 active: Rc::default(),
             },
             state: AssembleFilmState::new(),
+            media_revisions: Rc::new(RefCell::new(HashMap::new())),
             cancel_token: None,
             focus_handle: cx.focus_handle().tab_stop(true),
             _subscriptions: subscriptions,
         }
+    }
+
+    fn media_file_changed(&mut self, path: &WorkspacePath, cx: &mut Context<Self>) {
+        let used = self.state.timeline.as_ref().is_some_and(|timeline| {
+            timeline
+                .clips
+                .iter()
+                .any(|clip| clip.visual_path == path.as_str())
+        });
+        if !used {
+            return;
+        }
+        let mut revisions = self.media_revisions.borrow_mut();
+        let revision = revisions.entry(path.as_str().to_owned()).or_default();
+        *revision = revision.wrapping_add(1);
+        drop(revisions);
+        cx.notify();
     }
 
     pub fn state(&self) -> &AssembleFilmState {
@@ -227,6 +268,29 @@ impl AssembleFilmPanel {
 
     pub fn state_mut(&mut self) -> &mut AssembleFilmState {
         &mut self.state
+    }
+
+    pub fn refresh_timeline(
+        &mut self,
+        snapshot: &SemanticSnapshot,
+        ordered_shots: &[SymbolId],
+    ) {
+        self.state.refresh_timeline(snapshot, ordered_shots);
+        let active = self
+            .state
+            .timeline
+            .as_ref()
+            .map(|timeline| {
+                timeline
+                    .clips
+                    .iter()
+                    .map(|clip| clip.visual_path.clone())
+                    .collect::<HashSet<_>>()
+            })
+            .unwrap_or_default();
+        self.media_revisions
+            .borrow_mut()
+            .retain(|path, _| active.contains(path));
     }
 
     pub fn is_open(&self) -> bool {
@@ -296,6 +360,7 @@ impl AssembleFilmPanel {
             cancel.cancel();
         }
         self.state = AssembleFilmState::new();
+        self.media_revisions.borrow_mut().clear();
         self.cache.update(cx, |cache, cx| cache.clear(cx));
         cx.notify();
     }
@@ -504,11 +569,7 @@ impl Render for AssembleFilmPanel {
                 .read(cx)
                 .project()
                 .map(|project| project.directory().to_string_lossy().into_owned()),
-            revision: self
-                .app_state
-                .read(cx)
-                .semantic_snapshot_version()
-                .unwrap_or_default(),
+            media_revisions: self.media_revisions.clone(),
             interest: Rc::default(),
             scale: window.scale_factor(),
         };

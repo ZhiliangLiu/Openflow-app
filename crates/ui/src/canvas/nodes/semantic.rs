@@ -682,11 +682,6 @@ fn generation_card(
         .core()
         .output_media_in(&key)
         .map(|(path, _)| path.to_owned());
-    let output_revision = if output.is_some() {
-        snapshot.version()
-    } else {
-        0
-    };
     SemanticCard {
         id: NodeId::parse(row.root().as_str()).unwrap_or_default(),
         card_type: SemanticCardType::Reference,
@@ -699,7 +694,7 @@ fn generation_card(
         entity_kind: None,
         symbol_category: Some(row.category()),
         output,
-        output_revision,
+        output_revision: 0,
         media_kind: None,
         media_empty: false,
         thumbnail: None,
@@ -1520,6 +1515,32 @@ fn card_output_media_item(card: &SemanticCard) -> Option<MediaItem> {
         canvas_media_item(Target::media(output).as_str())?
             .revision(card.output_revision()),
     )
+}
+
+fn output_workspace_path(output: &str) -> Option<WorkspacePath> {
+    media_preview_path(Target::media(output).as_str()).map(|(path, _)| path)
+}
+
+fn apply_output_revisions(
+    projection: &mut SemanticProjection,
+    revisions: &mut HashMap<String, u64>,
+) {
+    let active = projection
+        .cards
+        .iter()
+        .filter_map(|card| card.output())
+        .filter_map(output_workspace_path)
+        .map(|path| path.as_str().to_owned())
+        .collect::<HashSet<_>>();
+    revisions.retain(|path, _| active.contains(path));
+    for card in &mut projection.cards {
+        card.output_revision = card
+            .output()
+            .and_then(output_workspace_path)
+            .and_then(|path| revisions.get(path.as_str()))
+            .copied()
+            .unwrap_or_default();
+    }
 }
 
 fn card_preview_media(card: &SemanticCard) -> Option<MediaItem> {
@@ -2475,6 +2496,7 @@ pub struct SemanticCanvasPanel {
     revision: Option<app::FileRevision>,
     document_project: Option<String>,
     snapshot_version: Option<u64>,
+    output_revisions: HashMap<String, u64>,
     projection: SemanticProjection,
     graph: Entity<GraphData>,
     node_sizes: HashMap<node_graph::NodeId, (node_graph::Size, u64)>,
@@ -2641,6 +2663,7 @@ impl SemanticCanvasPanel {
             revision,
             document_project: None,
             snapshot_version: None,
+            output_revisions: HashMap::new(),
             projection: SemanticProjection::default(),
             graph,
             node_sizes: HashMap::new(),
@@ -2748,6 +2771,9 @@ impl SemanticCanvasPanel {
                     this.reload(cx);
                     this.refresh_plugin_statuses(cx);
                 }
+                AppStateEvent::ExternalChange { path, .. } => {
+                    this.output_file_changed(path, cx);
+                }
                 AppStateEvent::PluginsChanged | AppStateEvent::PluginNodeStatusChanged { .. } => {
                     this.refresh_plugin_statuses(cx);
                 }
@@ -2757,7 +2783,6 @@ impl SemanticCanvasPanel {
                 }
                 AppStateEvent::ProjectsListChanged
                 | AppStateEvent::PendingInteractionsUpdated
-                | AppStateEvent::ExternalChange { .. }
                 | AppStateEvent::CapabilitiesChanged
                 | AppStateEvent::LocalModelsChanged
                 | AppStateEvent::SettingsChanged
@@ -2884,9 +2909,37 @@ impl SemanticCanvasPanel {
             return;
         };
         let timer = ScopedTimer::start();
-        let projection = project_semantic_canvas(&document, &snapshot);
+        let mut projection = project_semantic_canvas(&document, &snapshot);
+        apply_output_revisions(&mut projection, &mut self.output_revisions);
         self.install_projection(projection, timer.elapsed());
         self.rebuild_graph(cx);
+    }
+
+    fn output_file_changed(&mut self, path: &WorkspacePath, cx: &mut Context<Self>) {
+        let Some(output) = self
+            .projection
+            .cards()
+            .iter()
+            .filter_map(|card| card.output())
+            .filter_map(output_workspace_path)
+            .find(|output| output == path)
+            .map(|output| output.as_str().to_owned())
+        else {
+            return;
+        };
+        let revision = self.output_revisions.entry(output).or_default();
+        *revision = revision.wrapping_add(1);
+        let revision = *revision;
+        for card in &mut self.projection.cards {
+            if card
+                .output()
+                .and_then(output_workspace_path)
+                .is_some_and(|output| output == *path)
+            {
+                card.output_revision = revision;
+            }
+        }
+        cx.notify();
     }
 
     fn install_projection(&mut self, projection: SemanticProjection, duration: Duration) {
@@ -3031,6 +3084,7 @@ impl SemanticCanvasPanel {
             revision: None,
             document_project: None,
             snapshot_version: None,
+            output_revisions: HashMap::new(),
             projection,
             graph,
             node_sizes: HashMap::new(),
@@ -3751,6 +3805,7 @@ impl SemanticCanvasPanel {
         }
         if self.document_project != project {
             self.node_sizes.clear();
+            self.output_revisions.clear();
             self.graph.update(cx, |graph, _| graph.clear_raises());
         }
         self.document_project = project;
@@ -9411,14 +9466,14 @@ mod tests {
         EMPTY_CANVAS_VARIANT, GenerationPreview, LoadSequence, PendingPromptDrop, ProjectionLine,
         ProjectionPurpose, Selection, SemanticCanvasEvent, SemanticCanvasPanel, SemanticCard,
         SemanticCardStatus, SemanticCardType, SemanticGenerationCategory, SemanticInspectorTarget,
-        SemanticProjection, accepted_media_paths, canvas_after_patches, card_category,
-        card_concept, card_content, card_focus_visible, card_has_thumbnail, card_metrics,
-        card_preview_media, card_size,
+        SemanticProjection, accepted_media_paths, apply_output_revisions, canvas_after_patches,
+        card_category, card_concept, card_content, card_focus_visible, card_has_thumbnail,
+        card_metrics, card_output_media_item, card_preview_media, card_size,
         card_size_signature, card_size_signature_with_aspect, card_title_lines,
         coalesce_move_patches, edge_highlight_color, editing_context_focused, generation_preview,
         locate_card, media_asset_type, media_format_label, media_preview_path, menu_anchor,
-        preview_prompt_drop, projection_edge_label, projection_graph_edge, selection_roots,
-        stepped_zoom,
+        preview_prompt_drop, project_semantic_canvas, projection_edge_label, projection_graph_edge,
+        selection_roots, stepped_zoom,
     };
     use crate::canvas::nodes::card_layout::AUDIO_MEDIA_ASPECT;
     use crate::design::icons::Concept;
@@ -9433,7 +9488,9 @@ mod tests {
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Bounds, Entity, TestAppContext, px};
-    use project_model::EntityKind;
+    use project_model::{
+        EntityKind, SemanticUpdate, SourceFile, parse_source, update_snapshot,
+    };
     use rust_i18n::t;
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
@@ -12004,6 +12061,78 @@ mod tests {
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
+
+    #[test]
+    fn generation_output_media_revision_ignores_snapshot_version_changes() {
+        let node_source = "<image-gen id=\"shot\" name=\"Shot\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>rain</prompt>\n</image-gen>\n";
+        let output_source =
+            r#"{"version":2,"node":"shot","src":"media/outputs/shot-1.png"}"#;
+        let first = update_snapshot(
+            None,
+            SemanticUpdate::new()
+                .with_file(parse_source(
+                    SourceFile::new(
+                        "canvases/main/nodes/shot.xml".to_owned(),
+                        "rev-1".to_owned(),
+                        Arc::from(node_source.as_bytes()),
+                    ),
+                    None,
+                ))
+                .with_file(parse_source(
+                    SourceFile::new(
+                        "canvases/main/results/shot.json".to_owned(),
+                        "rev-1".to_owned(),
+                        Arc::from(output_source.as_bytes()),
+                    ),
+                    None,
+                )),
+        );
+        let second = update_snapshot(Some(&first), SemanticUpdate::new());
+        assert_ne!(first.version(), second.version());
+        let document = CanvasDocument::new("main".to_owned(), "Main".to_owned()).expect("canvas");
+        let first_projection = project_semantic_canvas(&document, &first);
+        let second_projection = project_semantic_canvas(&document, &second);
+        let first_card = first_projection
+            .cards()
+            .iter()
+            .find(|card| card.output() == Some("media/outputs/shot-1.png"))
+            .cloned()
+            .expect("first output card");
+        let second_card = second_projection
+            .cards()
+            .iter()
+            .find(|card| card.output() == Some("media/outputs/shot-1.png"))
+            .cloned()
+            .expect("second output card");
+        assert_eq!(
+            first_card.output_revision(),
+            second_card.output_revision()
+        );
+        let first_item = card_output_media_item(&first_card).expect("first output media");
+        let second_item = card_output_media_item(&second_card).expect("second output media");
+        assert_eq!(first_item.id(), second_item.id());
+        assert_eq!(first_item.revision_tag(), second_item.revision_tag());
+    }
+
+    #[test]
+    fn output_revisions_apply_and_prune_inactive_paths() {
+        let mut card = projection_card(
+            &NodeId::parse("shot-card").expect("node id"),
+            "Shot",
+            SemanticCardType::Reference,
+            Some(SemanticGenerationCategory::Image),
+        );
+        card.output = Some("media/outputs/shot-1.png".to_owned());
+        let mut projection = canvas_projection(vec![card], Vec::new());
+        let mut revisions = HashMap::from([
+            ("media/outputs/shot-1.png".to_owned(), 2),
+            ("media/outputs/old.png".to_owned(), 5),
+        ]);
+        apply_output_revisions(&mut projection, &mut revisions);
+        assert_eq!(projection.cards[0].output_revision(), 2);
+        assert_eq!(revisions.len(), 1);
+        assert_eq!(revisions.get("media/outputs/shot-1.png"), Some(&2));
+    }
 
     #[test]
     fn same_id_image_revision_change_invalidates_thumbnail_request() {

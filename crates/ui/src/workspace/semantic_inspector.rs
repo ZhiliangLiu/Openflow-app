@@ -663,6 +663,7 @@ pub struct SemanticInspector {
     saving: bool,
     save_generation: u64,
     media_generation: u64,
+    generation_output_revision: u64,
     generation_sources: BTreeMap<String, (String, Option<String>)>,
     scratch_generation: Option<ScratchGenerationState>,
     canvas_names: BTreeMap<app::SymbolId, String>,
@@ -1028,6 +1029,7 @@ impl SemanticInspector {
             saving: false,
             save_generation: 0,
             media_generation: 0,
+            generation_output_revision: 0,
             generation_sources: BTreeMap::new(),
             scratch_generation: None,
             canvas_names: BTreeMap::new(),
@@ -1682,7 +1684,20 @@ impl SemanticInspector {
         }
     }
 
+    fn selected_generation_output_path(&self, cx: &App) -> Option<String> {
+        let address = self.selected.as_deref()?;
+        let snapshot = self.app_state.read(cx).semantic_snapshot()?;
+        let row = self.row_for_scope(snapshot, address, cx)?;
+        let key = app::NodeKey::new(row.scope().clone(), row.root().clone());
+        let (output, _) = snapshot.core().output_media_in(&key)?;
+        Some(workspace_media_path(output))
+    }
+
     fn media_file_changed(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_generation_output_path(cx).as_deref() == Some(path) {
+            self.generation_output_revision = self.generation_output_revision.wrapping_add(1);
+            cx.notify();
+        }
         let Some(CanvasCardSelection::Media(card)) = &self.canvas_card else {
             return;
         };
@@ -6243,6 +6258,7 @@ struct GenerationOutputMedia {
 fn generation_output_media(
     row: &app::SymbolRow,
     snapshot: &app::SemanticSnapshot,
+    revision: u64,
 ) -> Option<GenerationOutputMedia> {
     let key = app::NodeKey::new(row.scope().clone(), row.root().clone());
     let (output, _) = snapshot.core().output_media_in(&key)?;
@@ -6259,7 +6275,7 @@ fn generation_output_media(
         asset_type,
         MediaSource::ProjectFile(path.clone()),
     )
-    .revision(snapshot.version());
+    .revision(revision);
     Some(GenerationOutputMedia {
         item,
         path,
@@ -8537,7 +8553,7 @@ impl Render for SemanticInspector {
             Vec::new()
         };
         let generation_audio_output = is_generation
-            .then(|| generation_output_media(&row, &snapshot))
+            .then(|| generation_output_media(&row, &snapshot, self.generation_output_revision))
             .flatten()
             .map(|output| output.item)
             .filter(|item| item.asset_type() == app::AssetType::Audio);
@@ -12286,7 +12302,8 @@ impl SemanticInspector {
                 }
             }
         }
-        if let Some(output) = generation_output_media(row, snapshot)
+        if let Some(output) =
+            generation_output_media(row, snapshot, self.generation_output_revision)
             && let Some(request) = generation_output_thumbnail_request(&output, window)
         {
             requests.push(request);
@@ -13668,7 +13685,7 @@ impl SemanticInspector {
                         .into_any_element(),
                 )
             });
-        let output_block = generation_output_media(row, snapshot)
+        let output_block = generation_output_media(row, snapshot, self.generation_output_revision)
             .map(|output| self.generation_output_block(row, output, window, cx));
         let inputs_panel = self.generation_inputs_panel(row, snapshot, window, cx);
         let sequence_panel = self.generation_sequence_panel(row, snapshot, window, cx);
