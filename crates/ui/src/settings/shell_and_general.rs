@@ -82,7 +82,7 @@ const REDUCE_MOTION_CHOICES: [(ReduceMotionPreference, &str); 3] = [
 const REDUCE_MOTION_SETTING: [&str; 3] = ["settings", "ui", "reduce_motion"];
 const REPOSITORY_URL: &str = "https://github.com/OpenflowAI/Openflow";
 
-const GENERAL_PREFERENCES_ROWS: [(&str, &str); 4] = [
+const GENERAL_PREFERENCES_ROWS: [(&str, &str); 5] = [
     (
         "settings.general.language",
         "settings.general.language_description",
@@ -94,6 +94,10 @@ const GENERAL_PREFERENCES_ROWS: [(&str, &str); 4] = [
     (
         "settings.general.notifications",
         "settings.general.notifications_description",
+    ),
+    (
+        "settings.general.restore_last_project",
+        "settings.general.restore_last_project_description",
     ),
     (
         "settings.general.asset_folders",
@@ -1677,12 +1681,26 @@ impl SettingsShell {
                 cx.notify();
             },
         );
+        let restore_last_project_enabled = self.prefs.read(cx).restore_last_project();
+        let restore_last_project = on_switch_change(
+            SwitchField::new("general-restore-last-project", restore_last_project_enabled)
+                .label(t!("settings.general.restore_last_project"))
+                .description(t!("settings.general.restore_last_project_description"))
+                .divider(row_divider(3, GENERAL_PREFERENCES_ROWS.len())),
+            cx,
+            |this, checked, cx| {
+                this.prefs.update(cx, |prefs, cx| {
+                    prefs.set_restore_last_project(checked, cx);
+                });
+                cx.notify();
+            },
+        );
         let asset_folders_expanded = self.prefs.read(cx).asset_folders_expanded();
         let asset_folders = on_switch_change(
             SwitchField::new("general-assets-expanded", asset_folders_expanded)
                 .label(t!("settings.general.asset_folders"))
                 .description(t!("settings.general.asset_folders_description"))
-                .divider(row_divider(3, GENERAL_PREFERENCES_ROWS.len())),
+                .divider(row_divider(4, GENERAL_PREFERENCES_ROWS.len())),
             cx,
             |this, checked, cx| {
                 this.prefs.update(cx, |prefs, cx| {
@@ -1777,6 +1795,7 @@ impl SettingsShell {
                 GeneralCardControl::Setting(language.into_any_element()),
                 GeneralCardControl::Setting(appearance_control.into_any_element()),
                 GeneralCardControl::Switch(notifications.into_any_element()),
+                GeneralCardControl::Switch(restore_last_project.into_any_element()),
                 GeneralCardControl::Switch(asset_folders.into_any_element()),
             ],
             cx,
@@ -3970,6 +3989,7 @@ mod tests {
             "general-language-en",
             "general-appearance-light",
             "general-notifications",
+            "general-restore-last-project",
             "general-assets-expanded",
             "general-edge-animation",
             "general-edge-theme",

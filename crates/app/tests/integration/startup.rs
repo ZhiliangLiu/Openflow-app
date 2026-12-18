@@ -4,8 +4,12 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use app::{App, AppConfig, FlushOutcome, NewSemanticProject, PlatformPorts, ProjectLocation};
+use app::{
+    App, AppConfig, FlushOutcome, NewSemanticProject, PlatformPorts, ProjectLocation, SettingsPatch,
+};
 use logging::{LogConfig, LogEvents};
+
+use crate::common;
 
 const CHILD_MODE: &str = "OPENFLOW_APP_STARTUP_TEST";
 const CHILD_ROOT: &str = "OPENFLOW_APP_STARTUP_TEST_ROOT";
@@ -207,4 +211,49 @@ async fn lock_child() {
             .expect("shutdown without lock directory"),
         FlushOutcome::Degraded
     );
+}
+
+#[tokio::test]
+async fn remembered_project_reopens_only_when_restore_last_project_is_enabled() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = common::create_semantic_project(&handle, &temp, "remembered").await;
+    app.shutdown().await.expect("shutdown");
+    drop(handle);
+    drop(app);
+
+    let (mut app, handle) = common::start_app(&temp).await;
+    assert!(handle.subscribe().0.project().is_none());
+    let settings = handle.settings().await.expect("settings");
+    handle
+        .update_settings(
+            settings.revision().clone(),
+            SettingsPatch::default().with_path(
+                vec![
+                    "settings".to_owned(),
+                    "general".to_owned(),
+                    "restoreLastProject".to_owned(),
+                ],
+                serde_json::Value::Bool(true),
+            ),
+        )
+        .await
+        .expect("enable restore last project");
+    app.shutdown().await.expect("shutdown");
+    drop(handle);
+    drop(app);
+
+    let (mut app, handle) = common::start_app(&temp).await;
+    let snapshot = handle.subscribe().0;
+    assert_eq!(
+        snapshot
+            .project()
+            .expect("remembered project reopened")
+            .directory(),
+        directory
+            .canonicalize()
+            .expect("canonical project directory")
+            .as_path()
+    );
+    app.shutdown().await.expect("shutdown");
 }
