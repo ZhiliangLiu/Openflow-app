@@ -10804,7 +10804,9 @@ mod tests {
         let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         let (environment, _directory) = panel_environment();
         let PanelEnvironment {
-            runtime, harness, ..
+            runtime,
+            harness,
+            provider,
         } = environment;
         let handle = harness.handle();
         let (panel, window) = start_panel(cx, &handle);
@@ -10824,6 +10826,10 @@ mod tests {
         assert!(
             text.contains("Write the opening shot for the current scene"),
             "the suggestion fills the composer: {text:?}"
+        );
+        assert!(
+            provider.recorded_requests().is_empty(),
+            "inserting a suggestion must not send the message"
         );
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
