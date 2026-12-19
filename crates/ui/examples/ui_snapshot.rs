@@ -68,6 +68,7 @@ const COMPACT_PANEL_MAX_WIDTH: f32 = 1100.0;
 const PRIMARY_BUTTON_OFFSET_FROM_MAIN_CENTER: (f32, f32) = (-150.0, 58.0);
 
 const SAMPLE_PROJECT_DIRECTORY: &str = "openflow-semantic-sample";
+const TITLE_CARD_PROJECT_DIRECTORY: &str = "openflow-title-card-sample";
 const SEMANTIC_SAMPLE_ENTITY: &str = r#"<entity id="linxiao" kind="character" name="林霄">
   <alias>Lin Xiao</alias>
   <summary>主角，左眉尾有一道浅疤</summary>
@@ -83,6 +84,14 @@ const SEMANTIC_SAMPLE_GENERATION: &str = r#"<text-gen id="shot01" name="雨夜�
   <prompt>@{linxiao} 推开 @{inn} 的木门，雨丝斜落，灯笼反光。</prompt>
 </text-gen>
 "#;
+const SEMANTIC_SAMPLE_TITLE_CARD: &str = r##"<video-gen id="title_card" name="二十年前">
+  <params provider="openflow-local" model="title-card" duration="5" ratio="16:9" resolution="1080p" fps="24" layout="center" font_size="large" text_color="#F5E6C8" text_style="shadow" background_color="#000000" fit="cover" motion="push-in" look="sepia" fade_in="0.5" fade_out="0.5" text_fade="true" />
+  <inputs>
+    <ref role="first-frame" target="linxiao/default" />
+  </inputs>
+  <prompt>二十年前</prompt>
+</video-gen>
+"##;
 const SEMANTIC_SAMPLE_LOCATION: &str = r#"<entity id="inn" kind="location" name="客栈">
   <summary>雨夜客栈</summary>
   <variant id="default" name="夜景">
@@ -355,6 +364,7 @@ enum FixtureState {
     SemanticLibrary,
     SemanticInspector,
     SemanticInspectorGeneration,
+    SemanticTitleCardInspector,
     SemanticMediaInspector,
     SemanticSceneInspector,
     SemanticCanvas,
@@ -401,6 +411,7 @@ fn is_semantic_fixture(fixture: FixtureState) -> bool {
         FixtureState::SemanticLibrary
             | FixtureState::SemanticInspector
             | FixtureState::SemanticInspectorGeneration
+            | FixtureState::SemanticTitleCardInspector
             | FixtureState::SemanticMediaInspector
             | FixtureState::SemanticSceneInspector
             | FixtureState::SemanticCanvas
@@ -435,6 +446,7 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
         | FixtureState::SemanticLibrary
         | FixtureState::SemanticInspector
         | FixtureState::SemanticInspectorGeneration
+        | FixtureState::SemanticTitleCardInspector
         | FixtureState::SemanticMediaInspector
         | FixtureState::SemanticSceneInspector
         | FixtureState::SemanticCanvas
@@ -658,6 +670,13 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
         slug: "semantic-inspector-generation",
         aliases: &[],
         fixture: FixtureState::SemanticInspectorGeneration,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-title-card-inspector",
+        aliases: &[],
+        fixture: FixtureState::SemanticTitleCardInspector,
         window_height: None,
     },
     RouteSpec {
@@ -1372,6 +1391,20 @@ async fn prepare_semantic_sample(handle: &AppHandle, directory: &Path) -> Result
     Ok(())
 }
 
+async fn prepare_title_card_sample(handle: &AppHandle, directory: &Path) -> Result<(), AppError> {
+    prepare_semantic_sample(handle, directory).await?;
+    prepare_semantic_canvas_sample(handle).await?;
+    handle
+        .write_project_file(
+            &WorkspacePath::parse("canvases/main/nodes/title_card.xml")?,
+            SEMANTIC_SAMPLE_TITLE_CARD,
+            None,
+        )
+        .await?;
+    handle.refresh_semantic_snapshot().await?;
+    Ok(())
+}
+
 async fn prepare_semantic_canvas_sample(handle: &AppHandle) -> Result<(), AppError> {
     handle
         .write_project_file(
@@ -1876,6 +1909,7 @@ struct SnapshotProjects<'a> {
     runtime: &'a tokio::runtime::Runtime,
     sample_directory: &'a Path,
     reference_directory: &'a Path,
+    title_card_directory: &'a Path,
 }
 
 struct CaptureEnvironment<'a> {
@@ -1979,6 +2013,19 @@ fn ensure_reference_project(projects: &SnapshotProjects<'_>) -> Result<(), Strin
         .map_err(|error| format!("failed to prepare reference project: {error:?}"))
 }
 
+fn ensure_title_card_project(projects: &SnapshotProjects<'_>) -> Result<(), String> {
+    if projects.title_card_directory.join("openflow.toml").exists() {
+        return Ok(());
+    }
+    projects
+        .runtime
+        .block_on(prepare_title_card_sample(
+            projects.handle,
+            projects.title_card_directory,
+        ))
+        .map_err(|error| format!("failed to prepare title card project: {error:?}"))
+}
+
 fn reset_snapshot_panels(shell: &Entity<AppShell>, cx: &mut HeadlessAppContext) {
     cx.update(|cx| {
         let Some(workspace) = shell.read(cx).workspace().cloned() else {
@@ -2080,22 +2127,33 @@ fn capture_route(
     cx: &mut HeadlessAppContext,
 ) -> Result<(), String> {
     let reference = is_reference_fixture(spec.fixture);
+    let title_card = spec.fixture == FixtureState::SemanticTitleCardInspector;
     let home_activity = spec.fixture == FixtureState::HomeActivity;
     let autosave = cx.update(|cx| environment.preferences.read(cx).autosave());
     if home_activity {
         environment.harness.seed_snapshot_tasks();
         resync_snapshot_state(environment.shell, cx);
     }
-    if reference {
+    if reference || title_card {
         cx.update(|cx| {
             environment.preferences.update(cx, |preferences, cx| {
                 preferences.set_autosave(false, cx);
             });
         });
+    }
+    if reference {
         ensure_reference_project(environment.projects)?;
         switch_snapshot_project(
             environment.projects,
             environment.projects.reference_directory,
+            window_handle,
+            cx,
+        )?;
+    } else if title_card {
+        ensure_title_card_project(environment.projects)?;
+        switch_snapshot_project(
+            environment.projects,
+            environment.projects.title_card_directory,
             window_handle,
             cx,
         )?;
@@ -2106,12 +2164,17 @@ fn capture_route(
         resync_snapshot_state(environment.shell, cx);
         settle(cx, FRAME_STEP_DELAY);
     }
-    if reference {
+    if reference || title_card {
         cx.update(|cx| {
             environment.preferences.update(cx, |preferences, cx| {
                 preferences.set_autosave(autosave, cx);
             });
         });
+        let project_directory = if reference {
+            environment.projects.reference_directory
+        } else {
+            environment.projects.title_card_directory
+        };
         let restored = switch_snapshot_project(
             environment.projects,
             environment.projects.sample_directory,
@@ -2125,15 +2188,22 @@ fn capture_route(
                 environment
                     .projects
                     .handle
-                    .forget_project(environment.projects.reference_directory),
+                    .forget_project(project_directory),
             )
-            .map_err(|error| format!("failed to forget reference project: {error:?}"));
+            .map_err(|error| {
+                let label = if reference {
+                    "reference"
+                } else {
+                    "title card"
+                };
+                format!("failed to forget {label} project: {error:?}")
+            });
         if result.is_err() {
             if let Err(restore_error) = restored {
                 eprintln!("failed to restore the sample project: {restore_error}");
             }
             if let Err(forget_error) = forgotten {
-                eprintln!("failed to remove the reference project from the list: {forget_error}");
+                eprintln!("failed to remove the snapshot project from the list: {forget_error}");
             }
             return result;
         }
@@ -2279,6 +2349,11 @@ fn capture_route_inner(
                             workspace.snapshot_seed_scratch_generation(window, cx);
                         });
                     }
+                    FixtureState::SemanticTitleCardInspector => {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.open_inspector("title_card", window, cx);
+                        });
+                    }
                     FixtureState::SemanticMediaInspector => {
                         workspace.update(cx, |workspace, cx| {
                             workspace.open_inspector_target(
@@ -2344,6 +2419,37 @@ fn capture_route_inner(
             });
         })
         .map_err(|error| format!("failed to open semantic panel: {error}"))?;
+        if spec.fixture == FixtureState::SemanticTitleCardInspector {
+            for _ in 0..400 {
+                let schema_ready = cx.update(|cx| {
+                    shell.read(cx).workspace().is_some_and(|workspace| {
+                        workspace
+                            .read(cx)
+                            .inspector_panel()
+                            .read(cx)
+                            .generation_schema()
+                            .is_some_and(|schema| {
+                                schema.provider() == "openflow-local"
+                                    && schema.model() == "title-card"
+                            })
+                    })
+                });
+                let preview_ready = cx
+                    .update_window(window_handle, |_, window, cx| {
+                        shell.read(cx).workspace().is_some_and(|workspace| {
+                            let inspector = workspace.read(cx).inspector_panel().read(cx);
+                            inspector.title_card_preview_error_code().is_some()
+                                || inspector.title_card_preview_frame_ready(window, cx)
+                        })
+                    })
+                    .unwrap_or(false);
+                if schema_ready && preview_ready {
+                    break;
+                }
+                settle(cx, Duration::from_millis(10));
+                pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+            }
+        }
         if spec.fixture == FixtureState::SemanticInspectorGeneration {
             cx.update_window(window_handle, |_, window, cx| {
                 window.dispatch_event(
@@ -3465,6 +3571,15 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             reference_directory.display()
         )
     })?;
+    let title_card_directory = harness
+        .data_directory()
+        .join(TITLE_CARD_PROJECT_DIRECTORY);
+    std::fs::create_dir_all(&title_card_directory).map_err(|error| {
+        format!(
+            "failed to create title card project directory {}: {error}",
+            title_card_directory.display()
+        )
+    })?;
     runtime
         .block_on(pin_sample_project_timestamps(&handle))
         .map_err(|error| format!("failed to pin sample project timestamps: {error:?}"))?;
@@ -3500,6 +3615,7 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             runtime: &runtime,
             sample_directory: &project_directory,
             reference_directory: &reference_directory,
+            title_card_directory: &title_card_directory,
         };
         open_snapshot_window(
             handle,

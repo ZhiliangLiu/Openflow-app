@@ -1424,7 +1424,7 @@ impl SemanticNodeSchema {
     }
 }
 
-fn semantic_schema_error(diagnostics: &[Diagnostic]) -> AppError {
+pub(crate) fn semantic_schema_error(diagnostics: &[Diagnostic]) -> AppError {
     let raw = diagnostics
         .first()
         .map(|diagnostic| diagnostic.code().as_str())

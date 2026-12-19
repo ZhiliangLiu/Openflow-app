@@ -47,3 +47,18 @@ assemble_film.preview.position:
 assemble_film.toast_saved:
   en: 'Film saved: %{path}'
   zh-CN: '成片已保存：%{path}'
+assemble_film.action.render:
+  en: 'Render'
+  zh-CN: '渲染'
+assemble_film.action.insert_title_card:
+  en: 'Insert title card after'
+  zh-CN: '在其后插入字幕卡'
+assemble_film.clip.more:
+  en: 'More actions'
+  zh-CN: '更多操作'
+assemble_film.missing.not_rendered:
+  en: 'Not rendered yet'
+  zh-CN: '尚未渲染'
+assemble_film.insert_title_card.failed:
+  en: 'Couldn’t insert a title card after this clip.'
+  zh-CN: '无法在此片段后插入字幕卡。'

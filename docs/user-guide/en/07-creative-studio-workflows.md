@@ -15,6 +15,12 @@ Choose `More` → `Assemble film` in the workspace, pick `Assemble film` in the 
 
 The panel header shows `{clips} clips · {duration}` for the selected clips. Each clip row shows its checkbox, video poster thumbnail, shot title, and duration; unchecked rows appear dimmed. Click a clip row to locate the shot on the canvas. In the missing-video section, click `Locate` beside a shot to locate it on the canvas and adopt a video for it.
 
+## Inserting a Title Card After a Clip
+
+Each clip row in the panel has a `More actions` overflow button with `Insert title card after`, and a small `+` affordance appears between adjacent rows for the same action. Both are keyboard reachable. Choosing it creates a `Title card` video generation node with the default title-card parameters and empty `Text on screen` on the same canvas as that clip, placed to the right of the clip without overlapping other cards. The new node is linked after the clip with a `sequence` reference; if the clip already had a successor in the sequence, that successor is re-linked to the new card so the card sits between them. Openflow selects the new node, opens it in the `Inspector` with the `Text on screen` field focused, and refreshes the film timeline. Creating the node, its canvas layout, and its sequence link to the clip is one undoable project step; re-linking an existing successor is a separate edit. If insertion fails, a toast explains the error.
+
+Until the title card is rendered and adopted, it appears in the missing-video section like any other unrendered video shot. Its row reads `Not rendered yet` with a `Render` button that selects the node and runs it. Once a take is rendered and adopted, the title card joins the film timeline and assembles with the other clips in shot order.
+
 ## Previewing Selected Clips
 
 Click `Preview` to play the selected clips one after another inside the panel, above the clip list, without creating a file. A caption under the player shows `Clip {index} of {count}: {title}`, and the clip that is currently playing is highlighted in the clip list. Preview playback does not loop; when a clip ends, Openflow closes its player and starts the next selected clip. After the last clip ends, the last clip stays paused at its end. Expect a short pause between clips during preview; the generated final video has no gap.
