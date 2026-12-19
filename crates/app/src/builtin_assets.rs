@@ -138,6 +138,142 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
         location: "builtin://skills/long-video-chaining/SKILL.md",
         content: include_str!("../../../resources/skills/long-video-chaining/SKILL.md"),
     },
+    BuiltinSkill {
+        name: "reference-analysis",
+        display_name: "Reference analysis",
+        description: "Inspect actual reference images, assign visual roles and resolve conflicts.",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/reference-analysis/SKILL.md",
+        content: include_str!("../../../resources/skills/reference-analysis/SKILL.md"),
+    },
+    BuiltinSkill {
+        name: "reference-binding",
+        display_name: "Reference binding",
+        description: "Choose Openflow references, selectors and input roles for a generation prompt.",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/reference-binding/SKILL.md",
+        content: include_str!("../../../resources/skills/reference-binding/SKILL.md"),
+    },
+    BuiltinSkill {
+        name: "character-design",
+        display_name: "Character design",
+        description: "Describe recognizable faces, body proportions, wardrobe and changing character states.",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/character-design/SKILL.md",
+        content: include_str!("../../../resources/skills/character-design/SKILL.md"),
+    },
+    BuiltinSkill {
+        name: "environment-design",
+        display_name: "Environment design",
+        description: "Establish locations, landmarks and reusable scene geometry.",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/environment-design/SKILL.md",
+        content: include_str!("../../../resources/skills/environment-design/SKILL.md"),
+    },
+    BuiltinSkill {
+        name: "prop-design",
+        display_name: "Prop design",
+        description: "Define prop scale, construction, handling and persistent details.",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/prop-design/SKILL.md",
+        content: include_str!("../../../resources/skills/prop-design/SKILL.md"),
+    },
+    BuiltinSkill {
+        name: "visual-style",
+        display_name: "Visual style",
+        description: "Define and preserve art direction across shots and assets.",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/visual-style/SKILL.md",
+        content: include_str!("../../../resources/skills/visual-style/SKILL.md"),
+    },
+    BuiltinSkill {
+        name: "spatial-composition",
+        display_name: "Spatial composition",
+        description: "Control relative scale, perspective, depth, occlusion and contact in a frame.",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/spatial-composition/SKILL.md",
+        content: include_str!("../../../resources/skills/spatial-composition/SKILL.md"),
+    },
+    BuiltinSkill {
+        name: "cinematography",
+        display_name: "Cinematography",
+        description: "Choose camera position, lens, framing, axis and movement.",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/cinematography/SKILL.md",
+        content: include_str!("../../../resources/skills/cinematography/SKILL.md"),
+    },
+    BuiltinSkill {
+        name: "lighting-and-color",
+        display_name: "Lighting and color",
+        description: "Unify light sources, shadows, exposure and color across references.",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/lighting-and-color/SKILL.md",
+        content: include_str!("../../../resources/skills/lighting-and-color/SKILL.md"),
+    },
+    BuiltinSkill {
+        name: "character-blocking",
+        display_name: "Character blocking",
+        description: "Plan staging, eyelines, reachable paths and interactions between actors.",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/character-blocking/SKILL.md",
+        content: include_str!("../../../resources/skills/character-blocking/SKILL.md"),
+    },
+    BuiltinSkill {
+        name: "first-frame-composition",
+        display_name: "First-frame composition",
+        description: "Combine multiple references into a consistent opening frame ready for action.",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/first-frame-composition/SKILL.md",
+        content: include_str!("../../../resources/skills/first-frame-composition/SKILL.md"),
+    },
+    BuiltinSkill {
+        name: "motion-design",
+        display_name: "Motion design",
+        description: "Plan natural action, weight shifts, hand contact and object motion.",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/motion-design/SKILL.md",
+        content: include_str!("../../../resources/skills/motion-design/SKILL.md"),
+    },
+    BuiltinSkill {
+        name: "performance-direction",
+        display_name: "Performance direction",
+        description: "Direct expressions, gaze, dialogue reactions and emotional timing.",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/performance-direction/SKILL.md",
+        content: include_str!("../../../resources/skills/performance-direction/SKILL.md"),
+    },
+    BuiltinSkill {
+        name: "shot-continuity",
+        display_name: "Shot continuity",
+        description: "Match adjacent shots, camera motion, pose and handover state.",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/shot-continuity/SKILL.md",
+        content: include_str!("../../../resources/skills/shot-continuity/SKILL.md"),
+    },
+    BuiltinSkill {
+        name: "visual-review",
+        display_name: "Visual review",
+        description: "Inspect generated images and video frames against intended visual facts and diagnose repairs.",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/visual-review/SKILL.md",
+        content: include_str!("../../../resources/skills/visual-review/SKILL.md"),
+    },
+    BuiltinSkill {
+        name: "narrative-continuity",
+        display_name: "Narrative continuity",
+        description: "Recover relevant story events, character and prop states across scenes before drafting shots.",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/narrative-continuity/SKILL.md",
+        content: include_str!("../../../resources/skills/narrative-continuity/SKILL.md"),
+    },
+    BuiltinSkill {
+        name: "video-analysis",
+        display_name: "Video analysis",
+        description: "Inspect selected frames from previous clips to infer movement and handover state.",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/video-analysis/SKILL.md",
+        content: include_str!("../../../resources/skills/video-analysis/SKILL.md"),
+    },
 ];
 
 const BUILTIN_TEMPLATES: &[BuiltinTemplate] = &[
@@ -483,5 +619,40 @@ mod tests {
                 .contains("Never overwrite an existing template without the user's confirmation.")
         );
         assert!(skill.content.contains("@template:<category>/<slug>"));
+    }
+
+    #[test]
+    fn creative_skill_metadata_registers_all_standalone_guides() {
+        let expected = [
+            ("reference-analysis", "Reference analysis", "Inspect actual reference images, assign visual roles and resolve conflicts."),
+            ("reference-binding", "Reference binding", "Choose Openflow references, selectors and input roles for a generation prompt."),
+            ("character-design", "Character design", "Describe recognizable faces, body proportions, wardrobe and changing character states."),
+            ("environment-design", "Environment design", "Establish locations, landmarks and reusable scene geometry."),
+            ("prop-design", "Prop design", "Define prop scale, construction, handling and persistent details."),
+            ("visual-style", "Visual style", "Define and preserve art direction across shots and assets."),
+            ("spatial-composition", "Spatial composition", "Control relative scale, perspective, depth, occlusion and contact in a frame."),
+            ("cinematography", "Cinematography", "Choose camera position, lens, framing, axis and movement."),
+            ("lighting-and-color", "Lighting and color", "Unify light sources, shadows, exposure and color across references."),
+            ("character-blocking", "Character blocking", "Plan staging, eyelines, reachable paths and interactions between actors."),
+            ("first-frame-composition", "First-frame composition", "Combine multiple references into a consistent opening frame ready for action."),
+            ("motion-design", "Motion design", "Plan natural action, weight shifts, hand contact and object motion."),
+            ("performance-direction", "Performance direction", "Direct expressions, gaze, dialogue reactions and emotional timing."),
+            ("shot-continuity", "Shot continuity", "Match adjacent shots, camera motion, pose and handover state."),
+            ("visual-review", "Visual review", "Inspect generated images and video frames against intended visual facts and diagnose repairs."),
+            ("narrative-continuity", "Narrative continuity", "Recover relevant story events, character and prop states across scenes before drafting shots."),
+            ("video-analysis", "Video analysis", "Inspect selected frames from previous clips to infer movement and handover state."),
+        ];
+        assert_eq!(super::builtin_skills().len(), 31);
+        for (name, display_name, description) in expected {
+            let skill = find_builtin_skill(name).expect("registered creative skill");
+            assert_eq!(skill.category, BuiltinSkillCategory::Creative);
+            assert_eq!(skill.display_name, display_name);
+            assert_eq!(skill.description, description);
+            assert_eq!(
+                skill.location,
+                format!("builtin://skills/{name}/SKILL.md")
+            );
+            assert!(!skill.content.trim().is_empty());
+        }
     }
 }

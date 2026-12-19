@@ -67,6 +67,14 @@ In addition to thinking and tool rows, multi-step turns render inline **Plan che
 
 For a small, clear edit—correcting a line, adjusting a field, or replacing text you supplied—the Assistant usually edits directly without loading the full production workflow, reuses context already in the conversation, and asks only for missing details. Symbolic ID renames use the project's rename action so references stay linked, and the matching protocol skill still applies to project edits.
 
+For end-to-end production the Assistant reads the `workflow` skill and only the references each stage needs. For a standalone task—such as checking reference images, designing one asset, writing one prompt, analyzing earlier clips, or reviewing a shot—it reads only the matching standalone skill directly on demand instead of loading `workflow` or the whole skill graph. A batched skill read accepts at most eight skill names, a reference path resolves only inside the single skill that owns it, and skill or reference text still visible in the conversation is reused rather than read again; the Assistant reads it again only when it changed, is missing, or was compacted away.
+
+### Visual Inspection and Limitations
+
+For any visual decision, the Assistant inspects the actual reference images supplied in the conversation or calls the read-only `view_reference` tool. `view_reference` takes 1–8 unbraced semantic addresses, such as `{"canvas":"episode01","references":["alice/winter#image","shot07#at=80%","shot07#last"]}`; `canvas` is required for local nodes and omitted for global media. It returns ordered, labelled images with each source address, the actual frame index or time, and available video facts, lists per-item omissions explicitly, and refers duplicate requests back to the first result. Addresses can point to entity or variant media, adopted node outputs, selected clip frames, or media files such as `media:imports/...`. Frame selectors include `#first`, `#last`, `#f=0`, `#t=2.5s`, and `#at=50%`; use percentages before exact timing is known.
+
+Viewing is separate from binding media to generation. The Assistant does not infer what an image or clip shows from names, descriptions, metadata, or paths, and does not claim to have inspected a frame it did not actually see; it states omitted items and uninspected parts honestly. Visible, unambiguous images already in the conversation are not re-read without a reason, and when earlier images were removed by context limits the Assistant re-reads the specific addresses it still needs rather than trusting a silently shifted order. `view_reference` is read-only: it creates no generation, changes no node or input binding, adds no persistent cache or protocol, and adds no UI controls.
+
 Unique inline changes use the single-span edit action, including separate inline changes across files; complete-line changes across files can use an `Apply patch` file patch. Project writes follow the normal approval and undo flow, and shell commands are used only when the task needs analysis or tooling. Text search matches literal content and can target a single file or directory. After writing, the Assistant checks tool results, omitted diagnostics, and whether the intended targets changed. A clean diagnostics result does not by itself prove that the structure or content is correct, so review the changes before accepting them.
 
 ### Composer: `@` Mentions, `/` Skills, Context Chips, and Attachments
@@ -92,7 +100,7 @@ The composer (`Continue… @ to mention nodes or files, / for skills`) supports 
 
 Each generation node can have one node-bound prompt-help session shared by the Inspector `AI help` bar and the Assistant. Open it inline with `AI help` or switch to the Assistant with `Open in Assistant`; both surfaces show the same conversation and pending proposal card. Prompt-help sessions appear in `Conversation history` like other conversations: changing the node display name keeps the conversation, changing the node ID moves it, and deleting the node leaves the conversation in history while a new node with the same ID starts a fresh session.
 
-A prompt-help turn sends the live prompt editor text, including unsaved edits, as the base prompt, together with the node's model, parameters, input slots, compile preview, referenced entities and variants, style entities, attached templates, and earlier accepted or discarded decisions. The assistant runs in a restricted read-only tool scope with no built-in commands, no connector tools, and no file or canvas mutations; it proposes a complete prompt through `propose_prompt` and never writes the node. In the Assistant, a proposal renders as a card with the target node name, summary, status badge (`Proposed`, `Invalid`, `Accepted`, `Discarded`, `Superseded`), a collapsible diff (`Show changes` / `Hide changes`), and `Apply` / `Discard` actions; invalid proposals show diagnostics and cannot be applied. Proposal summaries, diagnostics, and diff lines are selectable like the rest of the chat.
+A prompt-help turn sends the live prompt editor text, including unsaved edits, as the base prompt, together with the node's model, parameters, input slots, compile preview, referenced entities and variants, style entities, attached templates, and earlier accepted or discarded decisions. The assistant runs in a restricted read-only tool scope with no built-in commands, no connector tools, and no file or canvas mutations; it proposes a complete prompt through `propose_prompt` and never writes the node. For video nodes the context pack includes the built-in `video-prompting` skill; other nodes include `image-prompting`. Attached reference images carry matching `image_id` labels, and each structured input includes the `image_id` of the image actually attached or points to a direct `view_reference` lookup when that image is unavailable. The Assistant reuses the supplied skill and reference text still visible in the context instead of repeating those reads. In the Assistant, a proposal renders as a card with the target node name, summary, status badge (`Proposed`, `Invalid`, `Accepted`, `Discarded`, `Superseded`), a collapsible diff (`Show changes` / `Hide changes`), and `Apply` / `Discard` actions; invalid proposals show diagnostics and cannot be applied. Proposal summaries, diagnostics, and diff lines are selectable like the rest of the chat.
 
 `Apply` uses the live draft when the node editor is open and the saved prompt otherwise; if the live prompt no longer matches the proposal base prompt, the card disables `Apply` with the stale reason. Applying writes the node prompt as one project undo step and records an `Accepted` decision; discarding records a `Discarded` decision without writing the node. While a prompt-help run is active, messages typed in the Assistant composer queue locally and are sent in order after the run finishes so every turn gets fresh context and a fresh base prompt.
 
@@ -137,7 +145,7 @@ Openflow ships with the built-in **`storyboardTeam` (`Storyboard Team`)** multi-
 
 ## Skills Tab
 
-Open the `Skills` tab in the Workspace left panel to inspect the skills available to the Assistant:
+Open the `Skills` tab in the Workspace left panel to inspect the skills available to the Assistant. `workflow` owns end-to-end production; for a standalone task the Assistant reads only the matching standalone skill directly on demand instead of loading `workflow` or the whole skill graph, and reuses skill or reference text still visible in the conversation.
 
 ![Workspace Left Panel Skills Tab](../assets/screenshots/en/skills-tab.png)
 
@@ -151,6 +159,30 @@ Open the `Skills` tab in the Workspace left panel to inspect the skills availabl
 | `Long video chaining & continuity` | `long-video-chaining` | Plans multi-segment long takes over 15s: clean handover frames, FL2V vs R2V, image-gen re-anchoring, `sequence` wiring, and continuity self-checks |
 | `Project migration guide` | `project-migration` | Guides supervised migration from a read-only legacy V1 project into a validated V3 semantic project |
 | `Create template` | `template-authoring` | Turns a repeated writing or prompting pattern into a project template saved under `.agents/templates` |
+
+### Standalone Creative Skills
+
+These standalone creative skills cover reference inspection, binding, visual design, composition, continuity, and review. The Assistant reads only the skill a focused task needs directly on demand and reuses skill or reference text still visible in the conversation.
+
+| Skill Display Name | Skill ID | Purpose |
+| :--- | :--- | :--- |
+| `Reference analysis` | `reference-analysis` | Inspect actual reference images, assign visual roles and resolve conflicts. |
+| `Reference binding` | `reference-binding` | Choose Openflow references, selectors and input roles for a generation prompt. |
+| `Character design` | `character-design` | Describe recognizable faces, body proportions, wardrobe and changing character states. |
+| `Environment design` | `environment-design` | Establish locations, landmarks and reusable scene geometry. |
+| `Prop design` | `prop-design` | Define prop scale, construction, handling and persistent details. |
+| `Visual style` | `visual-style` | Define and preserve art direction across shots and assets. |
+| `Spatial composition` | `spatial-composition` | Control relative scale, perspective, depth, occlusion and contact in a frame. |
+| `Cinematography` | `cinematography` | Choose camera position, lens, framing, axis and movement. |
+| `Lighting and color` | `lighting-and-color` | Unify light sources, shadows, exposure and color across references. |
+| `Character blocking` | `character-blocking` | Plan staging, eyelines, reachable paths and interactions between actors. |
+| `First-frame composition` | `first-frame-composition` | Combine multiple references into a consistent opening frame ready for action. |
+| `Motion design` | `motion-design` | Plan natural action, weight shifts, hand contact and object motion. |
+| `Performance direction` | `performance-direction` | Direct expressions, gaze, dialogue reactions and emotional timing. |
+| `Shot continuity` | `shot-continuity` | Match adjacent shots, camera motion, pose and handover state. |
+| `Visual review` | `visual-review` | Inspect generated images and video frames against intended visual facts and diagnose repairs. |
+| `Narrative continuity` | `narrative-continuity` | Recover relevant story events, character and prop states across scenes before drafting shots. |
+| `Video analysis` | `video-analysis` | Inspect selected frames from previous clips to infer movement and handover state. |
 
 When the Assistant writes image, video, or audio generation nodes, it writes the needed script, storyboard, dialogue, and action content directly into each prompt and never links prompts to documents or document sections. Document references belong in text generation nodes only.
 

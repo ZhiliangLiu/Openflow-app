@@ -95,6 +95,108 @@ file_tree.skill.long_video_chaining:
 file_tree.skill.long_video_chaining.description:
   en: "Chain multi-segment long takes with clean handover frames, anti-drift re-anchoring, sequence ordering, and continuity checks."
   zh-CN: "通过干净的首尾帧交接、防漂移重锚、顺序连线与连贯性自检，拼接多段长镜头。"
+file_tree.skill.reference_analysis:
+  en: "Reference analysis"
+  zh-CN: "参考图分析"
+file_tree.skill.reference_analysis.description:
+  en: "Inspect actual reference images, assign visual roles and resolve conflicts."
+  zh-CN: "检查实际参考图像，分配视觉角色并解决冲突。"
+file_tree.skill.reference_binding:
+  en: "Reference binding"
+  zh-CN: "参考绑定"
+file_tree.skill.reference_binding.description:
+  en: "Choose Openflow references, selectors and input roles for a generation prompt."
+  zh-CN: "为生成提示词选择 Openflow 引用、选择符与输入角色。"
+file_tree.skill.character_design:
+  en: "Character design"
+  zh-CN: "角色设计"
+file_tree.skill.character_design.description:
+  en: "Describe recognizable faces, body proportions, wardrobe and changing character states."
+  zh-CN: "描述可辨识的五官、身体比例、服装与变化的角色状态。"
+file_tree.skill.environment_design:
+  en: "Environment design"
+  zh-CN: "环境设计"
+file_tree.skill.environment_design.description:
+  en: "Establish locations, landmarks and reusable scene geometry."
+  zh-CN: "建立地点、地标与可复用的场景几何。"
+file_tree.skill.prop_design:
+  en: "Prop design"
+  zh-CN: "道具设计"
+file_tree.skill.prop_design.description:
+  en: "Define prop scale, construction, handling and persistent details."
+  zh-CN: "明确道具的尺度、构造、使用方式与持续细节。"
+file_tree.skill.visual_style:
+  en: "Visual style"
+  zh-CN: "视觉风格"
+file_tree.skill.visual_style.description:
+  en: "Define and preserve art direction across shots and assets."
+  zh-CN: "在镜头与资产之间定义并保持统一的美术方向。"
+file_tree.skill.spatial_composition:
+  en: "Spatial composition"
+  zh-CN: "空间构图"
+file_tree.skill.spatial_composition.description:
+  en: "Control relative scale, perspective, depth, occlusion and contact in a frame."
+  zh-CN: "控制画面内相对尺度、透视、景深、遮挡与接触关系。"
+file_tree.skill.cinematography:
+  en: "Cinematography"
+  zh-CN: "电影摄影"
+file_tree.skill.cinematography.description:
+  en: "Choose camera position, lens, framing, axis and movement."
+  zh-CN: "选择机位、镜头、取景、轴线与运镜。"
+file_tree.skill.lighting_and_color:
+  en: "Lighting and color"
+  zh-CN: "灯光与色彩"
+file_tree.skill.lighting_and_color.description:
+  en: "Unify light sources, shadows, exposure and color across references."
+  zh-CN: "统一参考素材之间的光源、阴影、曝光与色彩。"
+file_tree.skill.character_blocking:
+  en: "Character blocking"
+  zh-CN: "角色走位"
+file_tree.skill.character_blocking.description:
+  en: "Plan staging, eyelines, reachable paths and interactions between actors."
+  zh-CN: "规划演员的调度、视线、可达路径与互动。"
+file_tree.skill.first_frame_composition:
+  en: "First-frame composition"
+  zh-CN: "首帧构图"
+file_tree.skill.first_frame_composition.description:
+  en: "Combine multiple references into a consistent opening frame ready for action."
+  zh-CN: "组合多个参考，形成可直接进入动作的连贯开场画面。"
+file_tree.skill.motion_design:
+  en: "Motion design"
+  zh-CN: "动作设计"
+file_tree.skill.motion_design.description:
+  en: "Plan natural action, weight shifts, hand contact and object motion."
+  zh-CN: "规划自然动作、重心转移、手部接触与物体运动。"
+file_tree.skill.performance_direction:
+  en: "Performance direction"
+  zh-CN: "表演指导"
+file_tree.skill.performance_direction.description:
+  en: "Direct expressions, gaze, dialogue reactions and emotional timing."
+  zh-CN: "指导表情、视线、对白反应与情绪节奏。"
+file_tree.skill.shot_continuity:
+  en: "Shot continuity"
+  zh-CN: "镜头连贯性"
+file_tree.skill.shot_continuity.description:
+  en: "Match adjacent shots, camera motion, pose and handover state."
+  zh-CN: "匹配相邻镜头、运镜、姿态与交接状态。"
+file_tree.skill.visual_review:
+  en: "Visual review"
+  zh-CN: "视觉审查"
+file_tree.skill.visual_review.description:
+  en: "Inspect generated images and video frames against intended visual facts and diagnose repairs."
+  zh-CN: "对照预期视觉事实检查生成图像与视频帧，并诊断修复方向。"
+file_tree.skill.narrative_continuity:
+  en: "Narrative continuity"
+  zh-CN: "叙事连贯性"
+file_tree.skill.narrative_continuity.description:
+  en: "Recover relevant story events, character and prop states across scenes before drafting shots."
+  zh-CN: "在起草镜头前，回收跨场次的相关故事事件、角色与道具状态。"
+file_tree.skill.video_analysis:
+  en: "Video analysis"
+  zh-CN: "视频分析"
+file_tree.skill.video_analysis.description:
+  en: "Inspect selected frames from previous clips to infer movement and handover state."
+  zh-CN: "检查既有片段的选定帧，推断动作变化与交接状态。"
 file_tree.action.new_file:
   en: 'New file…'
   zh-CN: '新建文件…'

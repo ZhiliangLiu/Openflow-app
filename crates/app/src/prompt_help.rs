@@ -34,7 +34,6 @@ use crate::{
 pub(crate) const PROMPT_HELP_CONTEXT_BYTE_LIMIT: usize = 65_536;
 pub(crate) const PROMPT_HELP_IMAGE_LIMIT: usize = 20;
 const PROMPT_HELP_OMISSION_RESERVE: usize = 512;
-const PROMPT_HELP_IMAGE_SKILL: &str = "image-prompting";
 
 pub(crate) fn prompt_help_row<'a>(
     snapshot: &'a project_model::SemanticSnapshot,
@@ -143,7 +142,6 @@ struct PromptHelpPackInput {
     turn_templates: Vec<String>,
     skill_name: String,
     skill_body: String,
-    skill_note: Option<String>,
     decisions: Vec<String>,
     decision_excerpts: Vec<String>,
     references: Vec<ReferenceSection>,
@@ -274,9 +272,6 @@ fn assemble_pack(
         escape_attr(&input.skill_name),
         escape_text(&input.skill_body)
     ));
-    if let Some(note) = &input.skill_note {
-        output.push_str(&format!("<skill_note>{}</skill_note>\n", escape_text(note)));
-    }
     output.push_str("<proposal_decisions>\n");
     for line in &input.decisions {
         output.push_str(line);
@@ -1477,6 +1472,35 @@ fn compile_preview_section(
 }
 
 #[derive(Clone, Debug)]
+struct StructuredInputSection {
+    role: String,
+    target: String,
+    name: String,
+    media_path: Option<String>,
+}
+
+fn render_structured_input_line(
+    input: &StructuredInputSection,
+    image_ids: &BTreeMap<String, String>,
+) -> String {
+    let mut line = format!(
+        "<input role=\"{}\" target=\"{}\" name=\"{}\"",
+        escape_attr(&input.role),
+        escape_attr(&input.target),
+        escape_attr(&input.name)
+    );
+    if let Some(path) = &input.media_path {
+        if let Some(image_id) = image_ids.get(path) {
+            line.push_str(&format!(" image_id=\"{}\"", escape_attr(image_id)));
+        } else {
+            line.push_str(" lookup=\"view_reference\"");
+        }
+    }
+    line.push_str("/>\n");
+    line
+}
+
+#[derive(Clone, Debug)]
 struct MentionSeed {
     kind: &'static str,
     label: String,
@@ -1537,9 +1561,7 @@ fn render_mention_line(seed: &MentionSeed, image_ids: &BTreeMap<String, String>)
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ImagePriority {
-    Style,
     MentionCanvas,
-    PromptDefaultVariant,
     PromptReferenced,
     MentionEntity,
     InputSlot,
@@ -1609,7 +1631,6 @@ fn add_reference_target(
     seen: &mut BTreeSet<String>,
     addresses: &mut Vec<String>,
     primary_priority: Option<ImagePriority>,
-    include_default_image: bool,
     candidates: &mut Vec<ImageCandidate>,
     order_counter: &mut usize,
 ) {
@@ -1686,19 +1707,6 @@ fn add_reference_target(
             order_counter,
         );
     }
-    if include_default_image
-        && default_address_field.is_some()
-        && let Some(media) = &default_media
-        && let Some(mime_type) = image_mime_type(media)
-    {
-        add_image_candidate(
-            candidates,
-            media.clone(),
-            mime_type.to_owned(),
-            ImagePriority::PromptDefaultVariant,
-            order_counter,
-        );
-    }
     if !addresses.contains(&canonical) {
         addresses.push(canonical.clone());
     }
@@ -1731,7 +1739,6 @@ fn collect_references_from_text(
     seen: &mut BTreeSet<String>,
     addresses: &mut Vec<String>,
     primary_priority: Option<ImagePriority>,
-    include_default_image: bool,
     candidates: &mut Vec<ImageCandidate>,
     order_counter: &mut usize,
 ) {
@@ -1753,7 +1760,6 @@ fn collect_references_from_text(
             seen,
             addresses,
             primary_priority,
-            include_default_image,
             candidates,
             order_counter,
         );
@@ -1931,11 +1937,13 @@ pub(crate) async fn build_turn_context(
         .map(|schema| serde_json::to_string(schema.prompt_slot_syntax()).unwrap_or_default())
         .unwrap_or_default();
     let schema_available = schema.is_some();
+    let node_id = node.as_str().to_owned();
+    let row_name = row.display_name().to_owned();
+    let row_locked = row.generation_locked();
 
     let mut candidates = Vec::new();
     let mut order_counter = 0usize;
-    let mut inputs_section = String::new();
-    let mut input_lines = Vec::new();
+    let mut structured_inputs = Vec::new();
     if let Some(node_value) = node_value {
         for binding in node_value.inputs() {
             let resolved = parse_target(binding.target()).ok().and_then(|target| {
@@ -1945,49 +1953,29 @@ pub(crate) async fn build_turn_context(
                 .as_ref()
                 .map(|target| target.display_name().to_owned())
                 .unwrap_or_default();
-            if let Some(resolved) = &resolved
-                && let Some(media) = resolved.media()
-                && let Some(mime_type) = image_mime_type(media.path())
+            let media_path = resolved
+                .as_ref()
+                .and_then(|resolved| resolved.media())
+                .map(|media| media.path().to_owned());
+            if let Some(path) = &media_path
+                && let Some(mime_type) = image_mime_type(path)
             {
                 add_image_candidate(
                     &mut candidates,
-                    media.path().to_owned(),
+                    path.clone(),
                     mime_type.to_owned(),
                     ImagePriority::InputSlot,
                     &mut order_counter,
                 );
             }
-            input_lines.push(format!(
-                "<input role=\"{}\" target=\"{}\" name=\"{}\"/>\n",
-                escape_attr(binding.role()),
-                escape_attr(binding.target()),
-                escape_attr(&name)
-            ));
+            structured_inputs.push(StructuredInputSection {
+                role: binding.role().to_owned(),
+                target: binding.target().to_owned(),
+                name,
+                media_path,
+            });
         }
     }
-    for line in &input_lines {
-        inputs_section.push_str(line);
-    }
-    let mut node_section = String::new();
-    node_section.push_str(&format!(
-        "<node id=\"{}\" name=\"{}\" kind=\"{}\" provider=\"{}\" model=\"{}\" family=\"{}\" prompt_slot_syntax=\"{}\" aspect_ratio=\"{}\" resolution=\"{}\" fps=\"{}\" language=\"{}\" locked=\"{}\" schema_available=\"{}\">\n",
-        escape_attr(node.as_str()),
-        escape_attr(row.display_name()),
-        escape_attr(kind_name(kind)),
-        escape_attr(&provider),
-        escape_attr(&model),
-        escape_attr(&family),
-        escape_attr(&prompt_slot_syntax),
-        escape_attr(&aspect_ratio),
-        escape_attr(&resolution),
-        fps,
-        escape_attr(&language),
-        row.generation_locked(),
-        schema_available
-    ));
-    node_section.push_str("<inputs>\n");
-    node_section.push_str(&inputs_section);
-    node_section.push_str("</inputs>\n</node>\n");
 
     let mut references = Vec::new();
     let mut seen_references = BTreeSet::new();
@@ -1999,7 +1987,6 @@ pub(crate) async fn build_turn_context(
         &mut seen_references,
         &mut reference_addresses,
         Some(ImagePriority::PromptReferenced),
-        true,
         &mut candidates,
         &mut order_counter,
     );
@@ -2011,7 +1998,6 @@ pub(crate) async fn build_turn_context(
         &mut seen_references,
         &mut reference_addresses,
         Some(ImagePriority::MentionEntity),
-        false,
         &mut candidates,
         &mut order_counter,
     );
@@ -2040,7 +2026,6 @@ pub(crate) async fn build_turn_context(
                     &mut seen_references,
                     &mut reference_addresses,
                     None,
-                    false,
                     &mut candidates,
                     &mut order_counter,
                 );
@@ -2174,17 +2159,6 @@ pub(crate) async fn build_turn_context(
             .media_source()
             .filter(|media| !media.is_empty())
             .map(str::to_owned);
-        if let Some(path) = &media
-            && let Some(mime_type) = image_mime_type(path)
-        {
-            add_image_candidate(
-                &mut candidates,
-                path.clone(),
-                mime_type.to_owned(),
-                ImagePriority::Style,
-                &mut order_counter,
-            );
-        }
         style_entities.push(StyleSection {
             address: style_row.address().to_owned(),
             name: style_row.display_name().to_owned(),
@@ -2221,15 +2195,11 @@ pub(crate) async fn build_turn_context(
         })
         .collect::<Vec<_>>();
     let decision_excerpts = collect_decision_excerpts(session_snapshot);
-    let skill = crate::builtin_assets::find_builtin_skill(PROMPT_HELP_IMAGE_SKILL);
+    let skill_name = prompt_help_skill_name(kind);
+    let skill = crate::builtin_assets::find_builtin_skill(skill_name);
     let skill_body = skill
         .map(|skill| skill.content.to_owned())
         .unwrap_or_default();
-    let skill_note = if kind == GenerationKind::Video {
-        Some("The video-prompting skill remains available via read_skill.".to_owned())
-    } else {
-        None
-    };
 
     let (selected_images, dropped_images) = select_image_candidates(candidates);
     let mut image_omissions = dropped_images
@@ -2315,6 +2285,30 @@ pub(crate) async fn build_turn_context(
             .as_ref()
             .and_then(|path| image_ids_by_path.get(path).cloned());
     }
+    let mut inputs_section = String::new();
+    for input in &structured_inputs {
+        inputs_section.push_str(&render_structured_input_line(input, &image_ids_by_path));
+    }
+    let mut node_section = String::new();
+    node_section.push_str(&format!(
+        "<node id=\"{}\" name=\"{}\" kind=\"{}\" provider=\"{}\" model=\"{}\" family=\"{}\" prompt_slot_syntax=\"{}\" aspect_ratio=\"{}\" resolution=\"{}\" fps=\"{}\" language=\"{}\" locked=\"{}\" schema_available=\"{}\">\n",
+        escape_attr(&node_id),
+        escape_attr(&row_name),
+        escape_attr(kind_name(kind)),
+        escape_attr(&provider),
+        escape_attr(&model),
+        escape_attr(&family),
+        escape_attr(&prompt_slot_syntax),
+        escape_attr(&aspect_ratio),
+        escape_attr(&resolution),
+        fps,
+        escape_attr(&language),
+        row_locked,
+        schema_available
+    ));
+    node_section.push_str("<inputs>\n");
+    node_section.push_str(&inputs_section);
+    node_section.push_str("</inputs>\n</node>\n");
     let mentions = mention_seeds
         .iter()
         .map(|seed| render_mention_line(seed, &image_ids_by_path))
@@ -2334,9 +2328,8 @@ pub(crate) async fn build_turn_context(
         turn_text,
         turn_references,
         turn_templates: template_ids,
-        skill_name: PROMPT_HELP_IMAGE_SKILL.to_owned(),
+        skill_name: skill_name.to_owned(),
         skill_body,
-        skill_note,
         decisions,
         decision_excerpts,
         references,
@@ -2371,6 +2364,14 @@ fn kind_name(kind: GenerationKind) -> &'static str {
         GenerationKind::Video => "video",
         GenerationKind::Audio => "audio",
         _ => "text",
+    }
+}
+
+fn prompt_help_skill_name(kind: GenerationKind) -> &'static str {
+    if kind == GenerationKind::Video {
+        "video-prompting"
+    } else {
+        "image-prompting"
     }
 }
 
@@ -3196,7 +3197,6 @@ mod tests {
             turn_templates: vec!["character/profile".to_owned()],
             skill_name: "image-prompting".to_owned(),
             skill_body: "IMAGE_SKILL_BODY".to_owned(),
-            skill_note: Some("video-prompting remains available via read_skill".to_owned()),
             decisions: vec![
                 "<decision call_id=\"call-1\" decision=\"accepted\" node=\"shot02\"/>".to_owned(),
             ],
@@ -3263,7 +3263,7 @@ mod tests {
         assert!(text.contains("<template_ids>character/profile</template_ids>"));
         assert!(text.contains("<skill name=\"image-prompting\" scope=\"builtin\">"));
         assert!(text.contains("IMAGE_SKILL_BODY"));
-        assert!(text.contains("video-prompting remains available via read_skill"));
+        assert!(!text.contains("<skill_note>"));
         assert!(
             text.contains("<decision call_id=\"call-1\" decision=\"accepted\" node=\"shot02\"/>")
         );
@@ -3414,21 +3414,7 @@ mod tests {
     fn image_candidates_cap_at_twenty_and_keep_priority_order() {
         let mut candidates = Vec::new();
         let mut order = 0usize;
-        add_image_candidate(
-            &mut candidates,
-            "style-a.png".to_owned(),
-            "image/png".to_owned(),
-            ImagePriority::Style,
-            &mut order,
-        );
-        add_image_candidate(
-            &mut candidates,
-            "style-b.png".to_owned(),
-            "image/png".to_owned(),
-            ImagePriority::Style,
-            &mut order,
-        );
-        for index in 0..14 {
+        for index in 0..18 {
             add_image_candidate(
                 &mut candidates,
                 format!("canvas-{index}.png"),
@@ -3438,7 +3424,6 @@ mod tests {
             );
         }
         for priority in [
-            ImagePriority::PromptDefaultVariant,
             ImagePriority::PromptReferenced,
             ImagePriority::MentionEntity,
             ImagePriority::InputSlot,
@@ -3457,17 +3442,12 @@ mod tests {
         assert_eq!(selected.len(), PROMPT_HELP_IMAGE_LIMIT);
         assert_eq!(dropped.len(), 4);
         assert!(
-            dropped[..2]
-                .iter()
-                .all(|candidate| candidate.priority == ImagePriority::Style)
-        );
-        assert!(
-            dropped[2..]
+            dropped
                 .iter()
                 .all(|candidate| candidate.priority == ImagePriority::MentionCanvas)
         );
-        assert_eq!(dropped[2].source_path, "canvas-13.png");
-        assert_eq!(dropped[3].source_path, "canvas-12.png");
+        assert_eq!(dropped[0].source_path, "canvas-17.png");
+        assert_eq!(dropped[3].source_path, "canvas-14.png");
         assert!(
             selected
                 .iter()
@@ -3476,7 +3456,7 @@ mod tests {
         assert!(
             selected
                 .iter()
-                .any(|candidate| candidate.source_path == "canvas-1.png")
+                .any(|candidate| candidate.source_path == "canvas-13.png")
         );
         assert!(selected.windows(2).all(|pair| {
             (pair[0].priority, pair[0].order) <= (pair[1].priority, pair[1].order)
@@ -3495,7 +3475,7 @@ mod tests {
             &mut candidates,
             "shared.png".to_owned(),
             "image/png".to_owned(),
-            ImagePriority::Style,
+            ImagePriority::MentionCanvas,
             &mut order,
         );
         add_image_candidate(
@@ -3509,13 +3489,53 @@ mod tests {
             &mut candidates,
             "shared.png".to_owned(),
             "image/png".to_owned(),
-            ImagePriority::MentionCanvas,
+            ImagePriority::PromptReferenced,
             &mut order,
         );
         let (selected, dropped) = select_image_candidates(candidates);
         assert!(dropped.is_empty());
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].priority, ImagePriority::InputSlot);
+    }
+
+    #[test]
+    fn prompt_help_skills_select_video_prompting_only_for_video_nodes() {
+        assert_eq!(
+            prompt_help_skill_name(GenerationKind::Video),
+            "video-prompting"
+        );
+        for kind in [
+            GenerationKind::Image,
+            GenerationKind::Audio,
+            GenerationKind::Text,
+        ] {
+            assert_eq!(prompt_help_skill_name(kind), "image-prompting");
+        }
+    }
+
+    #[test]
+    fn structured_inputs_bind_actual_image_id_or_direct_view_reference_lookup() {
+        let mut image_ids = BTreeMap::new();
+        image_ids.insert("media/selected.png".to_owned(), "hash-a\"<&".to_owned());
+        let selected = StructuredInputSection {
+            role: "reference-image".to_owned(),
+            target: "@{hero/default#image}".to_owned(),
+            name: "Hero".to_owned(),
+            media_path: Some("media/selected.png".to_owned()),
+        };
+        let selected_line = render_structured_input_line(&selected, &image_ids);
+        assert!(selected_line.contains("image_id=\"hash-a&quot;&lt;&amp;\""));
+        assert!(!selected_line.contains("view_reference"));
+
+        let unavailable = StructuredInputSection {
+            role: "first-frame".to_owned(),
+            target: "shot07#at=50%".to_owned(),
+            name: "Shot 07".to_owned(),
+            media_path: Some("media/not-selected.png".to_owned()),
+        };
+        let unavailable_line = render_structured_input_line(&unavailable, &image_ids);
+        assert!(unavailable_line.contains("lookup=\"view_reference\""));
+        assert!(!unavailable_line.contains("image_id"));
     }
 
     fn tool_call(
