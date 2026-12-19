@@ -473,6 +473,12 @@ impl TrashEntry {
         entry
     }
 
+    pub(crate) fn with_removed_at(&self, removed_at: DateTime<Utc>) -> Self {
+        let mut entry = self.clone();
+        entry.removed_at = removed_at;
+        entry
+    }
+
     pub(crate) fn encode_record(&self) -> Result<Vec<u8>, AppError> {
         serde_json::to_vec_pretty(&self.to_record())
             .map_err(|_| app_error("app.invalid_trash_entry"))
@@ -1111,7 +1117,12 @@ impl AppHandle {
         cancel: &CancellationToken,
     ) -> Result<(TrashRestoreOutcome, TransactionReceipt, Option<NodeKey>), AppError> {
         let entry_id = stored.entry.id().clone();
-        if stored.entry.node().is_some() && stored.entry.candidate_index().is_some() {
+        if matches!(
+            stored.entry.reason(),
+            TrashReason::CandidateNotAdopted | TrashReason::CandidateDiscarded
+        ) && stored.entry.node().is_some()
+            && stored.entry.candidate_index().is_some()
+        {
             return self
                 .restore_candidate_trash_entry(workspace, semantic, project, stored, cancel)
                 .await;
@@ -1176,6 +1187,7 @@ impl AppHandle {
                 let entry_bytes = stored
                     .entry
                     .with_reason(TrashReason::CandidateNotAdopted)
+                    .with_removed_at(Utc::now())
                     .encode_record()?;
                 let transaction = ProjectTransaction::new(semantic.epoch().clone())
                     .with_patches([
@@ -1423,13 +1435,12 @@ impl AppHandle {
         if journal_pending(workspace).await? {
             return Err(app_error("app.media_reference_pending"));
         }
-        let page = load_trash_page(workspace, semantic, &cancel).await?;
+        let stored = stored_trash_entries(workspace, &cancel).await?;
         let now = Utc::now();
-        let expired = page
-            .entries()
+        let expired = stored
             .iter()
-            .filter(|entry| entry.is_expired(now))
-            .map(|entry| entry.id().clone())
+            .filter(|stored| stored.entry.is_expired(now))
+            .map(|stored| stored.entry.id().clone())
             .collect::<Vec<_>>();
         if expired.is_empty() {
             return Ok(TrashReport {
@@ -1439,7 +1450,6 @@ impl AppHandle {
             });
         }
         let (references, active_inputs) = reference_guard(workspace, semantic, &cancel).await?;
-        let stored = stored_trash_entries(workspace, &cancel).await?;
         let project = semantic.project_id();
         let mut purged = Vec::new();
         let mut retained = Vec::new();

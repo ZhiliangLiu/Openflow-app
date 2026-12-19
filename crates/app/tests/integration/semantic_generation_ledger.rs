@@ -2948,3 +2948,55 @@ async fn discarding_and_restoring_a_text_candidate_follows_the_same_rules() {
     assert!(trash_page(&handle).await.is_empty());
     harness.shutdown().await.expect("shutdown");
 }
+
+#[tokio::test]
+async fn expired_hidden_pending_candidates_are_purged_on_open() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"expire pending".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "expire-pending").await;
+    write_node(&handle, NODE, "expire prompt").await;
+    let node = node_key(NODE);
+    let takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
+        .await
+        .expect("execute");
+    assert_eq!(takes.len(), 1);
+    let task = takes[0].id().task().clone();
+    assert!(trash_page(&handle).await.is_empty());
+    let candidate_path = record_value(&handle, &task).await["candidates"][0]["path"]
+        .as_str()
+        .expect("candidate path")
+        .to_owned();
+    assert!(directory.join(&candidate_path).is_file());
+    handle.close_project().await.expect("close");
+    let entry_path = std::fs::read_dir(directory.join(".openflow/trash/entries"))
+        .expect("entry dir")
+        .map(|entry| entry.expect("entry").path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".json"))
+        })
+        .expect("trash entry");
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&entry_path).expect("entry")).expect("record");
+    record["removed_at"] = serde_json::Value::String("2020-01-01T00:00:00Z".to_owned());
+    std::fs::write(&entry_path, serde_json::to_vec(&record).expect("encode")).expect("write");
+    handle
+        .open_project(ProjectLocation::new(directory.clone()))
+        .await
+        .expect("reopen");
+    assert!(trash_page(&handle).await.is_empty());
+    assert!(!entry_path.exists());
+    assert!(!directory.join(&candidate_path).exists());
+    assert!(candidate_takes(&handle, node).await.is_empty());
+    let record = record_value(&handle, &task).await;
+    assert!(
+        record["candidates"]
+            .as_array()
+            .is_some_and(|candidates| candidates.is_empty())
+    );
+    app.shutdown().await.expect("shutdown");
+}
