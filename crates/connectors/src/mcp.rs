@@ -2374,7 +2374,6 @@ struct ServerSlot {
     version: watch::Sender<u64>,
     closed: Arc<AtomicBool>,
     degraded_logged: Arc<AtomicBool>,
-    connect_cancel: Arc<Mutex<Option<types::CancellationToken>>>,
 }
 
 fn bump_version(slot: &ServerSlot) {
@@ -2386,6 +2385,7 @@ enum SlotState {
     Empty,
     Connecting {
         revision: u64,
+        cancel: types::CancellationToken,
     },
     Ready {
         revision: u64,
@@ -2446,7 +2446,6 @@ impl McpClient {
                         version,
                         closed: Arc::new(AtomicBool::new(false)),
                         degraded_logged: Arc::new(AtomicBool::new(false)),
-                        connect_cancel: Arc::new(Mutex::new(None)),
                     }
                 })
                 .clone()
@@ -2467,48 +2466,53 @@ impl McpClient {
             enum Step {
                 Return(McpConnection),
                 Wait,
-                Start,
+                Start(types::CancellationToken),
                 Restart,
                 Failed(ConnectorError),
+                Closed,
             }
             let step = {
                 let mut state = lock(&slot.state);
-                match &*state {
-                    SlotState::Ready {
-                        revision,
-                        connection,
-                    } if *revision == config.revision && connection.is_alive() => {
-                        Step::Return(McpConnection {
-                            inner: connection.clone(),
-                        })
-                    }
-                    SlotState::Ready { .. } => {
-                        if let SlotState::Ready { connection, .. } =
-                            std::mem::replace(&mut *state, SlotState::Empty)
-                        {
-                            shutdown = Some(connection);
+                if slot.closed.load(Ordering::Acquire) {
+                    Step::Closed
+                } else {
+                    match &*state {
+                        SlotState::Ready {
+                            revision,
+                            connection,
+                        } if *revision == config.revision && connection.is_alive() => {
+                            Step::Return(McpConnection {
+                                inner: connection.clone(),
+                            })
                         }
-                        Step::Restart
-                    }
-                    SlotState::Connecting { revision } if *revision == config.revision => {
-                        Step::Wait
-                    }
-                    SlotState::Connecting { .. } => {
-                        if let Some(cancel) = lock(&slot.connect_cancel).take() {
+                        SlotState::Ready { .. } => {
+                            if let SlotState::Ready { connection, .. } =
+                                std::mem::replace(&mut *state, SlotState::Empty)
+                            {
+                                shutdown = Some(connection);
+                            }
+                            Step::Restart
+                        }
+                        SlotState::Connecting { revision, .. } if *revision == config.revision => {
+                            Step::Wait
+                        }
+                        SlotState::Connecting { cancel, .. } => {
                             cancel.cancel();
+                            Step::Wait
                         }
-                        Step::Wait
-                    }
-                    SlotState::Failed { revision, error }
-                        if *revision == config.revision && waited =>
-                    {
-                        Step::Failed(error.clone())
-                    }
-                    SlotState::Failed { .. } | SlotState::Empty => {
-                        *state = SlotState::Connecting {
-                            revision: config.revision,
-                        };
-                        Step::Start
+                        SlotState::Failed { revision, error }
+                            if *revision == config.revision && waited =>
+                        {
+                            Step::Failed(error.clone())
+                        }
+                        SlotState::Failed { .. } | SlotState::Empty => {
+                            let cancel = types::CancellationToken::new();
+                            *state = SlotState::Connecting {
+                                revision: config.revision,
+                                cancel: cancel.clone(),
+                            };
+                            Step::Start(cancel)
+                        }
                     }
                 }
             };
@@ -2519,6 +2523,7 @@ impl McpClient {
                     .await;
             }
             match step {
+                Step::Closed => return Err(ConnectorError::conflict()),
                 Step::Return(connection) => {
                     logging::info!(
                         server_id = %config.server,
@@ -2529,10 +2534,8 @@ impl McpClient {
                     );
                     return Ok(connection);
                 }
-                Step::Start => {
+                Step::Start(cancel) => {
                     slot.degraded_logged.store(false, Ordering::Release);
-                    let cancel = types::CancellationToken::new();
-                    *lock(&slot.connect_cancel) = Some(cancel.clone());
                     spawn_connect(self.http.clone(), slot.clone(), config.clone(), cancel);
                     waited = true;
                 }
@@ -2582,21 +2585,23 @@ impl McpClient {
         let deadline = effective_deadline(context, CLOSE_TIMEOUT);
         let slot = lock(&self.registry).remove(&server);
         if let Some(slot) = slot {
-            if let Some(cancel) = lock(&slot.connect_cancel).take() {
-                cancel.cancel();
-            }
-            let (connection, connecting, mut receiver) = {
+            let (connection, cancel, mut receiver) = {
                 let mut state = lock(&slot.state);
                 slot.closed.store(true, Ordering::Release);
-                let (connection, connecting) =
-                    match std::mem::replace(&mut *state, SlotState::Empty) {
-                        SlotState::Ready { connection, .. } => (Some(connection), false),
-                        SlotState::Connecting { .. } => (None, true),
-                        SlotState::Failed { .. } | SlotState::Empty => (None, false),
-                    };
+                let (connection, cancel) = match std::mem::replace(&mut *state, SlotState::Empty) {
+                    SlotState::Ready { connection, .. } => (Some(connection), None),
+                    SlotState::Connecting { cancel, .. } => (None, Some(cancel)),
+                    SlotState::Failed { .. } | SlotState::Empty => (None, None),
+                };
                 bump_version(&slot);
                 let receiver = slot.version.subscribe();
-                (connection, connecting, receiver)
+                (connection, cancel, receiver)
+            };
+            let connecting = if let Some(cancel) = cancel {
+                cancel.cancel();
+                true
+            } else {
+                false
             };
             if let Some(connection) = connection
                 && connection
@@ -2635,26 +2640,23 @@ impl McpClient {
         let mut connections = Vec::new();
         let mut connecting = Vec::new();
         for slot in slots {
-            if let Some(cancel) = lock(&slot.connect_cancel).take() {
-                cancel.cancel();
-            }
-            let (connection, was_connecting, receiver) = {
+            let (connection, cancel, receiver) = {
                 let mut state = lock(&slot.state);
                 slot.closed.store(true, Ordering::Release);
-                let (connection, was_connecting) =
-                    match std::mem::replace(&mut *state, SlotState::Empty) {
-                        SlotState::Ready { connection, .. } => (Some(connection), false),
-                        SlotState::Connecting { .. } => (None, true),
-                        SlotState::Failed { .. } | SlotState::Empty => (None, false),
-                    };
+                let (connection, cancel) = match std::mem::replace(&mut *state, SlotState::Empty) {
+                    SlotState::Ready { connection, .. } => (Some(connection), None),
+                    SlotState::Connecting { cancel, .. } => (None, Some(cancel)),
+                    SlotState::Failed { .. } | SlotState::Empty => (None, None),
+                };
                 bump_version(&slot);
                 let receiver = slot.version.subscribe();
-                (connection, was_connecting, receiver)
+                (connection, cancel, receiver)
             };
             if let Some(connection) = connection {
                 connections.push(connection);
             }
-            if was_connecting {
+            if let Some(cancel) = cancel {
+                cancel.cancel();
                 connecting.push(receiver);
             }
         }
@@ -2694,7 +2696,7 @@ fn spawn_connect(
             let still_current = !slot.closed.load(Ordering::Acquire)
                 && matches!(
                     &*state,
-                    SlotState::Connecting { revision } if *revision == config.revision
+                    SlotState::Connecting { revision, .. } if *revision == config.revision
                 );
             if !still_current {
                 Some(inner)

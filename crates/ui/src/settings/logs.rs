@@ -847,6 +847,8 @@ pub struct LogsDiagnosticsPage {
     debounce: Option<Task<()>>,
     unavailable: bool,
     exporting: bool,
+    export_generation: u64,
+    export_ticker: Option<Task<()>>,
     export_state: ActionState,
     cancel: Arc<AtomicBool>,
     window_handle: AnyWindowHandle,
@@ -949,6 +951,8 @@ impl LogsDiagnosticsPage {
             debounce: None,
             unavailable,
             exporting: false,
+            export_generation: 0,
+            export_ticker: None,
             export_state: ActionState::Idle,
             cancel: Arc::new(AtomicBool::new(false)),
             window_handle: window.window_handle(),
@@ -1182,11 +1186,13 @@ impl LogsDiagnosticsPage {
         let cancel = self.cancel.clone();
         cancel.store(false, Ordering::Relaxed);
         self.exporting = true;
+        self.export_generation = self.export_generation.wrapping_add(1);
+        let generation = self.export_generation;
         self.export_state = ActionState::Running { progress: Some(0.) };
         cx.notify();
         let progress = Arc::new(AtomicU32::new(0f32.to_bits()));
         let ticker_progress = progress.clone();
-        cx.spawn(async move |this, cx| {
+        self.export_ticker = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(EXPORT_PROGRESS_TICK).await;
                 let Some(this) = this.upgrade() else {
@@ -1194,7 +1200,7 @@ impl LogsDiagnosticsPage {
                 };
                 let bits = ticker_progress.load(Ordering::Relaxed);
                 let running = this.update(cx, |page, cx| {
-                    if !page.exporting {
+                    if !page.exporting || page.export_generation != generation {
                         return false;
                     }
                     page.export_state = ActionState::Running {
@@ -1207,8 +1213,7 @@ impl LogsDiagnosticsPage {
                     break;
                 }
             }
-        })
-        .detach();
+        }));
         let reveal_handle = handle.clone();
         cx.spawn(async move |this, cx| {
             let progress = progress.clone();
@@ -1223,7 +1228,11 @@ impl LogsDiagnosticsPage {
                 .await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |page, cx| {
+                    if page.export_generation != generation {
+                        return;
+                    }
                     page.exporting = false;
+                    page.export_ticker = None;
                     match result {
                         Ok(report) => {
                             page.export_state = ActionState::Done;

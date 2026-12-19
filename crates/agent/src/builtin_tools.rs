@@ -1549,48 +1549,46 @@ impl crate::contracts::Tool for AgentMessageTool {
                 .await
                 .map_err(|error| ToolError::Failed(error.code().to_owned()))?;
             target_state.publish(AgentEvent::PeerMessage(view));
-            if target_state.is_running() {
-                return Ok(ToolOutput::text(
-                    json!({"id": id, "target": target, "delivery": "queued"}).to_string(),
-                ));
-            }
-            let before_ids = lock(&target_state.document)
-                .document
-                .branch()
-                .iter()
-                .map(|entry| entry.id.clone())
-                .collect::<HashSet<_>>();
-            let child_run_id = types::RunId::new();
-            let source = if recipient.parent_file.is_none() {
-                RunSource::User
-            } else {
-                RunSource::SubAgent {
-                    parent_run_id: self.run_id.clone(),
-                }
-            };
-            let internal = InternalRun {
-                run_id: child_run_id.clone(),
-                workspace: workspace.clone(),
-                session: target_handle.clone(),
-                source,
-            };
-            let options = RunOptions::new(self.selection.clone());
-            let run_handle = match inner.prepare(
-                target_state.clone(),
-                internal,
-                UserMessage::new(String::new()),
-                options,
-                RunKind::Chat,
-                None,
-                RunAdmissionMode::Internal,
-            ) {
-                Ok(handle) => handle,
-                Err(AgentError::RunActive) => {
+            let (child_run_id, before_ids, run_handle) = loop {
+                if target_state.notify_peer_message_if_running() {
                     return Ok(ToolOutput::text(
                         json!({"id": id, "target": target, "delivery": "queued"}).to_string(),
                     ));
                 }
-                Err(error) => return Err(ToolError::Failed(error.code().to_owned())),
+                let before_ids = lock(&target_state.document)
+                    .document
+                    .branch()
+                    .iter()
+                    .map(|entry| entry.id.clone())
+                    .collect::<HashSet<_>>();
+                let child_run_id = types::RunId::new();
+                let source = if recipient.parent_file.is_none() {
+                    RunSource::User
+                } else {
+                    RunSource::SubAgent {
+                        parent_run_id: self.run_id.clone(),
+                    }
+                };
+                let internal = InternalRun {
+                    run_id: child_run_id.clone(),
+                    workspace: workspace.clone(),
+                    session: target_handle.clone(),
+                    source,
+                };
+                let options = RunOptions::new(self.selection.clone());
+                match inner.prepare(
+                    target_state.clone(),
+                    internal,
+                    UserMessage::new(String::new()),
+                    options,
+                    RunKind::Chat,
+                    None,
+                    RunAdmissionMode::Internal,
+                ) {
+                    Ok(handle) => break (child_run_id, before_ids, handle),
+                    Err(AgentError::RunActive) => continue,
+                    Err(error) => return Err(ToolError::Failed(error.code().to_owned())),
+                }
             };
             if let Err(error) = run_handle.start() {
                 return Err(ToolError::Failed(error.code().to_owned()));

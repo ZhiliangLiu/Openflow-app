@@ -50,7 +50,7 @@ pub fn insert_entity_variant_media(
                 .get(..first_range.start)?
                 .rfind('\n')
                 .map(|offset| offset + 1)
-                .unwrap_or(first_range.start);
+                .unwrap_or(0);
             if source_xml
                 .get(first_line_start..first_range.start)?
                 .chars()
@@ -181,12 +181,17 @@ fn remove_media_span(xml: &mut String, range: Range<usize>) -> Option<()> {
     let own_line_removal = {
         let prefix = xml.get(line_start..range.start)?;
         let after = xml.get(range.end..)?;
-        if prefix.chars().all(|character| character == ' ' || character == '\t')
+        if prefix
+            .chars()
+            .all(|character| character == ' ' || character == '\t')
             && let Some(newline_offset) = after.find('\n')
         {
             let tail = after.get(..newline_offset)?;
             let tail = tail.strip_suffix('\r').unwrap_or(tail);
-            if tail.chars().all(|character| character == ' ' || character == '\t') {
+            if tail
+                .chars()
+                .all(|character| character == ' ' || character == '\t')
+            {
                 Some(line_start..range.end + newline_offset + 1)
             } else {
                 None
@@ -200,11 +205,10 @@ fn remove_media_span(xml: &mut String, range: Range<usize>) -> Option<()> {
         return Some(());
     }
     let bytes = xml.as_bytes();
-    let has_leading = range.start > 0
-        && matches!(bytes.get(range.start - 1), Some(b' ' | b'\t'));
+    let has_leading = range.start > 0 && matches!(bytes.get(range.start - 1), Some(b' ' | b'\t'));
     let next = bytes.get(range.end).copied();
-    let next_is_newline = next == Some(b'\n')
-        || (next == Some(b'\r') && bytes.get(range.end + 1) == Some(&b'\n'));
+    let next_is_newline =
+        next == Some(b'\n') || (next == Some(b'\r') && bytes.get(range.end + 1) == Some(&b'\n'));
     let mut remove_start = range.start;
     let mut remove_end = range.end;
     if has_leading && matches!(next, Some(b' ' | b'\t')) {
@@ -911,9 +915,11 @@ mod tests {
             &["image-1".to_owned()],
         )
         .expect("spaced inline removal succeeds");
-        assert!(removed_spaced.contains(
-            "<desc /> <media id=\"image-2\" src=\"media/imports/b.png\" /></variant>"
-        ));
+        assert!(
+            removed_spaced.contains(
+                "<desc /> <media id=\"image-2\" src=\"media/imports/b.png\" /></variant>"
+            )
+        );
     }
 
     #[test]
@@ -958,5 +964,25 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn set_primary_on_single_line_entity_inserts_inline_without_newline() {
+        let source = "<entity id=\"linxiao\" kind=\"character\" name=\"Lin Xiao\"><variant id=\"default\" name=\"Default\"><desc /><media id=\"image-1\" src=\"media/imports/a.png\" name=\"First\" /></variant></entity>";
+        let result = insert_entity_variant_media(
+            source,
+            "entities/linxiao.xml",
+            "default",
+            "image-2",
+            "media/imports/b.png",
+            "Hero",
+            EntityMediaPlacement::SetPrimary,
+        )
+        .expect("single-line set primary succeeds");
+        assert!(result.became_primary());
+        assert!(!result.updated_xml().contains('\n'));
+        assert!(result.updated_xml().contains(
+            "<desc /><media id=\"image-2\" src=\"media/imports/b.png\" name=\"Hero\" /> <media id=\"image-1\" src=\"media/imports/a.png\" name=\"First\" />"
+        ));
     }
 }

@@ -381,6 +381,44 @@ impl AppHandle {
             }
             *registry = kept;
         }
+        if !stale.is_empty() {
+            let stale_owner_ids: std::collections::HashSet<TaskId> =
+                stale.iter().map(|entry| entry.owner_id.clone()).collect();
+            let released: Vec<(BrowserClient, TaskId, Option<BrowserInputTarget>)> = {
+                let mut registry = views().lock().unwrap_or_else(|error| error.into_inner());
+                let mut kept = Vec::new();
+                let mut released = Vec::new();
+                for entry in registry.drain(..) {
+                    if entry.owner.strong_count() == 0 || stale_owner_ids.contains(&entry.owner_id)
+                    {
+                        entry.gate.revoked.store(true, Ordering::Release);
+                        let target = entry
+                            .gate
+                            .target
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .take();
+                        released.push((entry.client, entry.owner_id, target));
+                    } else {
+                        kept.push(entry);
+                    }
+                }
+                *registry = kept;
+                released
+            };
+            for (client, owner_id, target) in released {
+                if let Some(target) = target
+                    && let Err(error) = client
+                        .input(&owner_id, target, BrowserInput::Release, input_context())
+                        .await
+                {
+                    logging::debug!(
+                        error.code = %error.code(),
+                        "app.connector_browser_input_release_failed"
+                    );
+                }
+            }
+        }
         for entry in stale {
             if let Err(error) = entry.client.close_owner(&entry.owner_id).await {
                 logging::warn!(

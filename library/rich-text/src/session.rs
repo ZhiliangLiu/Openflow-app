@@ -84,6 +84,7 @@ pub(crate) enum SessionChange {
     Projection,
     Display(BlockId),
     Content(Vec<Splice>),
+    ContentSelection(Vec<Splice>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -627,7 +628,10 @@ impl EditSession {
             range: range.clone(),
             text: source.to_string(),
         })?;
-        if matches!(change, SessionChange::Content(_)) {
+        if matches!(
+            change,
+            SessionChange::Content(_) | SessionChange::ContentSelection(_)
+        ) {
             let head = self.selection.head;
             self.selection = Selection {
                 anchor: Position {
@@ -738,6 +742,9 @@ impl EditSession {
         replacement: &str,
     ) -> Result<Option<Transaction>, EditError> {
         if query.mode == SearchMode::Source {
+            if matches.is_empty() {
+                return Ok(None);
+            }
             return search::plan_replace(
                 &self.document,
                 &self.selection,
@@ -768,19 +775,27 @@ impl EditSession {
     }
 
     pub(crate) fn set_selection(&mut self, selection: Selection) -> SessionChange {
-        if self.composition.is_some()
-            && let Err(error) = self.commit_composition(None)
-        {
-            tracing::trace!(error = %error, "rich text composition commit failed");
-        }
+        let committed = if self.composition.is_some() {
+            match self.commit_composition(None) {
+                Ok(change) => change,
+                Err(error) => {
+                    tracing::trace!(error = %error, "rich text composition commit failed");
+                    SessionChange::Unchanged
+                }
+            }
+        } else {
+            SessionChange::Unchanged
+        };
         let selection = self.normalized_selection(selection);
-        if selection == self.selection {
-            return SessionChange::Unchanged;
-        }
-        self.selection = selection;
-        self.stored_marks = None;
-        self.typing_end = None;
-        SessionChange::Selection
+        let selection_change = if selection == self.selection {
+            SessionChange::Unchanged
+        } else {
+            self.selection = selection;
+            self.stored_marks = None;
+            self.typing_end = None;
+            SessionChange::Selection
+        };
+        merge_session_changes(committed, selection_change)
     }
 
     fn adjust_operation(&mut self, operation: EditOperation) -> EditOperation {
@@ -942,14 +957,19 @@ impl EditSession {
         if self.read_only {
             return Err(EditError::ReadOnly);
         }
-        if self.composition.is_some() {
-            self.commit_composition(None)?;
-        }
+        let committed = if self.composition.is_some() {
+            self.commit_composition(None)?
+        } else {
+            SessionChange::Unchanged
+        };
         let operation = self.adjust_operation(operation);
         if let EditOperation::ToggleMark(mark) = &operation
             && self.selection.is_collapsed()
         {
             if matches!(mark, Mark::Link { .. }) {
+                if committed != SessionChange::Unchanged {
+                    return Ok(committed);
+                }
                 return Err(EditError::InvalidEdit);
             }
             let mut marks = self.stored_marks.clone().unwrap_or_else(|| {
@@ -965,7 +985,7 @@ impl EditSession {
             }
             self.stored_marks = Some(marks);
             self.typing_end = None;
-            return Ok(SessionChange::Selection);
+            return Ok(merge_session_changes(committed, SessionChange::Selection));
         }
         let coalesce = matches!(
             &operation,
@@ -988,13 +1008,32 @@ impl EditSession {
                 {
                     self.selection = Selection::caret(position);
                     self.typing_end = None;
-                    return Ok(SessionChange::Selection);
+                    return Ok(merge_session_changes(committed, SessionChange::Selection));
+                }
+                if committed != SessionChange::Unchanged {
+                    tracing::debug!("rich text edit failed after composition commit");
+                    return Ok(committed);
                 }
                 return Err(EditError::InvalidEdit);
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                if committed != SessionChange::Unchanged {
+                    tracing::debug!(error = %error, "rich text edit failed after composition commit");
+                    return Ok(committed);
+                }
+                return Err(error);
+            }
         };
-        let change = self.commit(transaction.clone(), coalesce)?;
+        let change = match self.commit(transaction.clone(), coalesce) {
+            Ok(change) => change,
+            Err(error) => {
+                if committed != SessionChange::Unchanged {
+                    tracing::debug!(error = %error, "rich text edit failed after composition commit");
+                    return Ok(committed);
+                }
+                return Err(error);
+            }
+        };
         match &operation {
             EditOperation::InsertText(text) if text.graphemes(true).count() == 1 => {
                 self.typing_end = Some(self.selection.head);
@@ -1009,7 +1048,7 @@ impl EditSession {
             blocks_inserted = transaction.inserted.len(),
             "rich text edit applied"
         );
-        Ok(change)
+        Ok(merge_session_changes(committed, change))
     }
 
     pub(crate) fn apply_planned(
@@ -1034,11 +1073,10 @@ impl EditSession {
             blocks_inserted = transaction.inserted.len(),
             "rich text edit applied"
         );
-        match (change, discarded) {
-            (change @ SessionChange::Content(_), _) => Ok(change),
-            (_, Some(block)) => Ok(SessionChange::Display(block)),
-            (change, None) => Ok(change),
-        }
+        Ok(match discarded {
+            Some(block) => merge_session_changes(SessionChange::Display(block), change),
+            None => change,
+        })
     }
 
     pub(crate) fn undo(&mut self) -> Result<SessionChange, EditError> {
@@ -1087,7 +1125,11 @@ impl EditSession {
             }
         }
         tracing::trace!(transactions = transactions.len(), "rich text undo");
-        Ok(SessionChange::Content(splices))
+        let change = SessionChange::Content(splices);
+        Ok(match discarded {
+            Some(block) => merge_session_changes(SessionChange::Display(block), change),
+            None => change,
+        })
     }
 
     pub(crate) fn redo(&mut self) -> Result<SessionChange, EditError> {
@@ -1136,7 +1178,11 @@ impl EditSession {
             });
         }
         tracing::trace!(transactions = transactions.len(), "rich text redo");
-        Ok(SessionChange::Content(splices))
+        let change = SessionChange::Content(splices);
+        Ok(match discarded {
+            Some(block) => merge_session_changes(SessionChange::Display(block), change),
+            None => change,
+        })
     }
 
     pub(crate) fn compose(
@@ -1413,6 +1459,61 @@ impl EditSession {
             inserted: transaction.inserted.len(),
         });
         Ok(SessionChange::Content(splices))
+    }
+}
+
+fn merge_session_changes(first: SessionChange, second: SessionChange) -> SessionChange {
+    match (first, second) {
+        (SessionChange::Unchanged, other) | (other, SessionChange::Unchanged) => other,
+        (SessionChange::Content(mut first), SessionChange::Content(second)) => {
+            first.extend(second);
+            SessionChange::Content(first)
+        }
+        (SessionChange::Content(mut first), SessionChange::ContentSelection(second)) => {
+            first.extend(second);
+            SessionChange::ContentSelection(first)
+        }
+        (SessionChange::ContentSelection(mut first), SessionChange::Content(second)) => {
+            first.extend(second);
+            SessionChange::ContentSelection(first)
+        }
+        (SessionChange::ContentSelection(mut first), SessionChange::ContentSelection(second)) => {
+            first.extend(second);
+            SessionChange::ContentSelection(first)
+        }
+        (SessionChange::Content(splices), SessionChange::Selection)
+        | (SessionChange::Selection, SessionChange::Content(splices))
+        | (SessionChange::ContentSelection(splices), SessionChange::Selection)
+        | (SessionChange::Selection, SessionChange::ContentSelection(splices)) => {
+            SessionChange::ContentSelection(splices)
+        }
+        (SessionChange::Content(_), SessionChange::Display(_))
+        | (SessionChange::Display(_), SessionChange::Content(_)) => {
+            SessionChange::Content(Vec::new())
+        }
+        (SessionChange::ContentSelection(_), SessionChange::Display(_))
+        | (SessionChange::Display(_), SessionChange::ContentSelection(_)) => {
+            SessionChange::ContentSelection(Vec::new())
+        }
+        (SessionChange::Content(_), SessionChange::Projection)
+        | (SessionChange::ContentSelection(_), SessionChange::Projection)
+        | (SessionChange::Projection, SessionChange::Content(_))
+        | (SessionChange::Projection, SessionChange::ContentSelection(_)) => {
+            SessionChange::ContentSelection(Vec::new())
+        }
+        (SessionChange::Projection, _) | (_, SessionChange::Projection) => {
+            SessionChange::Projection
+        }
+        (SessionChange::Display(first), SessionChange::Display(second)) => {
+            if first == second {
+                SessionChange::Display(first)
+            } else {
+                SessionChange::Projection
+            }
+        }
+        (SessionChange::Display(_), SessionChange::Selection)
+        | (SessionChange::Selection, SessionChange::Display(_)) => SessionChange::Projection,
+        (SessionChange::Selection, SessionChange::Selection) => SessionChange::Selection,
     }
 }
 
@@ -2255,5 +2356,86 @@ beta
 "
             )
         );
+    }
+
+    #[test]
+    fn set_selection_during_composition_returns_content_change() {
+        let mut session = session("alpha\n\nbeta\n");
+        let selection = Selection {
+            anchor: caret(&session, 0, 0, 2),
+            head: caret(&session, 1, 0, 2),
+        };
+        session.set_selection(selection);
+        session.compose("中", None).expect("composition starts");
+        let target = caret(&session, 0, 0, 0);
+        let change = session.set_selection(Selection::caret(target));
+        assert!(matches!(
+            change,
+            SessionChange::Content(_) | SessionChange::ContentSelection(_)
+        ));
+        assert!(session.composition().is_none());
+        assert_eq!(session.edited_source(), Some("al中ta\n"));
+    }
+
+    #[test]
+    fn edit_toggle_mark_during_composition_preserves_content_change() {
+        let mut session = session("ab\n");
+        session.set_selection(Selection::caret(caret(&session, 0, 0, 2)));
+        session.compose("中", None).expect("composition starts");
+        let change = session
+            .edit(EditOperation::ToggleMark(Mark::Bold))
+            .expect("toggle mark succeeds");
+        assert!(matches!(
+            change,
+            SessionChange::Content(_) | SessionChange::ContentSelection(_)
+        ));
+        assert!(session.composition().is_none());
+        assert_eq!(session.edited_source(), Some("ab中\n"));
+    }
+
+    #[test]
+    fn edit_invalid_followup_during_composition_preserves_committed_content() {
+        let mut session = session("ab\n");
+        session.set_selection(Selection::caret(caret(&session, 0, 0, 2)));
+        session.compose("中", None).expect("composition starts");
+        let change = session
+            .edit(EditOperation::ToggleMark(Mark::Link {
+                href: "https://example.com".to_string(),
+                title: None,
+            }))
+            .expect("committed composition change preserved");
+        assert!(matches!(change, SessionChange::Content(_)));
+        assert!(session.composition().is_none());
+        assert_eq!(session.edited_source(), Some("ab中\n"));
+    }
+
+    #[test]
+    fn undo_with_composition_in_other_block_triggers_full_content_refresh() {
+        let mut session = session("alpha\n\nbeta\n");
+        session.set_selection(Selection::caret(caret(&session, 0, 0, 5)));
+        session
+            .edit(EditOperation::InsertText("!".to_string()))
+            .expect("insert succeeds");
+        session.set_selection(Selection::caret(caret(&session, 1, 0, 4)));
+        session.compose("中", None).expect("composition starts");
+        let change = session.undo().expect("undo succeeds");
+        assert_eq!(change, SessionChange::Content(Vec::new()));
+        assert!(session.composition().is_none());
+        assert_eq!(leaf_text(&session, 0), "alpha");
+        assert_eq!(leaf_text(&session, 1), "beta");
+    }
+
+    #[test]
+    fn plan_replace_in_source_mode_returns_none_for_empty_matches() {
+        let session = session("hello world\n");
+        let query = SearchQuery {
+            text: "missing".to_string(),
+            case_sensitive: false,
+            mode: SearchMode::Source,
+        };
+        let planned = session
+            .plan_replace(&query, &[], "replacement")
+            .expect("empty source matches return ok");
+        assert!(planned.is_none());
     }
 }

@@ -14,8 +14,8 @@ use gpui_kit::{
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
 
-use super::row::styled_text;
 use super::ActionButton;
+use super::row::styled_text;
 use super::scroll_region::{contain_vertical_scroll, persistent_scroll_handle};
 
 type DialogConfirm = dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool;
@@ -129,19 +129,12 @@ impl DialogActions {
         let dialog = &theme.style.dialog;
         let primary_disabled = self.primary_disabled;
         let cancel_anchor = window
-            .use_keyed_state((id.clone(), "cancel-anchor"), cx, |_, cx| {
-                cx.focus_handle()
-            })
+            .use_keyed_state((id.clone(), "cancel-anchor"), cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone();
         let cancel = super::action_button(format!("{id}-cancel"), true, cx)
             .label(self.cancel_label())
-            .child(
-                div()
-                    .absolute()
-                    .size_0()
-                    .track_focus(&cancel_anchor),
-            )
+            .child(div().absolute().size_0().track_focus(&cancel_anchor))
             .on_click(move |_, window, cx| {
                 cancel_anchor.dispatch_action(&Cancel, window, cx);
             });
@@ -157,12 +150,7 @@ impl DialogActions {
                 .clone();
             let button = super::action_button(format!("{id}-primary"), !primary_disabled, cx)
                 .label(label.clone())
-                .child(
-                    div()
-                        .absolute()
-                        .size_0()
-                        .track_focus(&primary_anchor),
-                )
+                .child(div().absolute().size_0().track_focus(&primary_anchor))
                 .on_click(move |_, window, cx| {
                     primary_anchor.dispatch_action(&Confirm { secondary: false }, window, cx);
                 });
@@ -487,14 +475,7 @@ impl AppDialog {
                         let on_close = discard_on_close.clone();
                         let close_state = discard_close_state.clone();
                         window.defer(cx, move |window, cx| {
-                            open_discard_dialog(
-                                window,
-                                cx,
-                                pending,
-                                cancel,
-                                on_close,
-                                close_state,
-                            );
+                            open_discard_dialog(window, cx, pending, cancel, on_close, close_state);
                         });
                         false
                     }
@@ -642,10 +623,8 @@ impl AppDialogWindowExt for Window {
         let discard = Rc::new(Cell::new(false));
         let next = move |window: &mut Window, cx: &mut App| {
             let _guard_alive = &guard;
-            let mut dialog = {
-                let mut slot = slot.borrow_mut();
-                slot.take().unwrap_or_else(|| factory.as_ref()(window, cx))
-            };
+            let initial = slot.borrow_mut().take();
+            let mut dialog = initial.unwrap_or_else(|| factory.as_ref()(window, cx));
             dialog.close_state = close_state.clone();
             if let Some(state) = &dialog.close_state
                 && !window.has_active_dialog(cx)
@@ -1386,15 +1365,15 @@ mod tests {
             let primary = window.find("padded-alert-primary").bounds();
             let surface = window.find("surface").bounds();
             let border = theme.style.border.width;
+            assert!(((probe.origin.x - surface.origin.x - border - padding) / px(1.)).abs() < 0.5);
             assert!(
-                ((probe.origin.x - surface.origin.x - border - padding) / px(1.)).abs() < 0.5
-            );
-            assert!(
-                ((surface.origin.x + surface.size.width - border - padding
+                ((surface.origin.x + surface.size.width
+                    - border
+                    - padding
                     - primary.origin.x
                     - primary.size.width)
                     / px(1.))
-                    .abs()
+                .abs()
                     < 0.5
             );
             assert!(
@@ -1404,7 +1383,7 @@ mod tests {
                     - primary.origin.y
                     - primary.size.height)
                     / px(1.))
-                    .abs()
+                .abs()
                     < 0.5
             );
         });

@@ -231,6 +231,7 @@ struct QueueState {
     revision: u64,
     steering: Vec<QueueItem>,
     follow_up: Vec<QueueItem>,
+    pending_peer_messages: bool,
 }
 
 impl QueueState {
@@ -449,7 +450,9 @@ impl SessionState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if queue.run_id.as_ref() == Some(run_id)
-            && (!queue.steering.is_empty() || !queue.follow_up.is_empty())
+            && (!queue.steering.is_empty()
+                || !queue.follow_up.is_empty()
+                || queue.pending_peer_messages)
         {
             return false;
         }
@@ -461,6 +464,7 @@ impl SessionState {
         }
         if queue.run_id.as_ref() == Some(run_id) {
             queue.run_id = None;
+            queue.pending_peer_messages = false;
             queue.revision += 1;
         }
         let view = queue.view();
@@ -468,6 +472,41 @@ impl SessionState {
         drop(queue);
         self.publish(AgentEvent::Queue(view));
         true
+    }
+
+    pub(crate) fn notify_peer_message_if_running(&self) -> bool {
+        let mut queue = self
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(active) = active.as_ref() else {
+            return false;
+        };
+        if queue.run_id.as_ref() != Some(&active.run_id) {
+            queue.steering.clear();
+            queue.follow_up.clear();
+            queue.run_id = Some(active.run_id.clone());
+            queue.revision += 1;
+        }
+        queue.pending_peer_messages = true;
+        true
+    }
+
+    fn take_pending_peer_messages(&self, run_id: &types::RunId) -> bool {
+        let mut queue = self
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if queue.run_id.as_ref() == Some(run_id) && queue.pending_peer_messages {
+            queue.pending_peer_messages = false;
+            true
+        } else {
+            false
+        }
     }
 
     pub(crate) fn active_run_id(&self) -> Option<types::RunId> {
@@ -1275,6 +1314,7 @@ impl AgentRuntime {
             if queue.run_id.as_ref() != Some(&active_run) {
                 queue.steering.clear();
                 queue.follow_up.clear();
+                queue.pending_peer_messages = false;
                 queue.run_id = Some(active_run.clone());
                 queue.revision += 1;
             }
@@ -3253,6 +3293,9 @@ impl RuntimeInner {
                     }
                     break;
                 }
+                if state.take_pending_peer_messages(run_id) {
+                    break;
+                }
                 if state.claim_completion(run_id) {
                     return RunOutcome::Completed;
                 }
@@ -4460,6 +4503,18 @@ fn validate_arguments_at(schema: &Value, value: &Value, path: &str) -> Result<()
         && !options.iter().any(|option| option == value)
     {
         return Err(format!("{} 不在允许的枚举内", argument_path(path)));
+    }
+    if let Some(number) = value.as_f64() {
+        if let Some(minimum) = object.get("minimum").and_then(Value::as_f64)
+            && number < minimum
+        {
+            return Err(format!("{} 不能小于 {minimum}", argument_path(path)));
+        }
+        if let Some(maximum) = object.get("maximum").and_then(Value::as_f64)
+            && number > maximum
+        {
+            return Err(format!("{} 不能大于 {maximum}", argument_path(path)));
+        }
     }
     if let Some(Value::Array(any)) = object.get("anyOf") {
         let mut errors = Vec::new();
@@ -8022,10 +8077,7 @@ mod session_lifecycle_tests {
         ));
         let (runtime, session) = compaction_session(model.clone(), 4).await;
         let outcome = run_compaction(&runtime, &session, None).await;
-        assert!(
-            matches!(&outcome, RunOutcome::Completed),
-            "{outcome:?}"
-        );
+        assert!(matches!(&outcome, RunOutcome::Completed), "{outcome:?}");
         let requests = model.requests();
         assert_eq!(requests.len(), 1);
         let text = request_text(&requests[0]);
@@ -8103,10 +8155,7 @@ mod session_lifecycle_tests {
             append_compaction_history(&state, &text);
         }
         let outcome = run_compaction(&runtime, &session, None).await;
-        assert!(
-            matches!(&outcome, RunOutcome::Completed),
-            "{outcome:?}"
-        );
+        assert!(matches!(&outcome, RunOutcome::Completed), "{outcome:?}");
         let requests = model.requests();
         assert!(!requests.is_empty());
         assert!(
@@ -8361,5 +8410,27 @@ mod tool_execution_tests {
             validate_arguments(&schema, &serde_json::json!({"cmd": [["ls"]]})).expect_err("nested");
         assert!(error.contains("cmd[0] 类型不匹配，应为 string"), "{error}");
         assert!(validate_arguments(&schema, &serde_json::json!({"cmd": ["ls"]})).is_ok());
+    }
+
+    #[test]
+    fn argument_validation_enforces_numeric_bounds() {
+        let schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "yield_time_ms": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 600000
+                }
+            }
+        });
+        let below = validate_arguments(&schema, &serde_json::json!({"yield_time_ms": -1}))
+            .expect_err("below minimum");
+        assert!(below.contains("yield_time_ms"), "{below}");
+        let above = validate_arguments(&schema, &serde_json::json!({"yield_time_ms": 600001}))
+            .expect_err("above maximum");
+        assert!(above.contains("yield_time_ms"), "{above}");
+        assert!(validate_arguments(&schema, &serde_json::json!({"yield_time_ms": 0})).is_ok());
+        assert!(validate_arguments(&schema, &serde_json::json!({"yield_time_ms": 600000})).is_ok());
     }
 }

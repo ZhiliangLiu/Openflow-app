@@ -970,13 +970,8 @@ impl DocumentPanel {
                 self.clear_mention(cx);
                 return;
             }
-            let result = completion_with_recency_in_scope(
-                snapshot.core(),
-                &scope,
-                &text,
-                cursor,
-                &recency,
-            );
+            let result =
+                completion_with_recency_in_scope(snapshot.core(), &scope, &text, cursor, &recency);
             if result.candidates().is_empty() {
                 self.clear_mention(cx);
                 return;
@@ -1386,6 +1381,7 @@ impl DocumentPanel {
         let text = self.editor_text(cx);
         let handle = self.app_state.read(cx).handle().clone();
         self.in_flight_saves = self.in_flight_saves.saturating_add(1);
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let result = handle.save_document(&id, text, None).await;
             if let Some(this) = this.upgrade() {
@@ -1396,6 +1392,66 @@ impl DocumentPanel {
             }
             result.map(|_| ())
         })
+    }
+
+    pub fn rebind_renamed_path(&mut self, next_path: app::WorkspacePath, cx: &mut Context<Self>) {
+        let previous_path = self.path.clone();
+        self.path = next_path.clone();
+        self.autosave_task = None;
+        self.save_generation = self.save_generation.wrapping_add(1);
+        let generation = self.save_generation;
+        let saving_revision = if self.source_active {
+            None
+        } else {
+            self.editor
+                .as_ref()
+                .map(|editor| editor.read(cx).revision())
+        };
+        let text = self.editor_text(cx);
+        let handle = self.app_state.read(cx).handle().clone();
+        self.in_flight_saves = self.in_flight_saves.saturating_add(1);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let opened = handle.open_document(&next_path).await;
+            let outcome = match opened {
+                Ok(document) => {
+                    let id = *document.id();
+                    let saved = handle.save_document(&id, text, None).await;
+                    Ok((document, id, saved))
+                }
+                Err(error) => Err(error),
+            };
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| {
+                    panel.in_flight_saves = panel.in_flight_saves.saturating_sub(1);
+                    if panel.save_generation != generation {
+                        cx.notify();
+                        return;
+                    }
+                    match outcome {
+                        Ok((opened_doc, id, save_result)) => {
+                            panel.document = Some(opened_doc);
+                            panel.apply_save_result(
+                                id,
+                                generation,
+                                saving_revision,
+                                &save_result,
+                                cx,
+                            );
+                            panel.refresh_references(cx);
+                            panel.sync_preview(cx);
+                        }
+                        Err(error) => {
+                            panel.path = previous_path;
+                            panel.error = Some(error);
+                            panel.schedule_autosave(cx);
+                            cx.notify();
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     fn apply_save_result(
@@ -1409,6 +1465,7 @@ impl DocumentPanel {
         if self.save_generation != generation
             || self.document.as_ref().map(|document| *document.id()) != Some(expected_id)
         {
+            cx.notify();
             return;
         }
         match result {
@@ -1561,6 +1618,7 @@ impl DocumentPanel {
         let text = self.editor_text(cx);
         let handle = self.app_state.read(cx).handle().clone();
         self.in_flight_saves = self.in_flight_saves.saturating_add(1);
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let result = handle
                 .save_document(

@@ -168,8 +168,9 @@ static SUFFIX: LazyLock<Option<Regex>> = LazyLock::new(|| {
         .ok()
 });
 
-static CLAUDE_ORDER: LazyLock<Option<Regex>> =
-    LazyLock::new(|| Regex::new(r"(^|-)(\d+(?:-\d+)?)-(opus|sonnet|haiku|fable)($|-)").ok());
+static CLAUDE_ORDER: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(^|-)(?:claude-)?(\d+(?:-\d+)?)-(opus|sonnet|haiku|fable)($|-)").ok()
+});
 
 static DATE_IN_NAME: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"-(20\d{2})-(\d{2})-(\d{2})($|-)").ok());
@@ -464,7 +465,7 @@ fn normalize_model_id(id: &str) -> String {
         }
     }
     let trimmed = replaced.trim_matches('-').to_owned();
-    let reordered = replace_pattern(&CLAUDE_ORDER, &trimmed, "$1claude-$3-$2$4");
+    let reordered = replace_pattern(&CLAUDE_ORDER, &trimmed, "${1}claude-$3-$2$4");
     replace_pattern(&DATE_IN_NAME, &reordered, "-$1$2$3$4")
 }
 
@@ -672,4 +673,18 @@ fn parse_model_config(value: &serde_json::Value) -> Result<ModelConfig, Provider
         reasoning_efforts,
         extra,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_model_id_reorders_claude_versions_without_duplicating_prefix() {
+        assert_eq!(normalize_model_id("claude-4-5-sonnet"), "claude-sonnet-4-5");
+        assert_eq!(
+            normalize_model_id("anthropic/claude-3-haiku"),
+            "anthropic-claude-haiku-3"
+        );
+    }
 }

@@ -2243,7 +2243,7 @@ mod tests {
                 ))),
             )),
         );
-        cx.run_until_parked();
+        window.run_until_parked();
         let poster_ids = fake.extraction_ids();
         assert_eq!(poster_ids.len(), 1, "the poster should remain queued");
         fake.complete_extraction(
@@ -2257,8 +2257,8 @@ mod tests {
                 .expect("poster frame"),
             )),
         );
-        cx.run_until_parked();
-        assert!(cx.update(|cx| extraction.read(cx).poster(&video_item).is_some()));
+        window.run_until_parked();
+        assert!(window.update(|_, cx| extraction.read(cx).poster(&video_item).is_some()));
         window.update(|window, cx| {
             window.render_frame(cx);
             let loading = t!("settings.editor.loading").into_owned();

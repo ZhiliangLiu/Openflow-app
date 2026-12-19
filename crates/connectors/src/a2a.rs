@@ -925,11 +925,39 @@ fn event_boundary(buffer: &[u8], search: &mut usize) -> Option<(usize, usize)> {
     None
 }
 
+fn sse_lines(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\r' {
+            lines.push(&text[start..index]);
+            if bytes.get(index + 1) == Some(&b'\n') {
+                index += 2;
+            } else {
+                index += 1;
+            }
+            start = index;
+        } else if bytes[index] == b'\n' {
+            lines.push(&text[start..index]);
+            index += 1;
+            start = index;
+        } else {
+            index += 1;
+        }
+    }
+    if start < bytes.len() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
 fn event_data(event: &[u8]) -> Result<Option<String>, A2AError> {
     let text =
         std::str::from_utf8(event).map_err(|_| A2AError::internal("SSE event was not UTF-8"))?;
     let mut data = String::new();
-    for line in text.lines() {
+    for line in sse_lines(text) {
         if let Some(value) = line.strip_prefix("data: ") {
             if !data.is_empty() {
                 data.push('\n');
@@ -977,7 +1005,10 @@ fn parse_tail(
     if text.trim().is_empty() {
         return None;
     }
-    if text.lines().any(|line| line.starts_with("data:")) {
+    if sse_lines(text)
+        .into_iter()
+        .any(|line| line.starts_with("data:"))
+    {
         return parse_event(tail, binding, expected_id);
     }
     match binding {
@@ -2497,5 +2528,15 @@ mod tests {
         }
         assert!(parts_projection.truncated);
         assert_eq!(parts_projection.total_parts, MAX_PROJECTION_PARTS);
+    }
+
+    #[test]
+    fn event_data_parses_cr_delimited_and_multiline_payloads() {
+        let single = event_data(b"event: message\rdata: {\"ok\":true}").expect("cr event");
+        assert_eq!(single.as_deref(), Some("{\"ok\":true}"));
+
+        let multiline = event_data(b"event: message\rdata: line1\r\ndata: line2\ndata:line3")
+            .expect("multiline event");
+        assert_eq!(multiline.as_deref(), Some("line1\nline2\nline3"));
     }
 }

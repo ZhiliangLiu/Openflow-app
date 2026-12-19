@@ -962,8 +962,17 @@ pub fn escape_xml_text(value: &str) -> String {
 }
 
 pub fn escape_xml_attribute(value: &str) -> String {
-    let mut escaped = escape_xml_text(value);
-    escaped = escaped.replace('"', "&quot;");
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&apos;"),
+            _ => escaped.push(character),
+        }
+    }
     escaped
 }
 
@@ -2807,10 +2816,7 @@ fn valid_creative_parameter(name: &str, value: &str) -> bool {
                 }
         }
         "resolution" => {
-            if let Some(digits) = value
-                .strip_suffix('p')
-                .or_else(|| value.strip_suffix('P'))
-            {
+            if let Some(digits) = value.strip_suffix('p').or_else(|| value.strip_suffix('P')) {
                 return positive_integer(digits).is_some();
             }
             if let Some(digits) = value.strip_suffix('k').or_else(|| value.strip_suffix('K')) {
@@ -3506,7 +3512,7 @@ fn ownership_conflict(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_generation_parameter_name, valid_creative_parameter};
+    use super::{escape_xml_attribute, is_generation_parameter_name, valid_creative_parameter};
 
     #[test]
     fn generation_parameter_names_accept_ascii_parameter_names() {
@@ -3551,7 +3557,15 @@ mod tests {
             assert!(valid_creative_parameter("aspect-ratio", value), "{value}");
         }
         for value in [
-            "4k", "4K", "1K", "1.5K", "2K", "1080p", "768P", "480P", "1024x1024",
+            "4k",
+            "4K",
+            "1K",
+            "1.5K",
+            "2K",
+            "1080p",
+            "768P",
+            "480P",
+            "1024x1024",
         ] {
             assert!(valid_creative_parameter("resolution", value), "{value}");
         }
@@ -3572,5 +3586,23 @@ mod tests {
         }
         assert!(!valid_creative_parameter("fps", "0"));
         assert!(!valid_creative_parameter("language", "en US"));
+    }
+
+    #[test]
+    fn escape_xml_attribute_escapes_apostrophes_and_supports_single_quoted_rename() {
+        assert_eq!(
+            escape_xml_attribute("Hero's \"Sword\" <&>"),
+            "Hero&apos;s &quot;Sword&quot; &lt;&amp;&gt;"
+        );
+        let source = "<entity id='linxiao' kind='character' name='Lin Xiao'><variant id='default' name='Default'><desc /><media id='image-1' src='media/imports/a.png' name='Old' /></variant></entity>";
+        let renamed = crate::entity_media_edit::rename_entity_variant_media(
+            source,
+            "entities/linxiao.xml",
+            "default",
+            "image-1",
+            "Hero's Sword",
+        )
+        .expect("single-quoted rename with apostrophe succeeds");
+        assert!(renamed.contains("name='Hero&apos;s Sword'"));
     }
 }

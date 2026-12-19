@@ -48,34 +48,14 @@ impl CanvasChange {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum ViewPatch {
-    AddNode {
-        index: usize,
-        node: CanvasNode,
-    },
-    RemoveNode {
-        node: NodeId,
-    },
-    MoveNode {
-        node: NodeId,
-        position: Point,
-    },
-    ResizeNode {
-        node: NodeId,
-        size: Size,
-    },
-    ClearSize {
-        node: NodeId,
-    },
-    SetData {
-        node: NodeId,
-        data: CanvasNodeData,
-    },
-    BringNodesToFront {
-        nodes: Vec<NodeId>,
-    },
-    SetLayout {
-        layout: NodeLayout,
-    },
+    AddNode { index: usize, node: CanvasNode },
+    RemoveNode { node: NodeId },
+    MoveNode { node: NodeId, position: Point },
+    ResizeNode { node: NodeId, size: Size },
+    ClearSize { node: NodeId },
+    SetData { node: NodeId, data: CanvasNodeData },
+    BringNodesToFront { nodes: Vec<NodeId> },
+    SetLayout { layout: NodeLayout },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -264,38 +244,32 @@ fn apply_view_patch(document: &mut CanvasDocument, patch: ViewPatch) -> Result<(
 
 fn view_change(before: &CanvasDocument, after: &CanvasDocument) -> CanvasChange {
     let mut change = CanvasChange::default();
-    let before_order: Vec<&NodeId> = before
+    let mut previous_node_order = before
         .nodes()
         .iter()
         .map(|node| node.id())
-        .chain(before.layouts().iter().map(|entry| entry.id()))
-        .collect();
-    let after_order: Vec<&NodeId> = after
-        .nodes()
-        .iter()
-        .map(|node| node.id())
-        .chain(after.layouts().iter().map(|entry| entry.id()))
-        .collect();
-    let mut previous_order = before_order
-        .iter()
-        .copied()
-        .filter(|id| after_order.contains(id));
+        .filter(|id| after.node(id).is_some());
     for node in after.nodes() {
         match before.node(node.id()) {
             None => change.added.push(node.id().clone()),
             Some(previous) => {
-                let order_changed = previous_order.next() != Some(node.id());
+                let order_changed = previous_node_order.next() != Some(node.id());
                 if order_changed || previous != node.as_ref() {
                     change.changed.push(node.id().clone());
                 }
             }
         }
     }
+    let mut previous_layout_order = before
+        .layouts()
+        .iter()
+        .map(|entry| entry.id())
+        .filter(|id| after.layout(id).is_some());
     for layout in after.layouts() {
         match before.layout(layout.id()) {
             None => change.added.push(layout.id().clone()),
             Some(previous) => {
-                let order_changed = previous_order.next() != Some(layout.id());
+                let order_changed = previous_layout_order.next() != Some(layout.id());
                 if order_changed || previous != layout.as_ref() {
                     change.changed.push(layout.id().clone());
                 }
@@ -320,4 +294,75 @@ fn validate_view_patch_result(document: &CanvasDocument) -> Result<(), CanvasErr
         CanvasError::InvalidNodeId => CanvasError::InvalidCommand,
         other => other,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::view_change;
+    use crate::document::{
+        CanvasDocument, CanvasNode, CanvasNodeData, NodeId, NodeLayout, NoteContent, Point,
+    };
+
+    #[test]
+    fn view_change_moving_id_between_nodes_and_layouts_does_not_mark_siblings_changed() {
+        let moved_id = NodeId::parse("moved").expect("valid id");
+        let sibling_node_id = NodeId::parse("sibling-node").expect("valid id");
+        let sibling_layout_id = NodeId::parse("sibling-layout").expect("valid id");
+        let origin = Point::new(0.0, 0.0).expect("valid point");
+
+        let mut before =
+            CanvasDocument::new("doc".to_owned(), "Test".to_owned()).expect("valid doc");
+        before
+            .insert_node(
+                0,
+                CanvasNode::new(
+                    moved_id.clone(),
+                    CanvasNodeData::Note(NoteContent::new("moved".to_owned())),
+                    origin,
+                ),
+            )
+            .expect("insert moved node");
+        before
+            .insert_node(
+                1,
+                CanvasNode::new(
+                    sibling_node_id.clone(),
+                    CanvasNodeData::Note(NoteContent::new("sibling".to_owned())),
+                    origin,
+                ),
+            )
+            .expect("insert sibling node");
+        before
+            .insert_layout(NodeLayout::new(sibling_layout_id.clone(), origin))
+            .expect("insert sibling layout");
+
+        let mut after =
+            CanvasDocument::new("doc".to_owned(), "Test".to_owned()).expect("valid doc");
+        after
+            .insert_node(
+                0,
+                CanvasNode::new(
+                    sibling_node_id.clone(),
+                    CanvasNodeData::Note(NoteContent::new("sibling".to_owned())),
+                    origin,
+                ),
+            )
+            .expect("insert sibling node");
+        after
+            .insert_layout(NodeLayout::new(sibling_layout_id.clone(), origin))
+            .expect("insert sibling layout");
+        after
+            .insert_layout(NodeLayout::new(moved_id.clone(), origin))
+            .expect("insert moved layout");
+
+        let node_to_layout = view_change(&before, &after);
+        assert_eq!(node_to_layout.added(), std::slice::from_ref(&moved_id));
+        assert_eq!(node_to_layout.removed(), std::slice::from_ref(&moved_id));
+        assert!(node_to_layout.changed().is_empty());
+
+        let layout_to_node = view_change(&after, &before);
+        assert_eq!(layout_to_node.added(), std::slice::from_ref(&moved_id));
+        assert_eq!(layout_to_node.removed(), std::slice::from_ref(&moved_id));
+        assert!(layout_to_node.changed().is_empty());
+    }
 }

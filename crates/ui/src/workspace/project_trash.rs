@@ -116,14 +116,14 @@ impl ProjectTrashPanel {
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.load_generation = self.load_generation.wrapping_add(1);
-        let generation = self.load_generation;
         self.sync_project(cx);
         if self.project.is_none() {
             self.clear_project_state();
             cx.notify();
             return;
         }
+        self.load_generation = self.load_generation.wrapping_add(1);
+        let generation = self.load_generation;
         let handle = self.app_state.read(cx).handle().clone();
         self.loading = true;
         cx.notify();

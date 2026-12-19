@@ -1591,7 +1591,11 @@ impl PluginCoordinator {
         };
         if record.ambiguous() {
             let overwrite_existing = handle
-                .external_semantic_output_exists(epoch.clone(), node_key.clone(), call.cancellation())
+                .external_semantic_output_exists(
+                    epoch.clone(),
+                    node_key.clone(),
+                    call.cancellation(),
+                )
                 .await
                 .map_err(|_| unavailable_error())?;
             let confirmation = PluginCaptureConfirmation::new(
@@ -1759,7 +1763,10 @@ impl PluginCoordinator {
         let receipt = handle
             .adopt_external_semantic_output(
                 epoch.clone(),
-                node_key_for_canvas(&entry.confirmation.canvas().clone(), entry.confirmation.node()),
+                node_key_for_canvas(
+                    &entry.confirmation.canvas().clone(),
+                    entry.confirmation.node(),
+                ),
                 entry.expected_media_type,
                 entry.staged_path,
                 entry.mime_type,
@@ -2040,7 +2047,22 @@ impl PluginCoordinator {
                             }
                             continue;
                         }
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            clear_waiting_on_browser_close(
+                                weak_shared.upgrade(),
+                                &listener_plugin,
+                                listener_generation,
+                            );
+                            plugin_handle.scope().revoke_browser_handles();
+                            if plugin_handle
+                                .notify_host_event(plugins::HostEvent::BrowserClosed)
+                                .await
+                                .is_err()
+                            {
+                                logging::debug!("app.browser_plugin_close_notification_failed");
+                            }
+                            break;
+                        }
                     };
                     match event {
                         connectors::ManagedBrowserEvent::DownloadCompleted(record) => {
@@ -3715,6 +3737,7 @@ impl PluginCoordinator {
                 .filter(|(_, entry)| {
                     &entry.plugin == request.plugin()
                         && entry.runtime_generation == runtime_generation
+                        && &entry.canvas == request.canvas()
                         && &entry.symbol == request.node()
                 })
                 .map(|(lease, _)| lease.clone())

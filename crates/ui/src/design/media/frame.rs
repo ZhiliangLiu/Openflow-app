@@ -9,7 +9,8 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ObjectFit,
     ParentElement as _, Pixels, Point, RenderOnce, SharedString, Size as GeometrySize,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Window, div, img, px,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, TestSupportExt as _, Window,
+    div, img, px,
 };
 use rust_i18n::t;
 use theme::{AppTheme, MediaBackdrop, TypographyRole};
@@ -574,6 +575,7 @@ impl RenderOnce for MediaFrame {
         let focal_plane = paint_size.zip(metadata.as_ref().and_then(ImageMetadata::oriented_size));
         let mut frame = div()
             .id(self.id.clone())
+            .test_support()
             .relative()
             .overflow_hidden()
             .rounded(radius)
@@ -800,6 +802,7 @@ fn badge_element(theme: &AppTheme, frame: &ElementId, badge: MediaBadge, cx: &Ap
             Arc::new(frame.clone()),
             format!("badge-{key}").into(),
         ))
+        .test_support()
         .absolute()
         .bottom(px(2.))
         .when(is_type, |element| element.left(px(2.)))

@@ -5454,6 +5454,7 @@ impl BrowserBackend for RealBackend {
             )
             .await?;
             for modifier in chord.modifiers.iter().rev() {
+                active.pop();
                 let spec = key_spec(modifier_name(*modifier))
                     .ok_or_else(ConnectorError::invalid_request)?;
                 dispatch_key(

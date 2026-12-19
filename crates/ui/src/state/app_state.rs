@@ -523,12 +523,12 @@ impl AppState {
     pub(crate) fn node_key(&self, symbol: &app::SymbolId) -> app::NodeKey {
         if let Some(path) = self.active_canvas.as_ref()
             && let Some(scope) = canvas_scope_for_path(path)
-            && self
-                .semantic_snapshot
-                .as_ref()
-                .is_some_and(|snapshot| {
-                    snapshot.core().row_in_scope(&scope, symbol.as_str()).is_some()
-                })
+            && self.semantic_snapshot.as_ref().is_some_and(|snapshot| {
+                snapshot
+                    .core()
+                    .row_in_scope(&scope, symbol.as_str())
+                    .is_some()
+            })
         {
             return app::NodeKey::new(scope, symbol.clone());
         }
@@ -834,7 +834,6 @@ impl AppState {
             .map(|save| (*save.document(), save.clone()))
             .collect();
         self.semantic_candidates.clear();
-        self.prompt_drafts.clear();
         self.active_canvas = local_state_canvas(&self.handle);
         self.update_status = self.handle.update_status();
         self.refresh_semantic_snapshot();
@@ -843,6 +842,7 @@ impl AppState {
         self.refresh_projects(cx);
         self.refresh_plugins(cx);
         if project_changed {
+            self.prompt_drafts.clear();
             self.queued_generations.clear();
             cx.emit(AppStateEvent::ProjectChanged);
         }
@@ -917,7 +917,11 @@ pub(crate) fn result_path_for_node(
     let prefix = match node.scope() {
         app::SymbolScope::Canvas(canvas) => format!("canvases/{canvas}/"),
         app::SymbolScope::Scratch(session) => format!(".openflow/scratch/{session}/"),
-        _ => return Err(app::AppError::new(app::ErrorCode::from_static("app.invalid_path"))),
+        _ => {
+            return Err(app::AppError::new(app::ErrorCode::from_static(
+                "app.invalid_path",
+            )));
+        }
     };
     WorkspacePath::parse(&format!("{prefix}results/{id}.{extension}")).map_err(app::AppError::from)
 }

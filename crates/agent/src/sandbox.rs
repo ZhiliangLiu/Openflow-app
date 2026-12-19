@@ -172,7 +172,9 @@ pub(crate) async fn run(
     let stdout = child.stdout.take().ok_or(SandboxError::Io)?;
     let stderr = child.stderr.take().ok_or(SandboxError::Io)?;
     let stdout_task = tokio::spawn(read_bounded(stdout, MAX_PIPE_CAPTURE_BYTES));
+    let mut stdout_guard = TaskAbortGuard::new(stdout_task.abort_handle());
     let stderr_task = tokio::spawn(read_bounded(stderr, MAX_PIPE_CAPTURE_BYTES));
+    let mut stderr_guard = TaskAbortGuard::new(stderr_task.abort_handle());
     let mut timed_out = false;
     let status = tokio::select! {
         status = child.wait() => Some(status.map_err(|_| SandboxError::Io)?),
@@ -184,8 +186,6 @@ pub(crate) async fn run(
             {
                 logging::debug!("agent.sandbox_cleanup_failed");
             }
-            stdout_task.abort();
-            stderr_task.abort();
             return Err(SandboxError::Cancelled);
         }
         _ = wait_timeout(request.timeout) => {
@@ -193,8 +193,6 @@ pub(crate) async fn run(
             terminate(process_id).await;
             let waited = tokio::select! {
                 _ = cancel.cancelled() => {
-                    stdout_task.abort();
-                    stderr_task.abort();
                     return Err(SandboxError::Cancelled);
                 }
                 result = tokio::time::timeout(PIPE_DRAIN_TIMEOUT, child.wait()) => result,
@@ -210,7 +208,9 @@ pub(crate) async fn run(
         }
     };
     let stdout = drain_pipe(stdout_task).await?;
+    stdout_guard.disarm();
     let stderr = drain_pipe(stderr_task).await?;
+    stderr_guard.disarm();
     Ok(CommandResult {
         exit_code: status.and_then(|status| status.code()),
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
@@ -237,6 +237,26 @@ async fn read_bounded<R: tokio::io::AsyncRead + Unpin>(
         }
     }
     Ok(buffer)
+}
+
+struct TaskAbortGuard(Option<tokio::task::AbortHandle>);
+
+impl TaskAbortGuard {
+    fn new(handle: tokio::task::AbortHandle) -> Self {
+        Self(Some(handle))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TaskAbortGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
 }
 
 async fn drain_pipe(

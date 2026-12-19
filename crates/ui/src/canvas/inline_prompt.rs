@@ -301,6 +301,7 @@ impl EventEmitter<InlinePromptEvent> for CanvasInlinePromptPanel {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ::core::prelude::v1::test;
 
     #[test]
     fn inline_prompt_opens_for_selection_and_compiles() {

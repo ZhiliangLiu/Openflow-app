@@ -1,4 +1,7 @@
-use std::fs::File;
+use std::collections::hash_map::RandomState;
+use std::fs::OpenOptions;
+use std::hash::BuildHasher;
+use std::hash::Hasher;
 use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
@@ -11,8 +14,6 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 use std::time::Instant;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 
 use types::CancellationToken;
 
@@ -218,7 +219,14 @@ impl FfmpegClipMaterializer {
         cancel: &CancellationToken,
         started: Instant,
     ) -> Result<(), ClipMaterializationError> {
-        let log_file = File::create(log).map_err(|error| match error.kind() {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let log_file = options.open(log).map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
                 ClipMaterializationError::CapabilityUnavailable
             }
@@ -581,9 +589,13 @@ fn filter_time(time: Duration) -> String {
 
 fn clip_stem() -> String {
     let sequence = CLIP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    format!("clip-{}-{nanos}-{sequence}", std::process::id())
+    let mut first = RandomState::new().build_hasher();
+    first.write_u32(std::process::id());
+    first.write_u64(sequence);
+    let high = first.finish();
+    let mut second = RandomState::new().build_hasher();
+    second.write_u64(high);
+    second.write_u64(sequence);
+    let low = second.finish();
+    format!("clip-{high:016x}{low:016x}")
 }

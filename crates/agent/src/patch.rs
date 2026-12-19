@@ -347,8 +347,9 @@ impl Patch {
                         .read(path.clone())
                         .await
                         .map_err(|error| read_error(&path_text, error))?;
-                    let text = String::from_utf8(original)
-                        .map_err(|_| PatchError::Decode { path: path_text.clone() })?;
+                    let text = String::from_utf8(original).map_err(|_| PatchError::Decode {
+                        path: path_text.clone(),
+                    })?;
                     let updated = apply_hunks_preserving(&text, &path_text, hunks)?;
                     operations.push(PlannedOperation::Write {
                         path: path.clone(),
@@ -364,8 +365,9 @@ impl Patch {
                         .read(from.clone())
                         .await
                         .map_err(|error| read_error(&path_text, error))?;
-                    let text = String::from_utf8(original)
-                        .map_err(|_| PatchError::Decode { path: path_text.clone() })?;
+                    let text = String::from_utf8(original).map_err(|_| PatchError::Decode {
+                        path: path_text.clone(),
+                    })?;
                     let updated = apply_hunks_preserving(&text, &path_text, hunks)?;
                     operations.push(PlannedOperation::Write {
                         path: to.clone(),
@@ -595,7 +597,10 @@ pub(crate) fn parse(input: &str) -> Result<Patch, PatchError> {
         }
         if trimmed == "*** End Patch" {
             if !started {
-                return Err(syntax(Some(line_number), "*** End Patch 之前缺少 *** Begin Patch"));
+                return Err(syntax(
+                    Some(line_number),
+                    "*** End Patch 之前缺少 *** Begin Patch",
+                ));
             }
             ended = true;
             break;
@@ -605,7 +610,10 @@ pub(crate) fn parse(input: &str) -> Result<Patch, PatchError> {
         }
         if line == "*** End of File" {
             let Some(current) = current.as_mut() else {
-                return Err(syntax(Some(line_number), "*** End of File 必须位于 hunk 之后"));
+                return Err(syntax(
+                    Some(line_number),
+                    "*** End of File 必须位于 hunk 之后",
+                ));
             };
             match current {
                 FilePatch::Update { hunks, .. } | FilePatch::Move { hunks, .. } => {
@@ -733,10 +741,7 @@ pub(crate) fn parse(input: &str) -> Result<Patch, PatchError> {
         match current {
             FilePatch::Add { lines, .. } => {
                 let Some(value) = line.strip_prefix('+') else {
-                    return Err(syntax(
-                        Some(line_number),
-                        "Add File 的内容行必须以 + 开头",
-                    ));
+                    return Err(syntax(Some(line_number), "Add File 的内容行必须以 + 开头"));
                 };
                 lines.push(value.to_owned());
             }
@@ -905,6 +910,17 @@ fn apply_hunks_preserving(text: &str, path: &str, hunks: &[Hunk]) -> Result<Stri
             },
         })?;
         let replacement = replacement_lines(&lines, position, old.len(), hunk);
+        if !replacement.is_empty()
+            && position > 0
+            && lines
+                .get(position - 1)
+                .is_some_and(|previous| previous.ending.is_empty())
+        {
+            let ending = default_ending(&lines);
+            if let Some(previous) = lines.get_mut(position - 1) {
+                previous.ending = ending;
+            }
+        }
         lines.splice(position..position + old.len(), replacement);
         cursor = position
             + hunk
@@ -1748,8 +1764,9 @@ mod tests {
 
     #[test]
     fn syntax_errors_report_actual_patch_line() {
-        let error = parse("*** Begin Patch\n*** Update File: a.txt\n@@\n bad\n?oops\n*** End Patch")
-            .expect_err("syntax");
+        let error =
+            parse("*** Begin Patch\n*** Update File: a.txt\n@@\n bad\n?oops\n*** End Patch")
+                .expect_err("syntax");
         assert_eq!(
             error,
             PatchError::Syntax {
@@ -1799,9 +1816,8 @@ mod tests {
         let FilePatch::Update { hunks, .. } = &patch.files[0] else {
             panic!("expected update");
         };
-        let updated =
-            apply_hunks_preserving("one\ntwo\nthree\nfour\nfive\n", "note.txt", hunks)
-                .expect("apply");
+        let updated = apply_hunks_preserving("one\ntwo\nthree\nfour\nfive\n", "note.txt", hunks)
+            .expect("apply");
         assert_eq!(updated, "one\nthree\nthree\nfour\nsix\n");
     }
 
@@ -1815,8 +1831,9 @@ mod tests {
             )
         };
         let host = managed_host("other.txt", b"x\n");
-        let patch = parse("*** Begin Patch\n*** Update File: missing.txt\n@@\n-x\n+y\n*** End Patch")
-            .expect("parse");
+        let patch =
+            parse("*** Begin Patch\n*** Update File: missing.txt\n@@\n-x\n+y\n*** End Patch")
+                .expect("parse");
         let error = patch
             .prepare(&host, request(), types::CancellationToken::new())
             .await
@@ -1993,14 +2010,20 @@ mod tests {
         )
         .expect("parse replace");
         replace.apply(&files).await.expect("ordered replace");
-        assert_eq!(files.read(target.clone()).await.expect("read"), b"new\n".to_vec());
+        assert_eq!(
+            files.read(target.clone()).await.expect("read"),
+            b"new\n".to_vec()
+        );
         let overwrite = parse("*** Begin Patch\n*** Add File: a.txt\n+unbaselined\n*** End Patch")
             .expect("parse add");
         assert!(matches!(
             overwrite.apply(&files).await,
             Err(PatchError::Path { .. })
         ));
-        assert_eq!(files.read(target.clone()).await.expect("read"), b"new\n".to_vec());
+        assert_eq!(
+            files.read(target.clone()).await.expect("read"),
+            b"new\n".to_vec()
+        );
         let existing = root.path().join("b.txt");
         files
             .write(existing.clone(), b"keep\n".to_vec())
@@ -2015,7 +2038,10 @@ mod tests {
             Err(PatchError::Path { .. })
         ));
         assert_eq!(files.read(target).await.expect("read"), b"new\n".to_vec());
-        assert_eq!(files.read(existing).await.expect("read"), b"keep\n".to_vec());
+        assert_eq!(
+            files.read(existing).await.expect("read"),
+            b"keep\n".to_vec()
+        );
     }
 
     #[test]
@@ -2214,5 +2240,18 @@ mod tests {
             ))
         );
         assert!(host.read_paths.lock().expect("read").is_empty());
+    }
+
+    #[test]
+    fn apply_hunks_pure_add_at_eof_without_trailing_newline_inserts_separator() {
+        let patch = parse(
+            "*** Begin Patch\n*** Update File: note.txt\n@@\n+second\n*** End of File\n*** End Patch",
+        )
+        .expect("parse");
+        let FilePatch::Update { hunks, .. } = &patch.files[0] else {
+            panic!("expected update");
+        };
+        let updated = apply_hunks_preserving("first", "note.txt", hunks).expect("apply");
+        assert_eq!(updated, "first\nsecond");
     }
 }

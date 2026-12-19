@@ -99,7 +99,8 @@ fn start_runtime() -> tokio::runtime::Runtime {
         .expect("test runtime")
 }
 
-fn install_test_theme(cx: &mut TestAppContext) {
+fn install_test_theme(cx: &mut TestAppContext) -> ui::i18n::LocaleGuard {
+    let locale = ui::i18n::scope_locale(ui::i18n::LocalePreference::En, None);
     cx.update(|cx| {
         gpui_kit::init(cx);
         theme::install(
@@ -107,6 +108,7 @@ fn install_test_theme(cx: &mut TestAppContext) {
             cx,
         );
     });
+    locale
 }
 
 struct InspectorCanvasHost {
@@ -255,7 +257,7 @@ fn rail_cards_are_absent_from_saved_bytes_and_cannot_be_deleted(cx: &mut TestApp
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     ui::state::runtime::install(runtime.handle().clone());
-    install_test_theme(cx);
+    let _locale = install_test_theme(cx);
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
@@ -1044,7 +1046,7 @@ fn candidate_strip_stays_inside_the_canvas_insets(cx: &mut TestAppContext) {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     ui::state::runtime::install(runtime.handle().clone());
-    install_test_theme(cx);
+    let _locale = install_test_theme(cx);
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
@@ -1145,7 +1147,7 @@ fn rail_cards_focus_before_stored_cards_and_enter_opens_the_inspector(cx: &mut T
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     ui::state::runtime::install(runtime.handle().clone());
-    install_test_theme(cx);
+    let _locale = install_test_theme(cx);
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
@@ -1223,7 +1225,7 @@ fn dropping_a_document_section_on_empty_canvas_creates_a_text_node_with_a_prompt
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     ui::state::runtime::install(runtime.handle().clone());
-    install_test_theme(cx);
+    let _locale = install_test_theme(cx);
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
@@ -1308,7 +1310,7 @@ fn dropping_a_document_section_on_a_media_card_does_not_offer_prompt_append(
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     ui::state::runtime::install(runtime.handle().clone());
-    install_test_theme(cx);
+    let _locale = install_test_theme(cx);
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
@@ -1361,7 +1363,7 @@ fn dropping_an_entity_on_empty_canvas_creates_a_bound_image_node_in_one_undo_ste
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     ui::state::runtime::install(runtime.handle().clone());
-    install_test_theme(cx);
+    let _locale = install_test_theme(cx);
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
@@ -1468,7 +1470,7 @@ fn dropping_images_on_the_empty_canvas_places_media_nodes(cx: &mut TestAppContex
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    install_test_theme(cx);
+    let _locale = install_test_theme(cx);
     let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let viewport = app::Viewport::new(12.0, 34.0, 1.5).expect("viewport");
     runtime
@@ -1526,7 +1528,7 @@ fn dropping_unsupported_files_on_the_canvas_writes_nothing(cx: &mut TestAppConte
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());
-    install_test_theme(cx);
+    let _locale = install_test_theme(cx);
     let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let before = runtime
         .block_on(handle.read_project_file(&path))
@@ -1572,7 +1574,7 @@ fn inspector_title_drag_creates_image_node_at_world_drop_point(cx: &mut TestAppC
     runtime
         .block_on(handle.refresh_semantic_snapshot())
         .expect("snapshot refreshed");
-    install_test_theme(cx);
+    let _locale = install_test_theme(cx);
     let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
     let viewport = app::Viewport::new(12.0, 34.0, 1.5).expect("viewport");
     runtime
@@ -1922,7 +1924,7 @@ fn plugin_action_with_destinations_asks_before_invoking(cx: &mut TestAppContext)
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     ui::state::runtime::install(runtime.handle().clone());
-    install_test_theme(cx);
+    let _locale = install_test_theme(cx);
     let handle = harness.handle();
     let directory = tempfile::tempdir().expect("project directory");
     create_project(&handle, &runtime, directory.path());

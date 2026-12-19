@@ -22,6 +22,7 @@ use crate::sandbox::{self, SandboxPolicy};
 use crate::session::now_iso;
 
 const DEFAULT_YIELD_MS: u64 = 10_000;
+const MAX_YIELD_MS: u64 = 600_000;
 const MAX_OUTPUT_CHARS: usize = 24_000;
 const MAX_CAPTURE_HEAD_BYTES: usize = 512 * 1024;
 const MAX_CAPTURE_TAIL_BYTES: usize = 512 * 1024;
@@ -376,7 +377,7 @@ impl Tool for ExecCommandTool {
                 .arguments
                 .get("yield_time_ms")
                 .and_then(Value::as_u64)
-                .map(Duration::from_millis);
+                .map(|value| Duration::from_millis(value.min(MAX_YIELD_MS)));
             let output_limit = call
                 .arguments
                 .get("max_output_chars")
@@ -606,7 +607,7 @@ impl Tool for WriteStdinTool {
                 .arguments
                 .get("yield_time_ms")
                 .and_then(Value::as_u64)
-                .map(Duration::from_millis)
+                .map(|value| Duration::from_millis(value.min(MAX_YIELD_MS)))
                 .unwrap_or(Duration::from_millis(DEFAULT_YIELD_MS));
             let output_limit = call
                 .arguments
@@ -617,7 +618,7 @@ impl Tool for WriteStdinTool {
             if context.cancel.is_cancelled() {
                 return Err(ToolError::Cancelled);
             }
-            {
+            let stdin_to_write = {
                 let mut sessions = self.sessions.lock().await;
                 let Some(session) = sessions.get_mut(session_id) else {
                     return Ok(ToolOutput::failure("命令会话不存在"));
@@ -625,16 +626,35 @@ impl Tool for WriteStdinTool {
                 if session.run_id != context.run_id {
                     return Ok(ToolOutput::failure("命令会话不存在"));
                 }
-                if !chars.is_empty()
-                    && let Some(stdin) = session.child.stdin.as_mut()
-                {
-                    stdin
-                        .write_all(chars.as_bytes())
-                        .map_err(|error| ToolError::Failed(format!("命令输入失败：{error}")))?;
-                    stdin
-                        .flush()
-                        .map_err(|error| ToolError::Failed(format!("命令输入失败：{error}")))?;
+                if !chars.is_empty() {
+                    session.child.stdin.take()
+                } else {
+                    None
                 }
+            };
+            if let Some(mut stdin) = stdin_to_write {
+                let bytes = chars.as_bytes().to_vec();
+                let mut write_task = tokio::task::spawn_blocking(move || {
+                    let result = stdin.write_all(&bytes).and_then(|()| stdin.flush());
+                    (stdin, result)
+                });
+                let write_result = tokio::select! {
+                    result = &mut write_task => result,
+                    _ = context.cancel.cancelled() => {
+                        return Err(ToolError::Cancelled);
+                    }
+                };
+                let (stdin, result) = write_result
+                    .map_err(|error| ToolError::Failed(format!("命令输入失败：{error}")))?;
+                {
+                    let mut sessions = self.sessions.lock().await;
+                    if let Some(session) = sessions.get_mut(session_id)
+                        && session.run_id == context.run_id
+                    {
+                        session.child.stdin = Some(stdin);
+                    }
+                }
+                result.map_err(|error| ToolError::Failed(format!("命令输入失败：{error}")))?;
             }
             let deadline = Instant::now() + yield_time;
             loop {
@@ -1878,11 +1898,7 @@ mod tests {
                 .contains("cmd[0] 是 JSON 数组字符串，不会按 argv 静默解释执行")
         );
         let error = command_argv(&json!({"command": "ls -la"})).expect_err("wrong key");
-        assert!(
-            error
-                .to_string()
-                .contains("缺少参数 cmd（不支持 command）")
-        );
+        assert!(error.to_string().contains("缺少参数 cmd（不支持 command）"));
         let error = command_argv(&json!({})).expect_err("missing");
         assert!(error.to_string().contains("缺少参数 cmd"));
         let error = command_argv(&json!({"cmd": "  "})).expect_err("empty string");
@@ -1927,12 +1943,9 @@ mod tests {
         assert!(error.contains("cmd[0] 无效：数组元素不能是嵌套数组"));
         assert!(error.contains("[\"ls\", \"-la\"]"));
         assert!(!error.contains("secret-token-xyz"));
-        let error = crate::runtime::validate_tool_arguments(
-            &tool,
-            &definition.parameters,
-            &json!({}),
-        )
-        .expect_err("missing cmd");
+        let error =
+            crate::runtime::validate_tool_arguments(&tool, &definition.parameters, &json!({}))
+                .expect_err("missing cmd");
         assert!(error.contains("缺少参数 cmd"));
         assert!(error.contains("ls -la"));
         assert!(
@@ -3568,7 +3581,11 @@ mod tests {
         let details = output.details.as_ref().expect("syntax details");
         assert_eq!(details.get("code"), Some(&json!("patch.syntax")));
         assert_eq!(details.get("line"), Some(&json!(4)));
-        assert!(output.text_content().contains("补丁语法错误（补丁第 4 行）"));
+        assert!(
+            output
+                .text_content()
+                .contains("补丁语法错误（补丁第 4 行）")
+        );
         let output = execute_managed_patch(
             host.clone(),
             "*** Begin Patch\n*** Update File: missing.txt\n@@\n-old\n+new\n*** End Patch",

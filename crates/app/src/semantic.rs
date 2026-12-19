@@ -64,12 +64,7 @@ use crate::*;
 pub(crate) const MANIFEST_PATH_TEXT: &str = "openflow.toml";
 pub(crate) const INITIAL_CANVAS_PATH: &str = "canvases/main/canvas.json";
 const INITIAL_CANVAS_ID: &str = "main";
-const SOURCE_DIRECTORIES: [&str; 4] = [
-    "entities",
-    "docs",
-    "canvases",
-    ".openflow/scratch",
-];
+const SOURCE_DIRECTORIES: [&str; 4] = ["entities", "docs", "canvases", ".openflow/scratch"];
 const PROJECT_DIRECTORIES: [&str; 15] = [
     "entities",
     "docs",
@@ -890,14 +885,10 @@ pub(crate) fn flattened_scope_snapshot(
         };
         let delta = if source_scope.is_global() {
             match category {
-                project_model::SourceCategory::Entity
-                | project_model::SourceCategory::Document => {
+                project_model::SourceCategory::Entity | project_model::SourceCategory::Document => {
                     let workspace_path = WorkspacePath::parse(path)?;
-                    let (delta, _) = parse_delta(
-                        &workspace_path,
-                        &record.revision,
-                        text.as_bytes(),
-                    );
+                    let (delta, _) =
+                        parse_delta(&workspace_path, &record.revision, text.as_bytes());
                     delta
                 }
                 project_model::SourceCategory::Manifest => continue,
@@ -1863,8 +1854,8 @@ impl AppHandle {
             if journal_pending(&workspace).await? {
                 return Err(app_error("app.media_reference_pending"));
             }
-            let source = String::from_utf8(bytes)
-                .map_err(|_| app_error("project_model.invalid_schema"))?;
+            let source =
+                String::from_utf8(bytes).map_err(|_| app_error("project_model.invalid_schema"))?;
             let updated_xml = project_model::remove_entity_variant_media(
                 &source,
                 path.as_str(),
@@ -2069,8 +2060,7 @@ impl AppHandle {
                     let scope = crate::semantic_canvas::canvas_scope(mount_target.path())
                         .ok_or_else(|| app_error("app.invalid_path"))?;
                     let card_id = NodeId::parse(id.as_str()).map_err(AppError::from)?;
-                    let layout =
-                        canvas::NodeLayout::new(card_id.clone(), mount_target.position());
+                    let layout = canvas::NodeLayout::new(card_id.clone(), mount_target.position());
                     let (canvas_bytes, _) = crate::semantic_canvas::encode_canvas_patches(
                         &document,
                         &[canvas::ViewPatch::SetLayout { layout }],
@@ -2082,11 +2072,7 @@ impl AppHandle {
                         canvas_bytes,
                         Some(canvas_revision.clone()),
                     ));
-                    Some((
-                        mount_target.path().clone(),
-                        vec![card_id],
-                        canvas_revision,
-                    ))
+                    Some((mount_target.path().clone(), vec![card_id], canvas_revision))
                 }
                 None => None,
             };
@@ -3310,17 +3296,21 @@ impl AppHandle {
                     RenameSubject::Canvas(_) => None,
                     _ => None,
                 };
-                target.filter(|target| target.members().is_empty()).and_then(|target| {
-                    target.root().filter(|root| {
-                        *root != to
-                            && snapshot
-                                .core()
-                                .row_in_scope(&rename_scope, root.as_str())
-                                .is_some_and(|row| {
-                                    row.category() == project_model::SymbolCategory::GenerationNode
-                                })
+                target
+                    .filter(|target| target.members().is_empty())
+                    .and_then(|target| {
+                        target.root().filter(|root| {
+                            *root != to
+                                && snapshot
+                                    .core()
+                                    .row_in_scope(&rename_scope, root.as_str())
+                                    .is_some_and(|row| {
+                                        row.category()
+                                            == project_model::SymbolCategory::GenerationNode
+                                    })
+                        })
                     })
-                }).map(|root| (root.clone(), to.clone()))
+                    .map(|root| (root.clone(), to.clone()))
             }
             SemanticRenameRequest::RepairLast { .. } => None,
         };
@@ -3338,9 +3328,7 @@ impl AppHandle {
         }
         drop(lane);
         if let Some((from, to)) = prompt_help_move
-            && let Err(error) = self
-                .rename_prompt_help_session_in_runtime(&from, &to)
-                .await
+            && let Err(error) = self.rename_prompt_help_session_in_runtime(&from, &to).await
         {
             logging::warn!(
                 error.code = %error.code(),
@@ -3381,8 +3369,7 @@ impl AppHandle {
         } = *ctx;
         match from {
             RenameSubject::Canvas(canvas) => self.plan_canvas_rename(ctx, canvas, to, plan).await,
-            RenameSubject::Reference(target)
-            | RenameSubject::ScopedReference { target, .. } => {
+            RenameSubject::Reference(target) | RenameSubject::ScopedReference { target, .. } => {
                 let scope = rename_scope(snapshot.core(), from);
                 let root = target.root().cloned().ok_or_else(|| {
                     AgentEditError::Error(app_error("project_model.ref.root_missing"))
@@ -3504,8 +3491,8 @@ impl AppHandle {
                 "project_model.ref.root_missing",
             )));
         };
-        let new_path = crate::semantic_canvas::canvas_path_for_id(to)
-            .map_err(AgentEditError::from)?;
+        let new_path =
+            crate::semantic_canvas::canvas_path_for_id(to).map_err(AgentEditError::from)?;
         if semantic.source_revision(&new_path).is_some()
             || workspace
                 .stat(&new_path)
@@ -3811,13 +3798,9 @@ impl AppHandle {
             return Err(AgentEditError::Error(app_error("project_model.stale_plan")));
         }
         let scope = project_model::classify_project_path(path.as_str()).0;
-        let repairs = project_model::plan_reference_repair_in(
-            snapshot.core(),
-            &scope,
-            &old_root,
-            &new_root,
-        )
-        .map_err(diagnostic_edit_error)?;
+        let repairs =
+            project_model::plan_reference_repair_in(snapshot.core(), &scope, &old_root, &new_root)
+                .map_err(diagnostic_edit_error)?;
         for file in &repairs {
             add_file_text_edits(plan, file, snapshot)?;
         }
@@ -3826,8 +3809,10 @@ impl AppHandle {
         )
         .await?;
         if category == SemanticSourceKind::Node {
-            self.plan_result_moves(workspace, semantic, &scope, &old_root, &new_root, cancel, plan)
-                .await?;
+            self.plan_result_moves(
+                workspace, semantic, &scope, &old_root, &new_root, cancel, plan,
+            )
+            .await?;
         }
         let new_path = renamed_path(path, &new_root)
             .ok_or_else(|| AgentEditError::Error(app_error("project_model.invalid_schema")))?;
@@ -3989,6 +3974,7 @@ fn escape_xml_attribute(value: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 pub(crate) async fn read_entity_image_bytes(
@@ -4331,10 +4317,7 @@ fn rename_scope(snapshot: &CoreSemanticSnapshot, from: &RenameSubject) -> Symbol
             scopes.sort();
             scopes.dedup();
             if scopes.len() == 1 {
-                scopes
-                    .into_iter()
-                    .next()
-                    .unwrap_or(SymbolScope::Global)
+                scopes.into_iter().next().unwrap_or(SymbolScope::Global)
             } else {
                 SymbolScope::Global
             }

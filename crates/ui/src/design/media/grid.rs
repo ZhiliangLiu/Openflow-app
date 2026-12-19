@@ -24,7 +24,7 @@ use super::card::{
     Density, MediaCard, media_card_caption_height, media_card_height, selection_chrome_for_style,
 };
 use super::extract::ExtractionService;
-use super::frame::{MediaFit, MediaItem, type_label};
+use super::frame::{MediaFit, MediaItem, MediaSource, type_label};
 use super::playback::{PlaybackKind, PlaybackState};
 use super::viewer::visible_origin;
 use crate::design::icons::{Concept, concept};
@@ -270,10 +270,11 @@ struct GridInterestKey {
     prefetch_end: usize,
     scale_bits: u32,
     card_width_bits: u32,
+    origin_x_bits: u32,
+    origin_y_bits: u32,
+    offset_y_bits: u32,
     items_len: usize,
-    items_address: usize,
-    first_id: Option<ElementId>,
-    last_id: Option<ElementId>,
+    window_hash: u64,
 }
 
 pub struct MediaGridState {
@@ -701,6 +702,34 @@ impl RenderOnce for MediaGrid {
                 let span = end.saturating_sub(start).max(1);
                 let prefetch_start = start.saturating_sub(span);
                 let prefetch_end = end.saturating_add(span).min(items.len());
+                let mut window_hasher = DefaultHasher::new();
+                for item in &items[prefetch_start..prefetch_end] {
+                    item.id().hash(&mut window_hasher);
+                    item.revision_tag().hash(&mut window_hasher);
+                    std::mem::discriminant(&item.asset_type()).hash(&mut window_hasher);
+                    match item.source() {
+                        MediaSource::Asset(path) => {
+                            0u8.hash(&mut window_hasher);
+                            path.hash(&mut window_hasher);
+                        }
+                        MediaSource::ProjectFile(path) => {
+                            1u8.hash(&mut window_hasher);
+                            path.hash(&mut window_hasher);
+                        }
+                        MediaSource::LocalFile(path) => {
+                            2u8.hash(&mut window_hasher);
+                            path.hash(&mut window_hasher);
+                        }
+                        MediaSource::Encoded(bytes) => {
+                            3u8.hash(&mut window_hasher);
+                            bytes.len().hash(&mut window_hasher);
+                        }
+                        MediaSource::Placeholder(state) => {
+                            4u8.hash(&mut window_hasher);
+                            std::mem::discriminant(state).hash(&mut window_hasher);
+                        }
+                    }
+                }
                 let interest_key = GridInterestKey {
                     view,
                     density,
@@ -710,10 +739,11 @@ impl RenderOnce for MediaGrid {
                     prefetch_end,
                     scale_bits: scale.to_bits(),
                     card_width_bits: card_width.to_bits(),
+                    origin_x_bits: first.origin.x.as_f32().to_bits(),
+                    origin_y_bits: first.origin.y.as_f32().to_bits(),
+                    offset_y_bits: offset_y.to_bits(),
                     items_len: items.len(),
-                    items_address: items.as_ptr() as usize,
-                    first_id: items.first().map(|item| item.id().clone()),
-                    last_id: items.last().map(|item| item.id().clone()),
+                    window_hash: window_hasher.finish(),
                 };
                 let interest_unchanged = state
                     .read_with(cx, |state, _| {

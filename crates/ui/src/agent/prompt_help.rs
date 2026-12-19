@@ -35,9 +35,8 @@ use crate::design::icons::{Concept, concept};
 use crate::design::mention_picker::{
     MentionCandidateKind, MentionPicker, MentionState, canvas_image_candidates,
     completion_with_recency_in_scope, format_diagnostic_parts, mention_refinement_marker,
-    reference_addresses, reference_catalog_in_scope,
-    reopen_closed_chip_for_refinement_in_scope, with_description_only,
-    without_document_references,
+    reference_addresses, reference_catalog_in_scope, reopen_closed_chip_for_refinement_in_scope,
+    with_description_only, without_document_references,
 };
 use crate::design::reference_details::AttachedOverlay;
 use crate::design::toast::Toast;
@@ -503,13 +502,12 @@ fn render_compact_diff(
     let visible = lines.into_iter().take(max_lines);
     let mut column = v_flex().w_full().min_w_0().gap_1();
     for (line_index, range) in visible.enumerate() {
-        let line_end = if range.end > range.start
-            && source.as_bytes().get(range.end - 1) == Some(&b'\n')
-        {
-            range.end - 1
-        } else {
-            range.end
-        };
+        let line_end =
+            if range.end > range.start && source.as_bytes().get(range.end - 1) == Some(&b'\n') {
+                range.end - 1
+            } else {
+                range.end
+            };
         let content_range = range.start..line_end.max(range.start);
         let content = source.get(content_range.clone()).unwrap_or_default();
         let mut runs: Vec<TextRun> = Vec::new();
@@ -537,11 +535,7 @@ fn render_compact_diff(
                 }
                 break;
             };
-            let highlight_start = highlight
-                .range
-                .start
-                .max(content_range.start)
-                .max(cursor);
+            let highlight_start = highlight.range.start.max(content_range.start).max(cursor);
             if cursor < highlight_start {
                 let len = highlight_start.saturating_sub(cursor);
                 if len > 0 {
@@ -576,9 +570,7 @@ fn render_compact_diff(
             highlights.next();
         }
         let element = CachedStyledText::new(
-            ElementId::Name(
-                format!("prompt-proposal-diff-{id_prefix}-{line_index}").into(),
-            ),
+            ElementId::Name(format!("prompt-proposal-diff-{id_prefix}-{line_index}").into()),
             SharedString::from(content.to_owned()),
             runs,
             font_size,
@@ -1626,14 +1618,20 @@ impl PromptHelpBar {
             return;
         }
         self.stop_generation = self.stop_generation.wrapping_add(1);
+        let stop_generation = self.stop_generation;
         self.stopping = true;
         let handle = self.app_state.read(cx).handle().clone();
         let generation = self.generation;
         if let Some(run_id) = self.run_id.clone() {
+            let expected_run_id = run_id.clone();
             cx.spawn(async move |this, cx| {
                 if let Err(error) = handle.stop_agent_run(run_id).await {
                     if let Err(update) = this.update(cx, |bar, cx| {
-                        if bar.generation != generation {
+                        if bar.generation != generation
+                            || !bar.stopping
+                            || bar.stop_generation != stop_generation
+                            || bar.run_id.as_ref() != Some(&expected_run_id)
+                        {
                             return;
                         }
                         if error.code().as_str() == "agent.run_not_found" {
@@ -1698,9 +1696,7 @@ impl PromptHelpBar {
         let canvas = self.canvas_for_scope(&scope);
         let catalog = snapshot
             .as_ref()
-            .map(|snapshot| {
-                reference_catalog_in_scope(snapshot.core(), &scope, &sources, canvas)
-            })
+            .map(|snapshot| reference_catalog_in_scope(snapshot.core(), &scope, &sources, canvas))
             .unwrap_or_default();
         let project_id = snapshot
             .as_ref()
@@ -1916,10 +1912,8 @@ impl PromptHelpBar {
                 && !context.body().contains('/')
                 && !context.body().contains('#')
             {
-                let canvas_images = canvas_image_candidates(
-                    self.canvas_for_scope(&mention_scope),
-                    context.body(),
-                );
+                let canvas_images =
+                    canvas_image_candidates(self.canvas_for_scope(&mention_scope), context.body());
                 if !canvas_images.is_empty() {
                     let mut combined = canvas_images;
                     combined.extend(candidates);
@@ -2277,7 +2271,7 @@ impl PromptHelpBar {
                 Err(error) => {
                     let message = crate::i18n::localize_error(&error).message;
                     if let Err(update) = this.update_in(cx, |bar, _window, cx| {
-                        if bar.generation != generation {
+                        if bar.generation != generation || bar.dispatch_serial != dispatch_serial {
                             return;
                         }
                         bar.sending = false;
@@ -2294,7 +2288,7 @@ impl PromptHelpBar {
             };
             let Some(selection) = selection else {
                 if let Err(update) = this.update_in(cx, |bar, _window, cx| {
-                    if bar.generation != generation {
+                    if bar.generation != generation || bar.dispatch_serial != dispatch_serial {
                         return;
                     }
                     bar.sending = false;
@@ -2325,7 +2319,9 @@ impl PromptHelpBar {
                     Err(error) => {
                         let message = crate::i18n::localize_error(&error).message;
                         if let Err(update) = this.update_in(cx, |bar, _window, cx| {
-                            if bar.generation != generation {
+                            if bar.generation != generation
+                                || bar.dispatch_serial != dispatch_serial
+                            {
                                 return;
                             }
                             bar.sending = false;
@@ -2358,7 +2354,10 @@ impl PromptHelpBar {
             .with_prompt_help(prompt_turn);
             let result = handle.send_agent_message(request).await;
             if let Err(error) = this.update_in(cx, |bar, window, cx| {
-                if bar.generation != generation {
+                if bar.generation != generation || bar.dispatch_serial != dispatch_serial {
+                    if let Ok(run) = result {
+                        run.cancel();
+                    }
                     return;
                 }
                 bar.sending = false;
@@ -2369,7 +2368,7 @@ impl PromptHelpBar {
                             bar.running = false;
                             bar.stopping = false;
                             bar.stopped = true;
-                        } else if bar.dispatch_serial != dispatch_serial || bar.finished_turn {
+                        } else if bar.finished_turn {
                             run.cancel();
                         } else {
                             bar.run_task = Some(run);
@@ -3301,16 +3300,14 @@ pub(crate) fn render_prompt_proposal_card(
                 ),
         );
     if let Some(summary) = summary {
-        column = column.child(
-            div().min_w_0().child(styled_plain_text(
-                ElementId::Name(format!("prompt-proposal-summary-{call_id}").into()),
-                SharedString::from(summary),
-                TypographyRole::Body,
-                theme.colors.text.secondary,
-                selection,
-                cx,
-            )),
-        );
+        column = column.child(div().min_w_0().child(styled_plain_text(
+            ElementId::Name(format!("prompt-proposal-summary-{call_id}").into()),
+            SharedString::from(summary),
+            TypographyRole::Body,
+            theme.colors.text.secondary,
+            selection,
+            cx,
+        )));
     }
     if matches!(status, app::PromptProposalStatus::Invalid) {
         for (index, message) in diagnostics.iter().enumerate() {

@@ -1111,6 +1111,25 @@ impl RichTextEditor {
         self.restore_reference_selection(source, false, window, cx)
     }
 
+    fn apply_selection_change(
+        &mut self,
+        change: SessionChange,
+        reveal: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if change == SessionChange::Unchanged {
+            self.sync_active_reference();
+            if reveal {
+                self.scroll_to_caret();
+            }
+            cx.notify();
+        } else {
+            self.after_change_with_reveal(change, window, cx, reveal);
+            self.sync_active_reference();
+        }
+    }
+
     fn restore_reference_selection(
         &mut self,
         source: &str,
@@ -1121,14 +1140,7 @@ impl RichTextEditor {
         if let Some(selection) = self.tracked_selection(source) {
             self.focus_handle.focus(window, cx);
             let change = self.session.set_selection(selection);
-            if change != SessionChange::Unchanged {
-                window.notify_text_selection_changed(&self.focus_handle);
-            }
-            self.sync_active_reference();
-            if reveal {
-                self.scroll_to_caret();
-            }
-            cx.notify();
+            self.apply_selection_change(change, reveal, window, cx);
             return true;
         }
         if self.session.selected_reference_source().as_deref() == Some(source) {
@@ -1158,14 +1170,7 @@ impl RichTextEditor {
             };
             self.focus_handle.focus(window, cx);
             let change = self.session.set_selection(selection);
-            if change != SessionChange::Unchanged {
-                window.notify_text_selection_changed(&self.focus_handle);
-            }
-            self.sync_active_reference();
-            if reveal {
-                self.scroll_to_caret();
-            }
-            cx.notify();
+            self.apply_selection_change(change, reveal, window, cx);
             return true;
         }
         let Some((anchor, head, _, _)) = self.reference_placement(source) else {
@@ -1173,14 +1178,7 @@ impl RichTextEditor {
         };
         self.focus_handle.focus(window, cx);
         let change = self.session.set_selection(Selection { anchor, head });
-        if change != SessionChange::Unchanged {
-            window.notify_text_selection_changed(&self.focus_handle);
-        }
-        self.sync_active_reference();
-        if reveal {
-            self.scroll_to_caret();
-        }
-        cx.notify();
+        self.apply_selection_change(change, reveal, window, cx);
         true
     }
 
@@ -1242,12 +1240,7 @@ impl RichTextEditor {
             leaf: 0,
             offset: 0,
         }));
-        if change != SessionChange::Unchanged {
-            window.notify_text_selection_changed(&self.focus_handle);
-        }
-        self.sync_active_reference();
-        self.scroll_to_caret();
-        cx.notify();
+        self.apply_selection_change(change, true, window, cx);
         true
     }
 
@@ -1437,9 +1430,8 @@ impl RichTextEditor {
         };
         let change = self.session.set_selection(selection);
         if change != SessionChange::Unchanged {
+            self.apply_windowless(change, cx);
             self.sync_active_reference();
-            self.scroll_to_caret();
-            cx.notify();
         }
         let summary = SearchSummary {
             matches: matches.len(),
@@ -1482,7 +1474,7 @@ impl RichTextEditor {
             let Some(target) = matches.get(index) else {
                 break;
             };
-            if self.session.is_protected_match(target) {
+            if options.mode != SearchMode::Source && self.session.is_protected_match(target) {
                 skipped += 1;
                 let next = self.find_with(options, true, cx);
                 current = next.current;
@@ -1565,10 +1557,14 @@ impl RichTextEditor {
             mode: options.mode,
         };
         let matches = self.session.search_matches(&query);
-        let skipped = matches
-            .iter()
-            .filter(|candidate| self.session.is_protected_match(candidate))
-            .count();
+        let skipped = if options.mode == SearchMode::Source {
+            0
+        } else {
+            matches
+                .iter()
+                .filter(|candidate| self.session.is_protected_match(candidate))
+                .count()
+        };
         let Some(transaction) = self.session.plan_replace(&query, &matches, replacement)? else {
             self.search = None;
             return Ok(SearchSummary {
@@ -1639,7 +1635,20 @@ impl RichTextEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if matches!(&change, SessionChange::Content(_)) {
+        self.after_change_with_reveal(change, window, cx, true);
+    }
+
+    fn after_change_with_reveal(
+        &mut self,
+        change: SessionChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        reveal: bool,
+    ) {
+        if matches!(
+            &change,
+            SessionChange::Content(_) | SessionChange::ContentSelection(_)
+        ) {
             self.active_reference = None;
             self.publish_active_chip();
             self.captured_range = None;
@@ -1651,7 +1660,9 @@ impl RichTextEditor {
         self.prune_table_scroll_x();
         if matches!(
             &change,
-            SessionChange::Content(_) | SessionChange::Projection
+            SessionChange::Content(_)
+                | SessionChange::ContentSelection(_)
+                | SessionChange::Projection
         ) {
             self.chip_widths.clear_cells();
         }
@@ -1660,6 +1671,13 @@ impl RichTextEditor {
                 self.request_missing_images(cx);
                 cx.emit(EditorEvent::Changed);
                 window.notify_text_input_changed(&self.focus_handle);
+            }
+            SessionChange::ContentSelection(_) => {
+                self.request_missing_images(cx);
+                cx.emit(EditorEvent::Changed);
+                window.notify_text_input_changed(&self.focus_handle);
+                self.sync_active_reference();
+                window.notify_text_selection_changed(&self.focus_handle);
             }
             SessionChange::Selection => {
                 self.sync_active_reference();
@@ -1672,12 +1690,17 @@ impl RichTextEditor {
             }
             SessionChange::Display(_) | SessionChange::Unchanged => {}
         }
-        self.scroll_to_caret();
+        if reveal {
+            self.scroll_to_caret();
+        }
         cx.notify();
     }
 
     fn apply_windowless(&mut self, change: SessionChange, cx: &mut Context<Self>) {
-        if matches!(&change, SessionChange::Content(_)) {
+        if matches!(
+            &change,
+            SessionChange::Content(_) | SessionChange::ContentSelection(_)
+        ) {
             self.active_reference = None;
             self.publish_active_chip();
             self.captured_range = None;
@@ -1689,7 +1712,9 @@ impl RichTextEditor {
         self.prune_table_scroll_x();
         if matches!(
             &change,
-            SessionChange::Content(_) | SessionChange::Projection
+            SessionChange::Content(_)
+                | SessionChange::ContentSelection(_)
+                | SessionChange::Projection
         ) {
             self.chip_widths.clear_cells();
         }
@@ -1697,6 +1722,11 @@ impl RichTextEditor {
             SessionChange::Content(_) => {
                 self.request_missing_images(cx);
                 cx.emit(EditorEvent::Changed);
+            }
+            SessionChange::ContentSelection(_) => {
+                self.request_missing_images(cx);
+                cx.emit(EditorEvent::Changed);
+                self.sync_active_reference();
             }
             SessionChange::Selection | SessionChange::Projection => {
                 self.sync_active_reference();
@@ -1709,7 +1739,9 @@ impl RichTextEditor {
 
     fn rebuild_change(&mut self, change: &SessionChange, cx: &App) -> bool {
         match change {
-            SessionChange::Content(splices) if splices.len() == 1 => {
+            SessionChange::Content(splices) | SessionChange::ContentSelection(splices)
+                if splices.len() == 1 =>
+            {
                 let theme = app_theme(cx);
                 let updates = rebuild_rendered_blocks(
                     Rc::make_mut(&mut self.rendered),
@@ -1722,7 +1754,7 @@ impl RichTextEditor {
                 }
                 true
             }
-            SessionChange::Content(_) => {
+            SessionChange::Content(_) | SessionChange::ContentSelection(_) => {
                 self.refresh_rendered(cx);
                 true
             }

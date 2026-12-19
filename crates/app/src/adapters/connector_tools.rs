@@ -144,6 +144,9 @@ impl AppHandle {
         let context = request_context(&cancel);
         let mut tools: Vec<Arc<ConnectorTool>> = Vec::new();
         for record in servers_from(&value)? {
+            if cancel.is_cancelled() {
+                return Err(app_error("connectors.cancelled"));
+            }
             if !record.enabled() {
                 continue;
             }
@@ -172,6 +175,12 @@ impl AppHandle {
             };
             let connection = match client.connect(config, &context).await {
                 Ok(connection) => connection,
+                Err(error)
+                    if cancel.is_cancelled()
+                        || error.kind() == connectors::ConnectorErrorCode::Cancelled =>
+                {
+                    return Err(app_error("connectors.cancelled"));
+                }
                 Err(error) => {
                     logging::warn!(
                         server_id = %record.id(),
@@ -183,6 +192,12 @@ impl AppHandle {
             };
             let remote_tools = match connection.list_tools(&context).await {
                 Ok(remote_tools) => remote_tools,
+                Err(error)
+                    if cancel.is_cancelled()
+                        || error.kind() == connectors::ConnectorErrorCode::Cancelled =>
+                {
+                    return Err(app_error("connectors.cancelled"));
+                }
                 Err(error) => {
                     logging::warn!(
                         server_id = %record.id(),
@@ -213,6 +228,9 @@ impl AppHandle {
                     },
                 }));
             }
+        }
+        if cancel.is_cancelled() {
+            return Err(app_error("connectors.cancelled"));
         }
         match web_client(self, &value) {
             Ok(web) => {

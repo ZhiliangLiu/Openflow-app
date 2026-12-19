@@ -22,6 +22,7 @@ use theme::{AppTheme, SharedAppTheme, TypographyRole};
 use crate::agent::panel::{AgentPanel, LocateMention, LocateReference, OpenSkill};
 use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::canvas::CanvasInsets;
+use crate::canvas::inline_prompt::{CanvasInlinePromptPanel, InlinePromptEvent};
 use crate::canvas::nodes::semantic::{
     ProjectionPurpose, SemanticCanvasEvent, SemanticCanvasPanel, SemanticInspectorTarget,
     media_preview_path,
@@ -51,7 +52,6 @@ use crate::layout::WindowClass;
 use crate::shell::root::{Navigate, Route};
 use crate::snapshot::{SnapshotFixture, SnapshotOverlay};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences, WorkspaceLayoutState};
-use crate::canvas::inline_prompt::{CanvasInlinePromptPanel, InlinePromptEvent};
 use crate::workspace::assemble_film::AssembleFilmState;
 use crate::workspace::assemble_film_view::{AssembleFilmEvent, AssembleFilmPanel};
 use crate::workspace::file_tree::{
@@ -635,17 +635,10 @@ impl WorkspaceShell {
                     cx.spawn_in(window, async move |this, cx| {
                         let result = async {
                             let epoch = handle.project_epoch()?;
-                            let request = app::SemanticScratchMove::new(
-                                epoch,
-                                node,
-                                path.clone(),
-                                at,
-                            );
+                            let request =
+                                app::SemanticScratchMove::new(epoch, node, path.clone(), at);
                             handle
-                                .move_semantic_scratch_node_to_canvas(
-                                    request,
-                                    Default::default(),
-                                )
+                                .move_semantic_scratch_node_to_canvas(request, Default::default())
                                 .await
                         }
                         .await;
@@ -1984,24 +1977,20 @@ impl WorkspaceShell {
                     .map(app::SymbolId::as_str)
                     .unwrap_or_else(|| resolved.address())
                     .to_owned();
-                self.reveal_entity_reference(
-                    resolved.address(),
-                    &library_address,
-                    window,
-                    cx,
-                );
+                self.reveal_entity_reference(resolved.address(), &library_address, window, cx);
             }
             app::SymbolCategory::Document | app::SymbolCategory::Section => {
                 self.reveal_definition(&resolved, window, cx);
             }
             app::SymbolCategory::GenerationNode | app::SymbolCategory::TimeMarker => {
                 let canvas_matches = match resolved.scope() {
-                    app::SymbolScope::Canvas(canvas) => self
-                        .canvas_path
-                        .as_ref()
-                        .and_then(|path| crate::state::app_state::canvas_scope_for_path(path))
-                        .as_ref()
-                        == Some(&app::SymbolScope::Canvas(canvas.clone())),
+                    app::SymbolScope::Canvas(canvas) => {
+                        self.canvas_path
+                            .as_ref()
+                            .and_then(|path| crate::state::app_state::canvas_scope_for_path(path))
+                            .as_ref()
+                            == Some(&app::SymbolScope::Canvas(canvas.clone()))
+                    }
                     app::SymbolScope::Scratch(_) | app::SymbolScope::Global => true,
                     _ => true,
                 };
@@ -2029,9 +2018,10 @@ impl WorkspaceShell {
                 }
             }
             app::SymbolCategory::Media => {
-                let canvas_can_locate = self.semantic_canvas.as_ref().is_some_and(|canvas| {
-                    canvas.read(cx).can_locate_address(resolved.address())
-                });
+                let canvas_can_locate = self
+                    .semantic_canvas
+                    .as_ref()
+                    .is_some_and(|canvas| canvas.read(cx).can_locate_address(resolved.address()));
                 match media_jump_target(&resolved, snapshot.as_ref(), canvas_can_locate) {
                     MediaJump::Canvas => {
                         if self.mode == CenterMode::Document {
@@ -2052,17 +2042,11 @@ impl WorkspaceShell {
                             .map(app::SymbolId::as_str)
                             .unwrap_or(&address)
                             .to_owned();
-                        self.reveal_entity_reference(
-                            &address,
-                            &library_address,
-                            window,
-                            cx,
-                        );
+                        self.reveal_entity_reference(&address, &library_address, window, cx);
                     }
                     MediaJump::File(path) => {
-                        self.left.update(cx, |left, cx| {
-                            left.select_in_tree(&path, window, cx)
-                        });
+                        self.left
+                            .update(cx, |left, cx| left.select_in_tree(&path, window, cx));
                     }
                     MediaJump::Unavailable => show_reference_jump_unavailable(window, cx),
                 }
@@ -2260,7 +2244,11 @@ impl WorkspaceShell {
             let widths = fit_panels(f32::from(available), CENTER_WIDTH_MIN, &panels);
             let fitted_left = widths.first().copied().flatten().unwrap_or(0.);
             let fitted_right = widths.get(1).copied().flatten();
-            (fitted_left, fitted_right.unwrap_or(0.), fitted_right.map(px))
+            (
+                fitted_left,
+                fitted_right.unwrap_or(0.),
+                fitted_right.map(px),
+            )
         } else {
             (left, right, show_right.then_some(px(right_width)))
         };
@@ -2270,7 +2258,8 @@ impl WorkspaceShell {
             px(drawer_left),
             px(drawer_right),
         );
-        let drawer_inset = assemble_film_drawer_inset(drawer_open, drawer_width, drawer_right_panel);
+        let drawer_inset =
+            assemble_film_drawer_inset(drawer_open, drawer_width, drawer_right_panel);
         let canvas_insets = if canvas_overlay {
             CanvasInsets::new(px(drawer_left), px(drawer_right) + drawer_inset)
         } else {
@@ -2563,11 +2552,34 @@ impl WorkspaceShell {
             .cloned()
             .collect();
         for cached_path in affected_documents {
-            self.document_cache.remove(&cached_path);
-            self.document_subscriptions.remove(&cached_path);
-            self.document_lru.retain(|entry| entry != &cached_path);
-            if self.active_document_path.as_ref() == Some(&cached_path) {
-                self.active_document_path = None;
+            let Some(panel) = self.document_cache.remove(&cached_path) else {
+                continue;
+            };
+            let subscriptions = self.document_subscriptions.remove(&cached_path);
+            let is_dirty = panel.read(cx).is_dirty();
+            if is_dirty {
+                let next_path = rekey_path(&cached_path, &from, &to);
+                panel.update(cx, |panel, cx| {
+                    panel.rebind_renamed_path(next_path.clone(), cx);
+                });
+                self.document_cache.insert(next_path.clone(), panel);
+                if let Some(subscriptions) = subscriptions {
+                    self.document_subscriptions
+                        .insert(next_path.clone(), subscriptions);
+                }
+                for entry in &mut self.document_lru {
+                    if *entry == cached_path {
+                        *entry = next_path.clone();
+                    }
+                }
+                if self.active_document_path.as_ref() == Some(&cached_path) {
+                    self.active_document_path = Some(next_path);
+                }
+            } else {
+                self.document_lru.retain(|entry| entry != &cached_path);
+                if self.active_document_path.as_ref() == Some(&cached_path) {
+                    self.active_document_path = None;
+                }
             }
         }
         self.sync_file_tree_tab(cx);
@@ -3065,9 +3077,7 @@ impl WorkspaceShell {
         self.semantic_canvas.as_ref().is_some_and(|canvas| {
             matches!(
                 canvas.read(cx).run_bar().read(cx).phase(),
-                RunBarPhase::Planning
-                    | RunBarPhase::Running
-                    | RunBarPhase::Gate
+                RunBarPhase::Planning | RunBarPhase::Running | RunBarPhase::Gate
             )
         })
     }
@@ -3410,13 +3420,13 @@ impl WorkspaceShell {
                             });
                         }),
                 )
-                .item(
-                    AppMenuItem::new(t!("workspace.tab.close_all")).on_select(move |_, window, cx| {
+                .item(AppMenuItem::new(t!("workspace.tab.close_all")).on_select(
+                    move |_, window, cx| {
                         run_workspace_action(&close_all, window, cx, |this, window, cx| {
                             this.close_all(window, cx)
                         });
-                    }),
-                )
+                    },
+                ))
                 .separator()
                 .item(
                     AppMenuItem::new(t!("workspace.tab.reopen"))
@@ -3830,8 +3840,9 @@ impl WorkspaceShell {
                 if timeline.clips.is_empty() {
                     return;
                 }
-                let Some(cancel) =
-                    self.assemble_film.update(cx, |panel, cx| panel.begin_render(cx))
+                let Some(cancel) = self
+                    .assemble_film
+                    .update(cx, |panel, cx| panel.begin_render(cx))
                 else {
                     return;
                 };
@@ -5138,12 +5149,7 @@ impl Render for WorkspaceShell {
                     return;
                 };
                 this.inline_prompt.update(cx, |panel, cx| {
-                    panel.open_for_selection(
-                        selected,
-                        snapshot.core().clone().into(),
-                        window,
-                        cx,
-                    );
+                    panel.open_for_selection(selected, snapshot.core().clone().into(), window, cx);
                 });
                 cx.notify();
             }))
@@ -5779,7 +5785,8 @@ mod tests {
         assert!(!canvas_overlay_active(CenterMode::Document, false, false));
         assert!(!canvas_overlay_active(CenterMode::Canvas, true, false));
         assert!(!canvas_overlay_active(CenterMode::Canvas, false, true));
-        for (show_left, show_right) in [(false, false), (true, false), (false, true), (true, true)] {
+        for (show_left, show_right) in [(false, false), (true, false), (false, true), (true, true)]
+        {
             let left = if show_left { 232. } else { 0. };
             let right = if show_right { 400. } else { 0. };
             assert_eq!(
@@ -5961,7 +5968,8 @@ mod tests {
             WorkspaceShell::new(app_state, prefs, window, cx)
         });
         let canvas_a = app::WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
-        let canvas_b = app::WorkspacePath::parse("canvases/story/canvas.json").expect("canvas path");
+        let canvas_b =
+            app::WorkspacePath::parse("canvases/story/canvas.json").expect("canvas path");
         let document_c = app::WorkspacePath::parse("docs/script.md").expect("document path");
         window.update(|window, cx| {
             shell.update(cx, |shell, cx| {
@@ -6024,7 +6032,8 @@ mod tests {
         window.update(|_, cx| {
             shell.update(cx, |shell, cx| {
                 shell.show_search = true;
-                let canvas = app::WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
+                let canvas =
+                    app::WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
                 shell.canvas_path = Some(canvas);
                 shell.set_mode(CenterMode::Canvas, cx);
                 assert!(!shell.show_search);

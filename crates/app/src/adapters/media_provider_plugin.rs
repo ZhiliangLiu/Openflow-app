@@ -1287,7 +1287,12 @@ fn build_model_schema(
         }
         let value_type = parameter_value_type(parameter)?;
         let mut spec = ParameterSpec::new(parameter.key.clone(), value_type);
-        if let Some(label) = parameter.label.as_deref().map(str::trim).filter(|label| !label.is_empty()) {
+        if let Some(label) = parameter
+            .label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+        {
             spec = spec.with_label(label);
         }
         if let Some(default) = &parameter.default {
@@ -3077,6 +3082,9 @@ async fn download_reference(
     max: u64,
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>, ProviderError> {
+    if cancel.is_cancelled() {
+        return Err(ProviderError::Cancelled);
+    }
     let origin = connectors::AllowedOrigin::parse(&url.origin().ascii_serialization())
         .map_err(|_| ProviderError::invalid_config("media reference url has no host"))?;
     let client =
@@ -3102,8 +3110,14 @@ async fn download_reference(
             RequestContext::new(Instant::now() + REFERENCE_DOWNLOAD_TIMEOUT, cancel.clone()),
         )
         .await
-        .map_err(|error| ProviderError::Network {
-            message: error.to_string(),
+        .map_err(|error| {
+            if cancel.is_cancelled() || error.kind() == connectors::ConnectorErrorCode::Cancelled {
+                ProviderError::Cancelled
+            } else {
+                ProviderError::Network {
+                    message: error.to_string(),
+                }
+            }
         })?;
     let (status, _, body) = response.into_parts();
     if !(200..300).contains(&status) {
@@ -3314,21 +3328,13 @@ fn generate_parameters(request: &MediaRequest) -> Result<(String, String), Provi
                 "sample_rate",
                 audio.sample_rate.map(Value::from),
             );
-            insert_optional(
-                &mut values,
-                "speed",
-                audio.speed.map(json_number_from_f64),
-            );
+            insert_optional(&mut values, "speed", audio.speed.map(json_number_from_f64));
             insert_optional(
                 &mut values,
                 "volume",
                 audio.volume.map(json_number_from_f64),
             );
-            insert_optional(
-                &mut values,
-                "pitch",
-                audio.pitch.map(json_number_from_f64),
-            );
+            insert_optional(&mut values, "pitch", audio.pitch.map(json_number_from_f64));
             insert_optional(
                 &mut values,
                 "emotion",
@@ -3660,12 +3666,12 @@ fn domain_error(code: &str) -> Option<ProviderError> {
 mod tests {
     use super::{
         CONNECTION_KEY_PATH, LEGACY_CONNECTION_KEY_PATH, LoopbackGrant, WasmLimits,
-        canonical_auth_origin, classify_call_error, classify_resume_error,
-        compress_image_to_fit, decode_base64, deferred_retry_delay, extract_provider_configs,
-        extract_secret, generate_parameters, hmac_sha256_hex, infer_mime,
-        load_or_create_connection_key, load_template_bytes, media_type_from_url, parse_balance,
-        parse_price, parse_provider_catalog, parse_provider_rules, validate_provider_settings,
-        validate_staging_file, valid_auth_header,
+        canonical_auth_origin, classify_call_error, classify_resume_error, compress_image_to_fit,
+        decode_base64, deferred_retry_delay, extract_provider_configs, extract_secret,
+        generate_parameters, hmac_sha256_hex, infer_mime, load_or_create_connection_key,
+        load_template_bytes, media_type_from_url, parse_balance, parse_price,
+        parse_provider_catalog, parse_provider_rules, valid_auth_header,
+        validate_provider_settings, validate_staging_file,
     };
     use plugins::{PluginError, PluginErrorCode, PluginMediaType, ProviderCatalog, StagingFile};
     use providers::{
@@ -4561,14 +4567,12 @@ mod tests {
         let mut video = VideoRequest::new(selection.clone(), "waves at sunset");
         video.duration = Some(8.0);
         video.frame_rate = Some(24.0);
-        let (parameters, _) =
-            generate_parameters(&MediaRequest::Video(video)).expect("parameters");
+        let (parameters, _) = generate_parameters(&MediaRequest::Video(video)).expect("parameters");
         assert_eq!(parameters, r#"{"duration":8,"fps":24}"#);
 
         let mut video = VideoRequest::new(selection.clone(), "waves at sunset");
         video.duration = Some(8.5);
-        let (parameters, _) =
-            generate_parameters(&MediaRequest::Video(video)).expect("parameters");
+        let (parameters, _) = generate_parameters(&MediaRequest::Video(video)).expect("parameters");
         assert_eq!(parameters, r#"{"duration":8.5}"#);
 
         let mut audio =
@@ -4576,8 +4580,7 @@ mod tests {
         audio.speed = Some(1.0);
         audio.volume = Some(2.0);
         audio.pitch = Some(-3.0);
-        let (parameters, _) =
-            generate_parameters(&MediaRequest::Audio(audio)).expect("parameters");
+        let (parameters, _) = generate_parameters(&MediaRequest::Audio(audio)).expect("parameters");
         let parameters: Value = serde_json::from_str(&parameters).expect("parameters json");
         assert_eq!(parameters.get("speed"), Some(&Value::from(1)));
         assert_eq!(parameters.get("volume"), Some(&Value::from(2)));
