@@ -1660,7 +1660,8 @@ impl AgentPanel {
                     | AppStateEvent::PluginsChanged
                     | AppStateEvent::PluginSettingsChanged { .. }
                     | AppStateEvent::PluginNodeStatusChanged { .. }
-                    | AppStateEvent::UpdateChanged => {}
+                    | AppStateEvent::UpdateChanged
+                    | AppStateEvent::OpenGenerationNode => {}
                 },
             );
         panel._subscriptions.push(state_subscription);

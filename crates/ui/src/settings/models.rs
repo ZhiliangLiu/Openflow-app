@@ -2543,7 +2543,10 @@ impl ConfigureEditor {
             app_state,
             page,
             provider: entry.descriptor().id.clone(),
-            label: entry.descriptor().label.clone(),
+            label: crate::i18n::provider_display_name(
+                &entry.descriptor().id,
+                &entry.descriptor().label,
+            ),
             revision,
             requires_secret: entry.descriptor().requires_secret,
             has_api_key: entry.has_api_key(),
@@ -3490,7 +3493,10 @@ impl MediaModelsPage {
         if let Some(settings) = self.settings.as_ref() {
             for entry in settings.providers() {
                 choices.push(SettingsChoice::new(
-                    entry.descriptor().label.clone(),
+                    crate::i18n::provider_display_name(
+                        &entry.descriptor().id,
+                        &entry.descriptor().label,
+                    ),
                     Some(entry.descriptor().id.clone()),
                 ));
             }
@@ -3712,7 +3718,10 @@ impl MediaModelsPage {
         else {
             return;
         };
-        let label = entry.descriptor().label.clone();
+        let label = crate::i18n::provider_display_name(
+            &entry.descriptor().id,
+            &entry.descriptor().label,
+        );
         let app_state = self.app_state.clone();
         let page = cx.entity().downgrade();
         let editor =
@@ -4204,8 +4213,15 @@ impl MediaModelsPage {
                     })
                 });
             let row = TableRow::new(format!("media-model-row-{provider}-{model_id}"))
-                .cell(model.label.clone())
-                .cell(entry.descriptor().label.clone())
+                .cell(crate::i18n::model_display_name(
+                    &provider,
+                    &model.id,
+                    &model.label,
+                ))
+                .cell(crate::i18n::provider_display_name(
+                    &provider,
+                    &entry.descriptor().label,
+                ))
                 .cell(
                     media_type
                         .map(media_type_label)
@@ -4264,7 +4280,10 @@ impl MediaModelsPage {
                 }
                 let row = TableRow::new(format!("media-provider-row-{provider}"))
                     .cell(MISSING_VALUE.to_owned())
-                    .cell(entry.descriptor().label.clone())
+                    .cell(crate::i18n::provider_display_name(
+                        &provider,
+                        &entry.descriptor().label,
+                    ))
                     .cell(MISSING_VALUE.to_owned())
                     .cell(status_cell)
                     .selected(selected)
@@ -4356,7 +4375,10 @@ impl MediaModelsPage {
             detail_item(
                 t!("models.text.table.provider"),
                 detail_text_value(
-                    entry.descriptor().label.clone(),
+                    crate::i18n::provider_display_name(
+                        &entry.descriptor().id,
+                        &entry.descriptor().label,
+                    ),
                     TypographyRole::Body,
                     false,
                     cx,
@@ -4380,7 +4402,10 @@ impl MediaModelsPage {
         let mut detail = Surface::new()
             .w_full()
             .gap(gap)
-            .child(SectionHeader::new(entry.descriptor().label.clone()))
+            .child(SectionHeader::new(crate::i18n::provider_display_name(
+                &entry.descriptor().id,
+                &entry.descriptor().label,
+            )))
             .child(detail_grid(&theme, items));
         if let Some((message, external)) = reason {
             let mut alert =
@@ -4402,7 +4427,10 @@ impl MediaModelsPage {
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let provider = entry.descriptor().id.clone();
-        let provider_label = entry.descriptor().label.clone();
+        let provider_label = crate::i18n::provider_display_name(
+            &provider,
+            &entry.descriptor().label,
+        );
         let ready = entry.is_ready();
         let supports_balance = entry.descriptor().supports_balance;
         let supports_price = entry.descriptor().supports_price;
@@ -4449,7 +4477,7 @@ impl MediaModelsPage {
         };
         let clear = (requires_secret && has_api_key).then(|| {
             let provider = provider.clone();
-            let label = entry.descriptor().label.clone();
+            let label = provider_label.clone();
             action_button("media-clear-credential", true, cx)
                 .outline()
                 .danger()
@@ -4631,7 +4659,10 @@ impl MediaModelsPage {
             detail_item(
                 t!("models.text.table.provider"),
                 detail_text_value(
-                    entry.descriptor().label.clone(),
+                    crate::i18n::provider_display_name(
+                        &entry.descriptor().id,
+                        &entry.descriptor().label,
+                    ),
                     TypographyRole::Body,
                     false,
                     cx,
@@ -4680,7 +4711,11 @@ impl MediaModelsPage {
         let mut detail = Surface::new()
             .w_full()
             .gap(gap)
-            .child(SectionHeader::new(model.label.clone()))
+            .child(SectionHeader::new(crate::i18n::model_display_name(
+                provider,
+                &model.id,
+                &model.label,
+            )))
             .child(detail_grid(&theme, items));
         if let Some((message, external)) = reason {
             let mut alert =

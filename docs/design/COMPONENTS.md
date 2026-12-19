@@ -263,7 +263,8 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | Item | Content |
 | --- | --- |
 | Purpose | Main scroll container for pages and panels: shows a hairline under the fixed header after scrolling, a divider above the fixed footer, and saves and restores scroll position |
-| API | `ScrollRegion::new(id).restore_key(…).header_edge(bool).footer_edge(bool).scrollbar(bool).child(…)` |
+| API | `ScrollRegion::new(id).restore_key(…).scroll_handle(ScrollHandle).header_edge(bool).footer_edge(bool).scrollbar(bool).child(…)` |
+| Behavior | A caller-owned `ScrollHandle` can call `scroll_to_item(index)` to bring the matching direct child into view; the region tracks each child wrapper so lists pass rows as separate children. |
 | Tokens | `border.hairline`, `border.subtle` |
 
 #### FeatureRow and HorizontalScroller
@@ -399,7 +400,7 @@ Tokens: `TypographyRole::FieldLabel`, `Caption`, `Body`; `style.space.field_labe
 | --- | --- | --- | --- |
 | `ChoiceCard` | Visual options: style (Precision / Tactile), palette (Graphite / Paper / Tide), appearance | `ChoiceCard::new(id, label).preview(impl IntoElement).selected(bool).on_click(…)` | `Surface` Interactive; selected 2 px `accent.default` stroke, unselected 1 px `border_hairline()`, padding compensates by `(border_width − border.width)` so content does not shift, check at the top right |
 | `ThemePreview` | Miniature interface inside a ChoiceCard: sidebar bar, card, primary button swatch, drawn with the target theme's tokens | `ThemePreview::new(&AppTheme)`, 120 × 80 | Target theme's `surface.*`, `accent.default`, `radius.*` |
-| `ColorSwatch` | Accent color selection | `ColorSwatch::new(id, color: Hsla, label).selected(bool).with_size(Size).preview_only(bool).on_click(…)` | Hit target square `button_height` (32 Medium / 28 Small); 20 px color fill; selected outer ring 2 px `text.primary` with 2 px gap (28 px visual); unselected hover ring `border.default`; outset focus ring around the hit target; disabled `disabled_opacity()`; `preview_only` keeps the 20 px fill with no interaction styling |
+| `ColorSwatch` | Accent color selection and color field previews/presets | `ColorSwatch::new(id, color: Hsla, label).selected(bool).with_size(Size).preview_only(bool).on_click(…)` | Hit target square `button_height` (32 Medium / 28 Small); 20 px color fill; selected outer ring 2 px `text.primary` with 2 px gap (28 px visual); unselected hover ring `border.default`; outset focus ring around the hit target; disabled `disabled_opacity()`; `preview_only` keeps the 20 px fill with no interaction styling. Hex color fields pair a `preview_only` swatch with `InputField` and use interactive swatches for preset choices. |
 
 Replaces: the text segmented control and accent color text buttons in `settings/shell_and_general.rs:642` `render_appearance`.
 
@@ -490,7 +491,7 @@ Replaces: the text segmented control and accent color text buttons in `settings/
 
 #### Toast
 
-Keep the `Toast::{info, success, error}` API of `crates/ui/src/design/toast.rs` (`toast.rs:21-113`). Changes: the card becomes `Surface` Floating + a 3 px tone color bar on the left; `ToastMotion` is constructed from `style.motion` (entrance `motion.normal`, exit `motion.fast`, offset `distance_short`), no longer `ToastMotion::sonner()` (`toast.rs:369`, whose 400 / 200 ms are in `gpui-base-0.12.0/src/toast.rs:46-55`); the `AUTO_DISMISS_TIMEOUT` rule is per tone as specified in the interaction guidelines.
+Keep the `Toast::{info, success, error}` API of `crates/ui/src/design/toast.rs` (`toast.rs:21-113`). Changes: the card becomes `Surface` Floating + a 3 px tone color bar on the left; `ToastMotion` is constructed from `style.motion` (entrance `motion.normal`, exit `motion.fast`, offset `distance_short`), no longer `ToastMotion::sonner()` (`toast.rs:369`, whose 400 / 200 ms are in `gpui-base-0.12.0/src/toast.rs:46-55`); the `AUTO_DISMISS_TIMEOUT` rule is per tone as specified in the interaction guidelines. `.action(label, run)` can be called more than once to place a short row of actions on one toast, such as `Undo` + `View trash` on the 8 s discard toast; the first action keeps the `toast-action` test id and later actions use `toast-action-N`.
 
 #### StatusBadge and StatusDot
 
@@ -580,6 +581,18 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | Logic and tests | Unit-test the decode size steps, Cover / Contain target pixel calculation, and EXIF orientation as pure functions |
 | Replaces | `canvas/node_card.rs:433` `thumbnail`, the image area in `home/assets.rs:1160-1176`, the cover image in `home/projects.rs:800-820` |
 
+#### TrashCard
+
+| Item | Content |
+| --- | --- |
+| Purpose | Trash panel thumbnail card: image, video poster, audio waveform/icon tile, concept icon tile with extension, or skeleton placeholder |
+| API | `TrashCard::new(id, thumbnail: TrashCardThumbnail, title, caption)`, `.caption_warning(bool)`, `.focused(bool)`, `.busy(bool)`, `.preview_enabled(bool)`, `.restore_label(…)`, `.more_label(…)`, `.preview_label(…)`, `.delete_label(…)`, `.disabled_reason(…)`, `.selected(bool)`, `.on_click(…)`, `.on_restore(…)`, `.on_preview(…)`, `.on_delete(…)`; `TrashCardThumbnail::{image(source), video(source), audio(), file(asset_type, extension), skeleton()}` with `.presentation(Option<ThumbnailPresentation>)`, `.duration(Option<Duration>)`, `.peaks(Option<Arc<[f32]>>)`, `.poster_failed(bool)` |
+| Rendering | `Surface`-style `surface.raised` card with `radius.card`; the thumbnail is a 4:3 `MediaFrame` Cover for images and video (`MediaBadge::Duration` on video), a neutral `surface.sunken` audio tile with `Waveform` when peaks exist or the `Audio` concept icon otherwise, and a `surface.sunken` concept icon tile with an extension badge for documents/other files. Skeleton cards show Kit `Skeleton` thumbnail and text bars. |
+| Tokens | `surface.raised/sunken`, `border.default`, `accent.default`, `state.*` layers, `status.warning` for the caption warning, `focus_ring(Outset, surface.panel)` when focused, `radius.card/sm/xs/full`, `space.*`, `IconButton`, `action_button_sized`, `AppMenu`, `AppMenuItem`, `Waveform`, `MediaFrame` |
+| States | Selected draws a 2 px `accent.default` outer ring with the surface gap outside the thumbnail plus an 18 px check badge in the top-left; focused shows the focus ring and reveals the overlay; hovering or focusing reveals a `Restore` primary small button and a `More actions` outline icon button opening `Preview` (disabled when not previewable) and `Delete permanently` (danger) in the `AppMenu`. The overlay stops propagation so card selection is unaffected; disabled actions use `disabled_reason` in the tooltip. The cursor is the arrow. |
+| Rules | Building block for `workspace/trash`; the screen owns selection, clicks, filtering, menus' command behavior and the virtualized grid. |
+| Replaces | The text `Row` trash entries in `workspace/project_trash.rs` (`trash_entry_row`). |
+
 #### MediaCard and MediaGrid
 
 | Item | Content |
@@ -615,7 +628,8 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | Item | Content |
 | --- | --- |
 | Purpose | Video and audio display, control, and cross-page playback ([Decided #13, #14, #19](DESIGN_LANGUAGE.md#decided)) |
-| API | `VideoPlayer::new(id, source).autoplay_muted(bool).loop_(bool)`; `Waveform::new(id, peaks: Arc<[f32]>).progress(f32).on_seek(…)`; `AudioPlayer::new(id, source)`; `MiniPlayer` (reads the global `PlaybackState`) |
+| API | `VideoPlayer::new(id, source).autoplay_muted(bool).loop_(bool).play_on_ready().markers(Vec<Duration>)`, `VideoPlayer::seek(position: Duration, cx)`; `Waveform::new(id, peaks: Arc<[f32]>).progress(f32).on_seek(…)`; `AudioPlayer::new(id, source)`; `MiniPlayer` (reads the global `PlaybackState`) |
+| Markers and seek | `markers(Vec<Duration>)` draws 2 px clip-boundary ticks on the scrub bar aligned to the thumb travel, using `border_strong()` so they stay visible in Light and Dark; ticks are hidden when the media duration is unknown and never take pointer input. `seek(Duration, cx)` clamps to the media duration and uses the accurate seek path. |
 | Implementation | Depends only on the Openflow playback interface, never calling platform media APIs directly ([Media Presentation · Playback Backends](MEDIA.md#playback-backends)); macOS video frames use `surface()` (`gpui-pre-0.3.15/src/elements/surface.rs:36`), Linux and Windows use per-frame `RenderImage` and release old frames with `window.drop_image` (`window.rs:5697`); the waveform uses `canvas()` + `paint_quad` |
 | Motion | The mini player slides in with `motion.normal` and Enter easing and fades out with `motion.fast` and Exit easing. During exit, it retains the last track and time and disables its buttons. The waveform playhead interpolates forward playback reports with `motion.fast` and Linear easing. Pause and seek place it immediately. Reduced Motion keeps a fast mini-player fade and places the playhead immediately. |
 | Location | `crates/ui/src/design/media/{video,waveform,audio}.rs`; ownership of `PlaybackState` is decided by the playback interface design task |

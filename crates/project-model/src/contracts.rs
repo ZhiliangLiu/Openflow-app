@@ -46,6 +46,7 @@ impl DiagnosticCode {
     pub const LIMIT_EXCEEDED: Self = Self::new("limit_exceeded");
     pub const IMPLICIT_SLOT_DROPPED: Self = Self::new("implicit_slot_dropped");
     pub const NO_VARIANT_MEDIA: Self = Self::new("no_variant_media");
+    pub const PROMPT_CHARACTER_NAME: Self = Self::new("project_model.prompt.character_name");
     pub const STALE_PLAN: Self = Self::new("stale_plan");
 
     pub const IDENTITY_CHANGED: Self = Self::new("manifest.identity_changed");

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -15,12 +16,12 @@ use gpui_kit::component::{Icon, Selectable, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Anchor, AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, RenderOnce,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
-    WeakEntity, Window, div,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render,
+    RenderOnce, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, Task, WeakEntity, Window, div,
 };
 use rust_i18n::t;
-use theme::{AppTheme, Elevation, TypographyRole};
+use theme::{AppTheme, Elevation, FocusRingPlacement, Interaction, TypographyRole};
 
 use crate::design::media::frame::{MediaItem, MediaSource};
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
@@ -33,6 +34,7 @@ use super::count_badge::CountBadge;
 use super::icons::{Concept, concept};
 use super::rolling_number::RollingNumber;
 use super::scroll_region::{contain_vertical_scroll, persistent_scroll_handle};
+use super::second_ticker::SecondTicker;
 use super::toast::Toast;
 use super::{
     IconButton, StatusDot, StatusTone, action_button, action_button_sized, scaled,
@@ -49,9 +51,91 @@ enum TaskFollowUp {
     Resume,
 }
 
+pub(crate) fn generation_task_type(task_type: TaskType) -> bool {
+    matches!(
+        task_type,
+        TaskType::ImageGeneration
+            | TaskType::VideoGeneration
+            | TaskType::AudioGeneration
+            | TaskType::Other
+    )
+}
+
+pub(crate) fn generation_task_action(state: &TaskState, task_type: TaskType) -> bool {
+    matches!(state, TaskState::ResultUnknown(_)) && generation_task_type(task_type)
+}
+
+pub(crate) fn task_result_unknown_accepted(state: &TaskState) -> bool {
+    match state {
+        TaskState::ResultUnknown(error) => error
+            .params()
+            .get("remote_id")
+            .is_some_and(|value| match value {
+                app::ParamValue::Text(text) => !text.trim().is_empty(),
+                _ => false,
+            }),
+        _ => false,
+    }
+}
+
+pub(crate) fn task_result_unknown_detail(
+    state: &TaskState,
+    task_type: TaskType,
+) -> Option<String> {
+    if !generation_task_action(state, task_type) {
+        return None;
+    }
+    let key = if task_result_unknown_accepted(state) {
+        "tasks.detail.result_unknown_accepted"
+    } else {
+        "tasks.detail.result_unknown_not_accepted"
+    };
+    Some(t!(key).into_owned())
+}
+
+pub(crate) fn task_generation_title(task: &TaskSnapshot) -> Option<String> {
+    let type_label = task_type_label(task.task_type());
+    let name = task.name().trim();
+    let label = if !name.is_empty() && name != type_label {
+        name.to_owned()
+    } else if let Some(label) = task
+        .source()
+        .node_label()
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+    {
+        label.to_owned()
+    } else {
+        task.source().node()?.as_str().to_owned()
+    };
+    Some(format!("{type_label}{SOURCE_SEPARATOR}{label}"))
+}
+
+pub(crate) fn task_project_directory(
+    task: &TaskSnapshot,
+    current: Option<&app::ProjectSummary>,
+    projects: &[app::ProjectSummary],
+) -> Option<PathBuf> {
+    let name = task.source().project_name()?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    if let Some(current) = current
+        && current.name() == name
+    {
+        return Some(current.directory().to_path_buf());
+    }
+    projects
+        .iter()
+        .find(|project| project.name() == name)
+        .map(|project| project.directory().to_path_buf())
+}
+
 fn task_follow_up(state: &TaskState, task_type: TaskType, retryable: bool) -> Option<TaskFollowUp> {
     match state {
-        TaskState::ResultUnknown(_) if resumable_generation(task_type) => {
+        TaskState::ResultUnknown(_)
+            if resumable_generation(task_type) && task_result_unknown_accepted(state) =>
+        {
             Some(TaskFollowUp::Resume)
         }
         TaskState::Failed(_) | TaskState::Interrupted if retryable => Some(TaskFollowUp::Retry),
@@ -67,13 +151,7 @@ fn task_follow_up(state: &TaskState, task_type: TaskType, retryable: bool) -> Op
 }
 
 fn resumable_generation(task_type: TaskType) -> bool {
-    matches!(
-        task_type,
-        TaskType::ImageGeneration
-            | TaskType::VideoGeneration
-            | TaskType::AudioGeneration
-            | TaskType::Other
-    )
+    generation_task_type(task_type)
 }
 
 fn resume_available(
@@ -96,6 +174,8 @@ struct TaskActionState<'a> {
     cancelling: &'a HashSet<TaskId>,
     retried: &'a HashSet<TaskId>,
     resuming: &'a HashSet<TaskId>,
+    dismissing: &'a HashSet<TaskId>,
+    still_unknown: &'a HashSet<TaskId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,9 +322,13 @@ pub struct TaskCenterPopover {
     cancelling: HashSet<TaskId>,
     retried: HashSet<TaskId>,
     resuming: HashSet<TaskId>,
+    dismissing: HashSet<TaskId>,
+    still_unknown: HashSet<TaskId>,
+    row_focus: HashMap<TaskId, FocusHandle>,
     prune_task: Option<Task<()>>,
-    elapsed_task: Option<Task<()>>,
+    elapsed_ticker: SecondTicker,
     _subscription: Subscription,
+    _release_subscription: Subscription,
 }
 
 impl TaskCenterPopover {
@@ -258,6 +342,7 @@ impl TaskCenterPopover {
                 cx.notify();
             }
         });
+        let release_subscription = cx.on_release(|this, _| this.elapsed_ticker.stop());
         let mut this = Self {
             app_state,
             open: false,
@@ -267,9 +352,13 @@ impl TaskCenterPopover {
             cancelling: HashSet::new(),
             retried: HashSet::new(),
             resuming: HashSet::new(),
+            dismissing: HashSet::new(),
+            still_unknown: HashSet::new(),
+            row_focus: HashMap::new(),
             prune_task: None,
-            elapsed_task: None,
+            elapsed_ticker: SecondTicker::new(),
             _subscription: subscription,
+            _release_subscription: release_subscription,
         };
         this.sync_tasks(cx);
         this
@@ -321,6 +410,16 @@ impl TaskCenterPopover {
         }
         self.retried.retain(|id| live.contains(id));
         self.resuming.retain(|id| live.contains(id));
+        self.dismissing.retain(|id| live.contains(id));
+        self.still_unknown.retain(|id| live.contains(id));
+        self.row_focus.retain(|id, _| live.contains(id));
+        for task in &tasks {
+            if generation_task_action(task.state(), task.task_type()) {
+                self.row_focus
+                    .entry(task.id().clone())
+                    .or_insert_with(|| cx.focus_handle());
+            }
+        }
         self.schedule_prune(cx);
         self.schedule_elapsed_tick(cx);
     }
@@ -351,29 +450,28 @@ impl TaskCenterPopover {
         }));
     }
 
-    fn schedule_elapsed_tick(&mut self, cx: &mut Context<Self>) {
-        self.elapsed_task = None;
-        if !self.open
-            || !self
-                .visible_tasks(cx)
-                .iter()
-                .any(|task| is_active(task.state()))
-        {
-            return;
+    fn earliest_elapsed_task_start(&self, now: Instant, cx: &App) -> Option<Instant> {
+        if !self.open {
+            return None;
         }
-        let interval = {
-            let motion = cx.global::<AppTheme>().style.motion;
-            motion.slow + motion.slow
-        };
-        self.elapsed_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(interval).await;
-            if let Err(error) = this.update(cx, |this, cx| {
-                this.schedule_elapsed_tick(cx);
+        self.visible_tasks(cx)
+            .iter()
+            .filter(|task| matches!(task.state(), TaskState::Running))
+            .filter_map(|task| now.checked_sub(task.elapsed(now)))
+            .min()
+    }
+
+    fn schedule_elapsed_tick(&mut self, cx: &mut Context<Self>) {
+        let earliest_start = self.earliest_elapsed_task_start(cx.background_executor().now(), cx);
+        let ticker = self.elapsed_ticker.clone();
+        ticker.sync(earliest_start, cx, |popover, cx| {
+            let earliest_start =
+                popover.earliest_elapsed_task_start(cx.background_executor().now(), cx);
+            if earliest_start.is_some() {
                 cx.notify();
-            }) {
-                logging::debug!(reason = ?error, "task center closed before elapsed tick");
             }
-        }));
+            earliest_start
+        });
     }
 
     fn request_cancel(&mut self, id: TaskId, cx: &mut Context<Self>) {
@@ -409,6 +507,7 @@ impl TaskCenterPopover {
         if self.resuming.contains(&id) {
             return;
         }
+        self.still_unknown.remove(&id);
         let handle = self.app_state.read(cx).handle().clone();
         match handle.resume_semantic_generation(id.clone()) {
             Ok(task) => {
@@ -429,12 +528,18 @@ impl TaskCenterPopover {
                             this.resuming.remove(&id);
                             match result {
                                 Ok(candidates) => {
+                                    this.still_unknown.remove(&id);
                                     let message = if candidates.is_empty() {
                                         t!("tasks.notice.resume_empty")
                                     } else {
                                         t!("tasks.notice.resumed")
                                     };
                                     Toast::info(message).push(window, cx);
+                                }
+                                Err(error)
+                                    if error.code().as_str() == "providers.result_unknown" =>
+                                {
+                                    this.still_unknown.insert(id.clone());
                                 }
                                 Err(error) => ErrorCenter::report("tasks.resume", error, cx),
                             }
@@ -450,6 +555,69 @@ impl TaskCenterPopover {
             Err(error) => ErrorCenter::report("tasks.resume", error, cx),
         }
     }
+
+    fn request_dismiss(&mut self, id: TaskId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dismissing.contains(&id) {
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        self.dismissing.insert(id.clone());
+        self.still_unknown.remove(&id);
+        cx.notify();
+        let view = cx.weak_entity();
+        cx.spawn_in(window, async move |_this, cx| {
+            let result = handle.dismiss_generation_task(id.clone()).await;
+            let applied = cx.update(|_window, cx| {
+                let Some(view) = view.upgrade() else {
+                    return;
+                };
+                view.update(cx, |this, cx| {
+                    this.dismissing.remove(&id);
+                    if let Err(error) = result {
+                        ErrorCenter::report("tasks.dismiss", error, cx);
+                    }
+                    cx.notify();
+                });
+            });
+            if let Err(error) = applied {
+                logging::warn!(reason = ?error, "task dismiss window unavailable");
+            }
+        })
+        .detach();
+    }
+
+    fn open_generation_task(
+        &mut self,
+        id: TaskId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let app_state = self.app_state.clone();
+        let task = app_state
+            .read(cx)
+            .tasks()
+            .iter()
+            .find(|task| task.id() == &id)
+            .cloned();
+        let Some(task) = task else {
+            return;
+        };
+        let Some(node) = task.source().node().cloned() else {
+            return;
+        };
+        let directory = task_project_directory(
+            &task,
+            app_state.read(cx).project(),
+            app_state.read(cx).projects(),
+        );
+        app_state.update(cx, |state, cx| {
+            state.request_generation_node(directory, node, cx);
+        });
+        self.open = false;
+        self.trigger_focus.focus(window, cx);
+        self.schedule_elapsed_tick(cx);
+        cx.notify();
+    }
 }
 
 impl Render for TaskCenterPopover {
@@ -460,6 +628,9 @@ impl Render for TaskCenterPopover {
         let cancelling = self.cancelling.clone();
         let retried = self.retried.clone();
         let resuming = self.resuming.clone();
+        let dismissing = self.dismissing.clone();
+        let still_unknown = self.still_unknown.clone();
+        let row_focus = self.row_focus.clone();
         let handle = self.app_state.read(cx).handle().clone();
         let weak = cx.weak_entity();
         let open_weak = weak.clone();
@@ -496,7 +667,10 @@ impl Render for TaskCenterPopover {
                         cancelling: &cancelling,
                         retried: &retried,
                         resuming: &resuming,
+                        dismissing: &dismissing,
+                        still_unknown: &still_unknown,
                     },
+                    row_focus.clone(),
                     handle.clone(),
                     close_weak.clone(),
                     window,
@@ -510,6 +684,7 @@ impl Render for TaskCenterPopover {
 fn render_panel(
     tasks: Vec<TaskSnapshot>,
     actions: TaskActionState<'_>,
+    row_focus: HashMap<TaskId, FocusHandle>,
     handle: app::AppHandle,
     weak: WeakEntity<TaskCenterPopover>,
     window: &mut Window,
@@ -533,7 +708,15 @@ fn render_panel(
                 queue_position: row.queue_position,
                 last: index + 1 == active_count,
             };
-            render_row(&row.task, placement, actions, &handle, &weak, cx)
+            render_row(
+                &row.task,
+                placement,
+                actions,
+                row_focus.get(row.task.id()),
+                &handle,
+                &weak,
+                cx,
+            )
         })
         .collect::<Vec<_>>();
     let recent_rows = groups
@@ -545,7 +728,15 @@ fn render_panel(
                 queue_position: row.queue_position,
                 last: index + 1 == recent_count,
             };
-            render_row(&row.task, placement, actions, &handle, &weak, cx)
+            render_row(
+                &row.task,
+                placement,
+                actions,
+                row_focus.get(row.task.id()),
+                &handle,
+                &weak,
+                cx,
+            )
         })
         .collect::<Vec<_>>();
     let close_weak = weak.clone();
@@ -722,6 +913,7 @@ fn render_row(
     task: &TaskSnapshot,
     placement: TaskRowPlacement,
     actions: TaskActionState<'_>,
+    focus_handle: Option<&FocusHandle>,
     handle: &app::AppHandle,
     weak: &WeakEntity<TaskCenterPopover>,
     cx: &App,
@@ -736,8 +928,11 @@ fn render_row(
     let icon = task_type_icon(task.task_type());
     let type_label = task_type_label(task.task_type());
     let name = task.name().trim();
-    let title = if name.is_empty() || name == type_label {
-        type_label
+    let generation_action = generation_task_action(task.state(), task.task_type());
+    let title = if generation_action {
+        task_generation_title(task).unwrap_or_else(|| type_label.clone())
+    } else if name.is_empty() || name == type_label {
+        type_label.clone()
     } else {
         format!("{type_label}{SOURCE_SEPARATOR}{name}")
     };
@@ -753,6 +948,11 @@ fn render_row(
         .flatten();
     let source = task_source_label(task.source()).filter(|source| !source.is_empty());
     let failure_reason = task_failure_reason(task.state());
+    let result_detail = task_result_unknown_detail(task.state(), task.task_type());
+    let still_unknown_note = actions
+        .still_unknown
+        .contains(&id)
+        .then(|| t!("tasks.note.still_unknown").into_owned());
     let elapsed = task_elapsed_label(task.state(), task.elapsed(cx.background_executor().now()));
     let requesting_cancel = actions.cancelling.contains(&id) || task.cancellation_requested();
     let cancel_label = if requesting_cancel {
@@ -803,22 +1003,24 @@ fn render_row(
                 }
             })
         });
+    let check_tooltip = t!("tasks.tooltip.check_again").into_owned();
     let resume = can_resume.then(|| {
         let resume_weak = weak.clone();
         let resume_id = id.clone();
         let resuming = actions.resuming.contains(&id);
         let label = if resuming {
-            t!("tasks.action.resuming")
+            t!("tasks.action.checking")
         } else {
-            t!("tasks.action.resume")
+            t!("tasks.action.check_again")
         };
         action_button_sized(
-            SharedString::from(format!("task-center-resume-{id}")),
+            SharedString::from(format!("task-center-check-again-{id}")),
             !resuming,
             Size::Small,
             cx,
         )
         .label(label)
+        .tooltip(check_tooltip)
         .on_click(move |_, window, cx| {
             if let Err(error) = resume_weak.update(cx, |this, cx| {
                 this.request_resume(resume_id.clone(), window, cx);
@@ -827,7 +1029,32 @@ fn render_row(
             }
         })
     });
-    let resume_note = can_resume.then(|| t!("tasks.resume.body").into_owned());
+    let dismiss = generation_action.then(|| {
+        let dismiss_weak = weak.clone();
+        let dismiss_id = id.clone();
+        let dismissing = actions.dismissing.contains(&id);
+        let label = if dismissing {
+            t!("tasks.action.dismissing")
+        } else {
+            t!("tasks.action.dismiss")
+        };
+        action_button_sized(
+            SharedString::from(format!("task-center-dismiss-{id}")),
+            !dismissing,
+            Size::Small,
+            cx,
+        )
+        .ghost()
+        .label(label)
+        .tooltip(t!("tasks.tooltip.dismiss").into_owned())
+        .on_click(move |_, window, cx| {
+            if let Err(error) = dismiss_weak.update(cx, |this, cx| {
+                this.request_dismiss(dismiss_id.clone(), window, cx);
+            }) {
+                logging::debug!(reason = ?error, "task center closed before dismiss");
+            }
+        })
+    });
     let open = open_action_available(task, handle.open_project_id()).then(|| {
         let open_handle = handle.clone();
         let open_id = id.clone();
@@ -844,6 +1071,47 @@ fn render_row(
     });
     let percent = task_progress_percent(task.state(), task.progress());
     let progress_label = title.clone();
+    let hover = theme.state_layer(theme.transparent(), Interaction::Hover);
+    let pressed = theme.state_layer(theme.transparent(), Interaction::Pressed);
+    let focus_ring = theme.focus_ring(FocusRingPlacement::Inset, theme.transparent());
+    let open_click: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> = Rc::new({
+        let weak = weak.clone();
+        let id = id.clone();
+        move |_, window, cx| {
+            if let Err(error) = weak.update(cx, |this, cx| {
+                this.open_generation_task(id.clone(), window, cx)
+            }) {
+                logging::debug!(reason = ?error, "task center closed before open node");
+            }
+        }
+    });
+    let open_key: Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)> = Rc::new({
+        let weak = weak.clone();
+        let id = id.clone();
+        let focus = focus_handle.cloned();
+        move |event, window, cx| {
+            let Some(focus) = focus.as_ref() else {
+                return;
+            };
+            if event.is_held
+                || !focus.is_focused(window)
+                || event.keystroke.modifiers.modified()
+                || !matches!(event.keystroke.key.as_str(), "enter" | "space")
+            {
+                return;
+            }
+            if let Err(error) = weak.update(cx, |this, cx| {
+                this.open_generation_task(id.clone(), window, cx)
+            }) {
+                logging::debug!(reason = ?error, "task center closed before open node");
+            }
+            cx.stop_propagation();
+        }
+    });
+    let accessible_label = match result_detail.as_ref() {
+        Some(detail) => format!("{title}{SOURCE_SEPARATOR}{detail}"),
+        None => title.clone(),
+    };
     v_flex()
         .id(SharedString::from(format!("task-center-row-{id}")))
         .w_full()
@@ -852,6 +1120,21 @@ fn render_row(
         .when(!placement.last, |row| {
             row.border_b(style.border.divider_width)
                 .border_color(colors.border.subtle)
+        })
+        .when(generation_action, |row| {
+            row.role(Role::Button)
+                .aria_label(SharedString::from(accessible_label))
+                .rounded(style.radius.sm)
+                .hover(move |style| style.bg(hover))
+                .active(move |style| style.bg(pressed))
+                .when_some(focus_handle.cloned(), |row, focus| {
+                    let focus_ring = focus_ring.clone();
+                    row.track_focus(&focus)
+                        .tab_stop(true)
+                        .focus_visible(move |style| style.shadow(focus_ring))
+                })
+                .on_click(move |event, window, cx| open_click(event, window, cx))
+                .on_key_down(move |event, window, cx| open_key(event, window, cx))
         })
         .child(
             h_flex()
@@ -875,15 +1158,22 @@ fn render_row(
                     )
                 })
                 .when(
-                    active || retry.is_some() || resume.is_some() || open.is_some(),
+                    active
+                        || retry.is_some()
+                        || resume.is_some()
+                        || dismiss.is_some()
+                        || open.is_some(),
                     |row| {
                         row.child(
                             h_flex()
+                                .id(SharedString::from(format!("task-center-actions-{id}")))
                                 .items_center()
                                 .gap(style.space.control_gap)
+                                .on_click(|_, _, cx| cx.stop_propagation())
                                 .when(active, |actions| actions.child(cancel))
                                 .when_some(retry, |actions, retry| actions.child(retry))
                                 .when_some(resume, |actions, resume| actions.child(resume))
+                                .when_some(dismiss, |actions, dismiss| actions.child(dismiss))
                                 .when_some(open, |actions, open| actions.child(open)),
                         )
                     },
@@ -921,9 +1211,22 @@ fn render_row(
                             )
                         }),
                 )
-                .when_some(resume_note, |body, note| {
+                .when_some(result_detail, |body, detail| {
+                    let tooltip = detail.clone();
                     body.child(
                         typography(div(), TypographyRole::Caption, size, cx)
+                            .id(SharedString::from(format!("task-center-detail-{id}")))
+                            .text_color(colors.text.secondary)
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(tooltip.clone()).build(window, cx)
+                            })
+                            .child(detail),
+                    )
+                })
+                .when_some(still_unknown_note, |body, note| {
+                    body.child(
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .id(SharedString::from(format!("task-center-still-unknown-{id}")))
                             .text_color(colors.status.warning)
                             .child(note),
                     )
@@ -1200,11 +1503,13 @@ fn finished_within_retention(finished: Instant, now: Instant) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        FINISHED_TASK_RETENTION, TaskFollowUp, TaskGroup, finished_within_retention, group_tasks,
-        is_active, is_clearable, needs_attention, popover_max_height, popover_width,
-        result_is_openable, resume_available, task_elapsed_label, task_failure_reason,
-        task_follow_up, task_group, task_progress_percent, task_source_label, task_state_label,
-        task_type_icon, task_type_label,
+        FINISHED_TASK_RETENTION, TaskCenterPopover, TaskFollowUp, TaskGroup,
+        finished_within_retention, generation_task_action, group_tasks, is_active, is_clearable,
+        needs_attention, popover_max_height, popover_width, result_is_openable, resume_available,
+        task_elapsed_label, task_failure_reason, task_follow_up, task_generation_title,
+        task_group, task_progress_percent, task_result_unknown_accepted,
+        task_result_unknown_detail, task_source_label, task_state_label, task_type_icon,
+        task_type_label,
     };
     use app::test_support::TestAppHarness;
     use app::{
@@ -1216,10 +1521,13 @@ mod tests {
         App, Context, IntoElement, ParentElement as _, Render, Role, TestAppContext, px,
     };
     use gpui_kit::{Window, div};
+    use std::cell::Cell;
+    use std::rc::Rc;
     use std::time::{Duration, Instant};
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
     use crate::design::TaskCenterButton;
+    use crate::state::AppState;
 
     fn theme() -> AppTheme {
         ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)
@@ -1256,6 +1564,55 @@ mod tests {
         assert_eq!(button.bounds().size.height, compact);
         assert!(button.bounds().size.width > compact);
         assert!(button.visible());
+    }
+
+    #[gpui_kit::test]
+    fn task_center_elapsed_ticker_refreshes_active_tasks_and_stops_idle(
+        cx: &mut TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime
+            .block_on(TestAppHarness::start())
+            .expect("test app");
+        harness.seed_snapshot_tasks();
+        cx.update(|cx: &mut App| {
+            gpui_kit::init(cx);
+            theme::install(theme(), cx);
+        });
+        cx.executor().advance_clock(Duration::from_secs(60));
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(harness.handle(), cx)));
+        let popover = cx.update(|cx| cx.new(|cx| TaskCenterPopover::new(state.clone(), cx)));
+        cx.run_until_parked();
+        let notifications = Rc::new(Cell::new(0));
+        let _subscription = cx.update(|cx| {
+            let notifications = notifications.clone();
+            cx.observe(&popover, move |_, _| {
+                notifications.set(notifications.get() + 1);
+            })
+        });
+        cx.update(|cx| {
+            popover.update(cx, |popover, cx| {
+                popover.open = true;
+                popover.schedule_elapsed_tick(cx);
+            });
+        });
+        notifications.set(0);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(notifications.get() >= 1);
+        harness.clear_snapshot_tasks();
+        cx.update(|cx| {
+            state.update(cx, |state, cx| state.resync(cx));
+        });
+        cx.run_until_parked();
+        notifications.set(0);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(notifications.get(), 0);
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
     #[test]
@@ -1383,32 +1740,132 @@ mod tests {
     }
 
     #[test]
-    fn unknown_generation_tasks_offer_resume_instead_of_retry() {
+    fn unknown_generation_tasks_check_again_only_with_remote_acceptance() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         let unknown = TaskState::ResultUnknown(AppError::new(ErrorCode::from_static(
             "providers.result_unknown",
         )));
+        assert!(!task_result_unknown_accepted(&unknown));
         assert_eq!(
             task_follow_up(&unknown, TaskType::ImageGeneration, false),
+            None
+        );
+        assert_eq!(task_follow_up(&unknown, TaskType::VideoGeneration, false), None);
+        assert_eq!(task_follow_up(&unknown, TaskType::Other, false), None);
+        assert!(generation_task_action(&unknown, TaskType::ImageGeneration));
+        assert!(generation_task_action(&unknown, TaskType::Other));
+        let not_accepted =
+            rust_i18n::t!("tasks.detail.result_unknown_not_accepted").into_owned();
+        assert_eq!(
+            task_result_unknown_detail(&unknown, TaskType::ImageGeneration).as_deref(),
+            Some(not_accepted.as_str())
+        );
+
+        let accepted = TaskState::ResultUnknown(
+            AppError::builder(ErrorCode::from_static("providers.result_unknown"))
+                .param("remote_id", "job-1")
+                .build(),
+        );
+        assert!(task_result_unknown_accepted(&accepted));
+        assert_eq!(
+            task_follow_up(&accepted, TaskType::ImageGeneration, false),
             Some(TaskFollowUp::Resume)
         );
         assert_eq!(
-            task_follow_up(&unknown, TaskType::VideoGeneration, false),
+            task_follow_up(&accepted, TaskType::VideoGeneration, false),
             Some(TaskFollowUp::Resume)
         );
         assert_eq!(
-            task_follow_up(&unknown, TaskType::Other, false),
+            task_follow_up(&accepted, TaskType::AudioGeneration, false),
             Some(TaskFollowUp::Resume)
         );
         assert_eq!(
-            task_follow_up(&unknown, TaskType::Other, true),
+            task_follow_up(&accepted, TaskType::Other, true),
             Some(TaskFollowUp::Resume),
             "retryability never turns an unknown generation into a retry"
         );
-        assert_eq!(task_follow_up(&unknown, TaskType::AgentRun, false), None);
         assert_eq!(
-            task_follow_up(&unknown, TaskType::ProjectExport, false),
+            task_follow_up(&accepted, TaskType::AgentRun, false),
             None
         );
+        assert_eq!(
+            task_follow_up(&accepted, TaskType::ProjectExport, false),
+            None
+        );
+        let accepted_detail =
+            rust_i18n::t!("tasks.detail.result_unknown_accepted").into_owned();
+        assert_eq!(
+            task_result_unknown_detail(&accepted, TaskType::ImageGeneration).as_deref(),
+            Some(accepted_detail.as_str())
+        );
+        assert!(!generation_task_action(
+            &TaskState::Succeeded,
+            TaskType::ImageGeneration
+        ));
+        assert!(!generation_task_action(&accepted, TaskType::AgentRun));
+        assert_eq!(task_result_unknown_detail(&accepted, TaskType::AgentRun), None);
+    }
+
+    #[test]
+    fn task_center_snapshot_fixture_contains_both_review_states() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        harness.seed_task_center_snapshot_tasks();
+        let (snapshot, _events) = harness.handle().subscribe();
+        let accepted = snapshot
+            .tasks()
+            .iter()
+            .find(|task| task.task_type() == TaskType::ImageGeneration)
+            .expect("accepted review task");
+        assert!(matches!(accepted.state(), TaskState::ResultUnknown(_)));
+        assert!(task_result_unknown_accepted(accepted.state()));
+        let unaccepted = snapshot
+            .tasks()
+            .iter()
+            .find(|task| task.task_type() == TaskType::VideoGeneration)
+            .expect("unaccepted review task");
+        assert!(matches!(unaccepted.state(), TaskState::ResultUnknown(_)));
+        assert!(!task_result_unknown_accepted(unaccepted.state()));
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[test]
+    fn generation_task_titles_use_the_node_label() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        harness.seed_snapshot_tasks();
+        let (snapshot, _events) = harness.handle().subscribe();
+        let image = snapshot
+            .tasks()
+            .iter()
+            .find(|task| task.task_type() == TaskType::ImageGeneration)
+            .expect("image generation snapshot");
+        assert_eq!(
+            task_generation_title(image).as_deref(),
+            Some("Image generation · Hero shot")
+        );
+        assert_eq!(image.source().node_label(), Some("Hero shot"));
+        assert_eq!(
+            image.source().node().map(|node| node.as_str()),
+            Some("hero")
+        );
+        let video = snapshot
+            .tasks()
+            .iter()
+            .find(|task| task.task_type() == TaskType::VideoGeneration)
+            .expect("video generation snapshot");
+        assert_eq!(
+            task_generation_title(video).as_deref(),
+            Some("Video generation · Opening shot")
+        );
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
     #[test]
@@ -1511,7 +1968,7 @@ mod tests {
         let (snapshot, _events) = harness.handle().subscribe();
         let groups = group_tasks(snapshot.tasks());
         assert_eq!(groups.active.len(), 3);
-        assert_eq!(groups.recent.len(), 2);
+        assert_eq!(groups.recent.len(), 4);
         assert!(matches!(
             groups.active.first().map(|row| row.task.state()),
             Some(TaskState::Running)
@@ -1535,6 +1992,14 @@ mod tests {
         assert!(matches!(
             groups.recent.get(1).map(|row| row.task.state()),
             Some(TaskState::Failed(_))
+        ));
+        assert!(matches!(
+            groups.recent.get(2).map(|row| row.task.state()),
+            Some(TaskState::ResultUnknown(_))
+        ));
+        assert!(matches!(
+            groups.recent.get(3).map(|row| row.task.state()),
+            Some(TaskState::ResultUnknown(_))
         ));
         assert!(groups.has_clearable());
         runtime.block_on(harness.shutdown()).expect("test shutdown");

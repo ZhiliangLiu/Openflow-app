@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
@@ -28,7 +28,10 @@ use crate::design::icons::{Concept, concept};
 use crate::design::media::attachment::AttachmentChip;
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaItem, MediaSource};
-use crate::design::task_center::{task_failure_reason, task_source_label, task_type_label};
+use crate::design::task_center::{
+    generation_task_action, task_failure_reason, task_generation_title, task_project_directory,
+    task_result_unknown_accepted, task_result_unknown_detail, task_source_label, task_type_label,
+};
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, CoverArt, DropZone, EmptyState, EmptyStateVariant, FeatureRow, Field,
@@ -48,6 +51,7 @@ use crate::layout::{HeightClass, WindowClass};
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 use crate::shell::menu_and_window::OpenCommandPalette;
 use crate::shell::root::{Navigate, Route, SettingsSection};
+use crate::state::runtime::{run_task, runtime_unavailable};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
 const MAX_ATTACHMENTS: usize = 20;
@@ -142,6 +146,10 @@ enum StartBlock {
 enum ActivityAction {
     Retry(app::TaskId),
     Open(Option<PathBuf>),
+    GenerationTask {
+        id: app::TaskId,
+        accepted: bool,
+    },
 }
 
 #[derive(Clone)]
@@ -152,6 +160,7 @@ struct ActivityEntry {
     tone: StatusTone,
     needs_attention: bool,
     target: Option<PathBuf>,
+    target_node: Option<app::NodeId>,
     action: Option<ActivityAction>,
 }
 
@@ -194,6 +203,9 @@ pub struct HomeView {
     project_switching: bool,
     starting: bool,
     activity_filter: ActivityFilter,
+    resuming_tasks: HashSet<app::TaskId>,
+    dismissing_tasks: HashSet<app::TaskId>,
+    still_unknown_tasks: HashSet<app::TaskId>,
     recent_details: HashMap<PathBuf, ProjectDetails>,
     recent_generation: u64,
     reveal: RevealState,
@@ -242,9 +254,20 @@ impl HomeView {
                     cx.notify();
                 }
                 AppStateEvent::SettingsChanged => this.load_text_models(cx),
-                AppStateEvent::TasksUpdated | AppStateEvent::PendingInteractionsUpdated => {
-                    cx.notify()
+                AppStateEvent::TasksUpdated => {
+                    let live = this
+                        .app_state
+                        .read(cx)
+                        .tasks()
+                        .iter()
+                        .map(|task| task.id().clone())
+                        .collect::<HashSet<_>>();
+                    this.resuming_tasks.retain(|id| live.contains(id));
+                    this.dismissing_tasks.retain(|id| live.contains(id));
+                    this.still_unknown_tasks.retain(|id| live.contains(id));
+                    cx.notify();
                 }
+                AppStateEvent::PendingInteractionsUpdated => cx.notify(),
                 AppStateEvent::DocumentChanged
                 | AppStateEvent::ExternalChange { .. }
                 | AppStateEvent::CapabilitiesChanged
@@ -255,6 +278,7 @@ impl HomeView {
                 | AppStateEvent::PluginSettingsChanged { .. }
                 | AppStateEvent::PluginNodeStatusChanged { .. }
                 | AppStateEvent::UpdateChanged
+                | AppStateEvent::OpenGenerationNode
                 | AppStateEvent::SessionOpenRequested => {}
             },
         )];
@@ -293,6 +317,9 @@ impl HomeView {
             project_switching: false,
             starting: false,
             activity_filter: ActivityFilter::All,
+            resuming_tasks: HashSet::new(),
+            dismissing_tasks: HashSet::new(),
+            still_unknown_tasks: HashSet::new(),
             recent_details: HashMap::new(),
             recent_generation: 0,
             reveal: RevealState::Unseen,
@@ -866,7 +893,18 @@ impl HomeView {
         }
     }
 
-    fn open_activity_target(&mut self, directory: Option<PathBuf>, cx: &mut Context<Self>) {
+    fn open_activity_target(
+        &mut self,
+        directory: Option<PathBuf>,
+        node: Option<app::NodeId>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(node) = node {
+            self.app_state.update(cx, |state, cx| {
+                state.request_generation_node(directory, node, cx);
+            });
+            return;
+        }
         let current = self.current_directory(cx);
         match directory {
             Some(directory) if current.as_deref() != Some(directory.as_path()) => {
@@ -878,6 +916,93 @@ impl HomeView {
                 }
             }
         }
+    }
+
+    fn resume_generation_task(
+        &mut self,
+        id: app::TaskId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.resuming_tasks.contains(&id) {
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        self.resuming_tasks.insert(id.clone());
+        self.still_unknown_tasks.remove(&id);
+        cx.notify();
+        let view = cx.weak_entity();
+        cx.spawn_in(window, async move |_this, cx| {
+            let result = match handle.resume_semantic_generation(id.clone()) {
+                Ok(task) => run_task(Ok(task))
+                    .await
+                    .unwrap_or_else(|_| Err(runtime_unavailable())),
+                Err(error) => Err(error),
+            };
+            let applied = cx.update(|window, cx| {
+                let Some(view) = view.upgrade() else {
+                    return;
+                };
+                view.update(cx, |this, cx| {
+                    this.resuming_tasks.remove(&id);
+                    match result {
+                        Ok(candidates) => {
+                            this.still_unknown_tasks.remove(&id);
+                            let message = if candidates.is_empty() {
+                                t!("tasks.notice.resume_empty")
+                            } else {
+                                t!("tasks.notice.resumed")
+                            };
+                            Toast::info(message).push(window, cx);
+                        }
+                        Err(error) if error.code().as_str() == "providers.result_unknown" => {
+                            this.still_unknown_tasks.insert(id.clone());
+                        }
+                        Err(error) => ErrorCenter::report("home.task_resume", error, cx),
+                    }
+                    cx.notify();
+                });
+            });
+            if let Err(error) = applied {
+                logging::warn!(reason = ?error, "home task resume window unavailable");
+            }
+        })
+        .detach();
+    }
+
+    fn dismiss_generation_task(
+        &mut self,
+        id: app::TaskId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dismissing_tasks.contains(&id) {
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        self.dismissing_tasks.insert(id.clone());
+        self.still_unknown_tasks.remove(&id);
+        cx.notify();
+        let view = cx.weak_entity();
+        cx.spawn_in(window, async move |_this, cx| {
+            let result = handle.dismiss_generation_task(id.clone()).await;
+            let applied = cx.update(|_window, cx| {
+                let Some(view) = view.upgrade() else {
+                    return;
+                };
+                view.update(cx, |this, cx| {
+                    this.dismissing_tasks.remove(&id);
+                    if let Err(error) = result {
+                        ErrorCenter::report("home.task_dismiss", error, cx);
+                    }
+                    cx.notify();
+                });
+            });
+            if let Err(error) = applied {
+                logging::warn!(reason = ?error, "home task dismiss window unavailable");
+            }
+        })
+        .detach();
     }
 
     fn generation_milestone(&self, cx: &App) -> bool {
@@ -2340,6 +2465,7 @@ impl HomeView {
                     tone: StatusTone::Warning,
                     needs_attention: true,
                     target: target.clone(),
+                    target_node: None,
                     action: Some(ActivityAction::Open(target)),
                 }
             });
@@ -2360,6 +2486,7 @@ impl HomeView {
                     tone: StatusTone::Warning,
                     needs_attention: true,
                     target: target.clone(),
+                    target_node: None,
                     action: Some(ActivityAction::Open(target)),
                 }
             });
@@ -2376,6 +2503,9 @@ impl HomeView {
         let theme = cx.global::<AppTheme>().clone();
         let style = &theme.style;
         let size = style.default_size;
+        let resuming_tasks = self.resuming_tasks.clone();
+        let dismissing_tasks = self.dismissing_tasks.clone();
+        let still_unknown_tasks = self.still_unknown_tasks.clone();
         let filter = SegmentedControl::new("home-activity-filter", self.activity_filter)
             .item(
                 SegmentedItem::text(ActivityFilter::All, t!("home.activity.all"))
@@ -2468,6 +2598,7 @@ impl HomeView {
                         detail,
                         tone,
                         target,
+                        target_node,
                         action,
                         ..
                     } = entry;
@@ -2478,9 +2609,13 @@ impl HomeView {
                     };
                     let detail_tooltip = detail.clone();
                     let title_tooltip = title.clone();
-                    let click_target = match &action {
-                        Some(ActivityAction::Open(target)) => Some(target.clone()),
-                        _ => target.clone().map(Some),
+                    let still_unknown_note = match &action {
+                        Some(ActivityAction::GenerationTask { id, .. })
+                            if still_unknown_tasks.contains(id) =>
+                        {
+                            Some(t!("tasks.note.still_unknown").into_owned())
+                        }
+                        _ => None,
                     };
                     let title_line = div()
                         .id(SharedString::from(format!("{id}-title")))
@@ -2523,17 +2658,33 @@ impl HomeView {
                                 .min_w_0()
                                 .gap(style.space.field_detail_gap)
                                 .child(title_line)
-                                .child(detail_line),
+                                .child(detail_line)
+                                .when_some(still_unknown_note, |body, note| {
+                                    body.child(
+                                        typography(div(), TypographyRole::Caption, size, cx)
+                                            .id(SharedString::from(format!("{id}-still-unknown")))
+                                            .text_color(theme.colors.status.warning)
+                                            .child(note),
+                                    )
+                                }),
                         )
                         .region_focused(false);
-                    if let Some(target) = click_target {
-                        row = row.on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_activity_target(target.clone(), cx);
+                    if target.is_some() || target_node.is_some() {
+                        row = row.on_click(cx.listener({
+                            let target = target.clone();
+                            let target_node = target_node.clone();
+                            move |this, _, _, cx| {
+                                this.open_activity_target(
+                                    target.clone(),
+                                    target_node.clone(),
+                                    cx,
+                                );
+                            }
                         }));
                     }
                     match action {
                         Some(ActivityAction::Retry(task_id)) => {
-                            row = row.reserve_trailing_actions().trailing_actions(
+                            row = row.trailing_actions(
                                 action_button_sized(
                                     SharedString::from(format!("home-activity-retry-{task_id}")),
                                     true,
@@ -2550,7 +2701,7 @@ impl HomeView {
                             );
                         }
                         Some(ActivityAction::Open(target)) => {
-                            row = row.reserve_trailing_actions().trailing_actions(
+                            row = row.trailing_actions(
                                 action_button_sized(
                                     SharedString::from(format!("home-activity-open-{id}")),
                                     true,
@@ -2561,9 +2712,76 @@ impl HomeView {
                                 .label(t!("home.activity.open_task"))
                                 .on_click(cx.listener(
                                     move |this, _, _, cx| {
-                                        this.open_activity_target(target.clone(), cx);
+                                        this.open_activity_target(target.clone(), None, cx);
                                     },
                                 )),
+                            );
+                        }
+                        Some(ActivityAction::GenerationTask { id: task_id, accepted }) => {
+                            let resuming = resuming_tasks.contains(&task_id);
+                            let dismissing = dismissing_tasks.contains(&task_id);
+                            let check_label = if resuming {
+                                t!("tasks.action.checking")
+                            } else {
+                                t!("tasks.action.check_again")
+                            };
+                            let dismiss_label = if dismissing {
+                                t!("tasks.action.dismissing")
+                            } else {
+                                t!("tasks.action.dismiss")
+                            };
+                            let check_id = task_id.clone();
+                            let dismiss_id = task_id.clone();
+                            row = row.trailing_actions(
+                                h_flex()
+                                    .items_center()
+                                    .gap(style.space.control_gap)
+                                    .when(accepted, |actions| {
+                                        actions.child(
+                                            action_button_sized(
+                                                SharedString::from(format!(
+                                                    "home-activity-check-again-{task_id}"
+                                                )),
+                                                !resuming,
+                                                Size::Small,
+                                                cx,
+                                            )
+                                            .ghost()
+                                            .label(check_label)
+                                            .tooltip(
+                                                t!("tasks.tooltip.check_again").into_owned(),
+                                            )
+                                            .on_click(cx.listener(
+                                                move |this, _, window, cx| {
+                                                    this.resume_generation_task(
+                                                        check_id.clone(),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                },
+                                            )),
+                                        )
+                                    })
+                                    .child(
+                                        action_button_sized(
+                                            SharedString::from(format!(
+                                                "home-activity-dismiss-{task_id}"
+                                            )),
+                                            !dismissing,
+                                            Size::Small,
+                                            cx,
+                                        )
+                                        .ghost()
+                                        .label(dismiss_label)
+                                        .tooltip(t!("tasks.tooltip.dismiss").into_owned())
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.dismiss_generation_task(
+                                                dismiss_id.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                    ),
                             );
                         }
                         None => {}
@@ -2898,24 +3116,70 @@ fn approval_activity_detail(approval: &app::PendingApproval) -> String {
     }
 }
 
-fn task_project_directory(
-    task: &TaskSnapshot,
-    current: Option<&app::ProjectSummary>,
-    projects: &[app::ProjectSummary],
-) -> Option<PathBuf> {
-    let name = task.source().project_name()?.trim();
-    if name.is_empty() {
-        return None;
-    }
-    if let Some(current) = current
-        && current.name() == name
-    {
-        return Some(current.directory().to_path_buf());
-    }
-    projects
-        .iter()
-        .find(|project| project.name() == name)
-        .map(|project| project.directory().to_path_buf())
+fn task_activity(task: &TaskSnapshot, project_directory: Option<PathBuf>) -> Option<ActivityEntry> {
+    let (tone, detail) = match task.state() {
+        TaskState::Queued | TaskState::Running => return None,
+        TaskState::Succeeded => (
+            StatusTone::Success,
+            t!("home.activity.succeeded").into_owned(),
+        ),
+        TaskState::Failed(_) => (
+            StatusTone::Danger,
+            task_failure_reason(task.state())
+                .unwrap_or_else(|| t!("home.activity.failed").into_owned()),
+        ),
+        TaskState::Cancelled => (
+            StatusTone::Neutral,
+            t!("home.activity.cancelled").into_owned(),
+        ),
+        TaskState::Interrupted => (
+            StatusTone::Warning,
+            t!("home.activity.interrupted").into_owned(),
+        ),
+        TaskState::ResultUnknown(_) => (
+            StatusTone::Warning,
+            task_result_unknown_detail(task.state(), task.task_type())
+                .unwrap_or_else(|| t!("home.activity.result_unknown").into_owned()),
+        ),
+        _ => (StatusTone::Neutral, t!("home.activity.failed").into_owned()),
+    };
+    let type_label = home_task_type_label(task);
+    let generation_action = generation_task_action(task.state(), task.task_type());
+    let title = if generation_action {
+        task_generation_title(task).unwrap_or(type_label)
+    } else {
+        match task_source_label(task.source()) {
+            Some(source) if !source.trim().is_empty() => format!("{type_label} · {source}"),
+            _ => type_label,
+        }
+    };
+    let action = match task.state() {
+        TaskState::Failed(_) | TaskState::Interrupted if task.retryable() => {
+            Some(ActivityAction::Retry(task.id().clone()))
+        }
+        TaskState::ResultUnknown(_) if generation_action => {
+            Some(ActivityAction::GenerationTask {
+                id: task.id().clone(),
+                accepted: task_result_unknown_accepted(task.state()),
+            })
+        }
+        TaskState::Failed(_) | TaskState::Interrupted | TaskState::ResultUnknown(_) => {
+            Some(ActivityAction::Open(project_directory.clone()))
+        }
+        _ => None,
+    };
+    Some(ActivityEntry {
+        id: format!("home-activity-task-{}", task.id()),
+        title,
+        detail,
+        tone,
+        needs_attention: task_needs_attention(task.state()),
+        target: project_directory,
+        target_node: generation_action
+            .then(|| task.source().node().cloned())
+            .flatten(),
+        action,
+    })
 }
 
 fn home_task_type_label(task: &TaskSnapshot) -> String {
@@ -3008,57 +3272,6 @@ fn task_stage(task: &TaskSnapshot) -> String {
         .map(localize_stage)
         .filter(|stage| !stage.is_empty())
         .unwrap_or_else(|| home_task_type_label(task))
-}
-
-fn task_activity(task: &TaskSnapshot, project_directory: Option<PathBuf>) -> Option<ActivityEntry> {
-    let (tone, detail) = match task.state() {
-        TaskState::Queued | TaskState::Running => return None,
-        TaskState::Succeeded => (
-            StatusTone::Success,
-            t!("home.activity.succeeded").into_owned(),
-        ),
-        TaskState::Failed(_) => (
-            StatusTone::Danger,
-            task_failure_reason(task.state())
-                .unwrap_or_else(|| t!("home.activity.failed").into_owned()),
-        ),
-        TaskState::Cancelled => (
-            StatusTone::Neutral,
-            t!("home.activity.cancelled").into_owned(),
-        ),
-        TaskState::Interrupted => (
-            StatusTone::Warning,
-            t!("home.activity.interrupted").into_owned(),
-        ),
-        TaskState::ResultUnknown(_) => (
-            StatusTone::Warning,
-            t!("home.activity.result_unknown").into_owned(),
-        ),
-        _ => (StatusTone::Neutral, t!("home.activity.failed").into_owned()),
-    };
-    let type_label = home_task_type_label(task);
-    let title = match task_source_label(task.source()) {
-        Some(source) if !source.trim().is_empty() => format!("{type_label} · {source}"),
-        _ => type_label,
-    };
-    let action = match task.state() {
-        TaskState::Failed(_) | TaskState::Interrupted if task.retryable() => {
-            Some(ActivityAction::Retry(task.id().clone()))
-        }
-        TaskState::Failed(_) | TaskState::Interrupted | TaskState::ResultUnknown(_) => {
-            Some(ActivityAction::Open(project_directory.clone()))
-        }
-        _ => None,
-    };
-    Some(ActivityEntry {
-        id: format!("home-activity-task-{}", task.id()),
-        title,
-        detail,
-        tone,
-        needs_attention: task_needs_attention(task.state()),
-        target: project_directory,
-        action,
-    })
 }
 
 #[cfg(test)]
@@ -3258,6 +3471,7 @@ mod tests {
                 tone: StatusTone::Neutral,
                 needs_attention,
                 target: None,
+                target_node: None,
                 action: None,
             }
         }
@@ -3611,6 +3825,119 @@ mod tests {
             window.click("home-activity-filter-attention", cx);
             window.render_frame(cx);
             assert!(window.try_find("home-activity-empty").is_none());
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn home_generation_task_row_requests_opening_the_node(cx: &mut TestAppContext) {
+        let _locale_guard =
+            crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        harness.seed_snapshot_tasks();
+        let handle = harness.handle();
+        let (snapshot, _events) = handle.subscribe();
+        let accepted = snapshot
+            .tasks()
+            .iter()
+            .find(|task| {
+                task.task_type() == app::TaskType::ImageGeneration
+                    && matches!(task.state(), app::TaskState::ResultUnknown(_))
+            })
+            .cloned()
+            .expect("accepted generation task");
+        let unaccepted = snapshot
+            .tasks()
+            .iter()
+            .find(|task| {
+                task.task_type() == app::TaskType::VideoGeneration
+                    && matches!(task.state(), app::TaskState::ResultUnknown(_))
+            })
+            .cloned()
+            .expect("unaccepted generation task");
+        cx.update(install_theme);
+        let (view, mut window) = open_home(cx, &harness, px(1280.), px(1200.));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let accepted_id = format!("home-activity-task-{}", accepted.id());
+            assert!(
+                window
+                    .try_find(format!("home-activity-check-again-{}", accepted.id()))
+                    .is_some()
+            );
+            assert!(
+                window
+                    .try_find(format!("home-activity-dismiss-{}", accepted.id()))
+                    .is_some()
+            );
+            assert!(
+                window
+                    .try_find(format!("home-activity-check-again-{}", unaccepted.id()))
+                    .is_none()
+            );
+            assert!(
+                window
+                    .try_find(format!("home-activity-dismiss-{}", unaccepted.id()))
+                    .is_some()
+            );
+            window.click(accepted_id.as_str(), cx);
+            window.render_frame(cx);
+            let state = view.read(cx).app_state.read(cx);
+            let pending = state
+                .pending_generation_node()
+                .expect("row click requests the generation node");
+            assert_eq!(pending.node().as_str(), "hero");
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn removed_generation_task_leaves_the_activity_list(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        harness.seed_snapshot_tasks();
+        let handle = harness.handle();
+        let (snapshot, _events) = handle.subscribe();
+        let task_id = snapshot
+            .tasks()
+            .iter()
+            .find(|task| {
+                task.task_type() == app::TaskType::ImageGeneration
+                    && matches!(task.state(), app::TaskState::ResultUnknown(_))
+            })
+            .map(|task| task.id().clone())
+            .expect("generation task");
+        cx.update(install_theme);
+        let (view, mut window) = open_home(cx, &harness, px(1280.), px(1200.));
+        let row_id = format!("home-activity-task-{task_id}");
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(row_id.as_str()).is_some());
+        });
+        assert!(harness.remove_snapshot_task(task_id.clone()));
+        let view_for_wait = view.clone();
+        let task_for_wait = task_id.clone();
+        wait_until(&runtime, &mut window, "task removal", |window| {
+            window.update(|_, cx| {
+                !view_for_wait
+                    .read(cx)
+                    .app_state
+                    .read(cx)
+                    .tasks()
+                    .iter()
+                    .any(|task| task.id() == &task_for_wait)
+            })
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(row_id.as_str()).is_none());
         });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }

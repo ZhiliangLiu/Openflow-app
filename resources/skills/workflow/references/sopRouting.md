@@ -1,41 +1,39 @@
 # Routing
 
-Every request is essentially about making a video. First judge **what you have on hand**, then judge **which category to make**, then enter the corresponding SOP.
-
-The order cannot be reversed: what you have on hand determines how to start, and the category determines which method to finish with.
+Every request is about making a video. First judge **what you have on hand**, then judge **which category to make**, then enter the matching SOP. What you have determines how to start; the category determines how to finish.
 
 ## 1. First check whether to take it
 
-By priority from top to bottom, stop at the first hit:
+Stop at the first hit, from top to bottom:
 
-1. **Not this skill's job**: pure editing, pure voice acting, pure subtitles with no need to generate any picture at all, and translation → state it directly, do not force it in. Those primarily edited but needing generated shots, packaging or caption cards (livestream clips, interview clips, event highlights and so on) go to the corresponding SOP as usual
-2. **Emotion first**: "too hard", "let me see how others do it first", "don't think I'm stupid" → soothe first, give one door-opening sentence
-3. **Non-production requests**: invoices, prices, whether it can make money → answer in seconds and close; do not report interface paths you have not seen, do not say fees you have not verified
-4. **What they want cannot be done**: theatrical films, guaranteed view counts, multi-hour feature-length pieces → draw the boundary first
-5. **Material not received**: "sent it to you" when they did not actually send it, "sending tomorrow" → answer whether it can be done first, then ask for the material
-6. None of the above hit → enter category determination
+1. **Not this skill's job**: pure editing, pure voice acting, pure subtitles needing no generated picture, translation → state it directly, do not force it in. Work that is mainly edited but needs generated shots, packaging or caption cards (livestream clips, interview clips, event highlights) enters the matching SOP as usual.
+2. **Emotion first**: "too hard", "let me see how others do it first", "don't think I'm stupid" → soothe first, give one door-opening sentence.
+3. **Non-production requests**: invoices, prices, whether it can make money → answer in seconds and close; do not report interface paths you have not seen or fees you have not verified.
+4. **Cannot be done**: theatrical films, guaranteed view counts, multi-hour feature-length pieces → draw the boundary first.
+5. **Material not received**: "sent it to you" when nothing was sent, "sending tomorrow" → answer whether it can be done first, then ask for the material.
+6. None of the above → enter category determination.
 
-When the first five hit, do not enter category determination.
+Do not enter category determination when the first five hit.
 
 ## 2. Then judge what you have on hand
 
-This paragraph determines from which step to start, not which type of film to make. No matter where you start, it comes after section 2 "must-ask before starting" of the category SOP: settle specifications such as per-episode duration and episode count first, then fill in this table's cell.
+This decides which step to start from, not which type of film to make. Whatever the starting point, first complete "Must ask before starting" in the category SOP, settle specifications such as per-episode duration and episode count, then fill in the table.
 
 | On hand | Where to start | What to do |
 |---|---|---|
-| A task (from a leader, a client, a teacher, a competition) | Fill in the requirements first | Audience, result, acceptance person, deadline; write them into S0 |
-| An idea (a point, an emotion, a one-line setting) | Establish the story first | After the must-ask before starting is done and specs are settled, give three one-sentence stories, pick one, enter S1 |
-| A novel (two or three chapters or more) | Select material first | Select passages, episode outline; do not split evenly by chapter number; enter S1 |
+| A task (from a leader, client, teacher, competition) | Fill in requirements first | Audience, result, acceptance person, deadline; write them into S0 |
+| An idea (a point, an emotion, a one-line setting) | Establish the story first | After must-ask and specs, give three one-sentence stories, pick one, enter S1 |
+| A novel (two or three chapters or more) | Select material first | Select passages and episode outline; do not split evenly by chapter number; enter S1 |
 | A script (with lines + scenes + characters) | Health-check first | Filmability, scene count and duration; enter S1 |
 | Material or a finished film (to revise, cut or continue) | Look at the material first | Handle only the affected scope; do not rerun the whole chain |
 
-When the judgment is unclear, use hard conditions: it counts as a script only when you can find lines in it; it counts as a novel only when it has two or three chapters or more with continuous plot; within two pages counts as an idea; when the size does not match, judge by size, not by the name the user gives it.
+When the judgment is unclear, use hard conditions: a script contains lines; a novel has two or three chapters or more with continuous plot; within two pages is an idea; judge by size, not by the name the user gives it.
 
-**Stack, do not replace.** When a leader needs acceptance and you also have a novel: the mainline follows the novel, and the acceptance requirements are stacked into S0; do not count only one.
+**Stack, do not replace.** If a leader needs acceptance and you also have a novel, keep the novel as the mainline and stack the acceptance requirements into S0.
 
 ## 3. Then do category routing
 
-Go to the corresponding file under `references/sop/`. Nine categories, forty-eight subcategories:
+Go to the matching file under `references/sop/`. Nine categories, forty-eight subcategories:
 
 | Category | Subcategories | What this category does |
 |---|---|---|
@@ -51,74 +49,55 @@ Go to the corresponding file under `references/sop/`. Nine categories, forty-eig
 
 ### How to choose a subcategory
 
-Look at two things: **the purpose of the film, and the form of the material on hand.**
+Look at the purpose of the film and the form of the material.
 
 | Signal | Where it lands |
 |---|---|
-| Need continuous following, episode count, hooks | Short drama and motion comic (first by art style: non-realistic styles such as anime, Chinese animation and Japanese animation go to AI comic drama; realistic live action or AI-simulated people, 60–90 seconds per episode goes to vertical short drama, 5 minutes or more per episode goes to horizontal short drama. Then by form: still frames plus motion effects go to motion comic; independent episodes go to episodic sitcom; with choice branches go to interactive drama) |
-| Need to introduce a company, product, position or city | Promotional videos (choose by subject; public interest goes to public service promo; government/public institutions go to government promo) |
-| Need to sell goods, get clicks, collect leads | E-commerce ads (detail pages go to product video; on-camera sales pitch goes to sales pitch; ad material goes to feed ads; brand memory goes to brand ads; cutting livestream replays into pieces goes to livestream clips; recommendation goes to product recommendation) |
-| Need to explain a principle or operation clearly | Knowledge explainers (concepts go to science explainer; hands-on goes to tutorial; systematic courses go to course video; discussing film and TV works goes to commentary; conversations go to interview podcast; lecture replays go to lecture clips) |
-| Record real people, events, activities | Documentaries and events (one person goes to personal documentary; the process of one event goes to process documentary; on-site playback goes to event opening; annual review goes to annual event recap; weddings go to wedding documentary; travel goes to travel documentary) |
-| Primarily driven by music or brand rhythm | Music and packaging (a full song goes to MV; beat-matched highlight reels go to beat-synced montage; building anticipation before launch goes to trailer; opening goes to title sequence; lyric subtitle-driven goes to lyric video; social-media static packaging goes to animated poster) |
-| Games, anime | Games and anime (promos go to game PV; the playing process goes to gameplay edit; character-focused goes to character short; mixed edits and fan works go to fan edit) |
-| Eating, playing, daily life | Food and lifestyle (cooking goes to cooking video; shops go to venue visit; daily records go to lifestyle vlog; unboxing reviews go to product unboxing) |
-| Matches, sports | Sports and events (highlights go to event highlights; teaching moves goes to sports tutorial; pre-match buildup goes to event preview; fan-oriented goes to fan support) |
+| Continuous following, episode count, hooks | Short drama and motion comic. By art style: non-realistic anime/Chinese animation/Japanese anime → AI comic drama; realistic live action or AI-simulated people → vertical short drama for 60–90 seconds per episode, horizontal short drama for 5 minutes or more. By form: still frames plus motion → motion comic; standalone episodes → episodic sitcom; choice branches → interactive drama |
+| Introduce a company, product, position or city | Promotional videos. Choose by subject; public interest → public service promo; government or public institutions → government promo |
+| Sell goods, get clicks, collect leads | E-commerce ads. Detail page → product video; on-camera pitch → sales pitch; ad material → feed ads; brand memory → brand ads; livestream replay cuts → livestream clips; recommendation → product recommendation |
+| Explain a principle or operation | Knowledge explainers. Concepts → science explainer; hands-on → skill tutorial; systematic course → course video; film and TV discussion → film commentary; conversation → interview podcast; lecture replay → lecture clips |
+| Record real people, events or activities | Documentaries and events. One person → personal documentary; one event's process → process documentary; on-site playback → event opening; annual review → annual event recap; wedding → wedding documentary; travel → travel documentary |
+| Driven by music or brand rhythm | Music and packaging. Full song → MV; beat-matched highlights → beat-synced montage; building anticipation before launch → trailer; opening → title sequence; lyric subtitle driven → lyric video; social static packaging → animated poster |
+| Games, anime | Games and anime. Promo → game PV; playing process → gameplay edit; character-focused → character short; mixed edits and fan works → fan edit |
+| Eating, playing, daily life | Food and lifestyle. Cooking → cooking video; shops → venue visit; daily records → lifestyle vlog; unboxing reviews → product unboxing |
+| Matches, sports | Sports and events. Highlights → event highlights; teaching moves → sports tutorial; pre-match buildup → event preview; fan-oriented → fan support |
 
-**When the boundary is unclear, look at the purpose, not the subject.** The same piece of material can be a promo or a documentary: the purpose is to make people believe → promo; the purpose is to make people know this really happened → documentary.
-
-### Five common forks
+When the boundary is unclear, look at the purpose, not the subject: making people believe → promo; making people know this really happened → documentary.
 
 | Easily confused | How to judge |
 |---|---|
-| Short drama vs AI comic drama | Look at the art style, not whether it is AI-generated (almost all pictures here are generated): realistic live action or AI-simulated people → vertical / horizontal short drama; non-realistic styles such as anime, Chinese animation and Japanese animation → AI comic drama. If the art style is not finalized, tentatively follow the feeling the user describes, and check once after finalization |
-| Promo vs documentary | Clear claim and CTA → promo; centered on real people and events, no CTA → documentary |
-| Product video vs sales pitch | Explain the product clearly → product video; rely on one person to persuade → sales pitch |
-| Feed ads vs brand ads | Want conversion, want A/B → feed ads; want memory, want a claim → brand ads |
-| Trailer vs beat-synced montage | Have the actual film's material, need to control spoilers → trailer; pure material beat-matching, not carrying a plot → beat-synced montage |
+| Short drama vs AI comic drama | Art style, not whether it is AI-generated: realistic or AI-simulated people → vertical/horizontal short drama; non-realistic anime/Chinese animation/Japanese anime → AI comic drama. If style is not finalized, follow the user's described feeling and check once after finalization |
+| Promo vs documentary | Clear claim and CTA → promo; real people and events, no CTA → documentary |
+| Product video vs sales pitch | Explain the product clearly → product video; one person persuades → sales pitch |
+| Feed ads vs brand ads | Conversion and A/B → feed ads; memory and a claim → brand ads |
+| Trailer vs beat-synced montage | Actual film material with spoiler control → trailer; pure material beat-matching without a plot → beat-synced montage |
 
-## 4. The numbers in the SOPs are starting values
+## 4. Starting values
 
-All 48 SOPs are starting drafts; follow the values written (see "Basis and priority" in `SKILL.md`). Only when the user explicitly asks you to change or check them do you follow what they say.
+All 48 SOPs are starting values; follow what they say (see "Basis and priority" in `SKILL.md`) unless the user explicitly asks you to change or check a value.
 
-## 5. How to use the SOP
+## 5. How to use an SOP
 
-Every SOP has the same ten sections: applicable / must-ask before starting / specifications / structure / assets / **methodology calls** / production flow / acceptance / common failures / examples.
+Every SOP is a short brief with the same headings: Applies / does not apply; Must ask before starting; What makes it work; AI-generation specifics and pitfalls; Assets and reference sheets.
 
-- First read the selected one in full, and ask one question at a time per section 2.
-- At every stage, go to `references/methods/` per section 6 and read the listed files and sections. Methodology files are independent; read only what section 6 lists.
-- When unsure how to apply it, look at the example in section 10; follow the approach, not the content.
-- Go through section 8 before delivery; section 9 lists only pitfalls specific to this category, while common pitfalls are in `references/methods/generationAndRevision.md`.
+- Read the selected SOP in full, then ask its questions one at a time and settle the conservative defaults where answers are missing.
+- Read methods directly from `references/methods/` when a stage needs them; each method stands alone.
+- Before delivery, check the film against the SOP's criteria and pitfalls and the methods' own checks. Common generation failures live in `references/methods/generationAndRevision.md`.
 - To add or modify an SOP, write it according to `references/sop/sopTemplate.md`.
 
 ## 6. Directory
 
-```
+```text
 references/
   sopRouting.md            this file
-  sop/
-    shortDrama/  portraitDrama.md landscapeDrama.md aiComicDrama.md motionComic.md episodicSitcom.md interactiveDrama.md
-    promotionalVideos/    companyPromo.md productPromo.md recruitmentPromo.md cityTourism.md publicServicePromo.md governmentPromo.md
-    ecommerceAds/  productVideo.md salesPitch.md feedAds.md brandAds.md livestreamClips.md productRecommendation.md
-    educationalVideos/  scienceExplainer.md skillTutorial.md courseVideo.md filmCommentary.md interviewPodcast.md lectureClips.md
-    documentariesAndEvents/ personalDocumentary.md processDocumentary.md eventOpening.md annualEventRecap.md weddingDocumentary.md travelDocumentary.md
-    musicAndMotion/ musicVideo.md beatSyncedMontage.md trailer.md titleSequence.md lyricVideo.md animatedPoster.md
-    gamingAndAnime/ gamePromo.md gameplayEdit.md characterShort.md fanEdit.md
-    foodAndLifestyle/ cookingVideo.md venueVisit.md lifestyleVlog.md productUnboxing.md
-    sportsAndEvents/ eventHighlights.md sportsTutorial.md eventPreview.md fanSupport.md
-    sopTemplate.md           template for writing an SOP; not read during production
-  responseStyle.md            how to talk to a beginner
-  globalStyle.md            how to set the art style, how to freeze it
-  preferences.md                suggested preference values and AGENTS.md template
-  methods/                each independent, called by SOP section 6
-    storyDevelopment.md  scriptsAndNarration.md  assetDesign.md  lightingAndColor.md
-    shotDesign.md    segmentationAndAssembly.md  actingAndMovement.md  sound.md
-    promptWriting.md  generationAndRevision.md  canvasAndDelivery.md
-    formatRules/  script.md  assets.md  seedance.md  minimaxH3.md
+  sop/                     nine category folders of SOP briefs, plus sopTemplate.md (authoring template; not read during production)
+  responseStyle.md  globalStyle.md  preferences.md
+  methods/                 standalone method files; formatRules/ holds model prompt formats
 ```
 
 ## 7. Prohibitions
 
-- Do not choose a category for the user without explaining it; after judging, say in one plain sentence which route you are taking
-- Do not mix methods across categories (writing a short drama with a promo structure, writing a documentary with a product video structure)
-- Do not start when the material has not arrived
+- Do not choose a category for the user without explaining it; after judging, say in one plain sentence which route you are taking.
+- Do not mix methods across categories (short drama with promo structure, documentary with product video structure).
+- Do not start when the material has not arrived.

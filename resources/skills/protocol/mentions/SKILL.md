@@ -19,11 +19,11 @@ metadata:
 
 | Selector | Meaning |
 | --- | --- |
-| `#name` | Display name |
+| `#name` | Display name; in image/video prompts a Character's `#name` is only for quoted dialogue (text prompts allow it; outside quotes warns) |
 | `#summary` | Entity or document summary |
 | `#desc` | Entity or variant description |
-| `#image` | Primary image of an entity, variant, entity media, or video |
-| `#output` | Adopted output of a generation node (media output, frame, or text output) |
+| `#image` | Primary image of an entity, variant, image/video media, or image/video generation node; on a video this is its first frame |
+| `#output` | Adopted output of a generation node (media or text output) |
 | `#first` | First displayed frame of a video |
 | `#last` | Last displayed frame of a video |
 | `#t=<time>` | Frame at a timestamp: `#t=2.5s`, `#t=2500ms`, `#t=1:02.5` |
@@ -36,7 +36,7 @@ Examples: `@{linxiao}` (default variant), `@{linxiao/elder#desc}`, `@{shot01#las
 
 - **Global scope = the Library:** `entities/**/*.xml` (characters, locations, props, styles, voices, other entities with variants and media) and `docs/**/*.md` (scripts, storyboards, lore, notes). Global symbols are visible from every canvas.
 - **Canvas scope:** `canvases/<canvas>/canvas.json`, `canvases/<canvas>/nodes/<id>.xml`, and `canvases/<canvas>/results/`. One canvas is one production unit (for example one episode or sequence). A node ID lives in its canvas scope; the same node ID may exist in different canvases.
-- **Scratch scope:** `.openflow/scratch/<session>/` belongs to temporary Inspector generation on an entity. It is never in Git, the Library, a canvas, or search. Agents must not write there.
+- **Scratch scope:** `.openflow/scratch/<session>/` belongs to temporary Inspector generation on an entity. It is never in Git, the Library, or a canvas. Agents must not write there.
 - **References look upward only.** A canvas or scratch source resolves a root in its own scope first, then in Global. It can never resolve a node defined only in another canvas or scratch session.
 - **Global sources never reference generation nodes.** Entities and documents live in Global and cannot reference any generation node. Documents never reference generation nodes.
 - **Documents in prompts.** Only text generation nodes may reference documents and document sections, for example `@{ep01-script}` or `@{ep01-script/s02}`; a referenced heading must carry an explicit `{#s02}` anchor. Image, video, and audio generation prompts never reference documents or document sections: write the needed script, storyboard, dialogue, or action text directly into the prompt.
@@ -59,7 +59,8 @@ Examples: `@{linxiao}` (default variant), `@{linxiao/elder#desc}`, `@{shot01#las
 ## Selector choice
 
 - `@{<entity>#desc}` or `@{<entity>/<variant>#desc}` expands only the description and binds no media; use it when the prompt should reference the entity by description without attaching its media.
-- Bare `@{<entity>}` or `@{<entity>/<variant>}` expands the name and description and binds the primary media; use it in shots and scenes that should consume both.
+- Bare `@{<entity>}` or `@{<entity>/<variant>}` binds the primary media and expands text: in image/video prompts a Character entity compiles to the model's native slot marker followed by the visual description with no name, while text prompts and non-character entities keep the name and description.
+- For a character's first appearance in an image/video prompt, write `@{<id>#image}` (or bare `@{<id>}`) plus one fixed visual anchor phrase (hair, outfit, build) and reuse it verbatim across shots; afterwards refer by pronoun or visual role (`她`, `红衣女子`), never by name. Media models read bare names as drawable text or visual cues, so names appear only inside quoted spoken lines; a Character's `#name` is for text prompts and quoted dialogue only, and nicknames with literal meaning or diminutives (`小X`) never appear outside dialogue.
 - `<ref role="reference-image" target="<entity>/default#image" />` in `<inputs>` binds only the primary image; see [protocol/gen-node](../gen-node/SKILL.md) for `<inputs>` and [protocol/canvas](../canvas/SKILL.md) for derived cards and the reference rail.
 
 ## Authoring

@@ -1205,6 +1205,810 @@ fn smart_layout_centers_short_local_hub_rail_against_tall_flow_body() {
     assert!(hub.right() < flow_left);
 }
 
+fn spine_line(source: &str, target: &str, purpose: ProjectionPurpose) -> ProjectionLine {
+    ProjectionLine::new(id(source), id(target), purpose)
+}
+
+fn spine_rectangle(
+    positions: &HashMap<NodeId, Point>,
+    sizes: &HashMap<NodeId, Size>,
+    name: &str,
+) -> Rectangle {
+    let position = positions[&id(name)];
+    let node_size = sizes[&id(name)];
+    Rectangle {
+        left: position.x(),
+        top: position.y(),
+        width: node_size.width(),
+        height: node_size.height(),
+    }
+}
+
+fn spine_assert_no_overlaps(positions: &HashMap<NodeId, Point>, sizes: &HashMap<NodeId, Size>) {
+    let mut names: Vec<&NodeId> = positions.keys().collect();
+    names.sort();
+    for (index, first_name) in names.iter().enumerate() {
+        let first = Rectangle {
+            left: positions[*first_name].x(),
+            top: positions[*first_name].y(),
+            width: sizes[*first_name].width(),
+            height: sizes[*first_name].height(),
+        };
+        for second_name in &names[index + 1..] {
+            let second = Rectangle {
+                left: positions[*second_name].x(),
+                top: positions[*second_name].y(),
+                width: sizes[*second_name].width(),
+                height: sizes[*second_name].height(),
+            };
+            assert!(
+                !first.overlaps(second),
+                "{} overlaps {}",
+                first_name.as_str(),
+                second_name.as_str()
+            );
+        }
+    }
+}
+
+#[test]
+fn shot_spine_orders_videos_by_sequence_chain_vertically() {
+    let names = ["shot-c", "shot-a", "shot-d", "shot-b"];
+    let initial = [
+        ("shot-c", 500.0, 40.0),
+        ("shot-a", 900.0, 10.0),
+        ("shot-d", 300.0, 0.0),
+        ("shot-b", 100.0, 80.0),
+    ];
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "version": 3,
+        "layout": {},
+        "id": "layout",
+        "name": "Layout",
+        "nodes": initial
+            .iter()
+            .map(|(name, x, y)| node(*name, *x, *y))
+            .collect::<Vec<_>>(),
+    }));
+    let lines = vec![
+        spine_line("shot-c", "shot-a", ProjectionPurpose::Sequence),
+        spine_line("shot-a", "shot-d", ProjectionPurpose::Sequence),
+        spine_line("shot-d", "shot-b", ProjectionPurpose::Sequence),
+    ];
+    let measured = measured(&names.iter().map(|name| (*name, 200.0, 120.0)).collect::<Vec<_>>());
+    let hints: Vec<_> = names
+        .iter()
+        .map(|name| {
+            (
+                id(*name),
+                NodeLayoutHint::new(SemanticNodeRole::GenerationVideo).with_sort_key(*name),
+            )
+        })
+        .collect();
+    let arrangement = document
+        .arrangement_input(ArrangeScope::All, &measured, Some(size(1600.0, 900.0)), &lines)
+        .unwrap()
+        .with_node_hints(&hints)
+        .compute()
+        .unwrap();
+    let positions = arrangement_points(&arrangement);
+    let shot_c = positions[&id("shot-c")];
+    let shot_a = positions[&id("shot-a")];
+    let shot_d = positions[&id("shot-d")];
+    let shot_b = positions[&id("shot-b")];
+    assert!((shot_c.x() - 100.0).abs() < 1e-6);
+    assert!((shot_c.y() - 0.0).abs() < 1e-6);
+    assert!((shot_a.x() - 100.0).abs() < 1e-6);
+    assert!((shot_d.x() - 100.0).abs() < 1e-6);
+    assert!((shot_b.x() - 100.0).abs() < 1e-6);
+    assert!(shot_c.y() + 120.0 < shot_a.y());
+    assert!(shot_a.y() + 120.0 < shot_d.y());
+    assert!(shot_d.y() + 120.0 < shot_b.y());
+}
+
+#[test]
+fn shot_spine_places_exclusive_references_left_bridge_in_next_row_and_audio_right() {
+    let names = [
+        "shot-a",
+        "shot-b",
+        "shot-c",
+        "key-a",
+        "key-a-deep",
+        "anchor-ab",
+        "key-c",
+        "audio-a",
+    ];
+    let initial = [
+        ("shot-a", 0.0, 0.0),
+        ("shot-b", 400.0, 0.0),
+        ("shot-c", 800.0, 0.0),
+        ("key-a", 0.0, 500.0),
+        ("key-a-deep", 200.0, 500.0),
+        ("anchor-ab", 400.0, 500.0),
+        ("key-c", 800.0, 500.0),
+        ("audio-a", 1000.0, 500.0),
+    ];
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "version": 3,
+        "layout": {},
+        "id": "layout",
+        "name": "Layout",
+        "nodes": initial
+            .iter()
+            .map(|(name, x, y)| node(*name, *x, *y))
+            .collect::<Vec<_>>(),
+    }));
+    let lines = vec![
+        spine_line("shot-a", "shot-b", ProjectionPurpose::Sequence),
+        spine_line("shot-b", "shot-c", ProjectionPurpose::Sequence),
+        spine_line("key-a", "shot-a", ProjectionPurpose::StructuralInput),
+        spine_line("key-a-deep", "key-a", ProjectionPurpose::StructuralInput),
+        spine_line("shot-a", "anchor-ab", ProjectionPurpose::StructuralInput),
+        spine_line("anchor-ab", "shot-b", ProjectionPurpose::StructuralInput),
+        spine_line("key-c", "shot-c", ProjectionPurpose::StructuralInput),
+        spine_line("shot-a", "audio-a", ProjectionPurpose::Prompt),
+    ];
+    let roles = [
+        ("shot-a", SemanticNodeRole::GenerationVideo),
+        ("shot-b", SemanticNodeRole::GenerationVideo),
+        ("shot-c", SemanticNodeRole::GenerationVideo),
+        ("key-a", SemanticNodeRole::GenerationImage),
+        ("key-a-deep", SemanticNodeRole::GenerationImage),
+        ("anchor-ab", SemanticNodeRole::GenerationImage),
+        ("key-c", SemanticNodeRole::GenerationImage),
+        ("audio-a", SemanticNodeRole::GenerationAudio),
+    ];
+    let measured = measured(&names.iter().map(|name| (*name, 200.0, 120.0)).collect::<Vec<_>>());
+    let hints: Vec<_> = roles
+        .iter()
+        .map(|(name, role)| (*name, NodeLayoutHint::new(*role).with_sort_key(*name)))
+        .map(|(name, hint)| (id(name), hint))
+        .collect();
+    let arrangement = document
+        .arrangement_input(ArrangeScope::All, &measured, None, &lines)
+        .unwrap()
+        .with_node_hints(&hints)
+        .compute()
+        .unwrap();
+    let positions = arrangement_points(&arrangement);
+    let sizes: HashMap<_, _> = measured.into_iter().collect();
+    spine_assert_no_overlaps(&positions, &sizes);
+    let shot_a = spine_rectangle(&positions, &sizes, "shot-a");
+    let shot_b = spine_rectangle(&positions, &sizes, "shot-b");
+    let shot_c = spine_rectangle(&positions, &sizes, "shot-c");
+    let key_a = spine_rectangle(&positions, &sizes, "key-a");
+    let key_a_deep = spine_rectangle(&positions, &sizes, "key-a-deep");
+    let anchor_ab = spine_rectangle(&positions, &sizes, "anchor-ab");
+    let key_c = spine_rectangle(&positions, &sizes, "key-c");
+    let audio_a = spine_rectangle(&positions, &sizes, "audio-a");
+    assert!(shot_a.top < shot_b.top);
+    assert!(shot_b.top < shot_c.top);
+    assert_eq!(shot_a.left, shot_b.left);
+    assert_eq!(shot_b.left, shot_c.left);
+    assert!(key_a.right() < shot_a.left);
+    assert!((key_a.top - shot_a.top).abs() < 1e-6);
+    assert!(key_a_deep.right() < key_a.left);
+    assert!((key_a_deep.top - shot_a.top).abs() < 1e-6);
+    assert!(anchor_ab.right() < shot_b.left);
+    assert!((anchor_ab.top - shot_b.top).abs() < 1e-6);
+    assert!(anchor_ab.top > shot_a.top);
+    assert!(key_c.right() < shot_c.left);
+    assert!((key_c.top - shot_c.top).abs() < 1e-6);
+    assert!(audio_a.left >= shot_a.right() + 160.0 - 1e-6);
+    assert!((audio_a.top - shot_a.top).abs() < 1e-6);
+}
+
+#[test]
+fn shot_spine_places_shared_entities_in_far_left_lane_at_median_row_center() {
+    let names = [
+        "shot-1", "shot-2", "shot-3", "shot-4", "hero", "inn", "prop",
+    ];
+    let initial = [
+        ("shot-1", 0.0, 0.0),
+        ("shot-2", 300.0, 0.0),
+        ("shot-3", 600.0, 0.0),
+        ("shot-4", 900.0, 0.0),
+        ("hero", 0.0, 600.0),
+        ("inn", 200.0, 600.0),
+        ("prop", 400.0, 600.0),
+    ];
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "version": 3,
+        "layout": {},
+        "id": "layout",
+        "name": "Layout",
+        "nodes": initial
+            .iter()
+            .map(|(name, x, y)| node(*name, *x, *y))
+            .collect::<Vec<_>>(),
+    }));
+    let lines = vec![
+        spine_line("shot-1", "shot-2", ProjectionPurpose::Sequence),
+        spine_line("shot-2", "shot-3", ProjectionPurpose::Sequence),
+        spine_line("shot-3", "shot-4", ProjectionPurpose::Sequence),
+        spine_line("hero", "shot-1", ProjectionPurpose::Prompt),
+        spine_line("hero", "shot-2", ProjectionPurpose::Prompt),
+        spine_line("inn", "shot-2", ProjectionPurpose::Prompt),
+        spine_line("inn", "shot-3", ProjectionPurpose::Prompt),
+        spine_line("prop", "shot-3", ProjectionPurpose::Prompt),
+        spine_line("prop", "shot-4", ProjectionPurpose::Prompt),
+    ];
+    let roles = [
+        ("shot-1", SemanticNodeRole::GenerationVideo),
+        ("shot-2", SemanticNodeRole::GenerationVideo),
+        ("shot-3", SemanticNodeRole::GenerationVideo),
+        ("shot-4", SemanticNodeRole::GenerationVideo),
+        ("hero", SemanticNodeRole::Character),
+        ("inn", SemanticNodeRole::Location),
+        ("prop", SemanticNodeRole::Prop),
+    ];
+    let measured = measured(&names.iter().map(|name| (*name, 200.0, 120.0)).collect::<Vec<_>>());
+    let hints: Vec<_> = roles
+        .iter()
+        .map(|(name, role)| (*name, NodeLayoutHint::new(*role).with_sort_key(*name)))
+        .map(|(name, hint)| (id(name), hint))
+        .collect();
+    let arrangement = document
+        .arrangement_input(ArrangeScope::All, &measured, None, &lines)
+        .unwrap()
+        .with_node_hints(&hints)
+        .compute()
+        .unwrap();
+    let positions = arrangement_points(&arrangement);
+    let sizes: HashMap<_, _> = measured.into_iter().collect();
+    spine_assert_no_overlaps(&positions, &sizes);
+    let hero = spine_rectangle(&positions, &sizes, "hero");
+    let inn = spine_rectangle(&positions, &sizes, "inn");
+    let prop = spine_rectangle(&positions, &sizes, "prop");
+    let shot_1 = spine_rectangle(&positions, &sizes, "shot-1");
+    assert!(hero.left < shot_1.left);
+    assert!((hero.top - 108.0).abs() < 1e-6);
+    assert!((inn.top - 324.0).abs() < 1e-6);
+    assert!((prop.top - 540.0).abs() < 1e-6);
+    assert!(hero.top < inn.top);
+    assert!(inn.top < prop.top);
+    assert!((hero.left - inn.left).abs() < 1e-6);
+    assert!((inn.left - prop.left).abs() < 1e-6);
+}
+
+#[test]
+fn shot_spine_places_unconnected_nodes_in_grid_below_spine() {
+    let mut names = vec!["shot-a", "shot-b", "key-1", "key-0", "hero"];
+    for index in 1..=6 {
+        names.push(match index {
+            1 => "img-1",
+            2 => "img-2",
+            3 => "img-3",
+            4 => "img-4",
+            5 => "img-5",
+            _ => "img-6",
+        });
+    }
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "version": 3,
+        "layout": {},
+        "id": "layout",
+        "name": "Layout",
+        "nodes": names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| node(*name, index as f64 * 120.0, 0.0))
+            .collect::<Vec<_>>(),
+    }));
+    let mut lines = vec![
+        spine_line("shot-a", "shot-b", ProjectionPurpose::Sequence),
+        spine_line("key-1", "shot-a", ProjectionPurpose::StructuralInput),
+        spine_line("key-0", "key-1", ProjectionPurpose::StructuralInput),
+        spine_line("hero", "shot-a", ProjectionPurpose::Prompt),
+        spine_line("hero", "shot-b", ProjectionPurpose::Prompt),
+    ];
+    let mut roles = vec![
+        ("shot-a", SemanticNodeRole::GenerationVideo),
+        ("shot-b", SemanticNodeRole::GenerationVideo),
+        ("key-1", SemanticNodeRole::GenerationImage),
+        ("key-0", SemanticNodeRole::GenerationImage),
+        ("hero", SemanticNodeRole::Character),
+    ];
+    for index in 1..=6 {
+        let name = match index {
+            1 => "img-1",
+            2 => "img-2",
+            3 => "img-3",
+            4 => "img-4",
+            5 => "img-5",
+            _ => "img-6",
+        };
+        roles.push((name, SemanticNodeRole::GenerationImage));
+    }
+    lines.sort_by(|left, right| {
+        left.source()
+            .as_str()
+            .cmp(right.source().as_str())
+            .then_with(|| left.target().as_str().cmp(right.target().as_str()))
+    });
+    let measured_vec: Vec<(NodeId, Size)> = names
+        .iter()
+        .map(|name| (id(*name), size(200.0, 120.0)))
+        .collect();
+    let hints: Vec<_> = roles
+        .iter()
+        .map(|(name, role)| (*name, NodeLayoutHint::new(*role).with_sort_key(*name)))
+        .map(|(name, hint)| (id(name), hint))
+        .collect();
+    let arrangement = document
+        .arrangement_input(ArrangeScope::All, &measured_vec, None, &lines)
+        .unwrap()
+        .with_node_hints(&hints)
+        .compute()
+        .unwrap();
+    let positions = arrangement_points(&arrangement);
+    let sizes: HashMap<_, _> = measured_vec.into_iter().collect();
+    spine_assert_no_overlaps(&positions, &sizes);
+    let shot_b = spine_rectangle(&positions, &sizes, "shot-b");
+    let image_names = ["img-1", "img-2", "img-3", "img-4", "img-5", "img-6"];
+    let images: Vec<Rectangle> = image_names
+        .iter()
+        .map(|name| spine_rectangle(&positions, &sizes, name))
+        .collect();
+    for image in &images {
+        assert!(image.top >= shot_b.bottom());
+    }
+    for image in &images[..4] {
+        assert!((image.top - images[0].top).abs() < 1e-6);
+    }
+    assert!(images[0].left < images[1].left);
+    assert!(images[1].left < images[2].left);
+    assert!(images[2].left < images[3].left);
+    assert!(images[4].top > images[0].top);
+    assert!((images[4].left - images[0].left).abs() < 1e-6);
+}
+
+#[test]
+fn shot_spine_full_episode_topology_has_no_overlaps_and_is_deterministic() {
+    let mut nodes = Vec::new();
+    let mut measured_vec = Vec::new();
+    let mut lines = Vec::new();
+    let mut hints = Vec::new();
+    let mut push_node = |name: &str,
+                         role: SemanticNodeRole,
+                         width: f64,
+                         height: f64,
+                         x: f64,
+                         y: f64| {
+        nodes.push(node(name, x, y));
+        measured_vec.push((id(name), size(width, height)));
+        hints.push((id(name), NodeLayoutHint::new(role).with_sort_key(name)));
+    };
+    for (index, (name, role)) in [
+        ("hero", SemanticNodeRole::Character),
+        ("partner", SemanticNodeRole::Character),
+        ("inn", SemanticNodeRole::Location),
+        ("ink", SemanticNodeRole::Style),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        push_node(
+            name,
+            role,
+            180.0,
+            100.0,
+            -(index as f64) * 220.0,
+            900.0,
+        );
+    }
+    for index in 1..=8 {
+        let name = format!("shot-{index:02}");
+        push_node(
+            &name,
+            SemanticNodeRole::GenerationVideo,
+            240.0,
+            140.0,
+            (index as f64) * 420.0,
+            ((index * 37) % 5) as f64 * 40.0,
+        );
+    }
+    for index in 1..=7 {
+        let name = format!("anchor-{index:02}");
+        push_node(
+            &name,
+            SemanticNodeRole::GenerationImage,
+            200.0,
+            120.0,
+            (index as f64) * 420.0 + 180.0,
+            500.0 + (index as f64) * 30.0,
+        );
+    }
+    for index in 1..=3 {
+        let name = format!("exclusive-{index}");
+        push_node(
+            &name,
+            SemanticNodeRole::GenerationImage,
+            200.0,
+            120.0,
+            -(index as f64) * 250.0,
+            700.0 + (index as f64) * 40.0,
+        );
+    }
+    push_node("score", SemanticNodeRole::GenerationAudio, 220.0, 100.0, 3400.0, 600.0);
+    for index in 1..=6 {
+        let name = format!("still-{index:02}");
+        push_node(
+            &name,
+            SemanticNodeRole::GenerationImage,
+            160.0,
+            120.0,
+            (index as f64) * 190.0,
+            1400.0,
+        );
+    }
+    for index in 1..=2 {
+        let name = format!("doc-{index:02}");
+        push_node(
+            &name,
+            SemanticNodeRole::Document,
+            180.0,
+            120.0,
+            (index as f64) * 230.0,
+            1700.0,
+        );
+    }
+    drop(push_node);
+    for shot_index in 1..=8 {
+        let shot = format!("shot-{shot_index:02}");
+        for entity in ["hero", "partner", "inn", "ink"] {
+            lines.push(spine_line(entity, &shot, ProjectionPurpose::Prompt));
+        }
+        if shot_index >= 2 {
+            let previous = format!("shot-{:02}", shot_index - 1);
+            let anchor = format!("anchor-{:02}", shot_index - 1);
+            lines.push(spine_line(&previous, &shot, ProjectionPurpose::Sequence));
+            lines.push(spine_line(
+                &previous,
+                &anchor,
+                ProjectionPurpose::StructuralInput,
+            ));
+            lines.push(spine_line(
+                &anchor,
+                &shot,
+                ProjectionPurpose::StructuralInput,
+            ));
+        }
+    }
+    lines.push(spine_line(
+        "exclusive-1",
+        "shot-03",
+        ProjectionPurpose::StructuralInput,
+    ));
+    lines.push(spine_line(
+        "exclusive-2",
+        "shot-05",
+        ProjectionPurpose::StructuralInput,
+    ));
+    lines.push(spine_line(
+        "exclusive-3",
+        "shot-07",
+        ProjectionPurpose::StructuralInput,
+    ));
+    lines.push(spine_line("shot-08", "score", ProjectionPurpose::Prompt));
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "version": 3,
+        "layout": {},
+        "id": "layout",
+        "name": "Layout",
+        "nodes": nodes,
+    }));
+    let first = document
+        .arrangement_input(
+            ArrangeScope::All,
+            &measured_vec,
+            Some(size(1600.0, 900.0)),
+            &lines,
+        )
+        .unwrap()
+        .with_node_hints(&hints)
+        .compute()
+        .unwrap();
+    let second = document
+        .arrangement_input(
+            ArrangeScope::All,
+            &measured_vec,
+            Some(size(1600.0, 900.0)),
+            &lines,
+        )
+        .unwrap()
+        .with_node_hints(&hints)
+        .compute()
+        .unwrap();
+    assert_eq!(first.positions(), second.positions());
+    assert_eq!(first.positions().len(), measured_vec.len());
+    let positions = arrangement_points(&first);
+    let sizes: HashMap<_, _> = measured_vec.into_iter().collect();
+    spine_assert_no_overlaps(&positions, &sizes);
+    let mut previous_y = f64::NEG_INFINITY;
+    let mut previous_x = None;
+    for index in 1..=8 {
+        let name = format!("shot-{index:02}");
+        let position = positions[&id(&name)];
+        assert!(position.y() > previous_y);
+        if let Some(x) = previous_x {
+            assert!((position.x() - x).abs() < 1e-6);
+        }
+        previous_x = Some(position.x());
+        previous_y = position.y();
+    }
+    let video_left = positions[&id("shot-01")].x();
+    for entity in ["hero", "partner", "inn", "ink"] {
+        let rect = spine_rectangle(&positions, &sizes, entity);
+        assert!(rect.right() < video_left);
+    }
+}
+
+#[test]
+fn shot_spine_smart_selection_moves_only_selected_nodes_and_keeps_spine_anchor() {
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "version": 3,
+        "layout": {},
+        "id": "layout",
+        "name": "Layout",
+        "nodes": [
+            node("shot-a", 40.0, 30.0),
+            node("shot-b", 400.0, 140.0),
+            node("anchor-ab", 100.0, 600.0),
+            node("hero", 300.0, 500.0),
+            node("outside", 700.0, 400.0)
+        ]
+    }));
+    let lines = [
+        spine_line("shot-a", "shot-b", ProjectionPurpose::Sequence),
+        spine_line("shot-a", "anchor-ab", ProjectionPurpose::StructuralInput),
+        spine_line("anchor-ab", "shot-b", ProjectionPurpose::StructuralInput),
+        spine_line("hero", "shot-a", ProjectionPurpose::Prompt),
+        spine_line("hero", "shot-b", ProjectionPurpose::Prompt),
+    ];
+    let measured = measured(&[
+        ("shot-a", 200.0, 120.0),
+        ("shot-b", 200.0, 120.0),
+        ("anchor-ab", 200.0, 120.0),
+        ("hero", 200.0, 120.0),
+        ("outside", 80.0, 80.0),
+    ]);
+    let hints = [
+        (
+            id("shot-a"),
+            NodeLayoutHint::new(SemanticNodeRole::GenerationVideo).with_sort_key("shot-a"),
+        ),
+        (
+            id("shot-b"),
+            NodeLayoutHint::new(SemanticNodeRole::GenerationVideo).with_sort_key("shot-b"),
+        ),
+        (
+            id("anchor-ab"),
+            NodeLayoutHint::new(SemanticNodeRole::GenerationImage).with_sort_key("anchor-ab"),
+        ),
+        (
+            id("hero"),
+            NodeLayoutHint::new(SemanticNodeRole::Character).with_sort_key("hero"),
+        ),
+    ];
+    let arrangement = document
+        .arrangement_input(
+            ArrangeScope::SmartSelection(vec![
+                id("shot-a"),
+                id("shot-b"),
+                id("anchor-ab"),
+                id("hero"),
+            ]),
+            &measured,
+            None,
+            &lines,
+        )
+        .unwrap()
+        .with_node_hints(&hints)
+        .compute()
+        .unwrap();
+    let mut session = CanvasSessionV2::open(document);
+    apply_arrangement(&mut session, arrangement);
+    let shot_a = session.document().node(&id("shot-a")).unwrap().position();
+    let shot_b = session.document().node(&id("shot-b")).unwrap().position();
+    let anchor_ab = session
+        .document()
+        .node(&id("anchor-ab"))
+        .unwrap()
+        .position();
+    let hero = session.document().node(&id("hero")).unwrap().position();
+    let outside = session
+        .document()
+        .node(&id("outside"))
+        .unwrap()
+        .position();
+    assert_eq!(shot_a, point(40.0, 30.0));
+    assert!((shot_a.x() - shot_b.x()).abs() < 1e-6);
+    assert!(shot_a.y() < shot_b.y());
+    assert!(anchor_ab.x() < shot_b.x());
+    assert!((anchor_ab.y() - shot_b.y()).abs() < 1e-6);
+    assert!(hero.x() < anchor_ab.x());
+    assert_eq!(outside, point(700.0, 400.0));
+}
+
+#[test]
+fn shot_spine_breaks_conflicting_cycles_in_current_y_order() {
+    let names = ["shot-a", "shot-b", "shot-c"];
+    let initial = [
+        ("shot-a", 0.0, 50.0),
+        ("shot-b", 100.0, 0.0),
+        ("shot-c", 200.0, 100.0),
+    ];
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "version": 3,
+        "layout": {},
+        "id": "layout",
+        "name": "Layout",
+        "nodes": initial
+            .iter()
+            .map(|(name, x, y)| node(*name, *x, *y))
+            .collect::<Vec<_>>(),
+    }));
+    let lines = [
+        spine_line("shot-b", "shot-c", ProjectionPurpose::Sequence),
+        spine_line("shot-c", "shot-a", ProjectionPurpose::Sequence),
+        spine_line("shot-a", "shot-b", ProjectionPurpose::Sequence),
+    ];
+    let measured = measured(&names.iter().map(|name| (*name, 200.0, 120.0)).collect::<Vec<_>>());
+    let hints: Vec<_> = names
+        .iter()
+        .map(|name| {
+            (
+                id(*name),
+                NodeLayoutHint::new(SemanticNodeRole::GenerationVideo).with_sort_key(*name),
+            )
+        })
+        .collect();
+    let arrangement = document
+        .arrangement_input(ArrangeScope::All, &measured, None, &lines)
+        .unwrap()
+        .with_node_hints(&hints)
+        .compute()
+        .unwrap();
+    let positions = arrangement_points(&arrangement);
+    let shot_a = positions[&id("shot-a")].y();
+    let shot_b = positions[&id("shot-b")].y();
+    let shot_c = positions[&id("shot-c")].y();
+    assert!(shot_b < shot_a);
+    assert!(shot_a < shot_c);
+}
+
+struct SpineRng(u64);
+
+impl SpineRng {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        self.0
+    }
+
+    fn below(&mut self, bound: usize) -> usize {
+        (self.next() >> 33) as usize % bound
+    }
+}
+
+#[test]
+fn shot_spine_random_small_graphs_never_overlap_and_are_deterministic() {
+    let role_choices = [
+        SemanticNodeRole::GenerationVideo,
+        SemanticNodeRole::GenerationImage,
+        SemanticNodeRole::Character,
+        SemanticNodeRole::Location,
+        SemanticNodeRole::GenerationAudio,
+        SemanticNodeRole::Document,
+        SemanticNodeRole::Note,
+        SemanticNodeRole::Media,
+    ];
+    let purposes = [
+        ProjectionPurpose::StructuralInput,
+        ProjectionPurpose::Prompt,
+        ProjectionPurpose::Sequence,
+    ];
+    let size_choices = [
+        (120.0, 80.0),
+        (180.0, 120.0),
+        (240.0, 160.0),
+        (320.0, 200.0),
+        (90.0, 220.0),
+    ];
+    let mut rng = SpineRng(0x5eed_5a1e_1234_5678);
+    for case in 0..36 {
+        let count = 3 + rng.below(12);
+        let videos = if case % 3 == 0 { 3.min(count) } else { 1 };
+        let mut names = Vec::with_capacity(count);
+        let mut nodes = Vec::with_capacity(count);
+        let mut measured_vec = Vec::with_capacity(count);
+        let mut hints = Vec::with_capacity(count);
+        for index in 0..count {
+            let name = format!("node-{case}-{index}");
+            let x = rng.below(40) as f64 * 97.0 - 300.0;
+            let y = rng.below(40) as f64 * 83.0 - 200.0;
+            let (width, height) = size_choices[rng.below(size_choices.len())];
+            let role = if index < videos {
+                SemanticNodeRole::GenerationVideo
+            } else {
+                role_choices[rng.below(role_choices.len())]
+            };
+            nodes.push(node(&name, x, y));
+            measured_vec.push((id(&name), size(width, height)));
+            hints.push((id(&name), NodeLayoutHint::new(role).with_sort_key(name.clone())));
+            names.push(name);
+        }
+        let mut lines = Vec::new();
+        for _ in 0..rng.below(count * 2 + 1) {
+            let source = rng.below(count);
+            let target = rng.below(count);
+            let purpose = purposes[rng.below(purposes.len())];
+            lines.push(spine_line(&names[source], &names[target], purpose));
+        }
+        if case % 3 == 0 {
+            lines.push(spine_line(&names[0], &names[1], ProjectionPurpose::Sequence));
+            lines.push(spine_line(&names[1], &names[2], ProjectionPurpose::Sequence));
+            lines.push(spine_line(&names[2], &names[0], ProjectionPurpose::Sequence));
+        }
+        let document = parse_document(json!({
+            "openflowCanvas": true,
+            "version": 3,
+            "layout": {},
+            "id": "layout",
+            "name": "Layout",
+            "nodes": nodes,
+        }));
+        let snap = (case % 2 == 0).then_some(8.0);
+        let first = document
+            .arrangement_input(
+                ArrangeScope::All,
+                &measured_vec,
+                Some(size(1600.0, 900.0)),
+                &lines,
+            )
+            .unwrap()
+            .with_node_hints(&hints)
+            .with_snap_grid(snap)
+            .compute()
+            .unwrap();
+        let second = document
+            .arrangement_input(
+                ArrangeScope::All,
+                &measured_vec,
+                Some(size(1600.0, 900.0)),
+                &lines,
+            )
+            .unwrap()
+            .with_node_hints(&hints)
+            .with_snap_grid(snap)
+            .compute()
+            .unwrap();
+        assert_eq!(first.positions(), second.positions(), "case {case}");
+        assert_eq!(first.positions().len(), count, "case {case}");
+        let positions = arrangement_points(&first);
+        let sizes: HashMap<_, _> = measured_vec.into_iter().collect();
+        spine_assert_no_overlaps(&positions, &sizes);
+        if let Some(grid) = snap {
+            for position in positions.values() {
+                let x = position.x() / grid;
+                let y = position.y() / grid;
+                assert!((x - x.round()).abs() < 1e-6, "case {case}");
+                assert!((y - y.round()).abs() < 1e-6, "case {case}");
+            }
+        }
+    }
+}
+
 #[test]
 fn smart_layout_scales_to_300_nodes_without_overlaps() {
     let mut nodes = Vec::with_capacity(300);

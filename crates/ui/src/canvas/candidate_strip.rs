@@ -1,9 +1,11 @@
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::Size as GeometrySize;
 use gpui_kit::base::{Selectable as _, h_flex, v_flex};
 use gpui_kit::component::Icon;
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Sizable as _, Size as ComponentSize};
@@ -23,6 +25,8 @@ use crate::design::media::frame::{
 };
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult, ViewerOrigin};
 use crate::design::toast::Toast;
+use crate::i18n::localize_count;
+use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 use crate::design::{
     HorizontalScroller, IconButton, IconButtonVariant, SelectTrigger, StatusBadge, StatusDot,
     StatusTone, Surface, SurfaceVariant, action_button_sized, check_menu_item, diagnostic_message,
@@ -481,13 +485,19 @@ fn candidate_metadata(
             )
         })
         .when_some(days, |row, days| {
+            let label = if days == 1 {
+                t!("node.candidate.trash_days_one").into_owned()
+            } else {
+                t!(
+                    "node.candidate.trash_days",
+                    days = crate::format::integer(days)
+                )
+                .into_owned()
+            };
             row.child(
                 typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
                     .text_color(theme.colors.text.muted)
-                    .child(t!(
-                        "node.candidate.trash_days",
-                        days = crate::format::integer(days)
-                    )),
+                    .child(label),
             )
         })
         .into_any_element()
@@ -682,6 +692,9 @@ pub struct CandidateStrip {
     refresh_generation: u64,
     loading: bool,
     adopting: bool,
+    discarding: bool,
+    departing: Vec<app::CandidateTakeId>,
+    open_trash: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     source_entity_hint: Option<(app::SymbolId, app::SymbolId)>,
     scratch_entity_target: Option<ScratchEntityTarget>,
     last_adopted: Option<app::CandidateTakeId>,
@@ -742,6 +755,9 @@ impl CandidateStrip {
             refresh_generation: 0,
             loading: false,
             adopting: false,
+            discarding: false,
+            departing: Vec::new(),
+            open_trash: None,
             source_entity_hint: None,
             scratch_entity_target: None,
             last_adopted: None,
@@ -819,7 +835,21 @@ impl CandidateStrip {
         self.select(self.selected.saturating_sub(1), cx);
     }
 
-    pub fn ingest(&mut self, candidates: Vec<app::CandidateTake>, cx: &mut Context<Self>) {
+    pub fn ingest(&mut self, mut candidates: Vec<app::CandidateTake>, cx: &mut Context<Self>) {
+        if !self.departing.is_empty() {
+            let arriving: HashSet<app::CandidateTakeId> =
+                candidates.iter().map(|take| take.id().clone()).collect();
+            self.departing.retain(|id| !arriving.contains(id));
+            let preserved: Vec<app::CandidateTake> = self
+                .candidates
+                .iter()
+                .filter(|take| {
+                    self.departing.contains(take.id()) && !arriving.contains(take.id())
+                })
+                .cloned()
+                .collect();
+            candidates.extend(preserved);
+        }
         self.candidates = candidates;
         if self.selected >= self.candidates.len() {
             self.selected = self.candidates.len().saturating_sub(1);
@@ -920,7 +950,7 @@ impl CandidateStrip {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.adopting || take.is_adopted() {
+        if self.adopting || self.discarding || take.is_adopted() || self.departing.contains(take.id()) {
             return;
         }
         let handle = self.app_state.read(cx).handle().clone();
@@ -1034,6 +1064,15 @@ impl CandidateStrip {
         cx.notify();
     }
 
+    pub fn set_open_trash_handler(
+        &mut self,
+        handler: impl Fn(&mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_trash = Some(Rc::new(handler));
+        cx.notify();
+    }
+
     pub(crate) fn set_scratch_entity_target(
         &mut self,
         target: Option<ScratchEntityTarget>,
@@ -1059,7 +1098,7 @@ impl CandidateStrip {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.adopting {
+        if self.adopting || self.discarding || self.departing.contains(take.id()) {
             return;
         }
         match action {
@@ -1385,6 +1424,208 @@ impl CandidateStrip {
         self.handle_viewer_result(result, cx);
     }
 
+    fn mark_departing(&mut self, ids: Vec<app::CandidateTakeId>, cx: &mut Context<Self>) {
+        let mut incoming = Vec::new();
+        for id in ids {
+            if !self.departing.contains(&id) && !incoming.contains(&id) {
+                incoming.push(id);
+            }
+        }
+        if incoming.is_empty() {
+            return;
+        }
+        self.departing.extend(incoming.iter().cloned());
+        if let Some(remaining) = self
+            .candidates
+            .iter()
+            .position(|take| !self.departing.contains(take.id()))
+        {
+            self.selected = remaining;
+        } else {
+            self.selected = 0;
+        }
+        let delay = cx.global::<AppTheme>().style.motion.fast;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |strip, cx| {
+                    for id in &incoming {
+                        if let Some(position) = strip
+                            .departing
+                            .iter()
+                            .position(|departing| departing == id)
+                        {
+                            strip.departing.remove(position);
+                        }
+                    }
+                    strip
+                        .candidates
+                        .retain(|take| !incoming.contains(take.id()));
+                    if strip.selected >= strip.candidates.len() {
+                        strip.selected = strip.candidates.len().saturating_sub(1);
+                    }
+                    if strip.candidates.is_empty()
+                        && strip.phase == CandidateStripPhase::AwaitingChoice
+                    {
+                        strip.phase = CandidateStripPhase::Idle;
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn discard_take(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(take) = self.candidates.get(index).cloned() else {
+            return;
+        };
+        if take.is_adopted() || self.departing.contains(take.id()) {
+            return;
+        }
+        self.discard_takes(vec![take.id().clone()], window, cx);
+    }
+
+    fn discard_other_candidates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<app::CandidateTakeId> = self
+            .candidates
+            .iter()
+            .filter(|take| !take.is_adopted() && !self.departing.contains(take.id()))
+            .map(|take| take.id().clone())
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.discard_takes(ids, window, cx);
+    }
+
+    fn discard_takes(
+        &mut self,
+        ids: Vec<app::CandidateTakeId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.discarding || self.adopting || ids.is_empty() {
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        let Ok(epoch) = handle.project_epoch() else {
+            let message = t!("node.candidate.project_unavailable").into_owned();
+            Toast::error(message).push(window, cx);
+            return;
+        };
+        let node_key = self.node_key.clone();
+        let strip = cx.entity();
+        let open_trash = self.open_trash.clone();
+        self.discarding = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let request = app::DiscardSemanticTakes::new(epoch, node_key, ids);
+            let result = handle
+                .discard_semantic_takes(request, Default::default())
+                .await;
+            if let Err(error) = this.update_in(cx, |strip_state, window, cx| {
+                strip_state.discarding = false;
+                match result {
+                    Ok(report) => {
+                        let discarded = report.discarded().to_vec();
+                        let trash_ids = report.trash().to_vec();
+                        strip_state.mark_departing(discarded.clone(), cx);
+                        let count = discarded.len();
+                        let message = if count == 1 {
+                            t!("node.candidate.discarded_toast_one").into_owned()
+                        } else {
+                            localize_count("node.candidate.discarded_toast", count)
+                        };
+                        let toast_id = SharedString::from(format!(
+                            "candidate-discarded-{}",
+                            strip_state.node.as_str()
+                        ));
+                        let strip_weak = strip.downgrade();
+                        let undo_handle = handle.clone();
+                        let undo_ids = trash_ids.clone();
+                        let undo_label = t!("node.candidate.undo").into_owned();
+                        let view_label = t!("node.candidate.view_trash").into_owned();
+                        let view_handler = open_trash.clone();
+                        let toast = Toast::success(message)
+                            .id1::<Self>(toast_id)
+                            .action(undo_label, move |window, cx| {
+                                if undo_ids.is_empty() {
+                                    return;
+                                }
+                                let handle = undo_handle.clone();
+                                let ids = undo_ids.clone();
+                                let strip_weak = strip_weak.clone();
+                                let window_handle = window.window_handle();
+                                cx.spawn(async move |cx| {
+                                    let result = handle.restore_trash_entries(ids).await;
+                                    let (refresh, failure) = match result {
+                                        Ok(report) => {
+                                            let failure = report.outcomes().iter().find_map(
+                                                |outcome| match outcome {
+                                                    app::TrashRestoreOutcome::Failed {
+                                                        error,
+                                                        ..
+                                                    } => Some(
+                                                        crate::i18n::localize_error(error).message,
+                                                    ),
+                                                    _ => None,
+                                                },
+                                            );
+                                            (true, failure)
+                                        }
+                                        Err(error) => (
+                                            false,
+                                            Some(crate::i18n::localize_error(&error).message),
+                                        ),
+                                    };
+                                    cx.update(|cx| {
+                                        if refresh
+                                            && let Some(strip) = strip_weak.upgrade()
+                                        {
+                                            strip.update(cx, |strip, cx| strip.refresh(cx));
+                                        }
+                                        if let Some(message) = failure
+                                            && let Err(error) = window_handle.update(
+                                                cx,
+                                                move |_, window, cx| {
+                                                    Toast::error(message).push(window, cx);
+                                                },
+                                            )
+                                        {
+                                            logging::warn!(
+                                                reason = ?error,
+                                                "candidate undo toast failed"
+                                            );
+                                        }
+                                    });
+                                })
+                                .detach();
+                            })
+                            .action(view_label, move |window, cx| {
+                                if let Some(handler) = &view_handler {
+                                    handler(window, cx);
+                                }
+                            });
+                        toast.push(window, cx);
+                        strip_state.refresh(cx);
+                    }
+                    Err(error) => {
+                        let message = crate::i18n::localize_error(&error).message;
+                        Toast::error(message).push(window, cx);
+                    }
+                }
+                window.refresh();
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?error, "candidate discard update failed");
+            }
+        })
+        .detach();
+    }
+
     fn candidate_action_bar(
         &self,
         index: usize,
@@ -1590,6 +1831,50 @@ impl CandidateStrip {
                     })),
                 )
             })
+            .child({
+                let departing = self.departing.contains(take.id());
+                let busy = self.discarding || self.adopting || departing;
+                let reason = if adopted {
+                    t!("node.candidate.discard_adopted_reason").into_owned()
+                } else if busy {
+                    t!("node.candidate.discard_in_progress").into_owned()
+                } else {
+                    t!("node.candidate.discard_action").into_owned()
+                };
+                let label = if adopted {
+                    reason.clone()
+                } else {
+                    t!("node.candidate.discard_action").into_owned()
+                };
+                let tooltip = if adopted {
+                    reason
+                } else if busy {
+                    t!("node.candidate.discard_in_progress").into_owned()
+                } else {
+                    label.clone()
+                };
+                IconButton::new(
+                    ElementId::Name(
+                        format!(
+                            "candidate-discard-{}-{}",
+                            self.node.as_str(),
+                            take.id()
+                        )
+                        .into(),
+                    ),
+                    concept(Concept::Delete),
+                    label,
+                )
+                .variant(IconButtonVariant::Outline)
+                .with_size(ComponentSize::Small)
+                .disabled(busy || adopted)
+                .tooltip(tooltip)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.focus_handle.focus(window, cx);
+                    this.discard_take(index, window, cx);
+                }))
+            })
             .into_any_element()
     }
 
@@ -1604,6 +1889,12 @@ impl CandidateStrip {
             "space" => {
                 cx.stop_propagation();
                 self.open_preview(self.selected, window, cx);
+            }
+            "delete" | "backspace" => {
+                if self.selected_candidate().is_some_and(|take| !take.is_adopted()) {
+                    cx.stop_propagation();
+                    self.discard_take(self.selected, window, cx);
+                }
             }
             _ => {}
         }
@@ -1670,6 +1961,13 @@ impl Render for CandidateStrip {
             })
             == Some(app::GenerationKind::Image);
         let compare_available = image_previews.len() >= 2;
+        let has_adopted = self.candidates.iter().any(|take| take.is_adopted());
+        let discard_others_available = has_adopted
+            && self
+                .candidates
+                .iter()
+                .any(|take| !take.is_adopted() && !self.departing.contains(take.id()));
+        let discard_others_disabled = self.discarding || self.adopting;
         let rows = self
             .candidates
             .iter()
@@ -1677,6 +1975,24 @@ impl Render for CandidateStrip {
             .map(|(index, take)| {
                 let cost = candidate_cost(take);
                 let adopted = take.is_adopted();
+                let departing = self.departing.contains(take.id());
+                let exit_opacity = motion::transition(
+                    ElementId::Name(
+                        format!(
+                            "candidate-exit-{}-{}",
+                            self.node.as_str(),
+                            take.id()
+                        )
+                        .into(),
+                    ),
+                    if departing { 0.0 } else { 1.0 },
+                    MotionDuration::Fast,
+                    MotionEasing::Exit,
+                    MotionChannel::Opacity,
+                    window,
+                    cx,
+                );
+                let departure_id = take.id().clone();
                 let days = candidate_trash_days(take, now);
                 let time = candidate_time(take, now);
                 let media = candidate_media_source(take.preview(), take.media_path());
@@ -1817,8 +2133,12 @@ impl Render for CandidateStrip {
                     .selected(selected)
                     .w_full()
                     .min_w_0()
+                    .opacity(exit_opacity)
                     .child(card_body)
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.departing.contains(&departure_id) {
+                            return;
+                        }
                         this.select(index, cx);
                         this.focus_handle.focus(window, cx);
                     }))
@@ -1888,6 +2208,30 @@ impl Render for CandidateStrip {
                                             this.compare_selected(window, cx);
                                         },
                                     )),
+                                )
+                            })
+                            .when(discard_others_available, |row| {
+                                row.child(
+                                    action_button_sized(
+                                        SharedString::from(format!(
+                                            "candidate-discard-others-{}",
+                                            self.node.as_str()
+                                        )),
+                                        !discard_others_disabled,
+                                        ComponentSize::Small,
+                                        cx,
+                                    )
+                                    .ghost()
+                                    .icon(Icon::new(concept(Concept::Delete)))
+                                    .label(t!("node.candidate.discard_others"))
+                                    .when(discard_others_disabled, |button| {
+                                        button.tooltip(t!("node.candidate.discard_in_progress"))
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.focus_handle.focus(window, cx);
+                                        this.discard_other_candidates(window, cx);
+                                    })),
                                 )
                             })
                             .child(StatusBadge::new(
@@ -2078,11 +2422,33 @@ pub(crate) fn entity_save_targets(
 mod tests {
     use super::*;
     use ::core::prelude::v1::test;
-    use app::{CandidateTakeId, CandidateTakePreview, MediaType, ProjectId, SymbolId, TaskId};
+    use std::cell::RefCell;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use app::test_support::{ScriptedTextProvider, ScriptedTextStep, TestAppHarness, TextEvent};
+    use app::{
+        CandidateTakeId, CandidateTakePreview, CreativeDefaults, FinishReason, MediaType,
+        ModelConfig, NewSemanticProject, ProjectId, Protocol, ProviderConfig, SymbolId,
+        TaskId, TextProviderChange, TrashQuery, WorkspacePath,
+    };
+    use gpui_kit::component::Root;
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{
+        AppContext as _, Context, ElementId, IntoElement, Render, Role, TestAppContext,
+        VisualTestContext, Window, div, px,
+    };
     use rust_i18n::t;
-    use gpui_kit::{Context, IntoElement, Render, Role, TestAppContext, Window, div, px};
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
+
+    use crate::design::toast::ToastLayer;
+    use crate::state::AppState;
+
+    const TEXT_NODE_XML: &str = r#"<text-gen id="line" name="Line">
+  <params provider="local-test" model="test-model" />
+  <prompt>write a line</prompt>
+</text-gen>
+"#;
 
     fn install_test_theme(cx: &mut TestAppContext) {
         cx.update(|cx| {
@@ -2092,6 +2458,211 @@ mod tests {
                 cx,
             );
         });
+    }
+
+    fn wait_until(
+        runtime: &tokio::runtime::Runtime,
+        window: &mut VisualTestContext,
+        mut ready: impl FnMut(&mut VisualTestContext) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            window.run_until_parked();
+            if ready(window) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "candidate UI condition was not reached");
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn toast_child(sequence: u64, name: &'static str) -> ElementId {
+        ElementId::NamedChild(
+            Arc::new(ElementId::NamedInteger("toast".into(), sequence)),
+            name.into(),
+        )
+    }
+
+    fn start_generation_runtime() -> tokio::runtime::Runtime {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        crate::state::runtime::install(runtime.handle().clone());
+        runtime
+    }
+
+    fn open_candidate_strip_window(
+        cx: &mut TestAppContext,
+        state: Entity<AppState>,
+        node_key: app::NodeKey,
+    ) -> (Entity<CandidateStrip>, &mut VisualTestContext) {
+        let slot = Rc::new(RefCell::new(None));
+        let slot_inner = slot.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let strip =
+                cx.new(|cx| CandidateStrip::new(state.clone(), node_key.clone(), cx));
+            *slot_inner.borrow_mut() = Some(strip.clone());
+            Root::new(strip, window, cx)
+        });
+        let strip = slot.borrow().clone().expect("candidate strip");
+        (strip, window)
+    }
+
+    #[gpui_kit::test]
+    fn discarding_a_candidate_offers_undo_and_restores_the_trash_entries(
+        cx: &mut TestAppContext,
+    ) {
+        let runtime = start_generation_runtime();
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let provider = Arc::new(ScriptedTextProvider::new());
+        provider.push_step(ScriptedTextStep::events(vec![
+            TextEvent::TextDelta {
+                block_id: "block-1".to_owned(),
+                text: "the written line".to_owned(),
+            },
+            TextEvent::Finished {
+                reason: FinishReason::Stop,
+            },
+        ]));
+        harness.install_text_provider(provider);
+        let settings = runtime.block_on(handle.settings()).expect("settings");
+        let config = ProviderConfig::new(
+            "local-test",
+            "https://example.com/v1".parse().expect("url"),
+            Protocol::OpenAiCompletions,
+        )
+        .with_label("Local Test")
+        .with_models(vec![ModelConfig::new("test-model", "Test Model")]);
+        runtime
+            .block_on(handle.apply_text_provider_settings(
+                settings.revision().clone(),
+                TextProviderChange::Upsert {
+                    config,
+                    api_key: Some("test-key".to_owned()),
+                },
+            ))
+            .expect("text provider settings");
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(handle.create_semantic_project(
+                NewSemanticProject::new(directory.path().to_path_buf(), "Trash")
+                    .with_creative_defaults(CreativeDefaults::default()),
+            ))
+            .expect("project created");
+        let node_path =
+            WorkspacePath::parse("canvases/main/nodes/line.xml").expect("node path");
+        runtime
+            .block_on(handle.write_project_file(&node_path, TEXT_NODE_XML, None))
+            .expect("node written");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        let node = app::NodeKey::new(
+            app::SymbolScope::Canvas(SymbolId::parse("main").expect("canvas")),
+            SymbolId::parse("line").expect("node"),
+        );
+        let takes = runtime
+            .block_on(handle.semantic_generation_execute_text_for_test(
+                node.clone(),
+                TaskId::new(),
+                "write a line".to_owned(),
+                "local-test".to_owned(),
+                "test-model".to_owned(),
+            ))
+            .expect("candidate takes");
+        assert_eq!(takes.len(), 1);
+        let take_id = takes[0].id().clone();
+        install_test_theme(cx);
+        cx.update(|cx| ToastLayer::register(cx));
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let (strip, window) = open_candidate_strip_window(cx, state, node);
+        wait_until(&runtime, window, |window| {
+            window.update(|_, cx| strip.read(cx).candidates().len() == 1)
+        });
+        let discard_id = format!("candidate-discard-line-{take_id}");
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert_ne!(window.find(discard_id.clone()).disabled(), Some(true));
+            window.click(discard_id.clone(), cx);
+        });
+        wait_until(&runtime, window, |window| {
+            window.update(|window, cx| {
+                window.render_frame(cx);
+                window.try_find(toast_child(0, "toast-card")).is_some()
+            })
+        });
+        window.cx.background_executor.advance_clock(Duration::from_millis(450));
+        window.run_until_parked();
+        let view_label = t!("node.candidate.view_trash").into_owned();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let view_action = toast_child(0, "toast-action-1");
+            assert_eq!(window.find(view_action).label(), Some(view_label.as_str()));
+            window.click(toast_child(0, "toast-action"), cx);
+        });
+        wait_until(&runtime, window, |window| {
+            window.update(|_, cx| {
+                let strip = strip.read(cx);
+                strip.candidates().iter().any(|take| take.id() == &take_id)
+                    && !strip.departing.contains(&take_id)
+            })
+        });
+        let page = runtime.block_on(async {
+            handle
+                .project_trash(TrashQuery::new())
+                .expect("trash task")
+                .result()
+                .await
+                .expect("trash page")
+        });
+        assert!(
+            page.entries().is_empty(),
+            "undo restores the trash entries from the discard report"
+        );
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn adopted_candidate_discard_button_is_disabled_with_a_reason(cx: &mut TestAppContext) {
+        let runtime = start_generation_runtime();
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        install_test_theme(cx);
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let node = app::NodeKey::new(
+            app::SymbolScope::Canvas(SymbolId::parse("main").expect("canvas")),
+            SymbolId::parse("shot").expect("node"),
+        );
+        let (strip, window) = open_candidate_strip_window(cx, state, node.clone());
+        wait_until(&runtime, window, |window| {
+            window.update(|_, cx| !strip.read(cx).is_loading())
+        });
+        let take = app::CandidateTake::new(
+            CandidateTakeId::new(TaskId::new(), 0),
+            ProjectId::new(),
+            node,
+            CandidateTakePreview::media(MediaType::Image, "image/png", 2048),
+            0,
+        )
+        .with_adopted(true);
+        let discard_id = format!("candidate-discard-shot-{}", take.id());
+        window.update(|_, cx| {
+            strip.update(cx, |strip, cx| strip.ingest(vec![take], cx));
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let button = window.find(discard_id);
+            assert_eq!(button.disabled(), Some(true));
+            let reason = t!("node.candidate.discard_adopted_reason").into_owned();
+            assert_eq!(button.label(), Some(reason.as_str()));
+            assert!(window.try_find("candidate-discard-others-shot").is_none());
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
     struct ThumbnailHost {

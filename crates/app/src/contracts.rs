@@ -104,6 +104,7 @@ pub use providers::FinishReason;
 
 use crate::AppHandle;
 use crate::project_transaction::{ProjectEpoch, TransactionReceipt};
+use crate::project_trash::TrashId;
 use crate::semantic_run::RunQuoteBinding;
 use workspace::DirectoryEntry;
 
@@ -655,6 +656,20 @@ impl AppHandle {
             .await
     }
 
+    pub async fn discard_semantic_takes(
+        &self,
+        request: DiscardSemanticTakes,
+        cancel: CancellationToken,
+    ) -> Result<DiscardReport, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle
+                .discard_semantic_takes_inner(request, cancel)
+                .await
+        })
+        .await
+    }
+
     pub async fn save_entity_image(
         &self,
         request: SaveEntityImageRequest,
@@ -831,6 +846,9 @@ pub enum AppEvent {
     },
     TaskChanged {
         task: TaskSnapshot,
+    },
+    TaskRemoved {
+        task: TaskId,
     },
     TasksCleared,
     QuestionChanged {
@@ -2011,6 +2029,53 @@ impl AdoptSemanticTake {
 
     pub fn take(&self) -> &CandidateTakeId {
         &self.take
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct DiscardSemanticTakes {
+    epoch: ProjectEpoch,
+    node: NodeKey,
+    takes: Vec<CandidateTakeId>,
+}
+
+impl DiscardSemanticTakes {
+    pub fn new(epoch: ProjectEpoch, node: NodeKey, takes: Vec<CandidateTakeId>) -> Self {
+        Self { epoch, node, takes }
+    }
+
+    pub(crate) fn epoch(&self) -> &ProjectEpoch {
+        &self.epoch
+    }
+
+    pub(crate) fn node(&self) -> &NodeKey {
+        &self.node
+    }
+
+    pub(crate) fn takes(&self) -> &[CandidateTakeId] {
+        &self.takes
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct DiscardReport {
+    discarded: Vec<CandidateTakeId>,
+    trash: Vec<TrashId>,
+}
+
+impl DiscardReport {
+    pub(crate) fn new(discarded: Vec<CandidateTakeId>, trash: Vec<TrashId>) -> Self {
+        Self { discarded, trash }
+    }
+
+    pub fn discarded(&self) -> &[CandidateTakeId] {
+        &self.discarded
+    }
+
+    pub fn trash(&self) -> &[TrashId] {
+        &self.trash
     }
 }
 

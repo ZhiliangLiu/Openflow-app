@@ -1424,7 +1424,7 @@ impl SemanticNodeSchema {
     }
 }
 
-fn semantic_schema_error(diagnostics: &[Diagnostic]) -> AppError {
+pub(crate) fn semantic_schema_error(diagnostics: &[Diagnostic]) -> AppError {
     let raw = diagnostics
         .first()
         .map(|diagnostic| diagnostic.code().as_str())
@@ -1934,10 +1934,16 @@ fn translate_model_schema(
             Some(_) => {}
         }
     }
+    let prompt_markers = provider_schema.effective_prompt_slot_syntax();
     schema = schema
         .with_capacity(image_slots, video_slots, audio_slots)
         .with_style_slots(style_slots)
-        .with_vision(provider_schema.supports_vision);
+        .with_vision(provider_schema.supports_vision)
+        .with_prompt_markers(
+            prompt_markers.image.is_some(),
+            prompt_markers.video.is_some(),
+            prompt_markers.audio.is_some(),
+        );
     for parameter in &provider_schema.parameters {
         if is_structural_parameter(&parameter.key) {
             continue;

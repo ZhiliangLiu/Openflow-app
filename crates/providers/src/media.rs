@@ -83,10 +83,6 @@ pub(crate) fn generate(
             yield failed(&task_id, started, ProviderError::unsupported("media provider is not registered"));
             return;
         };
-        if let Err(error) = validate_request(&descriptor, &request) {
-            yield failed(&task_id, started, error);
-            return;
-        }
         let schema = match client.registry.semantic_model_schema(&selection.provider_id, &selection.model) {
             Ok(schema) => schema,
             Err(_) => {
@@ -94,6 +90,10 @@ pub(crate) fn generate(
                 return;
             }
         };
+        if let Err(error) = validate_request(&descriptor, &request, &schema) {
+            yield failed(&task_id, started, error);
+            return;
+        }
         let diagnostics = schema.validate_generation_request(&request);
         if !diagnostics.is_empty() {
             let summary = validation_diagnostic_summary(&diagnostics);
@@ -630,6 +630,7 @@ const MAX_PROVIDER_ID_CHARS: usize = 96;
 fn validate_request(
     descriptor: &ProviderDescriptor,
     request: &MediaRequest,
+    schema: &ModelParameterSchema,
 ) -> Result<(), ProviderError> {
     let selection = request.selection();
     if selection.provider_id.is_empty()
@@ -659,7 +660,10 @@ fn validate_request(
             "selected media model does not match the request type",
         ));
     }
-    if request.prompt().trim().is_empty() && media_type != MediaType::Audio {
+    if request.prompt().trim().is_empty()
+        && media_type != MediaType::Audio
+        && schema.requires_prompt
+    {
         return Err(ProviderError::invalid_config("media prompt is empty"));
     }
     if request.prompt().chars().count() > MAX_PROMPT_CHARS {

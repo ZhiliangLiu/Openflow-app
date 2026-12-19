@@ -41,6 +41,9 @@ error.app.invalid_restore_path:
 error.app.invalid_trash_entry:
   en: 'This trash entry is not valid.'
   zh-CN: '该回收站条目无效。'
+error.app.candidate_adopted:
+  en: 'Adopted results can’t be moved to trash.'
+  zh-CN: '已采纳的结果无法移入回收站。'
 error.app.media_reference_pending:
   en: 'Media references are still updating. Try again shortly.'
   zh-CN: '媒体引用仍在更新，请稍后重试。'
@@ -356,6 +359,9 @@ error.app.task_not_found:
 error.app.task_not_resumable:
   en: 'The task cannot be resumed because its saved progress is missing or invalid.'
   zh-CN: '无法继续此任务，保存的进度已丢失或无效。'
+error.app.task_already_running:
+  en: 'This task is already being checked. Wait for the check to finish.'
+  zh-CN: '此任务正在核对中，请等待核对完成。'
 error.app.task_not_retryable:
   en: 'This task cannot be retried. Its original inputs are no longer available.'
   zh-CN: '此任务无法重试，原始输入已不可用。'
@@ -658,11 +664,17 @@ error.app.prompt_help_session_running:
   en: 'Wait for the current AI help turn to finish.'
   zh-CN: '请等待当前 AI 帮写轮次结束。'
 error.media.capability_unavailable:
-  en: 'FFmpeg was not found. Install FFmpeg (for example with Homebrew: brew install ffmpeg) and try again.'
-  zh-CN: '找不到 FFmpeg。请安装 FFmpeg（例如用 Homebrew 运行 brew install ffmpeg）后重试。'
+  en: 'FFmpeg was not found. Install FFmpeg or set its path in Settings → FFmpeg, then try again.'
+  zh-CN: '找不到 FFmpeg。请安装 FFmpeg，或在“设置 → FFmpeg”中指定路径后重试。'
+error.media.font_unavailable:
+  en: 'No font that supports Chinese text was found. Set a font in Settings → FFmpeg, or install one and try again.'
+  zh-CN: '找不到支持中文的字体。请在“设置 → FFmpeg”中指定字体，或安装字体后重试。'
+error.media.drawtext_unavailable:
+  en: 'This FFmpeg build lacks the drawtext filter needed to draw text. Install a full FFmpeg build and try again.'
+  zh-CN: '当前 FFmpeg 构建缺少绘制文字所需的 drawtext 滤镜。请安装完整版 FFmpeg 后重试。'
 error.media.render_failed:
-  en: 'Rendering failed. Check the timeline media and try again.'
-  zh-CN: '渲染失败。请检查时间轴中的媒体后重试。'
+  en: 'The clip could not be rendered. Check the source media and settings, then try again.'
+  zh-CN: '无法渲染片段。请检查源媒体与设置后重试。'
 error.media.probe_failed:
   en: 'Could not read the media file information. Check that the file is accessible and try again.'
   zh-CN: '无法读取媒体文件信息。请确认文件可访问后重试。'

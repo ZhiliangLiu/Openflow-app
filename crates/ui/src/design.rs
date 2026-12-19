@@ -32,6 +32,7 @@ pub mod rolling_number;
 pub mod row;
 pub mod scroll_region;
 pub mod search_field;
+pub(crate) mod second_ticker;
 pub mod segmented;
 pub mod sidebar;
 pub mod split;
@@ -42,6 +43,7 @@ pub mod table;
 pub mod tabs;
 pub mod task_center;
 pub(crate) mod toast;
+pub mod trash_card;
 
 pub use action_state::{ActionState, MultiStateButton};
 pub use brand::{BrandBackdrop, CoverArt};
@@ -96,6 +98,7 @@ pub use rolling_number::{RollingMode, RollingNumber};
 pub use row::Row;
 pub use scroll_region::{ScrollRegion, contain_vertical_scroll, persistent_scroll_handle};
 pub use search_field::SearchField;
+pub(crate) use second_ticker::SecondTicker;
 pub use segmented::{SegmentedControl, SegmentedItem};
 pub use sidebar::{AppSidebar, NavItem, NavSection};
 pub use split::{AppSplit, SplitPanel};
@@ -105,6 +108,7 @@ pub use surface::{InteractiveSurface, Surface, SurfaceVariant};
 pub use table::{ColumnAlign, ColumnWidth, SimpleTable, TableColumn, TableRow};
 pub use tabs::{TabItem, Tabs, TabsVariant};
 pub use task_center::{TaskCenterButton, TaskCenterPopover};
+pub use trash_card::{TrashCard, TrashCardThumbnail};
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{

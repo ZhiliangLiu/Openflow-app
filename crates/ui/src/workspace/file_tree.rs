@@ -816,7 +816,8 @@ impl LeftSidebarPanel {
                 | AppStateEvent::PluginSettingsChanged { .. }
                 | AppStateEvent::PluginNodeStatusChanged { .. }
                 | AppStateEvent::UpdateChanged
-                | AppStateEvent::SessionOpenRequested => {}
+                | AppStateEvent::SessionOpenRequested
+                | AppStateEvent::OpenGenerationNode => {}
             },
         );
         panel._subscriptions.push(subscription);

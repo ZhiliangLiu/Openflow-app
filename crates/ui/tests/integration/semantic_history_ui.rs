@@ -16,6 +16,7 @@ use theme::{ThemePreference, ThemeRegistry};
 
 use ui::state::{AppState, UiPreferences};
 use ui::workspace::WorkspaceShell;
+use ui::workspace::project_trash::TrashFilter;
 use ui::workspace::workspace::workspace_key_bindings;
 
 const ENTITY_V1: &str = "<entity id=\"inn\" kind=\"location\" name=\"Inn\"><variant id=\"default\" name=\"Rainy\"><desc>Old door.</desc></variant></entity>\n";
@@ -143,6 +144,16 @@ fn wait_for(
         std::thread::sleep(Duration::from_millis(5));
     }
     panic!("condition was not reached");
+}
+
+fn open_trash_panel(shell: &Entity<WorkspaceShell>, window: &mut VisualTestContext) {
+    window.update(|window, cx| {
+        window.resize(size(px(1280.), px(800.)));
+        window.bounds_changed(cx);
+        window.draw(cx).clear(cx);
+        shell.update(cx, |shell, cx| shell.open_trash(window, cx));
+        window.draw(cx).clear(cx);
+    });
 }
 
 #[test]
@@ -543,13 +554,285 @@ fn trash_restores_an_entry_and_purge_requires_confirmation(cx: &mut TestAppConte
 }
 
 fn trash_media(handle: &AppHandle, runtime: &tokio::runtime::Runtime, path: &str, bytes: &str) {
+    trash_media_with(handle, runtime, path, bytes, TrashReason::Replaced);
+}
+
+fn trash_media_with(
+    handle: &AppHandle,
+    runtime: &tokio::runtime::Runtime,
+    path: &str,
+    bytes: &str,
+    reason: TrashReason,
+) {
     let path = WorkspacePath::parse(path).expect("media path");
     let request = MediaTrashRequest::new().with_candidate(MediaTrashCandidate::new(
         path,
         FileRevision::from_bytes(bytes.as_bytes()),
-        TrashReason::Replaced,
+        reason,
     ));
     runtime
         .block_on(handle.trash_media(request, Default::default()))
         .expect("media trashed");
+}
+
+fn trash_row_id(id: &app::TrashId) -> String {
+    format!("project-trash-row-{}", id.as_str())
+}
+
+#[gpui_kit::test]
+fn status_bar_trash_count_updates_after_trash_changed(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    ui::state::runtime::install(runtime.handle().clone());
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    install_test_theme(cx);
+    let (shell, window) = open_shell(&handle, cx);
+    window.update(|window, cx| {
+        window.resize(size(px(1280.), px(800.)));
+        window.bounds_changed(cx);
+        window.draw(cx).clear(cx);
+    });
+    wait_for(window, &runtime, |window| {
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find("workspace-trash").is_some()
+        })
+    });
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(shell.read(cx).trash_count(), 0);
+        window.click("workspace-trash", cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(shell.read(cx).trash_open());
+        assert!(window.try_find("project-trash-overlay").is_some());
+        window.click("workspace-trash", cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(!shell.read(cx).trash_open());
+    });
+    write_file(&handle, &runtime, "media/imports/badge.png", "badge image");
+    trash_media(&handle, &runtime, "media/imports/badge.png", "badge image");
+    let mut reached = false;
+    for _ in 0..300 {
+        window
+            .cx
+            .background_executor
+            .advance_clock(Duration::from_millis(25));
+        window.run_until_parked();
+        runtime.block_on(async {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        });
+        window.run_until_parked();
+        if window.update(|_, cx| shell.read(cx).trash_count() == 1) {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "trash count did not update after TrashChanged");
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn trash_panel_filter_counts_and_rows_follow_the_selected_filter(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    ui::state::runtime::install(runtime.handle().clone());
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write_file(&handle, &runtime, "media/imports/old-take.png", "take bytes");
+    write_file(&handle, &runtime, "media/imports/old.png", "old bytes");
+    write_file(&handle, &runtime, "media/imports/treatment-notes.md", "# notes");
+    trash_media_with(
+        &handle,
+        &runtime,
+        "media/imports/old-take.png",
+        "take bytes",
+        TrashReason::TakeSuperseded,
+    );
+    trash_media_with(
+        &handle,
+        &runtime,
+        "media/imports/old.png",
+        "old bytes",
+        TrashReason::Replaced,
+    );
+    trash_media_with(
+        &handle,
+        &runtime,
+        "media/imports/treatment-notes.md",
+        "# notes",
+        TrashReason::Manual,
+    );
+    install_test_theme(cx);
+    let (shell, window) = open_shell(&handle, cx);
+    open_trash_panel(&shell, window);
+    wait_for(window, &runtime, |window| {
+        window.update(|_, cx| shell.read(cx).project_trash_panel().read(cx).entry_count() == 3)
+    });
+    let ids = window.update(|window, cx| {
+        window.render_frame(cx);
+        let panel = shell.read(cx).project_trash_panel().read(cx);
+        assert_eq!(panel.filter_count(TrashFilter::All), 3);
+        assert_eq!(panel.filter_count(TrashFilter::Candidates), 1);
+        assert_eq!(panel.filter_count(TrashFilter::Media), 1);
+        assert_eq!(panel.filter_count(TrashFilter::Other), 1);
+        panel.entry_ids()
+    });
+    wait_for(window, &runtime, |window| {
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            ids.iter().all(|id| window.try_find(trash_row_id(id)).is_some())
+        })
+    });
+    window.update(|window, cx| {
+        shell.project_trash_panel().update(cx, |panel, cx| {
+            panel.set_filter(TrashFilter::Media, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            shell.read(cx).project_trash_panel().read(cx).filter(),
+            TrashFilter::Media
+        );
+    });
+    wait_for(window, &runtime, |window| {
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            ids.iter()
+                .filter(|id| window.try_find(trash_row_id(id)).is_some())
+                .count()
+                == 1
+        })
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn trash_panel_multi_select_supports_select_all_and_shift_range(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    ui::state::runtime::install(runtime.handle().clone());
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    for index in 0..3 {
+        let path = format!("media/imports/take-{index}.png");
+        let bytes = format!("take-{index} bytes");
+        write_file(&handle, &runtime, &path, &bytes);
+        trash_media(&handle, &runtime, &path, &bytes);
+    }
+    install_test_theme(cx);
+    let (shell, window) = open_shell(&handle, cx);
+    open_trash_panel(&shell, window);
+    wait_for(window, &runtime, |window| {
+        window.update(|_, cx| shell.read(cx).project_trash_panel().read(cx).entry_count() == 3)
+    });
+    let ids = window.update(|_, cx| {
+        shell.read(cx).project_trash_panel().read(cx).entry_ids()
+    });
+    wait_for(window, &runtime, |window| {
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            ids.iter().all(|id| window.try_find(trash_row_id(id)).is_some())
+        })
+    });
+    let first = trash_row_id(&ids[0]);
+    let second = trash_row_id(&ids[1]);
+    let third = trash_row_id(&ids[2]);
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(first.clone(), cx);
+    });
+    window.update(|_, cx| {
+        let panel = shell.read(cx).project_trash_panel().read(cx);
+        assert_eq!(panel.selected_count(), 1);
+        assert_eq!(panel.focused_entry_id(), Some(&ids[0]));
+    });
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.press(select_all, cx);
+    });
+    window.update(|_, cx| {
+        let panel = shell.read(cx).project_trash_panel().read(cx);
+        assert_eq!(panel.selected_count(), 3);
+    });
+    let shift = gpui_kit::Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(second.clone(), cx);
+        window.click_with_modifiers(third.clone(), shift, cx);
+    });
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        let panel = shell.read(cx).project_trash_panel().read(cx);
+        assert_eq!(panel.selected_count(), 2);
+        assert_ne!(window.find(first).selected(), Some(true));
+        assert_eq!(window.find(second).selected(), Some(true));
+        assert_eq!(window.find(third).selected(), Some(true));
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn empty_trash_cancel_does_not_call_the_app(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    ui::state::runtime::install(runtime.handle().clone());
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write_file(&handle, &runtime, "media/imports/keep.png", "keep bytes");
+    trash_media(&handle, &runtime, "media/imports/keep.png", "keep bytes");
+    install_test_theme(cx);
+    let (shell, window) = open_shell(&handle, cx);
+    open_trash_panel(&shell, window);
+    wait_for(window, &runtime, |window| {
+        window.update(|_, cx| shell.read(cx).project_trash_panel().read(cx).entry_count() == 1)
+    });
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("project-trash-purge-all").is_some());
+        window.click("project-trash-purge-all", cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx));
+        assert!(window.try_find("project-trash-purge-primary").is_some());
+        window.click("project-trash-purge-cancel", cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(!window.has_active_dialog(cx));
+        assert_eq!(
+            shell.read(cx).project_trash_panel().read(cx).entry_count(),
+            1
+        );
+    });
+    let page = runtime.block_on(async {
+        handle
+            .project_trash(app::TrashQuery::new())
+            .expect("trash task")
+            .result()
+            .await
+            .expect("trash page")
+    });
+    assert_eq!(page.entries().len(), 1);
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

@@ -84,6 +84,7 @@ fn is_scrolled(handle: &ScrollHandle) -> bool {
 pub struct ScrollRegion {
     id: SharedString,
     restore_key: Option<SharedString>,
+    scroll_handle: Option<ScrollHandle>,
     header_edge: bool,
     footer_edge: bool,
     scrollbar: bool,
@@ -95,6 +96,7 @@ impl ScrollRegion {
         Self {
             id: id.into(),
             restore_key: None,
+            scroll_handle: None,
             header_edge: false,
             footer_edge: false,
             scrollbar: false,
@@ -104,6 +106,11 @@ impl ScrollRegion {
 
     pub fn restore_key(mut self, key: impl Into<SharedString>) -> Self {
         self.restore_key = Some(key.into());
+        self
+    }
+
+    pub fn scroll_handle(mut self, handle: ScrollHandle) -> Self {
+        self.scroll_handle = Some(handle);
         self
     }
 
@@ -136,13 +143,16 @@ impl ParentElement for ScrollRegion {
 
 impl RenderOnce for ScrollRegion {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let handle = match self.restore_key.as_ref() {
-            Some(key) => restore_scroll_handle(key, window, cx),
-            None => persistent_scroll_handle(
-                ElementId::from(format!("{}-scroll-handle", self.id)),
-                window,
-                cx,
-            ),
+        let handle = match self.scroll_handle {
+            Some(handle) => handle,
+            None => match self.restore_key.as_ref() {
+                Some(key) => restore_scroll_handle(key, window, cx),
+                None => persistent_scroll_handle(
+                    ElementId::from(format!("{}-scroll-handle", self.id)),
+                    window,
+                    cx,
+                ),
+            },
         };
         let theme = cx.global::<AppTheme>();
         let id = self.id;
@@ -162,11 +172,12 @@ impl RenderOnce for ScrollRegion {
                     .min_h_0()
                     .w_full()
                     .child(
-                        div()
+                        v_flex()
                             .id(id)
                             .test_support()
                             .size_full()
                             .w_full()
+                            .min_w_0()
                             .overflow_y_scroll()
                             .track_scroll(&handle)
                             .on_scroll({
@@ -175,7 +186,14 @@ impl RenderOnce for ScrollRegion {
                                     contain_vertical_scroll(&handle, event, window, cx)
                                 }
                             })
-                            .child(v_flex().w_full().min_w_0().children(self.children)),
+                            .children(self.children.into_iter().map(|child| {
+                                v_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .flex_shrink_0()
+                                    .child(child)
+                                    .into_any_element()
+                            })),
                     )
                     .when_some(scrollbar_id, |viewport, scrollbar_id| {
                         viewport.child(
@@ -272,9 +290,10 @@ impl Element for ScrollEdge {
 mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        App, Context, InteractiveElement as _, IntoElement, Modifiers, ParentElement as _,
-        Pixels, Render, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, Styled as _,
-        TestAppContext, TestSupportExt as _, VisualTestContext, Window, div, point, px,
+        App, Context, ElementId, InteractiveElement as _, IntoElement, Modifiers,
+        ParentElement as _, Pixels, Render, ScrollDelta, ScrollEvent, ScrollHandle,
+        SharedString, Styled as _, TestAppContext, TestSupportExt as _, VisualTestContext,
+        Window, div, point, px,
     };
     use theme::{ThemePreference, ThemeRegistry};
 
@@ -330,6 +349,48 @@ mod tests {
         assert!(!is_scrolled(&handle));
         handle.set_offset(point(px(0.), px(-8.)));
         assert!(is_scrolled(&handle));
+    }
+
+    struct ScrollTargetHost {
+        handle: ScrollHandle,
+        rows: usize,
+    }
+
+    impl Render for ScrollTargetHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                ScrollRegion::new("target-region")
+                    .scroll_handle(self.handle.clone())
+                    .children((0..self.rows).map(|index| {
+                        div()
+                            .id(ElementId::Name(format!("target-row-{index}").into()))
+                            .test_support()
+                            .w_full()
+                            .h(px(120.))
+                            .into_any_element()
+                    })),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn caller_owned_scroll_handle_scrolls_to_a_child_row(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let handle = ScrollHandle::new();
+        let (host, mut window) = cx.add_window_view(|_, _| ScrollTargetHost {
+            handle: handle.clone(),
+            rows: 12,
+        });
+        settle(&mut window);
+        assert_eq!(handle.offset().y, px(0.));
+        window.update(|_, cx| {
+            host.update(cx, |host, cx| {
+                host.handle.scroll_to_item(11);
+                cx.notify();
+            });
+        });
+        settle(&mut window);
+        assert!(handle.offset().y < px(0.));
     }
 
     struct NestedRegionsHost {

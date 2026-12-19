@@ -8,6 +8,7 @@ pub mod creative_workflow;
 mod credentials;
 mod directories;
 mod documents;
+mod local_compositor;
 mod media_generation;
 mod operations;
 mod perf;
@@ -44,7 +45,7 @@ pub mod test_support;
 pub use crate::adapters::plugin_http::PluginHttpCall;
 pub use contracts::*;
 pub use text_search::is_binary_extension;
-pub use creative_workflow::CreativeWorkflowService;
+pub use creative_workflow::{CreativeWorkflowService, FilmPreviewFile};
 pub use project_history::{
     CheckpointOrigin, HistoryEntry, HistoryPage, HistoryQuery, IDLE_CHECKPOINT_DELAY,
     RepositoryStatus, RestoreAction, RestoreChange, RestoreMedia, RestoreMediaStatus, RestorePlan,
@@ -56,7 +57,8 @@ pub use project_transaction::{
 };
 pub use project_trash::{
     MediaTrashCandidate, MediaTrashRequest, TrashEntry, TrashId, TrashMoveReport, TrashPage,
-    TrashPurgeApproval, TrashQuery, TrashReason, TrashReport,
+    TrashPurgeApproval, TrashQuery, TrashReason, TrashReport, TrashRestoreOutcome,
+    TrashRestoreReport,
 };
 pub use runtime::AppHandle;
 pub use semantic::{
@@ -149,6 +151,10 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "app.file_cache_record_is_invalid",
     "app.file_cache_write_failed",
     "app.file_revision_refresh_skipped",
+    "app.film_preview_cache_entry_ignored",
+    "app.film_preview_cache_entry_metadata_failed",
+    "app.film_preview_cache_entry_removal_failed",
+    "app.film_preview_cache_eviction_failed",
     "app.idle_checkpoint_failed",
     "app.initial_semantic_snapshot_watch_refresh_failed",
     "app.instructions_file_read_failed",
@@ -284,6 +290,11 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "app.temporary_session_directory_cleanup_failed",
     "app.text_model_choices_skipped_a_duplicate_provider",
     "app.text_model_choices_skipped_an_invalid_provider",
+    "app.title_card_drawtext_probe_failed",
+    "app.title_card_font_lookup_failed",
+    "app.title_card_preview_cleanup_failed",
+    "app.title_card_preview_eviction_failed",
+    "app.title_card_temporary_cleanup_failed",
     "app.trash_expiry_failed_on_close",
     "app.undo_step_exceeds_the_memory_budget",
     "app.web_connector_tools_unavailable",

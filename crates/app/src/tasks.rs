@@ -1016,6 +1016,27 @@ impl AppHandle {
         Ok(())
     }
 
+    pub(crate) fn remove_tasks(&self, task_ids: &[TaskId]) -> usize {
+        if task_ids.is_empty() {
+            return 0;
+        }
+        let mut state = self.state();
+        let mut removed = 0;
+        for task_id in task_ids {
+            if let Some(record) = state.tasks.tasks.remove(task_id) {
+                state.tasks.order.retain(|id| id != task_id);
+                if let Some(flush) = record.flush {
+                    flush.abort();
+                }
+                state.emit(AppEvent::TaskRemoved {
+                    task: task_id.clone(),
+                });
+                removed += 1;
+            }
+        }
+        removed
+    }
+
     pub fn clear_finished_tasks(&self) -> usize {
         let mut state = self.state();
         let removed: HashSet<TaskId> = state

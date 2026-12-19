@@ -9,7 +9,7 @@ metadata:
 
 # Document Protocol (`docs/**/*.md`)
 
-Documents are global Library objects. They live anywhere under `docs/` and are visible from every canvas. A document should not contain generation recipes or model parameters; write executable recipes as generation nodes under [protocol/gen-node](../gen-node/SKILL.md).
+Documents are global Library objects under `docs/`, visible from every canvas. A document holds no generation recipes or model parameters; write executable recipes as generation nodes under [protocol/gen-node](../gen-node/SKILL.md).
 
 ## Front matter
 

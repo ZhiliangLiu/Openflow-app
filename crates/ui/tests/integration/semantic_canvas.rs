@@ -60,6 +60,12 @@ const VIDEO_XML: &str = r#"<video-gen id="shot" name="转身">
 </video-gen>
 "#;
 
+const WIRE_DOWNSTREAM_VIDEO_XML: &str = r#"<video-gen id="shot2" name="下一镜">
+  <params model="video-preview" provider="studio" duration="5" />
+  <prompt>镜头继续。</prompt>
+</video-gen>
+"#;
+
 const SCRIPT_DOC: &str = "---\nid: script\nkind: script\nname: Episode\n---\n\n## Opening {#s01}\n\nBeat.\n";
 
 const RAIL_ENTITY_XML: &str = r#"<entity id="linxiao" kind="character" name="林霄">
@@ -135,6 +141,16 @@ fn click_popup_label(window: &mut gpui_kit::VisualTestContext, label: &str) {
     let bounds = window.update(|window, cx| {
         window.render_frame(cx);
         let menu = window.within("popup-menu");
+        menu.find_by_label(label).bounds()
+    });
+    window.simulate_click(bounds.center(), gpui_kit::Modifiers::default());
+    window.run_until_parked();
+}
+
+fn click_submenu_label(window: &mut gpui_kit::VisualTestContext, label: &str) {
+    let bounds = window.update(|window, cx| {
+        window.render_frame(cx);
+        let menu = window.within("submenu");
         menu.find_by_label(label).bounds()
     });
     window.simulate_click(bounds.center(), gpui_kit::Modifiers::default());
@@ -1563,6 +1579,83 @@ fn dropping_unsupported_files_on_the_canvas_writes_nothing(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn choosing_the_cut_reference_wire_binds_the_previous_tail_frame_as_a_reference_image(
+    cx: &mut TestAppContext,
+) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    ui::state::runtime::install(runtime.handle().clone());
+    let _locale = install_test_theme(cx);
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    seed(&handle, &runtime);
+    write(
+        &handle,
+        &runtime,
+        "canvases/main/nodes/shot2.xml",
+        WIRE_DOWNSTREAM_VIDEO_XML,
+    );
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
+    replace_canvas(
+        &handle,
+        &runtime,
+        &path,
+        &canvas_with_layout(&[("shot", 340.0, 80.0), ("shot2", 820.0, 80.0)]),
+    );
+    let view = runtime
+        .block_on(handle.open_semantic_canvas(&path))
+        .expect("canvas view");
+    let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+    let panel = cx.update(|cx| cx.new(|cx| SemanticCanvasPanel::from_view(state, view, cx)));
+    let host = cx.new(|_| LibraryDropTestHost {
+        panel: panel.clone(),
+        drag: SemanticLibraryDrag::single("shot", "转身", LibraryEntryGroup::Entity),
+    });
+    let (_, window) = cx.add_window_view(|window, cx| Root::new(host, window, cx));
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    wait_for_projection_cards(window, &runtime, &panel, 2);
+    window.update(|window, cx| window.render_frame(cx));
+    let source_center = window
+        .update(|window, _| window.find("test-library-drag-source").bounds().center());
+    let input_port = window.update(|window, _| {
+        let card = window.find("semantic-card-shot2").bounds();
+        point(card.origin.x - px(4.0), card.origin.y + px(22.0))
+    });
+    window.update(|window, cx| window.drag(source_center, input_port, cx));
+    window.run_until_parked();
+    window.update(|window, cx| window.render_frame(cx));
+    let frame_group = ui::i18n::localize_key("canvas.semantic.video_wire.frame_group");
+    click_popup_label(window, &frame_group);
+    let menu_label = ui::i18n::localize_key("canvas.semantic.video_wire.reference_from_last");
+    click_submenu_label(window, &menu_label);
+    window.run_until_parked();
+    let node_path = WorkspacePath::parse("canvases/main/nodes/shot2.xml").expect("node path");
+    let mut node_text = String::new();
+    for _ in 0..300 {
+        window.update(|window, _| window.refresh());
+        window.run_until_parked();
+        runtime.block_on(async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        });
+        node_text = runtime
+            .block_on(handle.read_project_file(&node_path))
+            .map(|bytes| String::from_utf8(bytes).expect("node text"))
+            .unwrap_or_default();
+        if node_text.contains("role=\"reference-image\"") {
+            break;
+        }
+    }
+    assert!(
+        node_text.contains("<ref role=\"reference-image\" target=\"shot#last\" />"),
+        "{node_text}"
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
 fn inspector_title_drag_creates_image_node_at_world_drop_point(cx: &mut TestAppContext) {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
@@ -1759,7 +1852,7 @@ fn moves_after_an_edit_use_the_returned_revision_without_a_reload() {
 }
 
 #[test]
-fn moving_nodes_with_a_stale_revision_reports_a_conflict_instead_of_overwriting() {
+fn moving_nodes_with_a_stale_revision_rebases_onto_the_latest_canvas() {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
@@ -1785,26 +1878,26 @@ fn moving_nodes_with_a_stale_revision_reports_a_conflict_instead_of_overwriting(
     );
 
     let actions = SemanticCanvasActions::new(handle.clone(), path.clone());
-    let error = runtime
+    let shot = NodeId::parse("shot").expect("node id");
+    let receipt = runtime
         .block_on(actions.move_nodes(
             vec![ViewPatch::MoveNode {
-                node: NodeId::parse("shot").expect("node id"),
+                node: shot.clone(),
                 position: Point::new(500.0, 500.0).expect("point"),
             }],
             stale,
         ))
-        .expect_err("a stale move must not overwrite the external edit");
-    assert_eq!(error.code().as_str(), "project_model.revision_conflict");
+        .expect("a stale move rebases onto the latest canvas");
+    assert!(receipt.rebased());
+    assert_eq!(receipt.applied_nodes(), [shot.clone()].as_slice());
 
     let bytes = runtime
         .block_on(handle.read_project_file(&path))
         .expect("canvas read");
     let document = CanvasDocument::parse(&bytes).expect("canvas parsed");
-    let first = document
-        .layout(&NodeId::parse("shot").expect("node id"))
-        .expect("layout");
-    assert_eq!(first.position().x(), 40.0);
-    assert_eq!(first.position().y(), 40.0);
+    let first = document.layout(&shot).expect("layout");
+    assert_eq!(first.position().x(), 500.0);
+    assert_eq!(first.position().y(), 500.0);
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

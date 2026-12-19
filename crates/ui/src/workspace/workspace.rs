@@ -38,7 +38,8 @@ use crate::design::{
     AppMenu, AppMenuItem, AppSplit, ArtTone, EmptyState, EmptyStateVariant, GenerativeArt,
     IconButton, OverlayHeader, OverlayPanel, SegmentedControl, SegmentedItem, SelectTrigger,
     SelectTriggerVariant, SplitPanel, StatusDot, StatusTone, TabItem, Tabs, TabsVariant,
-    TaskCenterPopover, TextStateSwap, action_button, scaled, typography,
+    CountBadge, TaskCenterPopover, TextStateSwap, action_button, scaled, selected_control,
+    typography,
 };
 use crate::document::panel::{
     DocumentDirtyChanged, DocumentPanel, DocumentReferenceJump, DocumentViewMode,
@@ -49,10 +50,12 @@ use crate::home::new_project::{
 };
 use crate::i18n::localize_count;
 use crate::layout::WindowClass;
-use crate::shell::root::{Navigate, Route};
+use crate::shell::root::{Navigate, Route, SettingsSection};
 use crate::snapshot::{SnapshotFixture, SnapshotOverlay};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences, WorkspaceLayoutState};
-use crate::workspace::assemble_film::AssembleFilmState;
+use crate::workspace::assemble_film::{
+    AssembleFilmState, order_shot_symbols, title_card_placement,
+};
 use crate::workspace::assemble_film_view::{AssembleFilmEvent, AssembleFilmPanel};
 use crate::workspace::file_tree::{
     DeleteEntry, FileTreeEvent, LeftSidebarPanel, RenameEntry, is_canvas_path,
@@ -132,7 +135,7 @@ const RIGHT_WIDTH_MAX: f32 = 640.0;
 const CENTER_WIDTH_MIN: f32 = 420.0;
 const COMPACT_INSPECTOR_WIDTH: f32 = 320.0;
 const HISTORY_PANEL_WIDTH: f32 = 440.0;
-const TRASH_PANEL_WIDTH: f32 = 420.0;
+const TRASH_PANEL_WIDTH: f32 = 560.0;
 const STATUS_SEPARATOR: &str = " · ";
 
 const WORKSPACE_MODE_CONTROLS: [(CenterMode, &str); 3] = [
@@ -301,6 +304,7 @@ pub struct WorkspaceShell {
     canvas_overlay: bool,
     split_state: Entity<ResizableState>,
     viewport_width: Pixels,
+    window_active: bool,
     semantic_canvas: Option<Entity<SemanticCanvasPanel>>,
     canvas_subscription: Option<Subscription>,
     canvas_observation: Option<Subscription>,
@@ -356,6 +360,8 @@ pub struct WorkspaceShell {
     pending_local_state: Vec<PendingLocalStateUpdate>,
     assemble_film_generation: u64,
     mini_player_visible: bool,
+    trash_count: usize,
+    trash_count_generation: u64,
     status_nodes_edges_cache: Option<StatusNodesEdgesCache>,
     _new_project_dialog: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -403,6 +409,7 @@ impl WorkspaceShell {
             canvas_overlay: false,
             split_state: cx.new(|_| ResizableState::default()),
             viewport_width: window.viewport_size().width,
+            window_active: window.is_window_active() && window.is_visible(),
             semantic_canvas: None,
             canvas_subscription: None,
             canvas_observation: None,
@@ -458,24 +465,36 @@ impl WorkspaceShell {
             pending_local_state: Vec::new(),
             assemble_film_generation: 0,
             mini_player_visible,
+            trash_count: 0,
+            trash_count_generation: 0,
             status_nodes_edges_cache: None,
             _new_project_dialog: None,
             _subscriptions: Vec::new(),
         };
-        let state_subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
-            if matches!(
-                event,
-                AppStateEvent::ProjectChanged | AppStateEvent::SnapshotReplaced
-            ) {
-                this.refresh_project(cx);
-            }
-            if matches!(
-                event,
-                AppStateEvent::SnapshotReplaced | AppStateEvent::DocumentChanged
-            ) {
-                this.arm_save_badge_settle(cx);
-            }
-        });
+        let state_subscription = cx.subscribe_in(
+            &app_state,
+            window,
+            |this, _, event: &AppStateEvent, window, cx| {
+                if matches!(event, AppStateEvent::ProjectChanged) {
+                    this.refresh_project(cx);
+                    this.open_pending_generation_node(window, cx);
+                } else if matches!(event, AppStateEvent::SnapshotReplaced) {
+                    this.refresh_project(cx);
+                }
+                if matches!(event, AppStateEvent::OpenGenerationNode) {
+                    this.open_pending_generation_node(window, cx);
+                }
+                if matches!(
+                    event,
+                    AppStateEvent::SnapshotReplaced | AppStateEvent::DocumentChanged
+                ) {
+                    this.arm_save_badge_settle(cx);
+                }
+                if matches!(event, AppStateEvent::TrashChanged) {
+                    this.refresh_trash_count(true, cx);
+                }
+            },
+        );
         shell._subscriptions.push(state_subscription);
         let mut pending = shell.agent.read(cx).has_pending_approval();
         shell
@@ -655,8 +674,8 @@ impl WorkspaceShell {
                                 {
                                     workspace.install_canvas_view(path.clone(), view, false, cx);
                                 }
-                                workspace.inspector.update(cx, |inspector, _cx| {
-                                    inspector.scratch_generation_moved();
+                                workspace.inspector.update(cx, |inspector, cx| {
+                                    inspector.scratch_generation_moved(cx);
                                 });
                                 if let Some(canvas) = workspace.semantic_canvas.clone()
                                     && let Some(node_id) = receipt
@@ -733,6 +752,9 @@ impl WorkspaceShell {
                             .push(window, cx);
                     }
                 }
+                SemanticInspectorEvent::OpenTrash => {
+                    this.open_trash(window, cx);
+                }
                 SemanticInspectorEvent::OpenInAssistant { session, .. } => {
                     let session = session.clone();
                     this.right_tab = WorkspaceRightTab::Assistant;
@@ -751,6 +773,9 @@ impl WorkspaceShell {
                     this.sync_assemble_film_left_collapse(cx);
                     this.reset_columns(cx);
                     cx.notify();
+                }
+                SemanticInspectorEvent::OpenFfmpegSettings => {
+                    cx.emit(Navigate(Route::Settings(SettingsSection::Plugins)));
                 }
             },
         );
@@ -872,14 +897,56 @@ impl WorkspaceShell {
                     cx.notify();
                 }
             }));
-        shell.refresh_project(cx);
+        let workspace = cx.weak_entity();
+        let workspace_path = workspace.clone();
+        shell.trash.update(cx, |trash, cx| {
+            trash.set_focus_node_handler(move |node, window, cx| {
+                if let Some(workspace) = workspace.upgrade() {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.focus_restored_node(node.clone(), window, cx);
+                    });
+                }
+            });
+            trash.set_focus_path_handler(move |path, window, cx| {
+                if let Some(workspace) = workspace_path.upgrade() {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.focus_restored_path(path.clone(), window, cx);
+                    });
+                }
+            });
+            cx.notify();
+        });
         shell
+            ._subscriptions
+            .push(cx.observe_window_activation(window, |this, window, cx| {
+                this.set_window_active(window.is_window_active() && window.is_visible(), cx);
+            }));
+        shell
+            ._subscriptions
+            .push(cx.observe_window_visibility(window, |this, _, window, cx| {
+                this.set_window_active(window.is_window_active() && window.is_visible(), cx);
+            }));
+        shell.refresh_project(cx);
+        shell.open_pending_generation_node(window, cx);
+        shell
+    }
+
+    fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.window_active == active {
+            return;
+        }
+        self.window_active = active;
+        if let Some(canvas) = self.semantic_canvas.clone() {
+            canvas.update(cx, |canvas, cx| canvas.set_window_active(active, cx));
+        }
     }
 
     fn refresh_project(&mut self, cx: &mut Context<Self>) {
         let project_key = self.project_key(cx);
         if project_key != self.active_project_key {
             self.active_project_key = project_key.clone();
+            self.trash_count = 0;
+            self.refresh_trash_count(false, cx);
             self.inspector.update(cx, |inspector, _| {
                 inspector.clear_project_memory();
             });
@@ -1115,7 +1182,10 @@ impl WorkspaceShell {
         let app_state = self.app_state.clone();
         let prefs = self.prefs.clone();
         let panel = cx.new(|cx| SemanticCanvasPanel::from_view(app_state, view, cx));
-        panel.update(cx, |panel, cx| panel.attach_preferences(prefs, cx));
+        panel.update(cx, |panel, cx| {
+            panel.attach_preferences(prefs, cx);
+            panel.set_window_active(self.window_active, cx);
+        });
         let subscription = subscribe_canvas_events(&panel, cx);
         let observation = cx.observe(&panel, |this, _, cx| {
             this.refresh_status_nodes_edges_cache(cx);
@@ -2215,6 +2285,137 @@ impl WorkspaceShell {
         cx.notify();
     }
 
+    pub fn trash_count(&self) -> usize {
+        self.trash_count
+    }
+
+    fn toggle_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.trash_open {
+            self.trash_open = false;
+            self.deactivate_trash(cx);
+            cx.notify();
+        } else {
+            self.open_trash(window, cx);
+        }
+    }
+
+    fn focus_restored_node(
+        &mut self,
+        node: app::NodeKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.trash_open = false;
+        self.deactivate_trash(cx);
+        let app::SymbolScope::Canvas(canvas) = node.scope() else {
+            let address = node.qualified_address();
+            self.open_inspector(address, window, cx);
+            return;
+        };
+        let Ok(path) = app::WorkspacePath::parse(&format!(
+            "canvases/{}/canvas.json",
+            canvas.as_str()
+        )) else {
+            return;
+        };
+        let Ok(node_id) = app::NodeId::parse(node.id().as_str()) else {
+            return;
+        };
+        self.locate_canvas_node(path, node_id, window, cx);
+        cx.notify();
+    }
+
+    fn focus_restored_path(
+        &mut self,
+        path: app::WorkspacePath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.trash_open = false;
+        self.deactivate_trash(cx);
+        self.history_open = false;
+        self.deactivate_history(cx);
+        self.library_overlay = false;
+        self.compact_left_overlay = false;
+        self.left_auto_collapsed = false;
+        if self.is_compact() {
+            self.compact_right_open = false;
+            self.compact_left_visible = true;
+        } else {
+            self.layout.left_collapsed = false;
+            self.persist_layout(cx);
+        }
+        self.left
+            .update(cx, |left, cx| left.select_in_tree(&path, window, cx));
+        self.reset_columns(cx);
+        cx.notify();
+    }
+
+    fn refresh_trash_count(&mut self, debounce: bool, cx: &mut Context<Self>) {
+        let project = self.project_key(cx);
+        self.trash_count_generation = self.trash_count_generation.wrapping_add(1);
+        let generation = self.trash_count_generation;
+        if project.is_none() {
+            if self.trash_count != 0 {
+                self.trash_count = 0;
+                cx.notify();
+            }
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        let debounce_delay = debounce.then(|| {
+            cx.try_global::<AppTheme>()
+                .map(|theme| theme.style.motion.fast)
+                .unwrap_or(Duration::ZERO)
+        });
+        cx.spawn(async move |this, cx| {
+            if let Some(delay) = debounce_delay {
+                cx.background_executor().timer(delay).await;
+            }
+            let active = this
+                .update(cx, |workspace, cx| {
+                    workspace.trash_count_generation == generation
+                        && workspace.project_key(cx) == project
+                })
+                .unwrap_or(false);
+            if !active {
+                return;
+            }
+            let receiver =
+                crate::state::runtime::run_task(handle.project_trash(app::TrashQuery::new()));
+            let result = match receiver.await {
+                Ok(result) => result,
+                Err(_) => Err(crate::state::runtime::runtime_unavailable()),
+            };
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            this.update(cx, |workspace, cx| {
+                if workspace.trash_count_generation != generation
+                    || workspace.project_key(cx) != project
+                {
+                    return;
+                }
+                match result {
+                    Ok(page) => {
+                        let count = page.entries().len();
+                        if workspace.trash_count != count {
+                            workspace.trash_count = count;
+                            cx.notify();
+                        }
+                    }
+                    Err(error) => {
+                        logging::debug!(
+                            code = %error.code().as_str(),
+                            "trash count unavailable"
+                        );
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn open_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.history_open = false;
         self.library_overlay = false;
@@ -2834,6 +3035,66 @@ impl WorkspaceShell {
         }
         self.pending_canvas_focus = Some((path.clone(), node));
         self.open_target(WorkspaceTabTarget::Canvas(path), window, cx);
+    }
+
+    pub(crate) fn open_pending_generation_node(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current_directory = self
+            .app_state
+            .read(cx)
+            .project()
+            .map(|project| project.directory().to_path_buf());
+        let pending = self.app_state.update(cx, |state, _| {
+            state.take_pending_generation_node_for_project(current_directory.as_deref())
+        });
+        let Some(pending) = pending else {
+            return;
+        };
+        self.open_generation_node(pending.node().clone(), window, cx);
+    }
+
+    fn open_generation_node(
+        &mut self,
+        node: app::NodeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return;
+        };
+        let active_scope = self.app_state.read(cx).active_canvas_scope();
+        let row = snapshot
+            .core()
+            .symbols()
+            .filter(|row| {
+                row.category() == app::SymbolCategory::GenerationNode
+                    && row.root().as_str() == node.as_str()
+            })
+            .min_by_key(|row| u8::from(row.scope() != &active_scope))
+            .cloned();
+        let Some(row) = row else {
+            return;
+        };
+        let address = row.address().to_owned();
+        let canvas_path = match row.scope() {
+            app::SymbolScope::Canvas(canvas) => app::WorkspacePath::parse(&format!(
+                "canvases/{}/canvas.json",
+                canvas.as_str()
+            ))
+            .ok(),
+            app::SymbolScope::Scratch(session) => {
+                app::WorkspacePath::parse(&format!(".openflow/scratch/{session}/canvas.json"))
+                    .ok()
+            }
+            _ => None,
+        };
+        if let Some(path) = canvas_path {
+            self.locate_canvas_node(path, node, window, cx);
+        }
+        self.open_inspector(address, window, cx);
     }
 
     fn locate_asset(&mut self, path: app::AssetPath, window: &mut Window, cx: &mut Context<Self>) {
@@ -3903,6 +4164,15 @@ impl WorkspaceShell {
                 }
                 cx.notify();
             }
+            AssembleFilmEvent::InsertTitleCardAfter(node_id) => {
+                self.insert_title_card_after(node_id.clone(), window, cx);
+            }
+            AssembleFilmEvent::RenderNode(node_id) => {
+                self.open_inspector(node_id.clone(), window, cx);
+                self.inspector.update(cx, |inspector, cx| {
+                    inspector.render_selected_generation(window, cx);
+                });
+            }
             AssembleFilmEvent::StartRender => {
                 let Some(timeline) = self.assemble_film.read(cx).state().selected_timeline() else {
                     return;
@@ -4076,6 +4346,10 @@ impl WorkspaceShell {
         &self.assemble_film
     }
 
+    pub fn inspector_panel(&self) -> &Entity<SemanticInspector> {
+        &self.inspector
+    }
+
     pub fn open_assemble_film_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.assemble_film
             .update(cx, |panel, cx| panel.open_panel(cx));
@@ -4167,26 +4441,209 @@ impl WorkspaceShell {
                     (source != target).then_some((source, target))
                 })
                 .collect::<Vec<_>>();
-            if sequence_edges.is_empty() {
-                ordered = symbols;
-            } else {
-                let mut remaining = symbols;
-                while !remaining.is_empty() {
-                    let next = remaining.iter().enumerate().find_map(|(index, symbol)| {
-                        let blocked = sequence_edges
-                            .iter()
-                            .any(|(source, target)| target == symbol && remaining.contains(source));
-                        (!blocked).then_some(index)
-                    });
-                    let Some(index) = next else {
-                        ordered.extend(remaining.drain(..));
-                        break;
-                    };
-                    ordered.push(remaining.remove(index));
-                }
-            }
+            ordered = order_shot_symbols(symbols, &sequence_edges);
         }
         ordered
+    }
+
+    fn insert_title_card_after(
+        &mut self,
+        clip_node_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(canvas_path) = self.canvas_path.clone() else {
+            Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
+                .push(window, cx);
+            return;
+        };
+        let Some(canvas_panel) = self.semantic_canvas.clone() else {
+            Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
+                .push(window, cx);
+            return;
+        };
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
+                .push(window, cx);
+            return;
+        };
+        let Ok(clip_id) = app::NodeId::parse(&clip_node_id) else {
+            Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
+                .push(window, cx);
+            return;
+        };
+        let projection = canvas_panel.read(cx).projection().clone();
+        let Some(clip_card) = projection.card(&clip_id) else {
+            Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
+                .push(window, cx);
+            return;
+        };
+        let Some(clip_address) = clip_card.address().map(str::to_owned) else {
+            Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
+                .push(window, cx);
+            return;
+        };
+        let position = clip_card.position();
+        let clip_size = clip_card.size().map_or((320.0, 240.0), |size| {
+            (f64::from(size.width), f64::from(size.height))
+        });
+        let obstacles = projection
+            .cards()
+            .iter()
+            .map(|card| {
+                let position = card.position();
+                let (width, height) = card.size().map_or((320.0, 240.0), |size| {
+                    (f64::from(size.width), f64::from(size.height))
+                });
+                (position.x(), position.y(), width, height)
+            })
+            .collect::<Vec<_>>();
+        let Ok(clip_symbol) = app::SymbolId::parse(&clip_address) else {
+            Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
+                .push(window, cx);
+            return;
+        };
+        let Some(clip_scope) = crate::state::app_state::canvas_scope_for_path(&canvas_path)
+        else {
+            Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
+                .push(window, cx);
+            return;
+        };
+        let mut successors: Vec<(app::NodeKey, String)> = Vec::new();
+        for row in snapshot.core().generation_nodes() {
+            if row.scope() != &clip_scope || row.root() == &clip_symbol {
+                continue;
+            }
+            let Some(text) = snapshot.text(row.file()) else {
+                continue;
+            };
+            let parsed = project_model::parse_generation_node(text, row.revision());
+            let Some(node) = parsed.value() else {
+                continue;
+            };
+            let old_target = node
+                .inputs()
+                .iter()
+                .find(|binding| {
+                    binding.role() == "sequence"
+                        && app::Target::parse(binding.target())
+                            .ok()
+                            .is_some_and(|target| target.as_str() == clip_address.as_str())
+                })
+                .map(|binding| binding.target().to_owned());
+            let Some(old_target) = old_target else {
+                continue;
+            };
+            let key = app::NodeKey::new(row.scope().clone(), row.root().clone());
+            if successors.iter().any(|(existing, _)| existing == &key) {
+                continue;
+            }
+            successors.push((key, old_target));
+        }
+        let placement = title_card_placement(
+            (position.x(), position.y()),
+            clip_size,
+            &obstacles,
+        );
+        let Ok(epoch) = self.app_state.read(cx).handle().project_epoch() else {
+            Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
+                .push(window, cx);
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let app_state = self.app_state.clone();
+        let expected_project = self.active_project_key.clone();
+        let name = t!("title_card.node_name").into_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(position) = app::Point::new(placement.0, placement.1).ok() else {
+                if let Err(error) = cx.update(|window, cx| {
+                    Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
+                        .push(window, cx);
+                }) {
+                    logging::warn!(reason = ?error, "assemble film insert toast dropped");
+                }
+                return;
+            };
+            let request = app::SemanticGenerationNodeRequest::new(
+                epoch,
+                name,
+                app::GenerationKind::Video,
+            )
+            .with_model(app::SemanticGenerationModel::explicit(
+                "openflow-local",
+                "title-card",
+            ))
+            .with_input(app::InputBinding::new("sequence", clip_address.clone()));
+            let receipt = match handle
+                .create_generation_node(
+                    request,
+                    app::SemanticNodeTarget::canvas(canvas_path.clone()),
+                    Some(app::SemanticCanvasMount::new(canvas_path.clone(), position)),
+                    Default::default(),
+                )
+                .await
+            {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    logging::debug!(
+                        error.code = %error.code().as_str(),
+                        "assemble film insert title card failed"
+                    );
+                    if let Err(report) = cx.update(|window, cx| {
+                        Toast::error(crate::i18n::localize_error(&error).message)
+                            .push(window, cx);
+                    }) {
+                        logging::warn!(reason = ?report, "assemble film insert toast dropped");
+                    }
+                    return;
+                }
+            };
+            let new_address = receipt.id().as_str().to_owned();
+            let relink_error = if successors.is_empty() {
+                None
+            } else {
+                crate::workspace::assemble_film::relink_sequence_successors(
+                    &handle,
+                    &successors,
+                    &new_address,
+                )
+                .await
+                .err()
+            };
+            let reloaded = handle.open_semantic_canvas(&canvas_path).await.ok();
+            if let Err(report) = this.update_in(cx, |workspace, window, cx| {
+                if workspace.active_project_key != expected_project {
+                    return;
+                }
+                app_state.update(cx, |state, cx| state.resync(cx));
+                if let Some(view) = reloaded
+                    && workspace.canvas_path.as_ref() == Some(&canvas_path)
+                {
+                    workspace.install_canvas_view(canvas_path.clone(), view, false, cx);
+                }
+                if workspace.mode != CenterMode::Canvas {
+                    workspace.set_mode(CenterMode::Canvas, cx);
+                }
+                workspace.refresh_assemble_film(cx);
+                if let Ok(node_id) = app::NodeId::parse(new_address.as_str())
+                    && let Some(canvas) = workspace.semantic_canvas.clone()
+                {
+                    canvas.update(cx, |panel, cx| panel.focus_node(&node_id, window, cx));
+                }
+                workspace.open_inspector(new_address.clone(), window, cx);
+                workspace.inspector.update(cx, |inspector, cx| {
+                    inspector.request_prompt_focus(new_address.clone(), window, cx);
+                });
+                if let Some(error) = relink_error {
+                    Toast::error(crate::i18n::localize_error(&error).message)
+                        .push(window, cx);
+                }
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?report, "assemble film insert update failed");
+            }
+        })
+        .detach();
     }
 
     fn refresh_assemble_film(&mut self, cx: &mut Context<Self>) {
@@ -4383,7 +4840,30 @@ fn subscribe_canvas_events(
     cx: &mut Context<WorkspaceShell>,
 ) -> Subscription {
     cx.subscribe(panel, |_this, _, event: &SemanticCanvasEvent, cx| {
+        if matches!(event, SemanticCanvasEvent::OpenTrash) {
+            let workspace = cx.weak_entity();
+            cx.spawn(async move |_this, cx| {
+                let Some(window) =
+                    cx.update(|cx| cx.active_window().or_else(|| cx.windows().first().copied()))
+                else {
+                    return;
+                };
+                let Some(workspace) = workspace.upgrade() else {
+                    return;
+                };
+                if let Err(error) = window.update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.open_trash(window, cx);
+                    });
+                }) {
+                    logging::warn!(reason = ?error, "canvas open trash update failed");
+                }
+            })
+            .detach();
+            return;
+        }
         let (target, focus_prompt, focus_inputs, source) = match event {
+            SemanticCanvasEvent::OpenTrash => return,
             SemanticCanvasEvent::OpenInspector(target) => (target.clone(), false, false, None),
             SemanticCanvasEvent::OpenInspectorAndFocusPrompt(target) => {
                 (target.clone(), true, false, None)
@@ -4518,6 +4998,14 @@ fn mention_target(source: &app::MentionSource) -> Option<MentionTarget> {
             Some(MentionTarget::Asset(path))
         }
         app::MentionSource::Template { .. } => None,
+    }
+}
+
+fn trash_shortcut_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘⇧R"
+    } else {
+        "Ctrl+Shift+R"
     }
 }
 
@@ -5080,6 +5568,31 @@ impl Render for WorkspaceShell {
         let tab_bar = self.tab_bar(cx);
         let columns = self.columns(window, cx);
         let muted = theme.colors.text.muted;
+        let trash_status_tooltip = SharedString::from(
+            t!(
+                "workspace.status.trash_tooltip",
+                shortcut = trash_shortcut_label()
+            )
+            .into_owned(),
+        );
+        let status_button_height = scaled(theme.style.layout.workspace_status_bar_height, cx);
+        let trash_status_button = selected_control(
+            action_button("workspace-trash", true, cx)
+                .ghost()
+                .icon(concept(Concept::Delete))
+                .accessibility_label(trash_status_tooltip.clone())
+                .tooltip(trash_status_tooltip)
+                .h(status_button_height)
+                .min_w(status_button_height)
+                .px_0()
+                .when(self.trash_count > 0, |button| {
+                    button.child(CountBadge::new(self.trash_count).id("workspace-trash-count"))
+                })
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_trash(window, cx))),
+            self.trash_open,
+            cx,
+        )
+        .into_any_element();
         let status_bar = h_flex()
             .h(theme.style.layout.workspace_status_bar_height)
             .flex_shrink_0()
@@ -5100,7 +5613,8 @@ impl Render for WorkspaceShell {
                     .when(self.mini_player.read(cx).visible(cx), |row| {
                         row.child(div().min_w_0().w(px(260.)).child(self.mini_player.clone()))
                     })
-                    .child(self.task_center.clone()),
+                    .child(self.task_center.clone())
+                    .child(trash_status_button),
             )
             .child(
                 h_flex()

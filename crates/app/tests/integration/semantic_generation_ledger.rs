@@ -256,9 +256,13 @@ async fn create_project(
 }
 
 async fn write_node(handle: &AppHandle, node: &str, prompt: &str) {
+    write_named_node(handle, node, node, prompt).await;
+}
+
+async fn write_named_node(handle: &AppHandle, node: &str, name: &str, prompt: &str) {
     let epoch = handle.project_epoch().expect("epoch");
     let xml = format!(
-        "<image-gen id=\"{node}\" name=\"{node}\"><params provider=\"{PROVIDER}\" model=\"{MODEL}\" /><prompt>{prompt}</prompt></image-gen>"
+        "<image-gen id=\"{node}\" name=\"{name}\"><params provider=\"{PROVIDER}\" model=\"{MODEL}\" /><prompt>{prompt}</prompt></image-gen>"
     );
     let path = WorkspacePath::parse(&format!("canvases/main/nodes/{node}.xml")).expect("node path");
     let expected = handle
@@ -420,6 +424,100 @@ fn candidate_hash(record: &serde_json::Value) -> String {
         .as_str()
         .expect("candidate hash")
         .to_owned()
+}
+
+fn ambiguous_record(
+    source: &serde_json::Value,
+    task: &TaskId,
+    node: &str,
+    created_at_milliseconds: i64,
+    error_code: &str,
+    remote_id: Option<&str>,
+) -> serde_json::Value {
+    let mut record = source.clone();
+    record["taskId"] = serde_json::Value::String(task.as_str().to_owned());
+    record["node"] = serde_json::Value::String(node.to_owned());
+    record["state"] = serde_json::Value::String("resultUnknown".to_owned());
+    record["errorCode"] = serde_json::Value::String(error_code.to_owned());
+    record["dismissed"] = serde_json::Value::Bool(false);
+    record["createdAtMilliseconds"] = serde_json::json!(created_at_milliseconds);
+    record["updatedAtMilliseconds"] = serde_json::json!(created_at_milliseconds);
+    record["candidates"] = serde_json::json!([]);
+    let checkpoint = match remote_id {
+        Some(remote_id) => serde_json::json!({
+            "version": 1,
+            "providerId": PROVIDER,
+            "adapterIdentity": "scripted-ledger-1",
+            "connectionRevision": "revision",
+            "stage": "accepted",
+            "providerData": { "remoteId": remote_id }
+        }),
+        None => serde_json::json!({
+            "version": 1,
+            "providerId": PROVIDER,
+            "adapterIdentity": "scripted-ledger-1",
+            "connectionRevision": "revision",
+            "stage": "prepared"
+        }),
+    };
+    record["checkpoint"] = checkpoint;
+    record
+}
+
+fn completed_record(
+    source: &serde_json::Value,
+    task: &TaskId,
+    node: &str,
+    state: &str,
+    created_at_milliseconds: i64,
+) -> serde_json::Value {
+    let mut record = source.clone();
+    record["taskId"] = serde_json::Value::String(task.as_str().to_owned());
+    record["node"] = serde_json::Value::String(node.to_owned());
+    record["state"] = serde_json::Value::String(state.to_owned());
+    record["dismissed"] = serde_json::Value::Bool(false);
+    record["errorCode"] = serde_json::Value::Null;
+    record["createdAtMilliseconds"] = serde_json::json!(created_at_milliseconds);
+    record["updatedAtMilliseconds"] = serde_json::json!(created_at_milliseconds);
+    record["candidates"] = serde_json::json!([]);
+    record
+}
+
+async fn reopen_project(handle: &AppHandle, directory: &Path) {
+    handle.close_project().await.expect("close project");
+    handle
+        .open_project(ProjectLocation::new(directory.to_path_buf()))
+        .await
+        .expect("reopen project");
+}
+
+async fn baseline_record(
+    handle: &AppHandle,
+    provider: &Arc<ScriptedLedgerProvider>,
+    task: &TaskId,
+    bytes: &[u8],
+) -> serde_json::Value {
+    provider.push_generate(GenerateAction::Complete(bytes.to_vec()));
+    handle
+        .semantic_generation_execute_media_for_test(node_key(NODE), task.clone(), image_request())
+        .await
+        .expect("baseline generation");
+    record_value(handle, task).await
+}
+
+async fn baseline_record_for_node(
+    handle: &AppHandle,
+    provider: &Arc<ScriptedLedgerProvider>,
+    node: &str,
+    task: &TaskId,
+    bytes: &[u8],
+) -> serde_json::Value {
+    provider.push_generate(GenerateAction::Complete(bytes.to_vec()));
+    handle
+        .semantic_generation_execute_media_for_test(node_key(node), task.clone(), image_request())
+        .await
+        .expect("baseline generation");
+    record_value(handle, task).await
 }
 
 #[tokio::test]
@@ -625,11 +723,7 @@ async fn candidate_arrival_is_durable_and_never_changes_results() {
             .is_some_and(|path| path.starts_with(".openflow/trash/files/"))
     );
     let pending = trash_page(&handle).await;
-    assert_eq!(pending.entries().len(), 1);
-    assert_eq!(
-        pending.entries()[0].reason(),
-        TrashReason::CandidateNotAdopted
-    );
+    assert!(pending.is_empty());
     assert_eq!(
         handle
             .semantic_candidate_takes(node.clone())
@@ -964,12 +1058,310 @@ async fn reopening_a_project_reports_interrupted_attempts_as_unknown() {
         panic!("interrupted attempt must recover as result unknown");
     };
     assert_eq!(error.code().as_str(), "providers.result_unknown");
-    assert_eq!(recovered.task_type(), TaskType::Other);
+    assert_eq!(recovered.task_type(), TaskType::ImageGeneration);
+    assert_eq!(recovered.name(), "hero");
     assert_eq!(
         recovered.source().project_id(),
         handle.open_project_id(),
         "recovered snapshot belongs to the reopened project"
     );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn recovery_reclassifies_pre_acceptance_rejections_as_failed() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "reclassify").await;
+    write_node(&handle, NODE, "rate limited prompt").await;
+    let baseline_task = TaskId::new();
+    let baseline =
+        baseline_record(&handle, &provider, &baseline_task, b"baseline rejection image").await;
+    let rejected_task = TaskId::new();
+    let rejected = ambiguous_record(
+        &baseline,
+        &rejected_task,
+        NODE,
+        now_milliseconds(),
+        "providers.rate_limited",
+        None,
+    );
+    write_record_value(&handle, &rejected_task, rejected).await;
+    reopen_project(&handle, &directory).await;
+    assert!(
+        handle.task(&rejected_task).is_none(),
+        "reclassified record must not surface"
+    );
+    let stored = record_value(&handle, &rejected_task).await;
+    assert_eq!(stored["state"], "failed");
+    assert_eq!(stored["errorCode"], "providers.rate_limited");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn recovery_surfaces_accepted_remote_records_with_generation_identity() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "identity").await;
+    write_named_node(&handle, NODE, "Hero shot", "hero prompt").await;
+    let baseline_task = TaskId::new();
+    let baseline =
+        baseline_record(&handle, &provider, &baseline_task, b"accepted identity image").await;
+    let accepted_task = TaskId::new();
+    let accepted = ambiguous_record(
+        &baseline,
+        &accepted_task,
+        NODE,
+        now_milliseconds().saturating_add(10),
+        "providers.result_unknown",
+        Some("job-42"),
+    );
+    write_record_value(&handle, &accepted_task, accepted).await;
+    let unaccepted_task = TaskId::new();
+    let unaccepted = ambiguous_record(
+        &baseline,
+        &unaccepted_task,
+        NODE,
+        now_milliseconds().saturating_add(20),
+        "providers.result_unknown",
+        None,
+    );
+    write_record_value(&handle, &unaccepted_task, unaccepted).await;
+    let accepted_rejection_task = TaskId::new();
+    let accepted_rejection = ambiguous_record(
+        &baseline,
+        &accepted_rejection_task,
+        NODE,
+        now_milliseconds().saturating_add(30),
+        "providers.rate_limited",
+        Some("job-rate-limited"),
+    );
+    write_record_value(&handle, &accepted_rejection_task, accepted_rejection).await;
+    reopen_project(&handle, &directory).await;
+
+    let snapshot = handle.task(&accepted_task).expect("accepted snapshot");
+    let TaskState::ResultUnknown(error) = snapshot.state() else {
+        panic!("accepted record must surface as result unknown");
+    };
+    assert_eq!(error.code().as_str(), "providers.result_unknown");
+    assert!(matches!(
+        error.params().get("remote_id"),
+        Some(app::ParamValue::Text(value)) if value.as_str() == "job-42"
+    ));
+    assert_eq!(snapshot.task_type(), TaskType::ImageGeneration);
+    assert_eq!(snapshot.name(), "Hero shot");
+    assert_eq!(
+        snapshot.source().node().map(|node| node.as_str()),
+        Some(NODE)
+    );
+    assert_eq!(snapshot.source().node_label(), Some("Hero shot"));
+    assert_eq!(snapshot.source().project_id(), handle.open_project_id());
+
+    let unaccepted_snapshot = handle.task(&unaccepted_task).expect("unaccepted snapshot");
+    let TaskState::ResultUnknown(unaccepted_error) = unaccepted_snapshot.state() else {
+        panic!("unaccepted record must surface as result unknown");
+    };
+    assert!(unaccepted_error.params().get("remote_id").is_none());
+    assert_eq!(unaccepted_snapshot.task_type(), TaskType::ImageGeneration);
+
+    let accepted_rejection_snapshot = handle
+        .task(&accepted_rejection_task)
+        .expect("accepted rejection stays under review");
+    let TaskState::ResultUnknown(accepted_rejection_error) = accepted_rejection_snapshot.state()
+    else {
+        panic!("accepted rejection must stay under review");
+    };
+    assert!(matches!(
+        accepted_rejection_error.params().get("remote_id"),
+        Some(app::ParamValue::Text(value)) if value.as_str() == "job-rate-limited"
+    ));
+    let stored = record_value(&handle, &accepted_rejection_task).await;
+    assert_eq!(stored["state"], "resultUnknown");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn recovery_dismisses_records_superseded_by_newer_ready_or_adopted_records() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "superseded-recovery").await;
+    write_node(&handle, NODE, "superseded prompt").await;
+    let baseline_task = TaskId::new();
+    let baseline =
+        baseline_record(&handle, &provider, &baseline_task, b"superseded baseline").await;
+    std::fs::remove_file(task_path(&directory, &baseline_task)).expect("remove baseline record");
+    let now = now_milliseconds();
+    let stale_task = TaskId::new();
+    let stale = ambiguous_record(
+        &baseline,
+        &stale_task,
+        NODE,
+        now.saturating_sub(10_000),
+        "providers.result_unknown",
+        None,
+    );
+    write_record_value(&handle, &stale_task, stale).await;
+    let adopted_task = TaskId::new();
+    let adopted = completed_record(&baseline, &adopted_task, NODE, "adopted", now);
+    write_record_value(&handle, &adopted_task, adopted).await;
+    reopen_project(&handle, &directory).await;
+
+    assert!(handle.task(&stale_task).is_none());
+    let stored = record_value(&handle, &stale_task).await;
+    assert_eq!(stored["dismissed"], true);
+    assert_eq!(stored["state"], "resultUnknown");
+    assert!(handle.task(&adopted_task).is_none());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn in_session_ready_dismisses_older_ambiguous_records_and_removes_their_tasks() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "superseded-session").await;
+    write_node(&handle, NODE, "in session prompt").await;
+    write_node(&handle, "other", "other prompt").await;
+    let baseline_task = TaskId::new();
+    let baseline = baseline_record_for_node(
+        &handle,
+        &provider,
+        "other",
+        &baseline_task,
+        b"other node baseline",
+    )
+    .await;
+    let stale_task = TaskId::new();
+    let stale = ambiguous_record(
+        &baseline,
+        &stale_task,
+        NODE,
+        now_milliseconds().saturating_sub(10_000),
+        "providers.result_unknown",
+        Some("job-old"),
+    );
+    write_record_value(&handle, &stale_task, stale).await;
+    reopen_project(&handle, &directory).await;
+    assert!(handle.task(&stale_task).is_some());
+
+    let ready_task = TaskId::new();
+    provider.push_generate(GenerateAction::Complete(b"fresh image".to_vec()));
+    let takes = handle
+        .semantic_generation_execute_media_for_test(
+            node_key(NODE),
+            ready_task.clone(),
+            image_request(),
+        )
+        .await
+        .expect("new generation becomes ready");
+    assert_eq!(takes.len(), 1);
+    assert!(handle.task(&stale_task).is_none());
+    let stale_stored = record_value(&handle, &stale_task).await;
+    assert_eq!(stale_stored["dismissed"], true);
+    let ready_stored = record_value(&handle, &ready_task).await;
+    assert_eq!(ready_stored["state"], "ready");
+    assert_ne!(ready_stored["dismissed"], true);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn in_session_adoption_dismisses_older_ambiguous_records() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (_, _) = create_project(&handle, &temp, "superseded-adoption").await;
+    write_node(&handle, NODE, "adoption prompt").await;
+    let baseline_task = TaskId::new();
+    let baseline =
+        baseline_record(&handle, &provider, &baseline_task, b"adoption baseline").await;
+    let ready_task = TaskId::new();
+    provider.push_generate(GenerateAction::Complete(b"adoption candidate".to_vec()));
+    let takes = handle
+        .semantic_generation_execute_media_for_test(
+            node_key(NODE),
+            ready_task.clone(),
+            image_request(),
+        )
+        .await
+        .expect("new generation becomes ready");
+    let ready_record = record_value(&handle, &ready_task).await;
+    let created_at = ready_record["createdAtMilliseconds"]
+        .as_i64()
+        .expect("created time");
+    let stale_task = TaskId::new();
+    let stale = ambiguous_record(
+        &baseline,
+        &stale_task,
+        NODE,
+        created_at.saturating_sub(1),
+        "providers.result_unknown",
+        None,
+    );
+    write_record_value(&handle, &stale_task, stale).await;
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(epoch, node_key(NODE), takes[0].id().clone()),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("adopt fresh candidate");
+    let stored = record_value(&handle, &stale_task).await;
+    assert_eq!(stored["dismissed"], true);
+    let adopted = record_value(&handle, &ready_task).await;
+    assert_eq!(adopted["state"], "adopted");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn dismissing_a_review_task_persists_and_is_validated() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "dismiss").await;
+    write_node(&handle, NODE, "dismiss prompt").await;
+    let baseline_task = TaskId::new();
+    let baseline =
+        baseline_record(&handle, &provider, &baseline_task, b"dismiss baseline").await;
+    let task = TaskId::new();
+    let accepted = ambiguous_record(
+        &baseline,
+        &task,
+        NODE,
+        now_milliseconds().saturating_add(10),
+        "providers.result_unknown",
+        Some("job-dismiss"),
+    );
+    write_record_value(&handle, &task, accepted).await;
+    reopen_project(&handle, &directory).await;
+    assert!(handle.task(&task).is_some());
+
+    handle
+        .dismiss_generation_task(task.clone())
+        .await
+        .expect("dismiss review task");
+    assert!(handle.task(&task).is_none());
+    let stored = record_value(&handle, &task).await;
+    assert_eq!(stored["dismissed"], true);
+
+    reopen_project(&handle, &directory).await;
+    assert!(handle.task(&task).is_none());
+    let stored = record_value(&handle, &task).await;
+    assert_eq!(stored["dismissed"], true);
+
+    let unknown = handle
+        .dismiss_generation_task(TaskId::new())
+        .await
+        .expect_err("unknown task");
+    assert_eq!(unknown.code().as_str(), "app.not_found");
+    let completed = handle
+        .dismiss_generation_task(baseline_task)
+        .await
+        .expect_err("completed record is not ambiguous");
+    assert_eq!(completed.code().as_str(), "app.task_not_resumable");
     app.shutdown().await.expect("shutdown");
 }
 
@@ -1839,10 +2231,7 @@ async fn text_generation_is_delivered_and_adopted_through_the_model_stream() {
         takes[0].preview(),
         CandidateTakePreview::Text { excerpt, .. } if excerpt == "the written line"
     ));
-    assert!(trash_page(&handle).await.entries().iter().any(|entry| {
-        entry.reason() == TrashReason::CandidateNotAdopted
-            && entry.original_path().as_str().ends_with("-0.md")
-    }));
+    assert!(trash_page(&handle).await.is_empty());
     handle
         .adopt_semantic_take(
             AdoptSemanticTake::new(
@@ -2406,5 +2795,604 @@ async fn legacy_checkpoint_with_empty_identity_resumes_without_resubmitting() {
     assert_eq!(recovered.len(), 1);
     assert_eq!(provider.generate_calls(), before_generate + 1);
     assert_eq!(provider.resume_calls(), resume_calls_before + 1);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn discarding_a_candidate_hides_it_and_lists_it_in_trash() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"discard me".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "discard-candidate").await;
+    write_node(&handle, NODE, "discard prompt").await;
+    let node = node_key(NODE);
+    let task = TaskId::new();
+    let takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), task.clone(), image_request())
+        .await
+        .expect("execute");
+    assert_eq!(takes.len(), 1);
+    let take_id = takes[0].id().clone();
+    assert!(trash_page(&handle).await.is_empty());
+    let (_, mut events) = handle.subscribe();
+    let epoch = handle.project_epoch().expect("epoch");
+    let report = handle
+        .discard_semantic_takes(
+            app::DiscardSemanticTakes::new(epoch, node.clone(), vec![take_id.clone()]),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("discard");
+    assert_eq!(report.discarded(), std::slice::from_ref(&take_id));
+    assert_eq!(report.trash().len(), 1);
+    assert!(candidate_takes(&handle, node.clone()).await.is_empty());
+    let page = trash_page(&handle).await;
+    assert_eq!(page.entries().len(), 1);
+    let entry = page.entries().first().expect("discarded entry");
+    assert_eq!(entry.id(), &report.trash()[0]);
+    assert_eq!(entry.reason(), TrashReason::CandidateDiscarded);
+    assert_eq!(entry.node(), Some(NODE));
+    assert_eq!(entry.candidate_index(), Some(0));
+    let candidate_key = format!("{}:0", task.as_str());
+    assert_eq!(entry.candidate(), Some(candidate_key.as_str()));
+    let record = record_value(&handle, &task).await;
+    assert_eq!(record["candidates"][0]["discarded"].as_bool(), Some(true));
+    let candidate_path = record["candidates"][0]["path"]
+        .as_str()
+        .expect("candidate path");
+    assert!(directory.join(candidate_path).is_file());
+    let repeated = handle
+        .discard_semantic_takes(
+            app::DiscardSemanticTakes::new(
+                handle.project_epoch().expect("epoch"),
+                node,
+                vec![take_id.clone()],
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("idempotent discard");
+    assert_eq!(repeated.discarded(), std::slice::from_ref(&take_id));
+    assert_eq!(repeated.trash(), report.trash());
+    assert_eq!(trash_page(&handle).await.entries().len(), 1);
+    let mut saw_trash = false;
+    let mut saw_candidates = false;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match events.next().await {
+                Some(AppEventDelivery::Event {
+                    event: AppEvent::ProjectTrashChanged { .. },
+                    ..
+                }) => saw_trash = true,
+                Some(AppEventDelivery::Event {
+                    event:
+                        AppEvent::SemanticCandidatesChanged {
+                            node: event_node,
+                            candidates,
+                            ..
+                        },
+                    ..
+                }) if event_node == node_key(NODE) => {
+                    assert!(candidates.is_empty());
+                    saw_candidates = true;
+                }
+                Some(_) => {}
+                None => break,
+            }
+            if saw_trash && saw_candidates {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("trash and candidate events");
+    assert!(saw_trash);
+    assert!(saw_candidates);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn discarding_an_adopted_candidate_is_rejected() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"keep adopted".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (_, _) = create_project(&handle, &temp, "discard-adopted").await;
+    write_node(&handle, NODE, "adopted prompt").await;
+    let node = node_key(NODE);
+    let takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
+        .await
+        .expect("execute");
+    assert_eq!(takes.len(), 1);
+    let take_id = takes[0].id().clone();
+    let task = take_id.task().clone();
+    adopt_candidate(&handle, node.clone(), take_id.clone()).await;
+    let error = handle
+        .discard_semantic_takes(
+            app::DiscardSemanticTakes::new(
+                handle.project_epoch().expect("epoch"),
+                node.clone(),
+                vec![take_id.clone()],
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("adopted candidate cannot be discarded");
+    assert_eq!(error.code().as_str(), "app.candidate_adopted");
+    assert!(trash_page(&handle).await.is_empty());
+    let takes = candidate_takes(&handle, node.clone()).await;
+    assert_eq!(takes.len(), 1);
+    assert!(takes[0].is_adopted());
+    let record = record_value(&handle, &task).await;
+    assert_ne!(record["candidates"][0]["discarded"].as_bool(), Some(true));
+    let unknown = handle
+        .discard_semantic_takes(
+            app::DiscardSemanticTakes::new(
+                handle.project_epoch().expect("epoch"),
+                node,
+                vec![app::CandidateTakeId::new(TaskId::new(), 0)],
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("unknown take");
+    assert_eq!(unknown.code().as_str(), "app.not_found");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn restoring_a_discarded_candidate_returns_it_to_the_strip_unchanged() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"restore me".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "restore-candidate").await;
+    write_node(&handle, NODE, "restore prompt").await;
+    let node = node_key(NODE);
+    let takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
+        .await
+        .expect("execute");
+    assert_eq!(takes.len(), 1);
+    let take_id = takes[0].id().clone();
+    let task = take_id.task().clone();
+    let original_path = takes[0]
+        .media_path()
+        .expect("take media path")
+        .to_owned();
+    assert!(original_path.starts_with(".openflow/trash/files/"));
+    let report = handle
+        .discard_semantic_takes(
+            app::DiscardSemanticTakes::new(
+                handle.project_epoch().expect("epoch"),
+                node.clone(),
+                vec![take_id.clone()],
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("discard");
+    assert!(candidate_takes(&handle, node.clone()).await.is_empty());
+    let trash_id = report.trash().first().expect("trash id").clone();
+    let mut record = record_value(&handle, &task).await;
+    record["candidates"][0]["expiresAtMilliseconds"] = serde_json::json!(1);
+    write_record_value(&handle, &task, record).await;
+    let before_restore = now_milliseconds();
+    handle
+        .restore_trashed_media(trash_id)
+        .await
+        .expect("restore candidate");
+    let takes = candidate_takes(&handle, node.clone()).await;
+    assert_eq!(takes.len(), 1);
+    assert_eq!(takes[0].id(), &take_id);
+    assert_eq!(takes[0].media_path(), Some(original_path.as_str()));
+    assert_eq!(
+        std::fs::read(directory.join(&original_path)).expect("candidate bytes"),
+        b"restore me".to_vec()
+    );
+    let expiry = takes[0]
+        .trash_expires_at_milliseconds()
+        .expect("fresh expiry");
+    let expected = before_restore + 7 * 24 * 60 * 60 * 1000;
+    assert!((expiry - expected).abs() < 60_000);
+    let record = record_value(&handle, &task).await;
+    assert_eq!(record["candidates"][0]["discarded"].as_bool(), Some(false));
+    assert_eq!(
+        record["candidates"][0]["path"].as_str(),
+        Some(original_path.as_str())
+    );
+    let stored_expiry = record["candidates"][0]["expiresAtMilliseconds"]
+        .as_i64()
+        .expect("stored expiry");
+    assert!((stored_expiry - expected).abs() < 60_000);
+    assert!(trash_page(&handle).await.is_empty());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn restoring_an_orphaned_candidate_copies_it_to_a_unique_output() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"orphan bytes".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "restore-orphan").await;
+    write_node(&handle, NODE, "orphan prompt").await;
+    let node = node_key(NODE);
+    let takes = handle
+        .semantic_generation_execute_media_for_test(node, TaskId::new(), image_request())
+        .await
+        .expect("execute");
+    assert_eq!(takes.len(), 1);
+    let task = takes[0].id().task().clone();
+    let node_path =
+        WorkspacePath::parse(&format!("canvases/main/nodes/{NODE}.xml")).expect("node path");
+    let revision = handle
+        .semantic_source_revision(&node_path)
+        .expect("revision lookup")
+        .expect("node revision");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(handle.project_epoch().expect("epoch"))
+                .with_patch(ProjectPatch::delete(node_path, revision)),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("delete node");
+    let page = trash_page(&handle).await;
+    assert_eq!(page.entries().len(), 1);
+    let entry = page.entries().first().expect("orphan entry");
+    assert_eq!(entry.reason(), TrashReason::CandidateNotAdopted);
+    assert_eq!(entry.node(), Some(NODE));
+    let file_name = entry
+        .original_path()
+        .as_str()
+        .rsplit('/')
+        .next()
+        .expect("file name")
+        .to_owned();
+    let (stem, extension) = file_name.rsplit_once('.').expect("extension");
+    let outputs = directory.join("media/outputs");
+    std::fs::create_dir_all(&outputs).expect("outputs");
+    std::fs::write(outputs.join(&file_name), b"existing original").expect("existing original");
+    std::fs::write(
+        outputs.join(format!("{stem}-1.{extension}")),
+        b"existing first",
+    )
+    .expect("existing first");
+    let entry_id = entry.id().clone();
+    let report = handle
+        .restore_trash_entries(vec![entry_id.clone()])
+        .await
+        .expect("restore orphan");
+    assert_eq!(report.outcomes().len(), 1);
+    let expected_path = format!("media/outputs/{stem}-2.{extension}");
+    match report.outcomes().first().expect("outcome") {
+        app::TrashRestoreOutcome::ToPath { entry, path } => {
+            assert_eq!(entry, &entry_id);
+            assert_eq!(path.as_str(), expected_path.as_str());
+        }
+        other => panic!("unexpected restore outcome: {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read(directory.join(&expected_path)).expect("restored bytes"),
+        b"orphan bytes".to_vec()
+    );
+    assert_eq!(
+        std::fs::read(outputs.join(&file_name)).expect("original kept"),
+        b"existing original".to_vec()
+    );
+    assert!(trash_page(&handle).await.is_empty());
+    let record = record_value(&handle, &task).await;
+    assert!(
+        record["candidates"]
+            .as_array()
+            .is_some_and(|candidates| candidates.is_empty())
+    );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn restoring_other_entries_moves_them_back_and_isolates_failures() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let (_, directory) = common::create_semantic_project(&handle, &temp, "restore-other").await;
+    let media = b"manual media bytes".to_vec();
+    let media_path = WorkspacePath::parse("media/imports/manual.png").expect("path");
+    handle
+        .commit_project_edit(
+            ProjectTransaction::new(handle.project_epoch().expect("epoch")).with_patch(
+                ProjectPatch::write(media_path.clone(), media.clone(), None),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("write media");
+    let moved = handle
+        .trash_media(
+            app::MediaTrashRequest::new().with_candidate(app::MediaTrashCandidate::new(
+                media_path.clone(),
+                FileRevision::from_bytes(&media),
+                TrashReason::Manual,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("trash media");
+    assert_eq!(moved.entries().len(), 1);
+    let entry_id = moved.entries()[0].id().clone();
+    let unknown =
+        app::TrashId::parse("00000000-0000-7000-8000-000000000000").expect("unknown trash id");
+    let report = handle
+        .restore_trash_entries(vec![unknown.clone(), entry_id.clone()])
+        .await
+        .expect("restore entries");
+    assert_eq!(report.outcomes().len(), 2);
+    match report.outcomes().first().expect("failed outcome") {
+        app::TrashRestoreOutcome::Failed { entry, error } => {
+            assert_eq!(entry, &unknown);
+            assert_eq!(error.code().as_str(), "project_model.media_purged");
+        }
+        other => panic!("unexpected first outcome: {other:?}"),
+    }
+    match report.outcomes().get(1).expect("second outcome") {
+        app::TrashRestoreOutcome::ToPath { entry, path } => {
+            assert_eq!(entry, &entry_id);
+            assert_eq!(path, &media_path);
+        }
+        other => panic!("unexpected second outcome: {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read(directory.join(media_path.as_str())).expect("restored media"),
+        media
+    );
+    assert!(trash_page(&handle).await.is_empty());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn purge_everything_only_removes_listed_trash_entries() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"discarded candidate".to_vec()));
+    provider.push_generate(GenerateAction::Complete(b"pending candidate".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "purge-listed").await;
+    write_node(&handle, NODE, "purge prompt").await;
+    let node = node_key(NODE);
+    let first_task = TaskId::new();
+    let first_takes = handle
+        .semantic_generation_execute_media_for_test(
+            node.clone(),
+            first_task.clone(),
+            image_request(),
+        )
+        .await
+        .expect("first execute");
+    let second_task = TaskId::new();
+    let second_takes = handle
+        .semantic_generation_execute_media_for_test(
+            node.clone(),
+            second_task.clone(),
+            image_request(),
+        )
+        .await
+        .expect("second execute");
+    let first_take_id = first_takes[0].id().clone();
+    let second_take_id = second_takes[0].id().clone();
+    let discard_report = handle
+        .discard_semantic_takes(
+            app::DiscardSemanticTakes::new(
+                handle.project_epoch().expect("epoch"),
+                node.clone(),
+                vec![first_take_id],
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("discard first");
+    let listed_id = discard_report.trash().first().expect("listed id").clone();
+    let page = trash_page(&handle).await;
+    assert_eq!(page.entries().len(), 1);
+    assert_eq!(page.entries()[0].id(), &listed_id);
+    let mut hidden_id = None;
+    for entry in std::fs::read_dir(directory.join(".openflow/trash/entries")).expect("entry dir") {
+        let entry = entry.expect("entry");
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let Some(stem) = name.strip_suffix(".json") else {
+            continue;
+        };
+        let id = app::TrashId::parse(stem).expect("trash id");
+        if id != listed_id {
+            hidden_id = Some(id);
+        }
+    }
+    let hidden_id = hidden_id.expect("hidden pending entry");
+    let project = handle.project_epoch().expect("epoch").project().clone();
+    let approval = app::TrashPurgeApproval::new(
+        project,
+        vec![listed_id.clone(), hidden_id],
+        page.digest(),
+    );
+    let report = handle
+        .purge_project_trash(approval)
+        .expect("purge handle")
+        .result()
+        .await
+        .expect("purge");
+    assert_eq!(report.purged(), std::slice::from_ref(&listed_id));
+    assert!(report.retained().is_empty());
+    assert!(trash_page(&handle).await.is_empty());
+    let first_record = record_value(&handle, &first_task).await;
+    assert!(
+        first_record["candidates"]
+            .as_array()
+            .is_some_and(|candidates| candidates.is_empty())
+    );
+    let second_record = record_value(&handle, &second_task).await;
+    assert!(
+        second_record["candidates"]
+            .as_array()
+            .is_some_and(|candidates| candidates.len() == 1)
+    );
+    let takes = candidate_takes(&handle, node.clone()).await;
+    assert_eq!(takes.len(), 1);
+    assert_eq!(takes[0].id(), &second_take_id);
+    let second_path = second_record["candidates"][0]["path"]
+        .as_str()
+        .expect("second path");
+    assert!(directory.join(second_path).is_file());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn discarding_and_restoring_a_text_candidate_follows_the_same_rules() {
+    let harness = TestAppHarness::start().await.expect("start harness");
+    let handle = harness.handle();
+    let scripted = Arc::new(ScriptedTextProvider::new());
+    scripted.push_step(ScriptedTextStep::events(vec![
+        TextEvent::TextDelta {
+            block_id: "block-1".to_owned(),
+            text: "text candidate line".to_owned(),
+        },
+        TextEvent::Finished {
+            reason: FinishReason::Stop,
+        },
+    ]));
+    harness.install_text_provider(scripted);
+    let temp = tempfile::tempdir().expect("temp");
+    let (directory, _) = create_project(&handle, &temp, "trash-text").await;
+    write_text_node(&handle, "line").await;
+    let node = node_key("line");
+    let takes = handle
+        .semantic_generation_execute_text_for_test(
+            node.clone(),
+            TaskId::new(),
+            "write a line".to_owned(),
+            "scripted-text".to_owned(),
+            "text-1".to_owned(),
+        )
+        .await
+        .expect("text generation");
+    assert_eq!(takes.len(), 1);
+    let take_id = takes[0].id().clone();
+    let task = take_id.task().clone();
+    let report = handle
+        .discard_semantic_takes(
+            app::DiscardSemanticTakes::new(
+                handle.project_epoch().expect("epoch"),
+                node.clone(),
+                vec![take_id.clone()],
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("discard text");
+    assert_eq!(report.discarded(), std::slice::from_ref(&take_id));
+    assert!(candidate_takes(&handle, node.clone()).await.is_empty());
+    let page = trash_page(&handle).await;
+    assert_eq!(page.entries().len(), 1);
+    let entry = page.entries().first().expect("text entry");
+    assert_eq!(entry.reason(), TrashReason::CandidateDiscarded);
+    assert_eq!(entry.candidate_index(), Some(0));
+    assert!(
+        entry
+            .original_path()
+            .as_str()
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.ends_with("-0.md"))
+    );
+    let record = record_value(&handle, &task).await;
+    let original_path = record["candidates"][0]["path"]
+        .as_str()
+        .expect("text path")
+        .to_owned();
+    assert!(directory.join(&original_path).is_file());
+    let entry_id = entry.id().clone();
+    let restored = handle
+        .restore_trash_entries(vec![entry_id.clone()])
+        .await
+        .expect("restore text");
+    match restored.outcomes().first().expect("outcome") {
+        app::TrashRestoreOutcome::ToCandidates {
+            entry: restored_entry,
+            node: outcome_node,
+        } => {
+            assert_eq!(restored_entry, &entry_id);
+            assert_eq!(outcome_node, &node);
+        }
+        other => panic!("unexpected restore outcome: {other:?}"),
+    }
+    let takes = candidate_takes(&handle, node.clone()).await;
+    assert_eq!(takes.len(), 1);
+    assert_eq!(takes[0].id(), &take_id);
+    assert!(matches!(
+        takes[0].preview(),
+        CandidateTakePreview::Text { excerpt, .. } if excerpt == "text candidate line"
+    ));
+    assert!(takes[0].media_path().is_none());
+    let record = record_value(&handle, &task).await;
+    assert_eq!(record["candidates"][0]["discarded"].as_bool(), Some(false));
+    assert_eq!(
+        record["candidates"][0]["path"].as_str(),
+        Some(original_path.as_str())
+    );
+    assert!(directory.join(&original_path).is_file());
+    assert!(trash_page(&handle).await.is_empty());
+    harness.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn expired_hidden_pending_candidates_are_purged_on_open() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    provider.push_generate(GenerateAction::Complete(b"expire pending".to_vec()));
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "expire-pending").await;
+    write_node(&handle, NODE, "expire prompt").await;
+    let node = node_key(NODE);
+    let takes = handle
+        .semantic_generation_execute_media_for_test(node.clone(), TaskId::new(), image_request())
+        .await
+        .expect("execute");
+    assert_eq!(takes.len(), 1);
+    let task = takes[0].id().task().clone();
+    assert!(trash_page(&handle).await.is_empty());
+    let candidate_path = record_value(&handle, &task).await["candidates"][0]["path"]
+        .as_str()
+        .expect("candidate path")
+        .to_owned();
+    assert!(directory.join(&candidate_path).is_file());
+    handle.close_project().await.expect("close");
+    let entry_path = std::fs::read_dir(directory.join(".openflow/trash/entries"))
+        .expect("entry dir")
+        .map(|entry| entry.expect("entry").path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".json"))
+        })
+        .expect("trash entry");
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&entry_path).expect("entry")).expect("record");
+    record["removed_at"] = serde_json::Value::String("2020-01-01T00:00:00Z".to_owned());
+    std::fs::write(&entry_path, serde_json::to_vec(&record).expect("encode")).expect("write");
+    handle
+        .open_project(ProjectLocation::new(directory.clone()))
+        .await
+        .expect("reopen");
+    assert!(trash_page(&handle).await.is_empty());
+    assert!(!entry_path.exists());
+    assert!(!directory.join(&candidate_path).exists());
+    assert!(candidate_takes(&handle, node).await.is_empty());
+    let record = record_value(&handle, &task).await;
+    assert!(
+        record["candidates"]
+            .as_array()
+            .is_some_and(|candidates| candidates.is_empty())
+    );
     app.shutdown().await.expect("shutdown");
 }

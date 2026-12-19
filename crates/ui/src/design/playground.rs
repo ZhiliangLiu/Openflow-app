@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use app::AssetType;
 
@@ -30,6 +31,8 @@ use super::icons::{Concept, concept};
 use super::media::cache::ThumbnailPresentation;
 use super::media::compare::{CompareMode, CompareState, CompareView};
 use super::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
+use super::media::playback::{PlaybackOrigin, PlaybackSource};
+use super::media::video::VideoPlayer;
 use super::row::navigation_profile;
 use super::toast::{Toast, ToastLayer};
 use super::{
@@ -49,6 +52,7 @@ use super::{
     StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, SwitchField,
     TableColumn, TableRow, TaskCenterButton, TextStateSwap, TextareaField, ThemePreview,
     TabItem, Tabs, TabsVariant, ToggleChip, ToggleGroup, ToolbarSeparator, ReferenceChip,
+    TrashCard, TrashCardThumbnail,
     action_button, action_button_sized, category_name, completion,
     diagnostic_message, list_row, selected_control, typography,
 };
@@ -168,7 +172,9 @@ pub enum StoryId {
     Dialog,
     OverlayPanel,
     MediaFrame,
+    TrashCard,
     CompareView,
+    VideoPlayer,
     HeroAndBrand,
     GenerativeAndCelebration,
     Icons,
@@ -557,6 +563,15 @@ pub const CATALOG: &[StoryEntry] = &[
         icon: Concept::Image,
     },
     StoryEntry {
+        id: StoryId::TrashCard,
+        name: "TrashCard",
+        category: StoryCategory::MediaAndBrand,
+        origin: ComponentOrigin::Custom,
+        module_path: "design::trash_card::TrashCard",
+        summary: "Trash thumbnail card with selection ring, hover actions, audio waveform and file tiles.",
+        icon: Concept::Delete,
+    },
+    StoryEntry {
         id: StoryId::CompareView,
         name: "CompareView",
         category: StoryCategory::MediaAndBrand,
@@ -564,6 +579,15 @@ pub const CATALOG: &[StoryEntry] = &[
         module_path: "design::media::compare::CompareView",
         summary: "Drag the divider, double-click it to center it, or select a split point.",
         icon: Concept::Image,
+    },
+    StoryEntry {
+        id: StoryId::VideoPlayer,
+        name: "VideoPlayer",
+        category: StoryCategory::MediaAndBrand,
+        origin: ComponentOrigin::Custom,
+        module_path: "design::media::video::VideoPlayer",
+        summary: "Single-stream video player with transport controls and optional clip boundary markers on the timeline.",
+        icon: Concept::Video,
     },
     StoryEntry {
         id: StoryId::HeroAndBrand,
@@ -845,6 +869,7 @@ struct PlaygroundProps {
     media_backdrop: MediaBackdrop,
     media_filmstrip: bool,
     media_viewer: bool,
+    video_markers: bool,
     hero_variant: HeroHeaderVariant,
     hero_wash: bool,
     hero_art: bool,
@@ -974,6 +999,7 @@ impl Default for PlaygroundProps {
             media_backdrop: MediaBackdrop::Checker,
             media_filmstrip: true,
             media_viewer: false,
+            video_markers: true,
             hero_variant: HeroHeaderVariant::Display,
             hero_wash: true,
             hero_art: true,
@@ -1003,6 +1029,7 @@ pub struct ComponentGalleryView {
     split_state_v: Entity<ResizableState>,
     compare_state: Entity<CompareState>,
     compare_images: Vec<(MediaItem, ThumbnailPresentation)>,
+    demo_video: Entity<VideoPlayer>,
     overlay_focus: FocusHandle,
     mention_candidates: Vec<MentionCandidate>,
     mention_state: MentionState,
@@ -1055,6 +1082,16 @@ impl ComponentGalleryView {
             )
         });
         let compare_state = cx.new(CompareState::new);
+        let demo_video = cx.new(|cx| {
+            VideoPlayer::new(
+                "demo-video-player",
+                PlaybackSource::new("/openflow/gallery/demo.mp4").origin(PlaybackOrigin::Card),
+                window,
+                cx,
+            )
+            .loop_(false)
+            .markers(demo_video_markers(true))
+        });
         let compare_images = crate::bench_fixtures::snapshot_media_items(2)
             .into_iter()
             .filter_map(|item| {
@@ -1139,6 +1176,7 @@ impl ComponentGalleryView {
             split_state_v: cx.new(|_| ResizableState::default()),
             compare_state,
             compare_images,
+            demo_video,
             overlay_focus: cx.focus_handle(),
             mention_candidates,
             mention_state,
@@ -1159,6 +1197,11 @@ impl ComponentGalleryView {
         if self.active != id {
             self.active = id;
             self.props = PlaygroundProps::default();
+            if id == StoryId::VideoPlayer {
+                let markers = demo_video_markers(true);
+                self.demo_video
+                    .update(cx, |player, cx| player.set_markers(markers, cx));
+            }
             self.refresh_mentions(cx);
         }
     }
@@ -1168,6 +1211,9 @@ impl ComponentGalleryView {
         if self.active == StoryId::CompareView {
             self.compare_state.update(cx, CompareState::reset);
         }
+        let markers = demo_video_markers(true);
+        self.demo_video
+            .update(cx, |player, cx| player.set_markers(markers, cx));
         self.demo_search
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.demo_input.update(cx, |state, cx| {
@@ -3248,6 +3294,109 @@ impl ComponentGalleryView {
                     .paint_size(Some(tile_size))
                     .into_any_element()
             }
+            StoryId::TrashCard => {
+                let state = p.media_state.to_state();
+                let cards = [
+                    (
+                        "trash-demo-image",
+                        TrashCardThumbnail::image(MediaSource::Placeholder(state.clone())),
+                        "Rainy doorway · #2",
+                        "Discarded · Cleans in 3 days",
+                        false,
+                        p.selected,
+                    ),
+                    (
+                        "trash-demo-video",
+                        TrashCardThumbnail::video(MediaSource::Placeholder(state)).duration(
+                            Some(std::time::Duration::from_secs(10)),
+                        ),
+                        "doorway.mp4",
+                        "Replaced · Cleans in 1 day",
+                        true,
+                        false,
+                    ),
+                    (
+                        "trash-demo-audio",
+                        TrashCardThumbnail::audio()
+                            .duration(Some(std::time::Duration::from_secs(42))),
+                        "theme.wav",
+                        "Moved to trash · Cleans in 6 days",
+                        false,
+                        false,
+                    ),
+                    (
+                        "trash-demo-file",
+                        TrashCardThumbnail::file(
+                            AssetType::Document,
+                            Some(SharedString::from("MD")),
+                        ),
+                        "story-notes.md",
+                        "Moved to trash · Cleans soon",
+                        true,
+                        false,
+                    ),
+                ];
+                let mut grid = v_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .items_start()
+                    .gap(theme.style.space.section_gap);
+                for (id, thumbnail, title, caption, warning, selected) in cards {
+                    let event_name = SharedString::from(format!("{id} actions"));
+                    grid = grid.child(
+                        div().w(px(220.)).child(
+                            TrashCard::new(id, thumbnail, title, caption)
+                                .with_size(p.size)
+                                .selected(selected)
+                                .busy(p.disabled)
+                                .caption_warning(warning)
+                                .restore_label("Restore")
+                                .more_label("More actions")
+                                .preview_label("Preview")
+                                .delete_label("Delete permanently")
+                                .disabled_reason("Wait for the current trash action to finish")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.props.click_count += 1;
+                                    this.props.last_event = SharedString::from("TrashCard selected");
+                                    cx.notify();
+                                }))
+                                .on_restore({
+                                    let event_name = event_name.clone();
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.props.click_count += 1;
+                                        this.props.last_event = event_name.clone();
+                                        cx.notify();
+                                    })
+                                })
+                                .on_preview({
+                                    let event_name = event_name.clone();
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.props.click_count += 1;
+                                        this.props.last_event = event_name.clone();
+                                        cx.notify();
+                                    })
+                                })
+                                .on_delete(cx.listener(move |this, _, _, cx| {
+                                    this.props.click_count += 1;
+                                    this.props.last_event = event_name.clone();
+                                    cx.notify();
+                                })),
+                        ),
+                    );
+                }
+                grid.child(
+                    div().w(px(220.)).child(
+                        TrashCard::new(
+                            "trash-demo-skeleton",
+                            TrashCardThumbnail::skeleton(),
+                            "",
+                            "",
+                        )
+                        .with_size(p.size),
+                    ),
+                )
+                .into_any_element()
+            }
             StoryId::CompareView => {
                 let [(before, before_image), (after, after_image)] = self.compare_images.as_slice()
                 else {
@@ -3268,6 +3417,11 @@ impl ComponentGalleryView {
                     )
                     .into_any_element()
             }
+            StoryId::VideoPlayer => div()
+                .w(px(600.))
+                .h(px(320.))
+                .child(self.demo_video.clone())
+                .into_any_element(),
             StoryId::HeroAndBrand => {
                 let mut hero = HeroHeader::new("demo-hero", "Welcome back to Openflow")
                     .variant(p.hero_variant)
@@ -4572,6 +4726,15 @@ impl ComponentGalleryView {
                     },
                 ),
             ],
+            StoryId::TrashCard => vec![
+                self.bool_control_row("Selected", "prop-trash-selected", p.selected, cx, |p, v| {
+                    p.selected = v;
+                }),
+                self.bool_control_row("Busy", "prop-trash-busy", p.disabled, cx, |p, v| {
+                    p.disabled = v;
+                }),
+                self.size_control_row("prop-trash-size", cx),
+            ],
             StoryId::MediaFrame => vec![
                 self.bool_control_row(
                     "show_state_copy",
@@ -4652,6 +4815,20 @@ impl ComponentGalleryView {
                             }))
                     }),
                 ),
+            )],
+            StoryId::VideoPlayer => vec![self.prop_row(
+                "Markers",
+                SwitchField::new("prop-video-markers", p.video_markers)
+                    .accessibility_label("Markers")
+                    .divider(false)
+                    .with_size(Size::Small)
+                    .on_change(cx.listener(|this, checked, _, cx| {
+                        this.props.video_markers = *checked;
+                        let markers = demo_video_markers(*checked);
+                        this.demo_video
+                            .update(cx, |player, cx| player.set_markers(markers, cx));
+                        cx.notify();
+                    })),
             )],
             StoryId::HeroAndBrand => vec![
                 self.bool_control_row(
@@ -4872,6 +5049,14 @@ fn system_mode(appearance: WindowAppearance) -> ResolvedMode {
     match appearance {
         WindowAppearance::Light | WindowAppearance::VibrantLight => ResolvedMode::Light,
         WindowAppearance::Dark | WindowAppearance::VibrantDark => ResolvedMode::Dark,
+    }
+}
+
+fn demo_video_markers(enabled: bool) -> Vec<Duration> {
+    if enabled {
+        vec![Duration::new(3, 0), Duration::new(7, 0)]
+    } else {
+        Vec::new()
     }
 }
 

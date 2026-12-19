@@ -17,6 +17,12 @@ assemble_film.action.preview:
 assemble_film.action.stop_preview:
   en: 'Stop preview'
   zh-CN: '停止预览'
+assemble_film.action.cancel:
+  en: 'Cancel'
+  zh-CN: '取消'
+assemble_film.action.retry:
+  en: 'Retry'
+  zh-CN: '重试'
 assemble_film.action.reveal:
   en: 'Show in Finder'
   zh-CN: '在 Finder 中显示'
@@ -42,8 +48,35 @@ assemble_film.disabled.no_selection:
   en: 'Select at least one clip'
   zh-CN: '请至少选择一个片段'
 assemble_film.preview.position:
-  en: 'Clip %{index} of %{count}: %{title}'
-  zh-CN: '第 %{index}/%{count} 段：%{title}'
+  en: 'Clip %{index} of %{count} · %{title}'
+  zh-CN: '第 %{index}/%{count} 段 · %{title}'
+assemble_film.preview.preparing:
+  en: 'Preparing preview %{percent}'
+  zh-CN: '正在准备预览 %{percent}'
+assemble_film.preview.stale:
+  en: 'Selection changed'
+  zh-CN: '选择已更改'
+assemble_film.preview.regenerate:
+  en: 'Regenerate preview'
+  zh-CN: '重新生成预览'
+assemble_film.preview.ffmpeg_fallback:
+  en: 'Install or set FFmpeg in Settings for seamless preview'
+  zh-CN: '安装或在设置中指定 FFmpeg 以使用无缝预览'
 assemble_film.toast_saved:
   en: 'Film saved: %{path}'
   zh-CN: '成片已保存：%{path}'
+assemble_film.action.render:
+  en: 'Render'
+  zh-CN: '渲染'
+assemble_film.action.insert_title_card:
+  en: 'Insert title card after'
+  zh-CN: '在其后插入字幕卡'
+assemble_film.clip.more:
+  en: 'More actions'
+  zh-CN: '更多操作'
+assemble_film.missing.not_rendered:
+  en: 'Not rendered yet'
+  zh-CN: '尚未渲染'
+assemble_film.insert_title_card.failed:
+  en: 'Couldn’t insert a title card after this clip.'
+  zh-CN: '无法在此片段后插入字幕卡。'

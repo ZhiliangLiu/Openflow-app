@@ -548,7 +548,8 @@ impl DocumentPanel {
                 | AppStateEvent::PluginSettingsChanged { .. }
                 | AppStateEvent::PluginNodeStatusChanged { .. }
                 | AppStateEvent::UpdateChanged
-                | AppStateEvent::SessionOpenRequested => {}
+                | AppStateEvent::SessionOpenRequested
+                | AppStateEvent::OpenGenerationNode => {}
             },
         );
         panel._subscriptions.push(state_subscription);

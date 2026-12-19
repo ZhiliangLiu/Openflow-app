@@ -203,6 +203,18 @@ canvas.semantic.node_menu.arrange_grid:
 canvas.semantic.arrange:
   en: 'Arrange canvas'
   zh-CN: '排列画布'
+canvas.semantic.notice.assistant_skipped_positions:
+  en: "The Assistant just changed this canvas; some positions weren't saved."
+  zh-CN: 'AI 助手刚修改了这个画布，部分位置没有保存'
+canvas.semantic.notice.change_not_applied:
+  en: "The Assistant just changed this canvas. Your last change wasn't applied."
+  zh-CN: 'AI 助手刚修改了这个画布，你上一次的修改没有生效。'
+canvas.semantic.notice.arrange_stale:
+  en: 'The Assistant just changed this canvas; arrange again to include the new nodes.'
+  zh-CN: 'AI 助手刚修改了这个画布，请重新排列以包含新节点。'
+canvas.semantic.notice.arrange_again:
+  en: 'Arrange again'
+  zh-CN: '重新排列'
 canvas.semantic.scene_unavailable:
   en: 'Scene editing is not available yet.'
   zh-CN: '场景编辑暂不可用。'
@@ -313,9 +325,12 @@ canvas.semantic.video_wire.frame_group:
 canvas.semantic.video_wire.order_group:
   en: 'Order only (no frame passed)'
   zh-CN: '仅排序（不传画面）'
-canvas.semantic.video_wire.first_from_last_recommended:
-  en: 'First frame ← Previous last frame (#last) · Recommended'
-  zh-CN: '首帧 ← 上一镜尾帧（#last）· 推荐'
+canvas.semantic.video_wire.reference_from_last:
+  en: 'Reference image ← Previous last frame (#last) · For cuts'
+  zh-CN: '参考图 ← 上一镜尾帧（#last）· 切镜时用'
+canvas.semantic.video_wire.first_from_last:
+  en: 'First frame ← Previous last frame (#last) · Seamless continuation'
+  zh-CN: '首帧 ← 上一镜尾帧（#last）· 同机位无缝续拍'
 canvas.semantic.video_wire.first_from_first:
   en: 'First frame ← Previous first frame (#first)'
   zh-CN: '首帧 ← 上一镜首帧（#first）'

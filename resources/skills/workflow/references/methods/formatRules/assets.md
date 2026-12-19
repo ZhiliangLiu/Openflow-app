@@ -1,23 +1,24 @@
 # Asset image prompt structure
 
-Prompt templates and slots for asset images (character sheets, scene images, prop sheets) and the style confirmation image. This file covers only templates and slots, not which things should become assets. The templates below are shown in English; in a Chinese-language project, write the filled prompt in Chinese while keeping the same slots, placeholders and order.
+Prompt templates and slots for asset images (character sheets, scene images, prop sheets) and the style confirmation image; not for deciding which things become assets. Templates are shown in English—in a Chinese-language project, fill them in Chinese with the same slots, placeholders, and order.
 
 ## 1. General conventions
 
 | Item | Rule |
 |---|---|
-| Style | Start the prompt with the semantic style reference — `@{<style-id>}`, or `@{<style-id>/<variant>}` for an image-type variant — that this image needs ([style selection](#style-selection-by-image-type)); the compiler expands the style entity's description and binds its style image when available. Never paste the style text or use a canvas style node. When a file holds several images, every image repeats its own semantic reference, and do not write "same as above" |
-| Placeholders | `{…}` is required; for lines marked "fill only when there is a real reference", delete the entire line when there is no reference |
-| References | Semantic `@{...}` references to Library entities, variants, or same-canvas nodes; never documents or document sections. Write only references that actually exist. Never hand-write model-native markers |
-| Generation parameters | Model, ratio, and resolution are set on the platform; choose reference mode according to actual capability |
-| Text and annotations | Apart from actual text or patterns the story needs to keep, write no explanatory text, watermarks, or dimension annotations |
-| Numbers in the image | Write phone numbers, license plates, house numbers, building numbers, and tracking numbers according to the story, in the same form as the asset table and script |
-| Single-episode characters | Create images only for single-episode characters who appear in more than two segments; include the episode number in the name (for example "Customer - Episode 1") and do not create a Library entity for them |
-| Length | One asset, one goal; about 150–300 Chinese characters in a Chinese-language project (use the equivalent concise length in other languages) |
+| Style | Start with the semantic style reference—`@{<style-id>}`, or `@{<style-id>/<variant>}` for an image-type variant—that this image needs ([style selection](#style-selection-by-image-type)); the compiler expands the style description and binds its style image when available. Never paste style text or use a canvas style node. In a file with several images, every image repeats its own semantic reference; no "same as above" |
+| Placeholders | `{…}` is required; delete any line marked "fill only when there is a real reference" when there is no reference |
+| References | Semantic `@{...}` references to Library entities, variants, or same-canvas nodes; never documents or sections. Only existing references; never hand-write model-native markers |
+| Wording | Literal visual language only: shape, proportion, colour, material, texture, light, surface; no metaphors, similes, idioms, chengyu, or literary epithets; a noun appears only when that object belongs in frame; replace abstract quality words with concrete light, lens, or material choices. See the image-prompting literal visual language table |
+| Generation parameters | Model, ratio, resolution are platform settings; choose reference mode by actual capability |
+| Text and annotations | Apart from actual text or patterns the story needs, write no explanatory text, watermarks, or dimension annotations |
+| Numbers in the image | Phone numbers, license plates, house numbers, building numbers, tracking numbers follow the story, in the same form as the asset table and script |
+| Single-episode characters | Only single-episode characters appearing in more than two segments get images; include the episode number in the name (e.g. "Customer - Episode 1") and create no Library entity |
+| Length | One asset, one goal; about 150–300 Chinese characters in a Chinese-language project (equivalent concise length elsewhere) |
 
 ### Style selection by image type
 
-The style text is frozen in a Library style entity (`entities/<style-id>.xml`), one axis per line. Select the axes this image must deliver; if the style entity has a variant holding those lines, reference `@{<style-id>/<variant>}`. When only the default variant exists, reference `@{<style-id>#desc}` for description text or `@{<style-id>}` when the style image should also bind. When the stored text is a paragraph, treat each sentence as a line. Match the line prefixes to the axis names in [determining the style](../../globalStyle.md) section 1; when there are no prefixes, match by content. This table is a selection key, not prompt text: take the style from the Library style entity, never from here.
+Style text is frozen in a Library style entity (`entities/<style-id>.xml`), one axis per line. Select the axes this image delivers; if a variant holds those lines, reference `@{<style-id>/<variant>}`; with only the default variant, use `@{<style-id>#desc}` for description text or `@{<style-id>}` when the style image should also bind. A paragraph counts as one line per sentence. Match line prefixes to the axis names in [determining the style](../../globalStyle.md) section 1, or match by content when there are no prefixes. This table selects; it is not prompt text—take style from the Library style entity, never from here.
 
 | Image type | Style axes | Basis |
 |---|---|---|
@@ -28,9 +29,7 @@ The style text is frozen in a Library style entity (`entities/<style-id>.xml`), 
 | Retouch | None | The four-line template already names what stays; a style reference only makes the model resample (section 6) |
 | Style confirmation image | All lines | It is the style sample itself ([determining the style](../../globalStyle.md) 8) |
 
-For a type not listed, select the axes by what the image must deliver, using the Basis column as the rule; do not copy a whole row when only part of it applies. Do not fall back to the whole block.
-
-When the stored text has no axis names, match each line to the axes by what it describes. When a stored style line covers more than one axis, keep the whole line: never cut a sentence down to a smaller axis.
+For an unlisted type, select axes by what the image must deliver using the Basis column; do not copy a whole row when only part applies or fall back to the whole block. When stored text has no axis names, match each line by what it describes; when one line covers more than one axis, keep the whole line rather than cutting it to a smaller axis.
 
 ## 2. Layout (default when creating new)
 
@@ -45,7 +44,7 @@ Prefer confirmed layouts and old images that are good enough. Multiple views alw
 ## 3. Character reference sheet
 
 ```text
-{style reference}Character reference sheet, the same character as {name, identity or species, age or growth stage}.
+{style reference}Character reference sheet, the same character as {identity or species, age or growth stage, build}.
 Appearance anchors: {outline, build, head features, skin or fur, color scheme, clothing and necessary identifying objects}.
 Arranged horizontally in one frame: head close-up, front full body, right-side 90° full body, back full body.
 Identity and state consistent across views, full-body scale consistent, {applicable body structure} fully preserved, no cropping, no overlap.
@@ -56,7 +55,7 @@ Preserve confirmed clothing, emblems and any necessary text or patterns; no stor
 
 | No. | Slot | Content |
 |---|---|---|
-| 1 | Style + identity | Style reference (`@{<style-id>}` or variant); name, identity or species, age or growth stage |
+| 1 | Style + identity | Style reference (`@{<style-id>}` or variant); identity or species, age or growth stage, build (no character name) |
 | 2 | Appearance anchors | Outline, build, head features, skin or fur, color scheme, clothing, necessary identifying objects |
 | 3 | Layout | Four views arranged horizontally |
 | 4 | Consistency | Consistent identity and state, consistent full-body scale, complete body structure, no cropping or overlap |
@@ -64,7 +63,7 @@ Preserve confirmed clothing, emblems and any necessary text or patterns; no stor
 | 6 | Reference (conditional) | Semantic reference (`@{<entity-id>}`) source, items changed, items preserved |
 | 7 | Preserve and exclude | Preserve clothing and emblems; exclude story scene, extra characters, held props, explanatory text, watermark |
 
-Layout constraints: the close-up keeps the complete head down to around the collarbone; the three full-body views keep the top of the head, body, limbs, and feet, without cropping the head, body, or feet; views do not occlude one another. When both a blank-expression and a smiling close-up are needed, produce a separate image and write "the same teeth and jaw".
+Layout constraints: close-up keeps the complete head down to around the collarbone; the three full-body views keep top of head, body, limbs, and feet without cropping; views do not occlude one another. If both blank-expression and smiling close-ups are needed, make a separate image and write "the same teeth and jaw".
 
 ## 4. Scene main view
 
@@ -86,7 +85,7 @@ Single-frame main view, wide 3/4 view, {observation height and direction}, clear
 | 5 | View | 3/4 view, observation height and direction; exclude people, human shadows, story animals, story actions, annotations |
 | 6 | Reference (conditional) | Layout and materials kept from `@{<location-id>}`; time of day, state, or viewpoint changed |
 
-One image, one location; when a location is too wide, write "this image shows only this part of it". When a four-direction reference sheet is needed, follow the layout the user has confirmed.
+One image, one location; when a location is too wide, write "this image shows only this part of it". For a four-direction reference sheet, follow the layout the user confirmed.
 
 ## 5. Prop assets
 
@@ -108,11 +107,11 @@ No people, hands, extra objects or story background; {actual text to preserve: e
 | 5 | Reference (conditional) | Structure kept from `@{<prop-id>}`; state changed |
 | 6 | Exclusions and text | No people, hands, extra objects, or story background; give exact text copy or write blank |
 
-A detail close-up enlarges only structures that actually exist; the prop is placed on its own, without people, arms, or a holding pose.
+A detail close-up enlarges only structures that actually exist; the prop stands alone, without people, arms, or a holding pose.
 
 ## 6. Variants and retouching
 
-A **variant** follows the corresponding asset template: reference the actual image of the most recent state with `@{<entity-id>/<variant>}`; put unchanged items in the preserved list, including still-valid injuries and damage from earlier; put the changed part, clothing, object, or state in the changed list. When the base image is missing, state "reference pending" and do not pretend to do image-to-image.
+A **variant** follows its asset template: reference the actual image of the most recent state with `@{<entity-id>/<variant>}`; put unchanged items in the preserved list, including still-valid injuries and damage; put clothing, object, or state changes in the changed list. If the base image is missing, state "reference pending" and do not pretend image-to-image.
 
 **Retouching** (change only one place) uses four lines:
 
@@ -123,7 +122,7 @@ Strictly preserve: face and identity, hair, moles and accessory positions, pose,
 Change only {repeat this one place}, everything else exactly the same.
 ```
 
-To change two or more places, or to change composition, identity, or shot size, go back to the corresponding template and rebuild the whole sheet.
+Changing two or more places, or composition, identity, or shot size, goes back to the template and rebuilds the whole sheet.
 
 ## 7. Do not put in the body
 

@@ -339,6 +339,10 @@ impl ScriptedTextStep {
 enum ScriptedMediaGeneration {
     Complete(Result<Vec<GeneratedMedia>, ProviderError>),
     Accepted(String),
+    Gated {
+        release: Arc<tokio::sync::Notify>,
+        outcome: Result<Vec<GeneratedMedia>, ProviderError>,
+    },
 }
 
 pub struct ScriptedMediaProvider {
@@ -387,6 +391,18 @@ impl ScriptedMediaProvider {
             .schema
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(schema);
+        self
+    }
+
+    pub fn with_empty_schema(self, model_id: &str, media_type: MediaType) -> Self {
+        let provider_id = self.descriptor.id.clone();
+        let mut schema =
+            providers::ModelParameterSchema::new(provider_id, model_id, "scripted", media_type);
+        schema.allow_unknown_parameters = true;
+        self.schemas
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(model_id.to_owned(), schema);
         self
     }
 
@@ -455,6 +471,17 @@ impl ScriptedMediaProvider {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .push_back(ScriptedMediaGeneration::Accepted(remote_id.into()));
+    }
+
+    pub fn push_gated_generation(
+        &self,
+        release: Arc<tokio::sync::Notify>,
+        outcome: Result<Vec<GeneratedMedia>, ProviderError>,
+    ) {
+        self.generations
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push_back(ScriptedMediaGeneration::Gated { release, outcome });
     }
 
     pub fn set_resume_pending(&self, pending: bool) {
@@ -560,6 +587,10 @@ impl MediaProviderPlugin for ScriptedMediaProvider {
                 }
                 ScriptedMediaGeneration::Accepted(remote_id) => {
                     Ok(MediaSubmission::Accepted(ProviderTaskData::new(remote_id)))
+                }
+                ScriptedMediaGeneration::Gated { release, outcome } => {
+                    release.notified().await;
+                    outcome.map(MediaSubmission::Complete)
                 }
             }
         })
@@ -978,6 +1009,16 @@ impl TestAppHarness {
 
     pub fn seed_snapshot_tasks(&self) {
         let (source, completed_result) = self.snapshot_activity_source();
+        let generation_source = |label: &str, node: &str| {
+            let source = match NodeId::parse(node) {
+                Ok(node) => source.clone().with_node(node),
+                Err(_) => source.clone(),
+            };
+            source.with_node_label(label)
+        };
+        let accepted_error = AppError::builder(ErrorCode::from_static("providers.result_unknown"))
+            .param("remote_id", "snapshot-remote")
+            .build();
         let snapshots = vec![
             snapshot_task(
                 TaskState::Running,
@@ -1021,7 +1062,73 @@ impl TestAppHarness {
                 TaskType::TextSearch,
                 None,
                 Some(0.45),
-                source,
+                source.clone(),
+                None,
+            ),
+            snapshot_task(
+                TaskState::ResultUnknown(accepted_error),
+                "Hero shot",
+                TaskType::ImageGeneration,
+                None,
+                None,
+                generation_source("Hero shot", "hero"),
+                None,
+            ),
+            snapshot_task(
+                TaskState::ResultUnknown(AppError::new(ErrorCode::from_static(
+                    "providers.result_unknown",
+                ))),
+                "Opening shot",
+                TaskType::VideoGeneration,
+                None,
+                None,
+                generation_source("Opening shot", "opening"),
+                None,
+            ),
+        ];
+        self.handle.state().tasks.seed_snapshot_tasks(snapshots);
+    }
+
+    pub fn seed_task_center_snapshot_tasks(&self) {
+        let (source, _) = self.snapshot_activity_source();
+        let generation_source = |label: &str, node: &str| {
+            let source = match NodeId::parse(node) {
+                Ok(node) => source.clone().with_node(node),
+                Err(_) => source.clone(),
+            };
+            source.with_node_label(label)
+        };
+        let accepted_error = AppError::builder(ErrorCode::from_static("providers.result_unknown"))
+            .param("remote_id", "snapshot-remote")
+            .build();
+        let snapshots = vec![
+            snapshot_task(
+                TaskState::ResultUnknown(accepted_error),
+                "Hero shot",
+                TaskType::ImageGeneration,
+                None,
+                None,
+                generation_source("Hero shot", "hero"),
+                None,
+            ),
+            snapshot_task(
+                TaskState::ResultUnknown(AppError::new(ErrorCode::from_static(
+                    "providers.result_unknown",
+                ))),
+                "Opening shot",
+                TaskType::VideoGeneration,
+                None,
+                None,
+                generation_source("Opening shot", "opening"),
+                None,
+            ),
+            snapshot_task(
+                TaskState::Succeeded,
+                "",
+                TaskType::AssetImport,
+                None,
+                Some(1.0),
+                source.clone(),
                 None,
             ),
         ];
@@ -1067,6 +1174,10 @@ impl TestAppHarness {
 
     pub fn clear_snapshot_tasks(&self) {
         self.handle.state().tasks.clear_snapshot_tasks();
+    }
+
+    pub fn remove_snapshot_task(&self, task: TaskId) -> bool {
+        self.handle.remove_tasks(&[task]) > 0
     }
 
     pub async fn shutdown(mut self) -> Result<FlushOutcome, AppError> {

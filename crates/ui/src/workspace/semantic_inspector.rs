@@ -1,10 +1,12 @@
 use std::cell::Cell;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::base::{ElementExt as _, Selectable as _, h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
@@ -12,6 +14,7 @@ use gpui_kit::component::description_list::{DescriptionItem, DescriptionList};
 use gpui_kit::component::input::{Escape, InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::component::tooltip::Tooltip;
@@ -42,7 +45,7 @@ use crate::canvas::run_bar::{RunBar, outcome_reason};
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::reference_details::AttachedOverlay;
 
-use crate::design::icons::{Concept, concept};
+use crate::design::icons::{Concept, concept, status};
 use crate::design::media::cache::{
     DecodeTier, ImageMetadata, ThumbnailCache, ThumbnailPresentation, ThumbnailRequest,
 };
@@ -60,19 +63,19 @@ use crate::design::media::preview::{
 
 use crate::design::toast::Toast;
 use crate::design::{
-    AppDialog, AppMenu, AppMenuItem, CheckboxField, DialogActions, DialogSize, DialogVariant,
-    Disclosure, EmptyState, EmptyStateVariant, Field, FilterChip, HoldToConfirmButton,
-    IconButton, InlineAlert, InputField, MentionAcceptance, MentionPicker, MentionState,
-    ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent, ScrollRegion, SearchField,
-    SegmentedControl, SegmentedItem, SelectField, SelectTrigger, StatusBadge, StatusDot,
-    StatusTone, Surface, SurfaceVariant, SwitchField, TextareaField, action_button,
-    action_button_sized, apply_mention, apply_reference_edit, check_menu_item,
-    completion_with_recency_in_scope, contain_vertical_scroll, format_diagnostic,
-    format_diagnostic_error, link_button, mention_page_size, mention_refinement_marker,
-    persistent_scroll_handle, recent_mentions, record_recent_mention, canvas_image_candidates,
-    reference_addresses, reference_at_offset, reference_catalog_in_scope,
-    reopen_closed_chip_for_refinement_in_scope, typography, with_description_only,
-    without_document_references,
+    AppDialog, AppMenu, AppMenuItem, CheckboxField, ColorSwatch, DialogActions, DialogSize,
+    DialogVariant, Disclosure, EmptyState, EmptyStateVariant, Field, FieldRow, FilterChip,
+    FormSection, HoldToConfirmButton, IconButton, InlineAlert, InputField, MentionAcceptance,
+    MentionPicker, MentionState, NumberField, ReferenceAnchor, ReferenceDetails,
+    ReferenceDetailsEvent, ScrollRegion, SearchField, SecondTicker, SegmentedControl,
+    SegmentedItem, SelectField, SelectTrigger, StatusBadge, StatusDot, StatusTone, Surface,
+    SurfaceVariant, SwitchField, TextareaField, action_button, action_button_sized, apply_mention,
+    apply_reference_edit, check_menu_item, completion_with_recency_in_scope,
+    contain_vertical_scroll, format_diagnostic, format_diagnostic_error, link_button,
+    mention_page_size, mention_refinement_marker, persistent_scroll_handle, recent_mentions,
+    record_recent_mention, canvas_image_candidates, reference_addresses, reference_at_offset,
+    reference_catalog_in_scope, reopen_closed_chip_for_refinement_in_scope, typography,
+    with_description_only, without_document_references,
 };
 use crate::settings::{SettingsChoice, choice_select, is_select_confirm};
 use crate::state::app_state::MAX_QUEUED_GENERATIONS;
@@ -85,12 +88,18 @@ use crate::workspace::workspace::{InspectorBack, InspectorForward};
 
 const DESCRIPTION_DEBOUNCE: Duration = Duration::from_millis(300);
 const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(250);
+const TITLE_CARD_DEBOUNCE: Duration = Duration::from_millis(300);
 const INSPECTOR_HISTORY_LIMIT: usize = 50;
 const THUMBNAIL_BUDGET: usize = 33_554_432;
 const MEDIA_THUMBNAIL_WIDTH: f32 = 144.;
 const MEDIA_THUMBNAIL_ASPECT: f32 = 1.4;
 const CARD_PREVIEW_WIDTH: f32 = 288.;
 const CARD_PREVIEW_ASPECT: f32 = 1.4;
+const TITLE_CARD_PREVIEW_WIDTH: f32 = 320.;
+const LOCAL_TITLE_CARD_PROVIDER: &str = "openflow-local";
+const LOCAL_TITLE_CARD_MODEL: &str = "title-card";
+const TITLE_CARD_TEXT_PRESETS: [u32; 4] = [0xFFFFFF, 0xF5E6C8, 0xFFD166, 0x111111];
+const TITLE_CARD_BACKGROUND_PRESETS: [u32; 4] = [0x000000, 0x1A1A1A, 0x3B2B20, 0x122033];
 const SHORT_ENUMERATION_CHARS: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +136,28 @@ pub enum SemanticInspectorEvent {
         session: app::SessionFile,
         node: String,
     },
+    OpenTrash,
+    OpenFfmpegSettings,
+}
+
+#[derive(Clone, Debug)]
+struct TitleCardPreviewError {
+    code: String,
+    message: SharedString,
+    detail: Option<SharedString>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct TitleCardPreviewState {
+    path: Option<PathBuf>,
+    loading: bool,
+    error: Option<TitleCardPreviewError>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TitleCardFieldKind {
+    Color,
+    Other,
 }
 
 enum PendingEdit {
@@ -182,7 +213,7 @@ struct SceneCardSelection {
     src: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct MediaGenerationSource {
     provider: Option<String>,
     model: Option<String>,
@@ -398,6 +429,124 @@ fn select_options_changed(
     cached != options || selected != (!current.is_empty()).then_some(current)
 }
 
+fn local_title_card_model(provider: &str, model: &str) -> bool {
+    provider.trim() == LOCAL_TITLE_CARD_PROVIDER && model.trim() == LOCAL_TITLE_CARD_MODEL
+}
+
+fn row_is_local_title_card(row: &app::SymbolRow) -> bool {
+    row.generation_params().is_some_and(|params| {
+        local_title_card_model(
+            params.provider().unwrap_or_default(),
+            params.model().unwrap_or_default(),
+        )
+    })
+}
+
+fn title_card_option_label(key: &str, value: &str) -> String {
+    if key == "fps" {
+        return crate::format::frame_rate(value.parse::<f64>().unwrap_or_default());
+    }
+    let lookup = format!(
+        "title_card.option.{}.{}",
+        key.replace('-', "_"),
+        value.replace('-', "_")
+    );
+    let label = crate::i18n::localize_key(&lookup);
+    if label == lookup || label.contains("translation missing") || label.trim().is_empty() {
+        value.to_owned()
+    } else {
+        label
+    }
+}
+
+fn title_card_aspect_ratio(value: &str) -> f32 {
+    match value.trim() {
+        "9:16" => 9. / 16.,
+        "1:1" => 1.,
+        "4:3" => 4. / 3.,
+        "21:9" => 21. / 9.,
+        "16:9" => 16. / 9.,
+        _ => 16. / 9.,
+    }
+}
+
+fn title_card_hex(value: u32) -> String {
+    format!("#{value:06X}")
+}
+
+fn title_card_color_digits(value: &str) -> Option<&str> {
+    let trimmed = value.trim();
+    let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    (digits.len() == 6 && digits.chars().all(|character| character.is_ascii_hexdigit()))
+        .then_some(digits)
+}
+
+fn parse_title_card_color(value: &str) -> Option<Hsla> {
+    let digits = title_card_color_digits(value)?;
+    crate::state::preferences::parse_hex(digits).map(Into::into)
+}
+
+fn normalize_title_card_color(value: &str) -> Option<String> {
+    let digits = title_card_color_digits(value)?;
+    Some(format!("#{}", digits.to_ascii_uppercase()))
+}
+
+fn title_card_preview_error_opens_settings(code: &str) -> bool {
+    matches!(
+        code,
+        "media.capability_unavailable" | "media.font_unavailable" | "media.drawtext_unavailable"
+    )
+}
+
+fn title_card_field_label_key(key: &str) -> &'static str {
+    match key {
+        "prompt" => "title_card.field.prompt",
+        "layout" => "title_card.field.layout",
+        "font_size" => "title_card.field.font_size",
+        "text_color" => "title_card.field.text_color",
+        "text_style" => "title_card.field.text_style",
+        "text_fade" => "title_card.field.text_fade",
+        "font" => "title_card.field.font",
+        "background" => "title_card.field.background",
+        "fit" => "title_card.field.fit",
+        "look" => "title_card.field.look",
+        "background_color" => "title_card.field.background_color",
+        "motion" => "title_card.field.motion",
+        "duration" => "title_card.field.duration",
+        "fade_in" => "title_card.field.fade_in",
+        "fade_out" => "title_card.field.fade_out",
+        "ratio" => "title_card.field.ratio",
+        "resolution" => "title_card.field.resolution",
+        "fps" => "title_card.field.fps",
+        _ => "title_card.field.font",
+    }
+}
+
+fn title_card_field_label(key: &str) -> SharedString {
+    SharedString::from(
+        t!(title_card_field_label_key(key))
+            .into_owned(),
+    )
+}
+
+fn title_card_labeled_field(
+    key: &str,
+    control: AnyElement,
+    error: Option<SharedString>,
+) -> AnyElement {
+    let mut field = Field::new(title_card_field_label(key));
+    if let Some(error) = error {
+        field = field.error(Some(error));
+    }
+    field.child(control).into_any_element()
+}
+
+fn title_card_source_signature(snapshot: &app::SemanticSnapshot, row: &app::SymbolRow) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    snapshot.text(row.file()).unwrap_or_default().hash(&mut hasher);
+    hasher.finish()
+}
+
 struct ConflictState {
     file: String,
     latest: String,
@@ -581,6 +730,8 @@ pub struct SemanticInspector {
     canvas_media: Vec<CanvasMediaNode>,
     inspector_width: Option<Pixels>,
     window_handle: AnyWindowHandle,
+    elapsed_ticker: SecondTicker,
+    window_active: bool,
     name_input: Entity<InputState>,
     alias_input: Entity<InputState>,
     variant_name_input: Entity<InputState>,
@@ -618,6 +769,15 @@ pub struct SemanticInspector {
     prompt_editor_expanded: bool,
     generation_preview_load: u64,
     preview_timer: Option<Task<()>>,
+    title_card_preview: Option<TitleCardPreviewState>,
+    title_card_preview_cancel: Option<CancellationToken>,
+    title_card_preview_generation: u64,
+    title_card_refresh_token: u64,
+    title_card_refresh_timer: Option<Task<()>>,
+    title_card_source_signature: Option<u64>,
+    title_card_preview_after_save: bool,
+    title_card_preview_requests: u64,
+    title_card_preview_request_seconds: f64,
     generation_schema: Option<app::SemanticModelSchema>,
     generation_param_inputs: BTreeMap<String, Entity<InputState>>,
     _generation_param_subscriptions: Vec<Subscription>,
@@ -907,6 +1067,8 @@ impl SemanticInspector {
                     this.refresh_generation_choices(window, cx);
                 }
                 crate::state::AppStateEvent::TasksUpdated => {
+                    this.sync_generation_ticker(cx);
+                    this.refresh_selected_media_generation(cx);
                     cx.notify();
                 }
                 crate::state::AppStateEvent::ProjectsListChanged
@@ -916,7 +1078,8 @@ impl SemanticInspector {
                 | crate::state::AppStateEvent::TrashChanged
                 | crate::state::AppStateEvent::PluginNodeStatusChanged { .. }
                 | crate::state::AppStateEvent::UpdateChanged
-                | crate::state::AppStateEvent::SessionOpenRequested => {}
+                | crate::state::AppStateEvent::SessionOpenRequested
+                | crate::state::AppStateEvent::OpenGenerationNode => {}
             },
         );
         let observed = cx.observe_in(&app_state, window, |this, _, window, cx| {
@@ -925,6 +1088,13 @@ impl SemanticInspector {
                 this.sync_from_snapshot(window, cx);
             }
         });
+        let activation_subscription = cx.observe_window_activation(window, |this, window, cx| {
+            this.set_window_active(window.is_window_active() && window.is_visible(), cx);
+        });
+        let visibility_subscription = cx.observe_window_visibility(window, |this, _, window, cx| {
+            this.set_window_active(window.is_window_active() && window.is_visible(), cx);
+        });
+        let window_active = window.is_window_active() && window.is_visible();
         let handle = app_state.read(cx).handle().clone();
         let thumbnails = cx.new(|cx| ThumbnailCache::new(handle.clone(), THUMBNAIL_BUDGET, cx));
         let extraction = ExtractionService::ensure(cx, Some(handle));
@@ -947,6 +1117,8 @@ impl SemanticInspector {
             canvas_media: Vec::new(),
             inspector_width: None,
             window_handle: window.window_handle(),
+            elapsed_ticker: SecondTicker::new(),
+            window_active,
             name_input,
             alias_input,
             variant_name_input,
@@ -984,6 +1156,15 @@ impl SemanticInspector {
             prompt_editor_expanded: false,
             generation_preview_load: 0,
             preview_timer: None,
+            title_card_preview: None,
+            title_card_preview_cancel: None,
+            title_card_preview_generation: 0,
+            title_card_refresh_token: 0,
+            title_card_refresh_timer: None,
+            title_card_source_signature: None,
+            title_card_preview_after_save: false,
+            title_card_preview_requests: 0,
+            title_card_preview_request_seconds: 0.0,
             generation_schema: None,
             generation_param_inputs: BTreeMap::new(),
             _generation_param_subscriptions: Vec::new(),
@@ -1054,9 +1235,15 @@ impl SemanticInspector {
                 inputs_frame_subscription,
                 state_subscription,
                 observed,
+                activation_subscription,
+                visibility_subscription,
                 reference_details_subscription,
             ],
         };
+        inspector
+            ._subscriptions
+            .push(cx.on_release(|inspector, _| inspector.elapsed_ticker.stop()));
+        inspector.sync_generation_ticker(cx);
         inspector.refresh_generation_choices(window, cx);
         inspector
     }
@@ -1092,6 +1279,9 @@ impl SemanticInspector {
     }
 
     fn toggle_prompt_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_title_card_recipe() {
+            return;
+        }
         if self.prompt_help_bar.is_some() {
             self.close_prompt_help(Some(window), cx);
             return;
@@ -1119,11 +1309,13 @@ impl SemanticInspector {
         let app_state = self.app_state.clone();
         let prefs = self.prefs.clone();
         let bar_node = node.clone();
+        let bar_scope = row.scope().clone();
         let bar = cx.new(|cx| {
             PromptHelpBar::new(
                 app_state,
                 prefs,
                 bar_node,
+                bar_scope,
                 node_name,
                 live_prompt,
                 canvas,
@@ -1432,6 +1624,7 @@ impl SemanticInspector {
             }
             SemanticInspectorTarget::Address(_) => return,
         }
+        self.sync_generation_ticker(cx);
         cx.notify();
     }
 
@@ -1604,14 +1797,10 @@ impl SemanticInspector {
     }
 
     fn refresh_media_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_selected_media_generation(cx);
         let Some(CanvasCardSelection::Media(card)) = &mut self.canvas_card else {
             return;
         };
-        let app_state = self.app_state.clone();
-        card.generation = card
-            .workspace_path
-            .as_ref()
-            .and_then(|path| generation_source_for_media(app_state.read(cx), path));
         let Some(path) = card.workspace_path.clone() else {
             cx.notify();
             return;
@@ -1619,6 +1808,20 @@ impl SemanticInspector {
         let cached = card.details.clone();
         self.load_media_details(path, cached, window, cx);
         cx.notify();
+    }
+
+    fn refresh_selected_media_generation(&mut self, cx: &mut Context<Self>) {
+        let Some(CanvasCardSelection::Media(card)) = &mut self.canvas_card else {
+            return;
+        };
+        let Some(path) = card.workspace_path.as_ref() else {
+            return;
+        };
+        let next = generation_source_for_media(self.app_state.read(cx), path);
+        if card.generation != next {
+            card.generation = next;
+            cx.notify();
+        }
     }
 
     fn load_media_details(
@@ -1803,6 +2006,7 @@ impl SemanticInspector {
         self.renaming = false;
         self.rename_error = None;
         self.sync_from_snapshot(window, cx);
+        self.sync_generation_ticker(cx);
         cx.notify();
     }
 
@@ -1864,6 +2068,7 @@ impl SemanticInspector {
         });
         self.set_description("", window, cx);
         self.reset_thumbnails(cx);
+        self.sync_generation_ticker(cx);
         cx.notify();
     }
 
@@ -1875,6 +2080,7 @@ impl SemanticInspector {
     fn reset_generation_form(&mut self) {
         self.generation_preview_load = self.generation_preview_load.wrapping_add(1);
         self.preview_timer = None;
+        self.clear_title_card_preview();
         self.generation_node = None;
         self.generation_recipe = None;
         self.generation_preview = None;
@@ -2257,6 +2463,7 @@ impl SemanticInspector {
         let Some(state) = self.scratch_generation.take() else {
             return;
         };
+        self.sync_generation_ticker(cx);
         self.cancel_scratch_task(&state, cx);
         let handle = self.app_state.read(cx).handle().clone();
         if handle.project_epoch().is_err() {
@@ -2314,9 +2521,20 @@ impl SemanticInspector {
             .read(cx)
             .semantic_snapshot()
             .and_then(|snapshot| Self::scratch_entity_target(&snapshot, &entity, &variant));
+        let inspector_weak = cx.weak_entity();
         candidate_strip.update(cx, |strip, cx| {
             strip.set_source_entity_hint(Some((entity.clone(), variant.clone())), cx);
             strip.set_scratch_entity_target(target, cx);
+            strip.set_open_trash_handler(
+                move |_, cx| {
+                    if let Some(inspector) = inspector_weak.upgrade() {
+                        inspector.update(cx, |_, cx| {
+                            cx.emit(SemanticInspectorEvent::OpenTrash);
+                        });
+                    }
+                },
+                cx,
+            );
         });
         self.scratch_generation = Some(ScratchGenerationState {
             entity,
@@ -2330,6 +2548,7 @@ impl SemanticInspector {
             busy: false,
             error: None,
         });
+        self.sync_generation_ticker(cx);
     }
 
     fn generate_image_for_selected_entity(
@@ -2553,7 +2772,7 @@ impl SemanticInspector {
             let cancelling = snapshot.cancellation_requested();
             return Some(GenerationRunStatus {
                 status,
-                elapsed: snapshot.elapsed(std::time::Instant::now()),
+                elapsed: snapshot.elapsed(cx.background_executor().now()),
                 progress,
                 stage,
                 cancellable: !cancelling,
@@ -2799,8 +3018,9 @@ impl SemanticInspector {
         cx.notify();
     }
 
-    pub(crate) fn scratch_generation_moved(&mut self) {
+    pub(crate) fn scratch_generation_moved(&mut self, cx: &mut Context<Self>) {
         self.scratch_generation = None;
+        self.sync_generation_ticker(cx);
     }
 
     pub(crate) fn scratch_generation_failed(
@@ -2851,7 +3071,7 @@ impl SemanticInspector {
         let Ok(node_id) = SymbolId::parse(&node_address) else {
             return;
         };
-        let node_key = self.app_state.read(cx).node_key(&node_id);
+        let node_key = self.generation_node_key(&node_id, cx);
         if snapshot.core().output_media_in(&node_key).is_none() {
             return;
         }
@@ -3039,6 +3259,378 @@ impl SemanticInspector {
         self.generation_param_inputs
             .get(key)
             .map(|input| input.read(cx).value().to_string())
+    }
+
+    pub fn title_card_preview_requests(&self) -> u64 {
+        self.title_card_preview_requests
+    }
+
+    pub fn title_card_preview_loading(&self) -> bool {
+        self.title_card_preview
+            .as_ref()
+            .is_some_and(|preview| preview.loading)
+    }
+
+    pub fn title_card_preview_error_code(&self) -> Option<&str> {
+        self.title_card_preview
+            .as_ref()
+            .and_then(|preview| preview.error.as_ref())
+            .map(|error| error.code.as_str())
+    }
+
+    pub fn title_card_preview_request_seconds(&self) -> f64 {
+        self.title_card_preview_request_seconds
+    }
+
+    pub fn title_card_preview_path(&self) -> Option<&Path> {
+        self.title_card_preview
+            .as_ref()
+            .and_then(|preview| preview.path.as_deref())
+    }
+
+    pub fn title_card_preview_frame_ready(&self, window: &Window, cx: &App) -> bool {
+        let Some(request) = self.title_card_preview_request(window, cx) else {
+            return false;
+        };
+        self.thumbnails
+            .read(cx)
+            .presentation(&request)
+            .image()
+            .is_some()
+    }
+
+    pub fn generation_prompt_focused(&self, window: &Window, cx: &App) -> bool {
+        self.prompt_editor
+            .as_ref()
+            .is_some_and(|editor| editor.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    pub fn render_selected_generation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.generate_selected(window, cx);
+    }
+
+    pub fn apply_title_card_preview_error(
+        &mut self,
+        error: &app::AppError,
+        cx: &mut Context<Self>,
+    ) {
+        self.cancel_title_card_preview_request();
+        let localized = crate::i18n::localize_error(error);
+        let state = self.title_card_preview.get_or_insert_with(TitleCardPreviewState::default);
+        state.loading = false;
+        state.error = Some(TitleCardPreviewError {
+            code: localized.code,
+            message: SharedString::from(localized.message),
+            detail: localized.external_quote.map(SharedString::from),
+        });
+        cx.notify();
+    }
+
+    fn is_title_card_recipe(&self) -> bool {
+        self.generation_recipe.as_ref().is_some_and(|recipe| {
+            local_title_card_model(recipe.provider(), recipe.model())
+        })
+    }
+
+    fn title_card_schema_field(&self, key: &str) -> Option<&app::SemanticModelParameter> {
+        self.generation_schema
+            .as_ref()?
+            .parameters()
+            .iter()
+            .find(|field| field.key() == key)
+    }
+
+    fn title_card_input(&self, key: &str) -> Option<Entity<InputState>> {
+        self.generation_param_inputs.get(key).cloned()
+    }
+
+    fn title_card_current_value(&self, key: &str, cx: &App) -> String {
+        if let Some(input) = self.generation_param_inputs.get(key) {
+            return input.read(cx).value().trim().to_owned();
+        }
+        if let Some((_, value)) = self
+            .generation_recipe
+            .as_ref()
+            .and_then(|recipe| recipe.params().iter().find(|(name, _)| name == key))
+        {
+            return value.clone();
+        }
+        if key == "ratio" {
+            return self.title_card_default_ratio(cx);
+        }
+        self.title_card_schema_field(key)
+            .and_then(|field| field.default_value())
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    fn title_card_default_ratio(&self, cx: &App) -> String {
+        self.app_state
+            .read(cx)
+            .semantic_snapshot()
+            .map(|snapshot| {
+                snapshot
+                    .manifest()
+                    .creative_defaults()
+                    .aspect_ratio()
+                    .to_owned()
+            })
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "16:9".to_owned())
+    }
+
+    fn title_card_ratio_value(&self, cx: &App) -> String {
+        let value = self.title_card_current_value("ratio", cx);
+        if value.is_empty() {
+            self.title_card_default_ratio(cx)
+        } else {
+            value
+        }
+    }
+
+    fn title_card_aspect(&self, cx: &App) -> f32 {
+        title_card_aspect_ratio(&self.title_card_ratio_value(cx))
+    }
+
+    fn title_card_preview_at_seconds(&self, cx: &App) -> f64 {
+        let duration = self
+            .title_card_current_value("duration", cx)
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or(5.0);
+        (duration / 2.0).min(1.0)
+    }
+
+    fn title_card_field_error(
+        &self,
+        key: &str,
+        value: &str,
+        error_kind: TitleCardFieldKind,
+        cx: &App,
+    ) -> Option<SharedString> {
+        if error_kind == TitleCardFieldKind::Color && normalize_title_card_color(value).is_none() {
+            return Some(SharedString::from(
+                t!("title_card.color.invalid").into_owned(),
+            ));
+        }
+        let field = self.title_card_schema_field(key)?;
+        (!parameter_value_compatible(field, value))
+            .then(|| SharedString::from(parameter_invalid_message(field, value)))
+    }
+
+    fn title_card_values_valid(&self, cx: &App) -> bool {
+        let Some(schema) = self.generation_schema.as_ref() else {
+            return true;
+        };
+        for field in schema.parameters() {
+            let Some(input) = self.generation_param_inputs.get(field.key()) else {
+                continue;
+            };
+            let value = input.read(cx).value();
+            if matches!(field.key(), "text_color" | "background_color")
+                && normalize_title_card_color(&value).is_none()
+            {
+                return false;
+            }
+            if !parameter_value_compatible(field, &value) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn title_card_preview_request(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<ThumbnailRequest> {
+        let path = self.title_card_preview.as_ref()?.path.as_ref()?.clone();
+        if self
+            .title_card_preview
+            .as_ref()
+            .is_some_and(|preview| preview.error.is_some())
+        {
+            return None;
+        }
+        let node = self.generation_node.as_deref().unwrap_or_default();
+        let item = MediaItem::new(
+            SharedString::from(format!("semantic-title-card-preview-{node}")),
+            SharedString::from(t!("title_card.preview.label").into_owned()),
+            app::AssetType::Image,
+            MediaSource::LocalFile(path),
+        );
+        let aspect = self.title_card_aspect(cx);
+        Some(ThumbnailRequest::new(
+            item,
+            gpui_kit::Size {
+                width: px(TITLE_CARD_PREVIEW_WIDTH),
+                height: px(TITLE_CARD_PREVIEW_WIDTH / aspect.max(0.01)),
+            },
+            window.scale_factor(),
+            MediaFit::Contain,
+            DecodeTier::Thumbnail,
+        ))
+    }
+
+    fn cancel_title_card_preview_request(&mut self) {
+        if let Some(cancel) = self.title_card_preview_cancel.take() {
+            cancel.cancel();
+        }
+        self.title_card_preview_generation = self.title_card_preview_generation.wrapping_add(1);
+    }
+
+    fn clear_title_card_preview(&mut self) {
+        self.cancel_title_card_preview_request();
+        self.title_card_preview = None;
+        self.title_card_refresh_token = self.title_card_refresh_token.wrapping_add(1);
+        self.title_card_refresh_timer = None;
+        self.title_card_source_signature = None;
+        self.title_card_preview_after_save = false;
+    }
+
+    fn schedule_title_card_refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.title_card_refresh_token = self.title_card_refresh_token.wrapping_add(1);
+        let token = self.title_card_refresh_token;
+        let task = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(TITLE_CARD_DEBOUNCE).await;
+            if let Err(error) = this.update_in(cx, |inspector, window, cx| {
+                if inspector.title_card_refresh_token != token {
+                    return;
+                }
+                inspector.title_card_after_debounce(window, cx);
+            }) {
+                logging::debug!(reason = ?error, "title card refresh debounce dropped");
+            }
+        });
+        self.title_card_refresh_timer = Some(task);
+    }
+
+    fn title_card_after_debounce(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_title_card_recipe() || self.generation_node.is_none() {
+            return;
+        }
+        if !self.title_card_values_valid(cx) {
+            return;
+        }
+        if self.generation_recipe_dirty(cx) {
+            if self.saving || self.generation_busy {
+                self.schedule_title_card_refresh(window, cx);
+                return;
+            }
+            self.title_card_refresh_timer = None;
+            self.apply_generation_edits(window, cx);
+        } else {
+            self.title_card_refresh_timer = None;
+            self.request_title_card_preview(window, cx);
+        }
+    }
+
+    fn title_card_parameter_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_title_card_recipe() {
+            return;
+        }
+        self.schedule_title_card_refresh(window, cx);
+        cx.notify();
+    }
+
+    fn sync_title_card_preview_state(
+        &mut self,
+        node_changed: bool,
+        source_signature: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_title_card_recipe() {
+            if self.title_card_preview.is_some()
+                || self.title_card_source_signature.is_some()
+                || self.title_card_preview_cancel.is_some()
+            {
+                self.clear_title_card_preview();
+            }
+            return;
+        }
+        let signature_changed = self.title_card_source_signature != Some(source_signature);
+        if node_changed {
+            self.clear_title_card_preview();
+            self.title_card_source_signature = Some(source_signature);
+            self.request_title_card_preview(window, cx);
+            return;
+        }
+        if !signature_changed {
+            return;
+        }
+        self.title_card_source_signature = Some(source_signature);
+        if std::mem::take(&mut self.title_card_preview_after_save) {
+            self.request_title_card_preview(window, cx);
+        } else {
+            self.schedule_title_card_refresh(window, cx);
+        }
+    }
+
+    fn request_title_card_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(node_address) = self.generation_node.clone() else {
+            return;
+        };
+        let Ok(node) = app::SymbolId::parse(&node_address) else {
+            return;
+        };
+        let node_key = self.app_state.read(cx).node_key(&node);
+        let at_seconds = self.title_card_preview_at_seconds(cx);
+        self.title_card_preview_request_seconds = at_seconds;
+        if let Some(cancel) = self.title_card_preview_cancel.take() {
+            cancel.cancel();
+        }
+        let cancel = CancellationToken::new();
+        self.title_card_preview_cancel = Some(cancel.clone());
+        self.title_card_preview_generation =
+            self.title_card_preview_generation.wrapping_add(1);
+        let generation = self.title_card_preview_generation;
+        self.title_card_preview_requests = self.title_card_preview_requests.wrapping_add(1);
+        let state = self
+            .title_card_preview
+            .get_or_insert_with(TitleCardPreviewState::default);
+        state.loading = true;
+        state.error = None;
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = handle
+                .render_title_card_preview(node_key, at_seconds, cancel)
+                .await;
+            if let Err(error) = this.update_in(cx, |inspector, _window, cx| {
+                if inspector.title_card_preview_generation != generation
+                    || inspector.generation_node.as_deref() != Some(node_address.as_str())
+                {
+                    return;
+                }
+                inspector.title_card_preview_cancel = None;
+                match result {
+                    Ok(path) => {
+                        let state = inspector
+                            .title_card_preview
+                            .get_or_insert_with(TitleCardPreviewState::default);
+                        state.path = Some(path);
+                        state.loading = false;
+                        state.error = None;
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        if error.code().as_str() == "app.cancelled" {
+                            if let Some(state) = inspector.title_card_preview.as_mut() {
+                                state.loading = false;
+                            }
+                            cx.notify();
+                        } else {
+                            inspector.apply_title_card_preview_error(&error, cx);
+                        }
+                    }
+                }
+            }) {
+                logging::debug!(reason = ?error, "title card preview update dropped");
+            }
+        })
+        .detach();
     }
 
     pub fn reference_count_for_selected(&self, cx: &App) -> usize {
@@ -3969,6 +4561,7 @@ impl SemanticInspector {
         self.sync_variant_inputs(&snapshot, &address, variant.as_deref(), window, cx);
         self.sync_generation_inputs(&snapshot, &address, window, cx);
         self.open_pending_inputs_focus(window, cx);
+        self.sync_generation_ticker(cx);
         cx.notify();
     }
 
@@ -5292,7 +5885,7 @@ impl SemanticInspector {
         let Some(row) = self.selected_row(cx) else {
             return;
         };
-        let symbol = self.app_state.read(cx).node_key(row.root());
+        let symbol = app::NodeKey::new(row.scope().clone(), row.root().clone());
         let cascade_delete = self
             .app_state
             .read(cx)
@@ -8548,7 +9141,7 @@ impl Render for SemanticInspector {
                 .into_any_element()
         };
         let generation_interests = if is_generation {
-            self.generation_thumbnail_requests(&row, &snapshot, window)
+            self.generation_thumbnail_requests(&row, &snapshot, window, cx)
         } else {
             Vec::new()
         };
@@ -9376,9 +9969,14 @@ impl SemanticInspector {
                     })
             })
         });
+        let generate_label = if self.is_title_card_recipe() || row_is_local_title_card(row) {
+            t!("title_card.action.render").into_owned()
+        } else {
+            t!(generation_action_key(row)).into_owned()
+        };
         let mut generate = action_button("generation-generate", can_generate, cx)
             .primary()
-            .label(t!(generation_action_key(row)));
+            .label(generate_label);
         if !configured {
             generate =
                 generate.tooltip(t!("workspace.inspector.missing_default_model_body").into_owned());
@@ -9479,7 +10077,10 @@ impl SemanticInspector {
                                 )),
                         )
                     })
-                    .when(!running && has_output, |row| row.child(preview))
+                    .when(
+                        !running && has_output && !self.is_title_card_recipe(),
+                        |row| row.child(preview),
+                    )
                     .when_some(save_to_entity, |row, menu| row.child(menu)),
             )
             .child(trailing)
@@ -9741,7 +10342,7 @@ impl SemanticInspector {
         if old_role == new_role && canonical_target(&old_target) == canonical_target(&new_target) {
             return;
         }
-        let node = self.app_state.read(cx).node_key(&node);
+        let node = self.generation_node_key(&node, cx);
         let handle = self.app_state.read(cx).handle().clone();
         self.saving = true;
         self.inputs_error = None;
@@ -9804,7 +10405,7 @@ impl SemanticInspector {
         let Some(node) = self.generation_node_id() else {
             return;
         };
-        let node = self.app_state.read(cx).node_key(&node);
+        let node = self.generation_node_key(&node, cx);
         let mut unique_targets: Vec<String> = Vec::with_capacity(targets.len());
         for target in targets {
             let canonical = canonical_target(&target);
@@ -9866,7 +10467,7 @@ impl SemanticInspector {
         let Some(node) = self.generation_node_id() else {
             return;
         };
-        let node = self.app_state.read(cx).node_key(&node);
+        let node = self.generation_node_key(&node, cx);
         let base = target_base_address(&target);
         self.close_inputs_frame_editor(&base);
         let handle = self.app_state.read(cx).handle().clone();
@@ -9919,6 +10520,7 @@ impl SemanticInspector {
             return;
         }
         self.generation_kind = row.generation_kind();
+        let source_signature = title_card_source_signature(snapshot, &row);
         let Some(recipe) = GenerationRecipe::from_row(&row) else {
             if let Some(node) = self.generation_node_id() {
                 self.clear_node_prompt_draft(&node, cx);
@@ -9963,6 +10565,12 @@ impl SemanticInspector {
                     self.prompt_subscription = None;
                     self.generation_recipe = Some(recipe);
                     self.sync_generation_fields(window, cx);
+                    self.sync_title_card_preview_state(
+                        node_changed,
+                        source_signature,
+                        window,
+                        cx,
+                    );
                     return;
                 }
             };
@@ -9998,6 +10606,9 @@ impl SemanticInspector {
                                 }
                             });
                             inspector.preview_timer = Some(task);
+                        }
+                        if inspector.is_title_card_recipe() && !programmatic {
+                            inspector.schedule_title_card_refresh(window, cx);
                         }
                         let panel = cx.weak_entity();
                         cx.defer(move |cx| {
@@ -10111,6 +10722,7 @@ impl SemanticInspector {
             self.rebuild_schema_inputs(window, cx);
         }
         self.refresh_generation_schema(window, cx);
+        self.sync_title_card_preview_state(node_changed, source_signature, window, cx);
     }
 
     fn refresh_generation_schema(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -10137,7 +10749,7 @@ impl SemanticInspector {
             self._generation_param_subscriptions.clear();
             self.incompatible_params.clear();
         }
-        let node_key = self.app_state.read(cx).node_key(&node);
+        let node_key = self.generation_node_key(&node, cx);
         let handle = self.app_state.read(cx).handle().clone();
         self.generation_schema_loading = true;
         self.generation_schema_error = None;
@@ -10194,6 +10806,9 @@ impl SemanticInspector {
         if !schema.parameters().is_empty() {
             self.generation_params_expanded = true;
         }
+        let title_card_ratio_default =
+            local_title_card_model(schema.provider(), schema.model())
+                .then(|| self.title_card_default_ratio(cx));
         let mut inputs = BTreeMap::new();
         let mut subscriptions = Vec::new();
         let mut incompatible = BTreeSet::new();
@@ -10203,12 +10818,31 @@ impl SemanticInspector {
                 .iter()
                 .find(|(name, _)| name == field.key())
                 .map(|(_, value)| value.clone())
+                .or_else(|| {
+                    if field.key() == "ratio" {
+                        title_card_ratio_default
+                            .clone()
+                            .filter(|value| {
+                                let allowed = field.allowed_values();
+                                allowed.is_empty()
+                                    || allowed.iter().any(|option| option == value)
+                            })
+                    } else {
+                        None
+                    }
+                })
                 .or_else(|| field.default_value().map(str::to_owned))
                 .unwrap_or_default();
             if !parameter_value_compatible(field, &current) {
                 incompatible.insert(field.key().to_owned());
             }
-            let placeholder = schema_placeholder(field);
+            let placeholder = if local_title_card_model(schema.provider(), schema.model())
+                && field.key() == "font"
+            {
+                t!("title_card.field.font_placeholder").into_owned()
+            } else {
+                schema_placeholder(field)
+            };
             let input = cx.new(|cx| {
                 let mut input = InputState::new(window, cx).placeholder(placeholder);
                 input.set_value(current.clone(), window, cx);
@@ -10217,8 +10851,11 @@ impl SemanticInspector {
             let subscription = cx.subscribe_in(
                 &input,
                 window,
-                |_inspector, _, event, _window, cx| {
+                |inspector, _, event, window, cx| {
                     if matches!(event, InputEvent::Change) {
+                        if inspector.is_title_card_recipe() {
+                            inspector.schedule_title_card_refresh(window, cx);
+                        }
                         cx.notify();
                     }
                 },
@@ -10383,9 +11020,16 @@ impl SemanticInspector {
                         };
                         choices.push(GenerationModelChoice {
                             provider: descriptor.id.clone(),
-                            provider_label: descriptor.label.clone(),
+                            provider_label: crate::i18n::provider_display_name(
+                                &descriptor.id,
+                                &descriptor.label,
+                            ),
                             model: model.id.clone(),
-                            model_label: model.label.clone(),
+                            model_label: crate::i18n::model_display_name(
+                                &descriptor.id,
+                                &model.id,
+                                &model.label,
+                            ),
                             kind,
                         });
                     }
@@ -10519,7 +11163,7 @@ impl SemanticInspector {
             return;
         };
         let node_address = self.generation_node.clone();
-        let node_key = self.app_state.read(cx).node_key(&node);
+        let node_key = self.generation_node_key(&node, cx);
         let handle = self.app_state.read(cx).handle().clone();
         self.generation_schema = None;
         self.generation_schema_error = None;
@@ -10570,6 +11214,55 @@ impl SemanticInspector {
         .detach();
     }
 
+    fn earliest_generation_start(&self, cx: &App) -> Option<Instant> {
+        if !self.window_active || self.canvas_card.is_some() || self.selected.is_none() {
+            return None;
+        }
+        let now = cx.background_executor().now();
+        let state = self.app_state.read(cx);
+        let generation_node = self.generation_node_id();
+        let scratch_node = self
+            .scratch_generation
+            .as_ref()
+            .map(|scratch| scratch.node_key.id().clone());
+        generation_node
+            .into_iter()
+            .chain(scratch_node)
+            .filter_map(|node| {
+                let snapshot = state.active_generation_task(&node)?;
+                matches!(snapshot.state(), app::TaskState::Running)
+                    .then(|| now.checked_sub(snapshot.elapsed(now)).unwrap_or(now))
+            })
+            .min()
+    }
+
+    fn refresh_generation_elapsed(&mut self, cx: &mut Context<Self>) -> Option<Instant> {
+        let earliest_start = self.earliest_generation_start(cx);
+        if earliest_start.is_some() {
+            cx.notify();
+        }
+        earliest_start
+    }
+
+    fn sync_generation_ticker(&mut self, cx: &mut Context<Self>) {
+        let earliest_start = self.earliest_generation_start(cx);
+        let ticker = self.elapsed_ticker.clone();
+        ticker.sync(earliest_start, cx, |inspector, cx| {
+            inspector.refresh_generation_elapsed(cx)
+        });
+    }
+
+    fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.window_active == active {
+            return;
+        }
+        self.window_active = active;
+        self.sync_generation_ticker(cx);
+        if active {
+            cx.notify();
+        }
+    }
+
     fn generation_task_active(&self, cx: &App) -> bool {
         self.generation_node_id()
             .is_some_and(|node| self.app_state.read(cx).node_is_generating(&node))
@@ -10610,7 +11303,7 @@ impl SemanticInspector {
             let cancelling = snapshot.cancellation_requested();
             return Some(GenerationRunStatus {
                 status,
-                elapsed: snapshot.elapsed(std::time::Instant::now()),
+                elapsed: snapshot.elapsed(cx.background_executor().now()),
                 progress,
                 stage,
                 cancellable: !cancelling,
@@ -10737,7 +11430,7 @@ impl SemanticInspector {
     ) -> Option<PendingGenerationRecipeSave> {
         let current = self.generation_recipe.clone()?;
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned()?;
-        let node_key = self.app_state.read(cx).node_key(node);
+        let node_key = self.generation_node_key(node, cx);
         let row = snapshot
             .core()
             .row_in_scope(node_key.scope(), node_key.id().as_str())?;
@@ -10908,7 +11601,7 @@ impl SemanticInspector {
         cx: &mut Context<Self>,
     ) {
         let handle = self.app_state.read(cx).handle().clone();
-        let node_key = self.app_state.read(cx).node_key(&node);
+        let node_key = self.generation_node_key(&node, cx);
         cx.spawn_in(window, async move |this, cx| {
             let quote = crate::state::runtime::run_task(handle.plan_semantic_node(node_key.clone()))
                 .await
@@ -11231,6 +11924,21 @@ impl SemanticInspector {
             .and_then(|node| app::SymbolId::parse(node).ok())
     }
 
+    fn generation_node_key(&self, node: &app::SymbolId, cx: &App) -> app::NodeKey {
+        if let Some(state) = self.scratch_generation.as_ref()
+            && state.node_key.id() == node
+        {
+            return state.node_key.clone();
+        }
+        if let Some(row) = self.selected_row(cx)
+            && row.root() == node
+            && row.category() == app::SymbolCategory::GenerationNode
+        {
+            return app::NodeKey::new(row.scope().clone(), node.clone());
+        }
+        self.app_state.read(cx).node_key(node)
+    }
+
     fn generation_recipe_dirty(&self, cx: &App) -> bool {
         let Some(recipe) = self.generation_recipe.as_ref() else {
             return false;
@@ -11258,6 +11966,10 @@ impl SemanticInspector {
             return;
         }
         self.prompt_mention.clear();
+        if self.is_title_card_recipe() {
+            self.title_card_refresh_token = self.title_card_refresh_token.wrapping_add(1);
+            self.title_card_refresh_timer = None;
+        }
         self.commit_generation_recipe(next, window, cx);
     }
 
@@ -11330,7 +12042,7 @@ impl SemanticInspector {
             cx.notify();
             return;
         };
-        let node_key = self.app_state.read(cx).node_key(&node);
+        let node_key = self.generation_node_key(&node, cx);
         let Some(row) = snapshot
             .core()
             .row_in_scope(node_key.scope(), node_key.id().as_str())
@@ -11343,6 +12055,10 @@ impl SemanticInspector {
         let Some(edit) = generation_recipe_edit(&current, &recipe) else {
             return;
         };
+        let title_card = local_title_card_model(recipe.provider(), recipe.model());
+        if title_card {
+            self.title_card_preview_after_save = true;
+        }
         let expected = app::FileRevision::from_bytes(source.as_bytes());
         let handle = self.app_state.read(cx).handle().clone();
         self.generation_busy = true;
@@ -11365,6 +12081,9 @@ impl SemanticInspector {
                         }
                     }
                     Err(error) => {
+                        if title_card {
+                            inspector.title_card_preview_after_save = false;
+                        }
                         inspector.generation_error = Some(generation_error_text(&error));
                         inspector.sync_generation_fields(window, cx);
                     }
@@ -11419,7 +12138,7 @@ impl SemanticInspector {
         let Ok(node) = app::SymbolId::parse(&node_address) else {
             return;
         };
-        let node_key = self.app_state.read(cx).node_key(&node);
+        let node_key = self.generation_node_key(&node, cx);
         let project_id = self
             .app_state
             .read(cx)
@@ -11582,11 +12301,15 @@ impl SemanticInspector {
             return selected;
         }
         self.generation_node_id()
-            .map(|node| self.app_state.read(cx).node_scope(&node))
+            .map(|node| self.generation_node_key(&node, cx).scope().clone())
             .unwrap_or(app::SymbolScope::Global)
     }
 
     fn refresh_prompt_mention(&mut self, cx: &mut Context<Self>) {
+        if self.is_title_card_recipe() {
+            self.prompt_mention.clear();
+            return;
+        }
         let Some(editor) = self.prompt_editor.clone() else {
             self.prompt_mention.clear();
             return;
@@ -12254,8 +12977,14 @@ impl SemanticInspector {
         row: &app::SymbolRow,
         snapshot: &app::SemanticSnapshot,
         window: &Window,
+        cx: &App,
     ) -> Vec<ThumbnailRequest> {
         let mut requests = Vec::new();
+        if self.is_title_card_recipe()
+            && let Some(request) = self.title_card_preview_request(window, cx)
+        {
+            requests.push(request);
+        }
         for (index, binding) in generation_input_bindings(snapshot, row).iter().enumerate() {
             let Some(path) = input_primary_image_path(snapshot, row.scope(), binding.target())
             else {
@@ -12361,12 +13090,16 @@ impl SemanticInspector {
         snapshot: &app::SemanticSnapshot,
         index: usize,
         binding: &app::InputBinding,
+        role_label_override: Option<&str>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let enabled = !self.saving && !self.generation_busy;
         let role = binding.role().to_owned();
+        let role_label = role_label_override
+            .map(str::to_owned)
+            .unwrap_or_else(|| input_role_label(&role));
         let target = binding.target().to_owned();
         let canonical = canonical_target(&target);
         let base = target_base_address(&target);
@@ -12464,7 +13197,7 @@ impl SemanticInspector {
                                 Tag::new()
                                     .outline()
                                     .with_size(Size::XSmall)
-                                    .child(SharedString::from(input_role_label(&role))),
+                                    .child(SharedString::from(role_label)),
                             )
                             .child(
                                 typography(
@@ -12708,7 +13441,15 @@ impl SemanticInspector {
         } else {
             for (index, binding) in indexed_bindings {
                 panel = panel
-                    .child(self.generation_input_row(row, snapshot, index, binding, window, cx));
+                    .child(self.generation_input_row(
+                        row,
+                        snapshot,
+                        index,
+                        binding,
+                        None,
+                        window,
+                        cx,
+                    ));
             }
         }
         let kind = row.generation_kind().unwrap_or(GenerationKind::Text);
@@ -12971,6 +13712,13 @@ impl SemanticInspector {
                 let state = dialog_state.read(cx);
                 let title = if state.role == "sequence" {
                     t!("workspace.inspector.sequence.picker_title").into_owned()
+                } else if state.role == "first-frame"
+                    && state
+                        .inspector
+                        .upgrade()
+                        .is_some_and(|inspector| inspector.read(cx).is_title_card_recipe())
+                {
+                    t!("title_card.add_background_title").into_owned()
                 } else {
                     t!(
                         "workspace.inspector.inputs.picker_title",
@@ -13646,6 +14394,7 @@ impl SemanticInspector {
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
+        let title_card_model = self.is_title_card_recipe();
         let running_banner = self
             .active_generation_status(cx)
             .map(|status| self.generation_running_banner(&status, cx));
@@ -13843,9 +14592,11 @@ impl SemanticInspector {
             self.prompt_editor.clone().map(|editor| {
                 let prompt_bounds = self.prompt_editor_bounds.clone();
                 let prompt_bounds_owner = cx.weak_entity();
+                let prompt_empty = editor.read(cx).source_text().is_empty();
                 div()
                     .w_full()
                     .min_w_0()
+                    .relative()
                     .flex()
                     .flex_col()
                     .h(prompt_height)
@@ -13865,6 +14616,33 @@ impl SemanticInspector {
                     })
                     .overflow_hidden()
                     .child(editor)
+                    .when(title_card_model && prompt_empty, |frame| {
+                        frame.child(
+                            div()
+                                .id("title-card-text-placeholder")
+                                .absolute()
+                                .top(theme.style.space.control_gap)
+                                .left(theme.style.space.control_gap)
+                                .right(theme.style.space.control_gap)
+                                .child(
+                                    typography(
+                                        div().whitespace_normal(),
+                                        TypographyRole::Body,
+                                        ComponentSize::Medium,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.muted)
+                                    .child(t!("title_card.field.prompt_placeholder")),
+                                )
+                                .on_click(cx.listener(|inspector, _, window, cx| {
+                                    if let Some(editor) = inspector.prompt_editor.clone() {
+                                        editor.update(cx, |editor, cx| {
+                                            editor.focus(window, cx);
+                                        });
+                                    }
+                                })),
+                        )
+                    })
                     .on_prepaint(move |bounds, window, cx| {
                         if prompt_bounds.replace(Some(bounds)) == Some(bounds) {
                             return;
@@ -13879,6 +14657,11 @@ impl SemanticInspector {
                     })
                     .into_any_element()
             })
+        };
+        let (prompt_editor_element, title_card_editor_element) = if title_card_model {
+            (None, editor)
+        } else {
+            (editor, None)
         };
         let recipe_warning = self
             .generation_recipe
@@ -14464,7 +15247,7 @@ impl SemanticInspector {
         )
         .into_owned();
         let recipe_dirty = self.generation_recipe_dirty(cx);
-        let params_body = v_flex()
+        let generic_params_body = v_flex()
             .w_full()
             .min_w_0()
             .gap(theme.style.space.field_gap)
@@ -14548,6 +15331,17 @@ impl SemanticInspector {
                         ),
                 )
             });
+        let params_body = if title_card_model {
+            self.title_card_params_body(
+                row,
+                snapshot,
+                title_card_editor_element,
+                window,
+                cx,
+            )
+        } else {
+            generic_params_body.into_any_element()
+        };
         v_flex()
             .id("semantic-generation-form")
             .test_support()
@@ -14557,7 +15351,8 @@ impl SemanticInspector {
             .when_some(running_banner, |panel, banner| panel.child(banner))
             .when_some(source_link, |panel, link| panel.child(link))
             .when_some(output_block, |panel, output| panel.child(output))
-            .child(
+            .when(!title_card_model, |panel| {
+                panel.child(
                 Field::new(t!("workspace.inspector.generation.prompt")).child(
                     v_flex()
                         .w_full()
@@ -14570,7 +15365,7 @@ impl SemanticInspector {
                                 }
                             },
                         ))
-                        .when_some(editor, |panel, editor| panel.child(editor))
+                        .when_some(prompt_editor_element, |panel, editor| panel.child(editor))
                         .when_some(picker, |panel, picker| panel.child(picker))
                         .when_some(proposal_actions, |panel, actions| panel.child(actions))
                         .child(
@@ -14707,6 +15502,7 @@ impl SemanticInspector {
                         .when_some(preview, |panel, preview| panel.child(preview)),
                 ),
             )
+            })
             .child(
                 v_flex()
                     .w_full()
@@ -14793,7 +15589,9 @@ impl SemanticInspector {
                         )
                     }),
             )
-            .child(Field::new(t!("workspace.inspector.inputs.title")).child(inputs_panel))
+            .when(!title_card_model, |panel| {
+                panel.child(Field::new(t!("workspace.inspector.inputs.title")).child(inputs_panel))
+            })
             .when_some(sequence_panel, |panel, sequence_panel| {
                 panel.child(
                     Field::new(t!("workspace.inspector.sequence.title"))
@@ -14847,6 +15645,891 @@ impl SemanticInspector {
                     InlineAlert::new("generation-recipe-error", error).tone(StatusTone::Danger),
                 )
             })
+            .into_any_element()
+    }
+
+    fn title_card_preview_section(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let aspect = self.title_card_aspect(cx);
+        let state = self.title_card_preview.clone().unwrap_or_default();
+        if let Some(error) = state.error.as_ref() {
+            return self.title_card_preview_error_frame(error, cx);
+        }
+        let mut container = div()
+            .id("title-card-preview")
+            .test_support()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .min_h(theme.style.space.row_height * 4.)
+            .rounded(theme.style.radius.md)
+            .overflow_hidden()
+            .border(theme.style.border.width)
+            .border_color(theme.colors.border.subtle)
+            .bg(theme.colors.surface.sunken);
+        let frame = if let Some(path) = state.path.as_ref() {
+            let request = self.title_card_preview_request(window, cx);
+            let presentation = request.as_ref().map(|request| {
+                semantic_thumbnail_presentation(request, &self.thumbnails, &self.extraction, cx)
+            });
+            let media = MediaFrame::new(
+                SharedString::from("title-card-preview-frame"),
+                MediaSource::LocalFile(path.clone()),
+            )
+            .asset_type(app::AssetType::Image)
+            .fit(MediaFit::Contain)
+            .aspect(Some(aspect))
+            .show_state_copy(false)
+            .show_state_icon(false)
+            .when_some(presentation, |frame, presentation| {
+                frame.presentation(presentation)
+            });
+            div()
+                .w_full()
+                .min_w_0()
+                .when(state.loading, |frame| {
+                    frame.opacity(theme.style.disabled_opacity())
+                })
+                .child(media)
+                .into_any_element()
+        } else {
+            MediaFrame::new(
+                SharedString::from("title-card-preview-placeholder"),
+                MediaSource::Placeholder(MediaState::Loading),
+            )
+            .asset_type(app::AssetType::Image)
+            .fit(MediaFit::Contain)
+            .aspect(Some(aspect))
+            .show_state_copy(false)
+            .show_state_icon(false)
+            .into_any_element()
+        };
+        container = container.child(frame);
+        if state.loading {
+            container = container.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Spinner::new()),
+            );
+            container = container.child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .pb(theme.style.space.control_gap)
+                    .child({
+                        let loading_key = if state.path.is_some() {
+                            "title_card.preview.updating"
+                        } else {
+                            "title_card.preview.loading"
+                        };
+                        typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .child(t!(loading_key))
+                    }),
+            );
+        } else if state.path.is_none() {
+            container = container.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        typography(div(), TypographyRole::Caption, ComponentSize::Small, cx)
+                            .text_color(theme.colors.text.muted)
+                            .child(t!("title_card.preview.empty")),
+                    ),
+            );
+        }
+        container.into_any_element()
+    }
+
+    fn title_card_preview_error_frame(
+        &self,
+        error: &TitleCardPreviewError,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let mut actions = h_flex()
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .gap(theme.style.space.control_gap);
+        if title_card_preview_error_opens_settings(&error.code) {
+            actions = actions.child(
+                action_button_sized(
+                    "title-card-preview-settings",
+                    true,
+                    ComponentSize::Small,
+                    cx,
+                )
+                .label(t!("title_card.preview.open_settings"))
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(SemanticInspectorEvent::OpenFfmpegSettings);
+                })),
+            );
+        }
+        actions = actions.child(
+            action_button_sized("title-card-preview-retry", true, ComponentSize::Small, cx)
+                .label(t!("title_card.preview.retry"))
+                .primary()
+                .on_click(cx.listener(|inspector, _, window, cx| {
+                    inspector.request_title_card_preview(window, cx);
+                })),
+        );
+        div()
+            .id("title-card-preview")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .min_h(theme.style.space.row_height * 4.)
+            .rounded(theme.style.radius.md)
+            .overflow_hidden()
+            .border(theme.style.border.width)
+            .border_color(theme.colors.border.subtle)
+            .bg(theme.colors.surface.sunken)
+            .flex()
+            .items_center()
+            .justify_center()
+            .p(theme.style.space.control_gap)
+            .child(
+                v_flex()
+                    .id("title-card-preview-error")
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .justify_center()
+                    .gap(theme.style.space.field_detail_gap)
+                    .max_w_full()
+                    .child(
+                        Icon::new(status(StatusTone::Warning))
+                            .with_size(Size::Small)
+                            .text_color(theme.colors.status.warning),
+                    )
+                    .child(
+                        typography(
+                            div().w_full().text_center(),
+                            TypographyRole::Control,
+                            ComponentSize::Small,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.primary)
+                        .child(t!("title_card.preview.error_title")),
+                    )
+                    .child(
+                        typography(
+                            div().w_full().text_center(),
+                            TypographyRole::Caption,
+                            ComponentSize::Small,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.secondary)
+                        .child(error.message.clone()),
+                    )
+                    .when_some(error.detail.clone(), |column, detail| {
+                        column.child(
+                            typography(
+                                div().w_full().text_center(),
+                                TypographyRole::Caption,
+                                ComponentSize::Small,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.muted)
+                            .child(SharedString::from(format!("\"{}\"", detail))),
+                        )
+                    })
+                    .child(actions),
+            )
+            .into_any_element()
+    }
+
+    fn title_card_control_error(&self, key: &str, cx: &App) -> Option<SharedString> {
+        let value = self.title_card_current_value(key, cx);
+        let kind = if matches!(key, "text_color" | "background_color") {
+            TitleCardFieldKind::Color
+        } else {
+            TitleCardFieldKind::Other
+        };
+        self.title_card_field_error(key, &value, kind, cx)
+    }
+
+    fn title_card_options(&self, key: &str, defaults: &[&str]) -> Vec<String> {
+        if let Some(field) = self.title_card_schema_field(key)
+            && !field.allowed_values().is_empty()
+        {
+            return field.allowed_values().to_vec();
+        }
+        defaults.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    fn title_card_selected_value(
+        &self,
+        key: &str,
+        options: &[String],
+        cx: &App,
+    ) -> String {
+        let current = self
+            .generation_param_inputs
+            .get(key)
+            .map(|input| input.read(cx).value().trim().to_owned())
+            .unwrap_or_default();
+        if !current.is_empty() {
+            return current;
+        }
+        let fallback = if key == "ratio" {
+            Some(self.title_card_default_ratio(cx))
+        } else {
+            self.title_card_schema_field(key)
+                .and_then(|field| field.default_value())
+                .map(str::to_owned)
+        };
+        fallback
+            .filter(|value| options.iter().any(|option| option == value))
+            .or_else(|| options.first().cloned())
+            .unwrap_or_default()
+    }
+
+    fn title_card_segmented_control(
+        &self,
+        key: &str,
+        defaults: &[&str],
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let input = self.title_card_input(key)?;
+        let options = self.title_card_options(key, defaults);
+        let selected = self.title_card_selected_value(key, &options, cx);
+        let id = format!("title-card-param-{key}");
+        let mut control = SegmentedControl::new(
+            SharedString::from(format!("{id}-segmented-control")),
+            selected,
+        )
+        .with_size(ComponentSize::Small)
+        .full_width(true);
+        for value in &options {
+            control = control.item(
+                SegmentedItem::text(
+                    value.clone(),
+                    SharedString::from(title_card_option_label(key, value)),
+                )
+                .id(SharedString::from(format!("{id}-option-{value}"))),
+            );
+        }
+        let panel = cx.weak_entity();
+        let input_for_change = input.clone();
+        let control = control.disabled(!enabled).on_change(move |value, window, cx| {
+            input_for_change.update(cx, |input, cx| {
+                input.set_value(value.clone(), window, cx);
+            });
+            if let Some(panel) = panel.upgrade() {
+                panel.update(cx, |inspector, cx| {
+                    inspector.title_card_parameter_changed(window, cx);
+                });
+            }
+        });
+        Some(
+            div()
+                .id(SharedString::from(id))
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .child(control)
+                .into_any_element(),
+        )
+    }
+
+    fn title_card_menu_control(
+        &self,
+        key: &str,
+        defaults: &[&str],
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let input = self.title_card_input(key)?;
+        let options = self.title_card_options(key, defaults);
+        let current = self.title_card_selected_value(key, &options, cx);
+        let id = format!("title-card-param-{key}");
+        let key_for_menu = key.to_owned();
+        let current_for_menu = current.clone();
+        let panel = cx.weak_entity();
+        let input_for_menu = input.clone();
+        let control = SelectTrigger::new(SharedString::from(format!("{id}-trigger")))
+            .with_size(ComponentSize::Small)
+            .disabled(!enabled)
+            .accessibility_label(title_card_field_label(key))
+            .label(SharedString::from(title_card_option_label(key, &current)))
+            .w_full()
+            .dropdown_menu(move |menu, _, cx| {
+                let key = key_for_menu.clone();
+                options.iter().fold(menu, |menu, value| {
+                    let selected = value == &current_for_menu;
+                    let input = input_for_menu.clone();
+                    let panel = panel.clone();
+                    let value_for_click = value.clone();
+                    let key_for_label = key.clone();
+                    menu.item(
+                        check_menu_item(
+                            title_card_option_label(&key_for_label, value),
+                            selected,
+                            None,
+                            cx,
+                        )
+                        .on_click(move |_, window, cx| {
+                            input.update(cx, |input, cx| {
+                                input.set_value(value_for_click.clone(), window, cx);
+                            });
+                            if let Some(panel) = panel.upgrade() {
+                                panel.update(cx, |inspector, cx| {
+                                    inspector.title_card_parameter_changed(window, cx);
+                                });
+                            }
+                        }),
+                    )
+                })
+            });
+        Some(
+            div()
+                .id(SharedString::from(id))
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .child(control)
+                .into_any_element(),
+        )
+    }
+
+    fn title_card_number_control(
+        &self,
+        key: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let input = self.title_card_input(key)?;
+        let error = self.title_card_control_error(key, cx);
+        let control = NumberField::new(&input)
+            .with_size(ComponentSize::Small)
+            .suffix(SharedString::from(t!("title_card.unit.seconds").into_owned()))
+            .invalid(error.is_some())
+            .aria_label(title_card_field_label(key))
+            .disabled(!enabled)
+            .w_full();
+        Some(
+            div()
+                .id(SharedString::from(format!("title-card-param-{key}")))
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .child(control)
+                .into_any_element(),
+        )
+    }
+
+    fn title_card_switch_control(
+        &self,
+        key: &str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let input = self.title_card_input(key)?;
+        let checked = input.read(cx).value().trim() == "true";
+        let panel = cx.weak_entity();
+        let input_for_change = input.clone();
+        let id = format!("title-card-param-{key}");
+        let label = title_card_field_label(key);
+        let control = SwitchField::new(SharedString::from(format!("{id}-switch")), checked)
+            .label(label.clone())
+            .description(t!("title_card.field.text_fade_hint").into_owned())
+            .accessibility_label(label)
+            .with_size(ComponentSize::Small)
+            .divider(false)
+            .disabled(!enabled)
+            .on_change(move |checked, window, cx| {
+                input_for_change.update(cx, |input, cx| {
+                    input.set_value(if *checked { "true" } else { "false" }, window, cx);
+                });
+                if let Some(panel) = panel.upgrade() {
+                    panel.update(cx, |inspector, cx| {
+                        inspector.title_card_parameter_changed(window, cx);
+                    });
+                }
+            });
+        Some(
+            div()
+                .id(SharedString::from(id))
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .child(control)
+                .into_any_element(),
+        )
+    }
+
+    fn title_card_color_control(
+        &self,
+        key: &str,
+        presets: &[u32],
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let theme = cx.global::<AppTheme>().clone();
+        let input = self.title_card_input(key)?;
+        let error = self.title_card_control_error(key, cx);
+        let label = title_card_field_label(key);
+        let raw = input.read(cx).value().trim().to_owned();
+        let preview_color =
+            parse_title_card_color(&raw).unwrap_or(theme.colors.border.default);
+        let id = format!("title-card-param-{key}");
+        let panel = cx.weak_entity();
+        let preview = ColorSwatch::new(
+            SharedString::from(format!("{id}-preview")),
+            preview_color,
+            label.clone(),
+        )
+        .preview_only(true)
+        .with_size(ComponentSize::Small);
+        let hex_input = InputField::new(&input)
+            .with_size(ComponentSize::Small)
+            .invalid(error.is_some())
+            .disabled(!enabled)
+            .aria_label(label)
+            .w_full();
+        let mut preset_row = h_flex()
+            .w_full()
+            .min_w_0()
+            .flex_wrap()
+            .items_center()
+            .gap(theme.style.space.control_gap);
+        for (index, value) in presets.iter().copied().enumerate() {
+            let hex = title_card_hex(value);
+            let swatch_color =
+                parse_title_card_color(&hex).unwrap_or(theme.colors.border.default);
+            let selected = normalize_title_card_color(&raw)
+                .is_some_and(|current| current.eq_ignore_ascii_case(&hex));
+            let aria_label = SharedString::from(
+                t!("title_card.swatch.use", color = hex.clone()).into_owned(),
+            );
+            let input_for_click = input.clone();
+            let panel = panel.clone();
+            let hex_for_click = hex.clone();
+            preset_row = preset_row.child(
+                ColorSwatch::new(
+                    SharedString::from(format!("{id}-preset-{index}")),
+                    swatch_color,
+                    aria_label,
+                )
+                .with_size(ComponentSize::Small)
+                .selected(selected)
+                .disabled(!enabled)
+                .on_click(move |_, window, cx| {
+                    input_for_click.update(cx, |input, cx| {
+                        input.set_value(hex_for_click.clone(), window, cx);
+                    });
+                    if let Some(panel) = panel.upgrade() {
+                        panel.update(cx, |inspector, cx| {
+                            inspector.title_card_parameter_changed(window, cx);
+                        });
+                    }
+                }),
+            );
+        }
+        Some(
+            div()
+                .id(SharedString::from(format!("title-card-param-{key}")))
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(theme.style.space.field_detail_gap)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .gap(theme.style.space.control_gap)
+                                .child(preview)
+                                .child(div().flex_1().min_w_0().child(hex_input)),
+                        )
+                        .child(preset_row),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn title_card_font_control(
+        &self,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let input = self.title_card_input("font")?;
+        let error = self.title_card_control_error("font", cx);
+        let label = title_card_field_label("font");
+        let control = InputField::new(&input)
+            .with_size(ComponentSize::Small)
+            .invalid(error.is_some())
+            .disabled(!enabled)
+            .aria_label(label)
+            .w_full();
+        Some(
+            div()
+                .id("title-card-param-font")
+                .test_support()
+                .w_full()
+                .min_w_0()
+                .child(control)
+                .into_any_element(),
+        )
+    }
+
+    fn title_card_picture_section(
+        &self,
+        row: &app::SymbolRow,
+        snapshot: &app::SemanticSnapshot,
+        enabled: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let bindings = generation_input_bindings(snapshot, row);
+        let first_frame_index = bindings
+            .iter()
+            .position(|binding| binding.role() == "first-frame");
+        let mut items = Vec::new();
+        if let Some(index) = first_frame_index
+            && let Some(binding) = bindings.get(index)
+        {
+            let background_label = t!("title_card.field.background").into_owned();
+            items.push(self.generation_input_row(
+                row,
+                snapshot,
+                index,
+                binding,
+                Some(background_label.as_str()),
+                window,
+                cx,
+            ));
+        } else {
+            let add_button = action_button_sized(
+                "title-card-add-background",
+                enabled,
+                ComponentSize::Small,
+                cx,
+            )
+            .label(t!("title_card.field.add_background"))
+            .on_click(cx.listener(|inspector, _, window, cx| {
+                inspector.open_input_picker_dialog("first-frame".to_owned(), window, cx);
+            }));
+            let empty_slot = Surface::new()
+                .variant(SurfaceVariant::Inset)
+                .padding(theme.style.space.control_gap)
+                .w_full()
+                .min_w_0()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap(theme.style.space.control_gap)
+                        .child(
+                            Icon::new(concept(Concept::Image))
+                                .with_size(Size::Small)
+                                .text_color(theme.colors.text.muted),
+                        )
+                        .child(
+                            typography(
+                                div().flex_1().min_w_0().whitespace_normal(),
+                                TypographyRole::Caption,
+                                ComponentSize::Small,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.muted)
+                            .child(t!("title_card.field.background_empty")),
+                        )
+                        .child(add_button),
+                )
+                .into_any_element();
+            items.push(title_card_labeled_field("background", empty_slot, None));
+        }
+        if let Some(control) = self.title_card_segmented_control(
+            "fit",
+            &["cover", "contain"],
+            enabled,
+            cx,
+        ) {
+            items.push(title_card_labeled_field(
+                "fit",
+                control,
+                self.title_card_control_error("fit", cx),
+            ));
+        }
+        if let Some(control) = self.title_card_segmented_control(
+            "look",
+            &["none", "dim", "mono", "sepia", "blur"],
+            enabled,
+            cx,
+        ) {
+            items.push(title_card_labeled_field(
+                "look",
+                control,
+                self.title_card_control_error("look", cx),
+            ));
+        }
+        if let Some(control) = self.title_card_color_control(
+            "background_color",
+            &TITLE_CARD_BACKGROUND_PRESETS,
+            enabled,
+            cx,
+        ) {
+            items.push(title_card_labeled_field(
+                "background_color",
+                control,
+                self.title_card_control_error("background_color", cx),
+            ));
+        }
+        if let Some(control) = self.title_card_segmented_control(
+            "motion",
+            &["static", "push-in", "pull-out", "pan-left", "pan-right"],
+            enabled,
+            cx,
+        ) {
+            items.push(title_card_labeled_field(
+                "motion",
+                control,
+                self.title_card_control_error("motion", cx),
+            ));
+        }
+        let mut section = FormSection::new("title-card-group-picture")
+            .title(t!("title_card.section.picture").into_owned());
+        for item in items {
+            section = section.child(item);
+        }
+        section.into_any_element()
+    }
+
+    fn title_card_params_body(
+        &self,
+        row: &app::SymbolRow,
+        snapshot: &app::SemanticSnapshot,
+        editor: Option<AnyElement>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let enabled = !self.saving && !self.generation_busy;
+        let preview = self.title_card_preview_section(window, cx);
+
+        let mut text_items = Vec::new();
+        if let Some(editor) = editor {
+            let mut save = action_button_sized(
+                "title-card-save",
+                !self.saving && !self.generation_busy,
+                ComponentSize::Small,
+                cx,
+            )
+            .label(t!("title_card.action.save"))
+            .on_click(cx.listener(|inspector, _, window, cx| {
+                inspector.apply_generation_edits(window, cx);
+            }));
+            if self.generation_recipe_dirty(cx) {
+                save = save.primary();
+            }
+            let controls = v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap)
+                .capture_key_down(cx.listener(
+                    |inspector, event: &KeyDownEvent, window, cx| {
+                        if inspector.handle_prompt_key(event, window, cx) {
+                            cx.stop_propagation();
+                        }
+                    },
+                ))
+                .child(editor)
+                .child(h_flex().w_full().min_w_0().justify_end().child(save));
+            text_items.push(
+                Field::new(title_card_field_label("prompt"))
+                    .description(t!("title_card.field.prompt_hint").into_owned())
+                    .child(
+                        div()
+                            .id("title-card-text-field")
+                            .test_support()
+                            .w_full()
+                            .min_w_0()
+                            .child(controls),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if let Some(control) = self.title_card_segmented_control(
+            "layout",
+            &["center", "lower-third", "top-left", "bottom-left", "none"],
+            enabled,
+            cx,
+        ) {
+            text_items.push(title_card_labeled_field(
+                "layout",
+                control,
+                self.title_card_control_error("layout", cx),
+            ));
+        }
+        if let Some(control) = self.title_card_menu_control(
+            "font_size",
+            &["small", "medium", "large", "xlarge"],
+            enabled,
+            cx,
+        ) {
+            text_items.push(title_card_labeled_field(
+                "font_size",
+                control,
+                self.title_card_control_error("font_size", cx),
+            ));
+        }
+        if let Some(control) = self.title_card_color_control(
+            "text_color",
+            &TITLE_CARD_TEXT_PRESETS,
+            enabled,
+            cx,
+        ) {
+            text_items.push(title_card_labeled_field(
+                "text_color",
+                control,
+                self.title_card_control_error("text_color", cx),
+            ));
+        }
+        if let Some(control) = self.title_card_segmented_control(
+            "text_style",
+            &["plain", "shadow", "box"],
+            enabled,
+            cx,
+        ) {
+            text_items.push(title_card_labeled_field(
+                "text_style",
+                control,
+                self.title_card_control_error("text_style", cx),
+            ));
+        }
+        if let Some(control) = self.title_card_switch_control("text_fade", enabled, cx) {
+            text_items.push(control);
+        }
+        if let Some(control) = self.title_card_font_control(enabled, cx) {
+            text_items.push(title_card_labeled_field(
+                "font",
+                control,
+                self.title_card_control_error("font", cx),
+            ));
+        }
+        let mut text_section = FormSection::new("title-card-group-text")
+            .title(t!("title_card.section.text").into_owned());
+        for item in text_items {
+            text_section = text_section.child(item);
+        }
+
+        let picture_section = self.title_card_picture_section(row, snapshot, enabled, window, cx);
+
+        let mut timing_items = Vec::new();
+        if let Some(control) = self.title_card_number_control("duration", enabled, cx) {
+            timing_items.push(title_card_labeled_field(
+                "duration",
+                control,
+                self.title_card_control_error("duration", cx),
+            ));
+        }
+        let mut fade_items = Vec::new();
+        if let Some(control) = self.title_card_number_control("fade_in", enabled, cx) {
+            fade_items.push(title_card_labeled_field(
+                "fade_in",
+                control,
+                self.title_card_control_error("fade_in", cx),
+            ));
+        }
+        if let Some(control) = self.title_card_number_control("fade_out", enabled, cx) {
+            fade_items.push(title_card_labeled_field(
+                "fade_out",
+                control,
+                self.title_card_control_error("fade_out", cx),
+            ));
+        }
+        if !fade_items.is_empty() {
+            let mut row = FieldRow::new();
+            for item in fade_items {
+                row = row.child(item);
+            }
+            timing_items.push(row.into_any_element());
+        }
+        let mut timing_section = FormSection::new("title-card-group-timing")
+            .title(t!("title_card.section.timing").into_owned());
+        for item in timing_items {
+            timing_section = timing_section.child(item);
+        }
+
+        let mut output_items = Vec::new();
+        if let Some(control) = self.title_card_menu_control(
+            "ratio",
+            &["16:9", "9:16", "1:1", "4:3", "21:9"],
+            enabled,
+            cx,
+        ) {
+            output_items.push(title_card_labeled_field(
+                "ratio",
+                control,
+                self.title_card_control_error("ratio", cx),
+            ));
+        }
+        let mut size_items = Vec::new();
+        if let Some(control) =
+            self.title_card_menu_control("resolution", &["720p", "1080p", "4k"], enabled, cx)
+        {
+            size_items.push(title_card_labeled_field(
+                "resolution",
+                control,
+                self.title_card_control_error("resolution", cx),
+            ));
+        }
+        if let Some(control) =
+            self.title_card_menu_control("fps", &["24", "25", "30"], enabled, cx)
+        {
+            size_items.push(title_card_labeled_field(
+                "fps",
+                control,
+                self.title_card_control_error("fps", cx),
+            ));
+        }
+        if !size_items.is_empty() {
+            let mut row = FieldRow::new();
+            for item in size_items {
+                row = row.child(item);
+            }
+            output_items.push(row.into_any_element());
+        }
+        let mut output_section = FormSection::new("title-card-group-output")
+            .title(t!("title_card.section.output").into_owned());
+        for item in output_items {
+            output_section = output_section.child(item);
+        }
+
+        v_flex()
+            .id("title-card-parameters")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.section_gap)
+            .child(preview)
+            .child(text_section)
+            .child(picture_section)
+            .child(timing_section)
+            .child(output_section)
             .into_any_element()
     }
 
@@ -17490,7 +19173,7 @@ impl SemanticInspector {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::Arc;
 
@@ -17527,6 +19210,7 @@ mod tests {
     use crate::canvas::nodes::semantic::CanvasMediaNode;
     use crate::canvas::nodes::semantic::SemanticInspectorTarget;
     use crate::design::EmptyStateVariant;
+    use gpui_kit::base::test_support::texts;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
@@ -18076,6 +19760,13 @@ summary: First episode
     }
 
     fn start_inspector_project(cx: &mut gpui_kit::TestAppContext) -> InspectorProject {
+        start_inspector_project_with_defaults(cx, app::CreativeDefaults::default())
+    }
+
+    fn start_inspector_project_with_defaults(
+        cx: &mut gpui_kit::TestAppContext,
+        defaults: app::CreativeDefaults,
+    ) -> InspectorProject {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -18090,7 +19781,7 @@ summary: First episode
             .block_on(
                 handle.create_semantic_project(
                     app::NewSemanticProject::new(directory.path().to_path_buf(), "Inspector")
-                        .with_creative_defaults(app::CreativeDefaults::default()),
+                        .with_creative_defaults(defaults),
                 ),
             )
             .expect("project created");
@@ -21817,6 +23508,340 @@ summary: First episode
             assert!(error.contains("Resolution"), "{error}");
             assert!(!inspector.is_saving());
         });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn active_generation_elapsed_refreshes_in_inspector_without_input(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        project.harness.seed_snapshot_tasks();
+        cx.update(|cx| {
+            project.state.update(cx, |state, cx| state.resync(cx));
+        });
+        let symbol = SymbolId::parse("shot").expect("symbol");
+        let task_id = cx.update(|cx| {
+            project
+                .state
+                .read(cx)
+                .tasks()
+                .iter()
+                .find(|task| matches!(task.state(), app::TaskState::Running))
+                .expect("running task")
+                .id()
+                .clone()
+        });
+        cx.update(|cx| {
+            project.state.update(cx, |state, cx| {
+                state.register_generation_task(symbol.clone(), task_id, cx);
+            });
+        });
+        cx.executor().advance_clock(Duration::from_secs(60));
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            window.activate_window();
+            inspector.update(cx, |inspector, cx| inspector.select("shot", window, cx));
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            inspector.generation_kind == Some(GenerationKind::Image)
+                && inspector.prompt_editor.is_some()
+                && inspector.generation_schema().is_some()
+                && !inspector.generation_choices_loading
+                && !inspector.generation_choices_pending
+        });
+        let notifications = Rc::new(Cell::new(0));
+        let _subscription = window.cx.update(|cx| {
+            let notifications = notifications.clone();
+            cx.observe(&inspector, move |_, _| {
+                notifications.set(notifications.get() + 1);
+            })
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+        });
+        window.run_until_parked();
+        notifications.set(0);
+        let before_elapsed = window.update(|_, cx| {
+            let now = cx.background_executor().now();
+            project
+                .state
+                .read(cx)
+                .active_generation_task(&symbol)
+                .expect("active generation")
+                .elapsed(now)
+        });
+        let before_label = crate::format::elapsed(before_elapsed);
+        let before_texts = window.update(|window, _| {
+            texts(window)
+                .into_iter()
+                .filter(|text| text.visible())
+                .map(|text| text.text().to_owned())
+                .collect::<Vec<_>>()
+        });
+        assert!(
+            before_texts.iter().any(|text| text.contains(&before_label)),
+            "inspector did not render elapsed {before_label:?}: {before_texts:?}"
+        );
+        window
+            .cx
+            .background_executor
+            .advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        assert!(
+            notifications.get() >= 1,
+            "inspector elapsed ticker did not notify"
+        );
+        window.update(|window, cx| {
+            window.render_frame(cx);
+        });
+        let after_elapsed = window.update(|_, cx| {
+            let now = cx.background_executor().now();
+            project
+                .state
+                .read(cx)
+                .active_generation_task(&symbol)
+                .expect("active generation")
+                .elapsed(now)
+        });
+        let after_label = crate::format::elapsed(after_elapsed);
+        let after_texts = window.update(|window, _| {
+            texts(window)
+                .into_iter()
+                .filter(|text| text.visible())
+                .map(|text| text.text().to_owned())
+                .collect::<Vec<_>>()
+        });
+        assert_ne!(before_label, after_label);
+        assert!(
+            after_texts.iter().any(|text| text.contains(&after_label)),
+            "inspector did not render elapsed {after_label:?}: {after_texts:?}"
+        );
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn title_card_layout_writes_grouped_parameters_and_debounces_preview(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let project = start_inspector_project(cx);
+        write_inspector_source(
+            &project,
+            "canvases/main/nodes/title_card.xml",
+            r#"<video-gen id="title_card" name="Title card">
+  <params provider="openflow-local" model="title-card" />
+  <prompt />
+</video-gen>
+"#,
+            cx,
+        );
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.simulate_resize(size(px(960.), px(2400.)));
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("title_card", window, cx));
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            inspector.generation_schema().is_some_and(|schema| {
+                schema.provider() == "openflow-local" && schema.model() == "title-card"
+            })
+        });
+        let base_requests =
+            window.update(|_, cx| inspector.read(cx).title_card_preview_requests());
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.try_find("title-card-parameters").is_some());
+            assert!(window.try_find("title-card-text-field").is_some());
+            assert!(window.try_find("title-card-param-text_color").is_some());
+            assert!(window.try_find("title-card-param-look-segmented-control").is_some());
+            let ids = [
+                "title-card-param-look-option-sepia",
+                "title-card-param-motion-option-push-in",
+                "title-card-param-layout-option-lower-third",
+                "title-card-param-text_style-option-box",
+                "title-card-param-text_color-preset-1",
+                "title-card-param-background_color-preset-2",
+            ];
+            for id in ids {
+                window.draw(cx).clear(cx);
+                window.click(id, cx);
+            }
+        });
+        window
+            .cx
+            .background_executor
+            .advance_clock(Duration::from_millis(400));
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            !inspector.is_saving()
+                && inspector.generation_recipe().is_some_and(|recipe| {
+                    recipe
+                        .params()
+                        .iter()
+                        .any(|(name, value)| name == "look" && value == "sepia")
+                })
+        });
+        let path =
+            WorkspacePath::parse("canvases/main/nodes/title_card.xml").expect("node path");
+        let saved = project
+            .runtime
+            .block_on(project.harness.handle().read_project_file(&path))
+            .expect("saved node");
+        let saved = String::from_utf8(saved).expect("utf8");
+        for expected in [
+            "look=\"sepia\"",
+            "motion=\"push-in\"",
+            "layout=\"lower-third\"",
+            "text_style=\"box\"",
+            "text_color=\"#F5E6C8\"",
+            "background_color=\"#3B2B20\"",
+        ] {
+            assert!(saved.contains(expected), "{expected} missing from {saved}");
+        }
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            assert_eq!(inspector.title_card_preview_requests(), base_requests + 1);
+            assert!((inspector.title_card_preview_request_seconds() - 1.0).abs() < f64::EPSILON);
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn title_card_ratio_defaults_to_the_canvas_aspect_ratio_when_unset(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let defaults = app::CreativeDefaults::new("9:16", "1080p", 24, "en").expect("defaults");
+        let project = start_inspector_project_with_defaults(cx, defaults);
+        write_inspector_source(
+            &project,
+            "canvases/main/nodes/title_card.xml",
+            r#"<video-gen id="title_card" name="Title card">
+  <params provider="openflow-local" model="title-card" />
+  <prompt />
+</video-gen>
+"#,
+            cx,
+        );
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.simulate_resize(size(px(960.), px(2400.)));
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("title_card", window, cx));
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            inspector.generation_schema().is_some_and(|schema| {
+                schema.provider() == "openflow-local" && schema.model() == "title-card"
+            })
+        });
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            assert_eq!(inspector.title_card_ratio_value(cx), "9:16");
+            assert!((inspector.title_card_aspect(cx) - 9.0 / 16.0).abs() < 1e-6);
+            assert_eq!(
+                inspector.generation_parameter_value("ratio", cx).as_deref(),
+                Some("9:16")
+            );
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn title_card_preview_error_offers_settings_and_retry(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let project = start_inspector_project(cx);
+        write_inspector_source(
+            &project,
+            "canvases/main/nodes/title_card.xml",
+            r#"<video-gen id="title_card" name="Title card">
+  <params provider="openflow-local" model="title-card" />
+  <prompt />
+</video-gen>
+"#,
+            cx,
+        );
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let subscription = window.update(|_, cx| {
+            let sink = events.clone();
+            cx.subscribe(&inspector, move |_, event: &SemanticInspectorEvent, _| {
+                sink.borrow_mut().push(event.clone());
+            })
+        });
+        window.simulate_resize(size(px(960.), px(2400.)));
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("title_card", window, cx));
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            inspector
+                .generation_schema()
+                .is_some_and(|schema| schema.model() == "title-card")
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                let error = app::AppError::builder(app::ErrorCode::from_static(
+                    "media.font_unavailable",
+                ))
+                .external_message("no CJK font")
+                .build();
+                inspector.apply_title_card_preview_error(&error, cx);
+            });
+            window.draw(cx).clear(cx);
+            assert!(window.try_find("title-card-preview-error").is_some());
+            assert!(window.try_find("title-card-preview-settings").is_some());
+            assert!(window.try_find("title-card-preview-retry").is_some());
+            window.click("title-card-preview-settings", cx);
+        });
+        assert!(
+            events
+                .borrow()
+                .contains(&SemanticInspectorEvent::OpenFfmpegSettings)
+        );
+        let base = window.update(|_, cx| inspector.read(cx).title_card_preview_requests());
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.click("title-card-preview-retry", cx);
+        });
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            assert_eq!(inspector.title_card_preview_requests(), base + 1);
+            assert_eq!(inspector.title_card_preview_error_code(), None);
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                let error = app::AppError::builder(app::ErrorCode::from_static(
+                    "media.render_failed",
+                ))
+                .build();
+                inspector.apply_title_card_preview_error(&error, cx);
+            });
+            window.draw(cx).clear(cx);
+            assert!(window.try_find("title-card-preview-error").is_some());
+            assert!(window.try_find("title-card-preview-settings").is_none());
+            assert!(window.try_find("title-card-preview-retry").is_some());
+        });
+        drop(subscription);
         project
             .runtime
             .block_on(project.harness.shutdown())
