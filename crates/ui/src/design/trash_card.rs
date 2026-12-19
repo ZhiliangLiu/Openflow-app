@@ -691,9 +691,11 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
+    use gpui_kit::component::Selectable as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, IntoElement, Render, TestAppContext, Window, div, px,
+        AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _,
+        TestAppContext, Window, div, px,
     };
     use theme::{ThemePreference, ThemeRegistry};
 
