@@ -1759,7 +1759,7 @@ fn moves_after_an_edit_use_the_returned_revision_without_a_reload() {
 }
 
 #[test]
-fn moving_nodes_with_a_stale_revision_reports_a_conflict_instead_of_overwriting() {
+fn moving_nodes_with_a_stale_revision_rebases_onto_the_latest_canvas() {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
     let handle = harness.handle();
@@ -1785,26 +1785,26 @@ fn moving_nodes_with_a_stale_revision_reports_a_conflict_instead_of_overwriting(
     );
 
     let actions = SemanticCanvasActions::new(handle.clone(), path.clone());
-    let error = runtime
+    let shot = NodeId::parse("shot").expect("node id");
+    let receipt = runtime
         .block_on(actions.move_nodes(
             vec![ViewPatch::MoveNode {
-                node: NodeId::parse("shot").expect("node id"),
+                node: shot.clone(),
                 position: Point::new(500.0, 500.0).expect("point"),
             }],
             stale,
         ))
-        .expect_err("a stale move must not overwrite the external edit");
-    assert_eq!(error.code().as_str(), "project_model.revision_conflict");
+        .expect("a stale move rebases onto the latest canvas");
+    assert!(receipt.rebased());
+    assert_eq!(receipt.applied_nodes(), [shot.clone()].as_slice());
 
     let bytes = runtime
         .block_on(handle.read_project_file(&path))
         .expect("canvas read");
     let document = CanvasDocument::parse(&bytes).expect("canvas parsed");
-    let first = document
-        .layout(&NodeId::parse("shot").expect("node id"))
-        .expect("layout");
-    assert_eq!(first.position().x(), 40.0);
-    assert_eq!(first.position().y(), 40.0);
+    let first = document.layout(&shot).expect("layout");
+    assert_eq!(first.position().x(), 500.0);
+    assert_eq!(first.position().y(), 500.0);
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 

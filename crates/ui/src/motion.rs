@@ -15,6 +15,7 @@ use theme::MotionTokens;
 use theme::SpringTokens;
 
 pub const SAVED_INDICATOR_HOLD: Duration = Duration::from_secs(2);
+pub const TRANSIENT_NOTICE_HOLD: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MotionDuration {

@@ -142,6 +142,7 @@ pub struct SemanticCanvasEdit {
     path: WorkspacePath,
     expected: Option<FileRevision>,
     patches: Vec<ViewPatch>,
+    rebase_layout_only: bool,
 }
 
 impl SemanticCanvasEdit {
@@ -150,6 +151,7 @@ impl SemanticCanvasEdit {
             path,
             expected: None,
             patches: Vec::new(),
+            rebase_layout_only: false,
         }
     }
 
@@ -168,6 +170,11 @@ impl SemanticCanvasEdit {
         self
     }
 
+    pub fn rebase_layout_only(mut self, rebase_layout_only: bool) -> Self {
+        self.rebase_layout_only = rebase_layout_only;
+        self
+    }
+
     pub fn path(&self) -> &WorkspacePath {
         &self.path
     }
@@ -179,6 +186,10 @@ impl SemanticCanvasEdit {
     pub fn patches(&self) -> &[ViewPatch] {
         &self.patches
     }
+
+    pub fn rebases_layout_only(&self) -> bool {
+        self.rebase_layout_only
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -189,6 +200,10 @@ pub struct SemanticCanvasReceipt {
     node_ids: Vec<NodeId>,
     transaction: crate::project_transaction::TransactionId,
     revision: FileRevision,
+    applied_nodes: Vec<NodeId>,
+    skipped_nodes: Vec<NodeId>,
+    rebased: bool,
+    latest_document: Option<Arc<CanvasDocument>>,
 }
 
 impl SemanticCanvasReceipt {
@@ -202,9 +217,13 @@ impl SemanticCanvasReceipt {
         Self {
             path,
             snapshot_version,
-            node_ids,
+            node_ids: node_ids.clone(),
             transaction,
             revision,
+            applied_nodes: node_ids,
+            skipped_nodes: Vec::new(),
+            rebased: false,
+            latest_document: None,
         }
     }
 
@@ -226,6 +245,38 @@ impl SemanticCanvasReceipt {
 
     pub fn revision(&self) -> &FileRevision {
         &self.revision
+    }
+
+    pub fn applied_nodes(&self) -> &[NodeId] {
+        &self.applied_nodes
+    }
+
+    pub fn skipped_nodes(&self) -> &[NodeId] {
+        &self.skipped_nodes
+    }
+
+    pub fn rebased(&self) -> bool {
+        self.rebased
+    }
+
+    pub fn latest_document(&self) -> Option<&CanvasDocument> {
+        self.latest_document.as_deref()
+    }
+
+    pub fn shared_latest_document(&self) -> Option<Arc<CanvasDocument>> {
+        self.latest_document.clone()
+    }
+
+    pub fn latest_node_ids(&self) -> Vec<NodeId> {
+        let Some(document) = self.latest_document.as_ref() else {
+            return Vec::new();
+        };
+        document
+            .nodes()
+            .iter()
+            .map(|node| node.id().clone())
+            .chain(document.layouts().iter().map(|layout| layout.id().clone()))
+            .collect()
     }
 }
 
@@ -1114,33 +1165,77 @@ impl AppHandle {
             let (_project_id, workspace, semantic) = handle.transaction_target(Some(&epoch))?;
             let lane = semantic.lane.lock().await;
             handle.validate_epoch(&semantic, Some(&epoch))?;
-            let expected = edit
-                .expected
-                .clone()
-                .ok_or_else(|| app_error("app.stale_edit"))?;
+            let SemanticCanvasEdit {
+                path,
+                expected,
+                patches,
+                rebase_layout_only,
+            } = edit;
+            let expected = expected.ok_or_else(|| app_error("app.stale_edit"))?;
             let snapshot = semantic.snapshot();
-            let content = workspace.read(&edit.path, &cancel).await?;
+            let content = workspace.read(&path, &cancel).await?;
             let (bytes, revision) = content.into_parts();
-            if revision != expected {
-                return Err(app_error("project_model.revision_conflict"));
-            }
-            let document = parse_semantic_canvas(&bytes)?;
-            let scope = canvas_scope(&edit.path).ok_or_else(|| app_error("app.invalid_path"))?;
-            validate_canvas_patches(&snapshot, &scope, &document, &edit.patches)?;
-            let patch_count = edit.patches.len() as u64;
+            let scope = canvas_scope(&path).ok_or_else(|| app_error("app.invalid_path"))?;
+            let rebased = revision != expected;
+            let (document, patches, applied_nodes, skipped_nodes) = if rebased {
+                if !rebase_layout_only || !patches.iter().all(is_layout_only_patch) {
+                    return Err(app_error("project_model.revision_conflict"));
+                }
+                let document = parse_semantic_canvas(&bytes)?;
+                let (patches, applied_nodes, skipped_nodes) =
+                    rebase_layout_patches(&snapshot, &scope, &document, &patches);
+                (document, patches, applied_nodes, skipped_nodes)
+            } else {
+                let document = parse_semantic_canvas(&bytes)?;
+                let applied_nodes = canvas_patch_nodes(&patches);
+                (document, patches, applied_nodes, Vec::new())
+            };
+            validate_canvas_patches(&snapshot, &scope, &document, &patches)?;
+            let patch_count = patches.len() as u64;
             let encode_started = Instant::now();
-            let (bytes, node_ids) =
-                encode_canvas_patches(&document, &edit.patches, &snapshot, &scope)?;
+            let encoded = if patches.is_empty() {
+                None
+            } else {
+                Some(encode_canvas_patches_with_document(
+                    &document,
+                    &patches,
+                    &snapshot,
+                    &scope,
+                    rebased,
+                )?)
+            };
             let encode_us = encode_started
                 .elapsed()
                 .as_micros()
                 .min(u128::from(u64::MAX)) as u64;
-            let bytes_len = bytes.len() as u64;
-            let transaction = ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
-                edit.path.clone(),
-                bytes,
-                Some(revision),
-            ));
+            let (bytes, node_ids, latest_document) = match encoded {
+                Some((bytes, node_ids, encoded_document)) => {
+                    let latest_document = if rebased {
+                        Some(Arc::new(encoded_document))
+                    } else {
+                        None
+                    };
+                    (Some(bytes), node_ids, latest_document)
+                }
+                None => {
+                    let latest_document = if rebased {
+                        Some(Arc::new(document))
+                    } else {
+                        None
+                    };
+                    (None, Vec::new(), latest_document)
+                }
+            };
+            let bytes_len = bytes.as_ref().map_or(0, |bytes| bytes.len()) as u64;
+            let wrote_canvas = bytes.is_some();
+            let transaction = match bytes {
+                Some(bytes) => ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
+                    path.clone(),
+                    bytes,
+                    Some(revision.clone()),
+                )),
+                None => ProjectTransaction::new(epoch),
+            };
             let write_started = Instant::now();
             let receipt = handle.commit_locked(transaction, cancel).await?;
             let write_us = write_started
@@ -1155,22 +1250,30 @@ impl AppHandle {
                 patches = patch_count,
                 "canvas.perf_save_detail"
             );
-            let updated_revision = semantic.source_revision(&edit.path).unwrap_or(expected);
+            let updated_revision = if wrote_canvas {
+                semantic.source_revision(&path).unwrap_or(revision)
+            } else {
+                revision
+            };
             {
                 let mut state = handle.state();
                 state.emit(crate::AppEvent::SemanticCanvasChanged {
-                    path: edit.path.clone(),
+                    path: path.clone(),
                     revision: updated_revision.clone(),
                     snapshot_version: receipt.snapshot_version(),
                 });
             }
             drop(lane);
             Ok(SemanticCanvasReceipt {
-                path: edit.path,
+                path,
                 snapshot_version: receipt.snapshot_version(),
                 node_ids,
                 transaction: receipt.transaction().clone(),
                 revision: updated_revision,
+                applied_nodes,
+                skipped_nodes,
+                rebased,
+                latest_document,
             })
         })
         .await
@@ -1944,9 +2047,13 @@ impl AppHandle {
             Ok(SemanticCanvasReceipt {
                 path: request.canvas,
                 snapshot_version: receipt.snapshot_version(),
+                applied_nodes: node_ids.clone(),
                 node_ids,
                 transaction: receipt.transaction().clone(),
                 revision: updated_revision,
+                skipped_nodes: Vec::new(),
+                rebased: false,
+                latest_document: None,
             })
         })
         .await
@@ -2416,6 +2523,108 @@ pub(crate) fn is_generation_node_row(
         })
 }
 
+fn append_unique_node(nodes: &mut Vec<NodeId>, node: NodeId) {
+    if !nodes.contains(&node) {
+        nodes.push(node);
+    }
+}
+
+fn is_layout_only_patch(patch: &ViewPatch) -> bool {
+    matches!(
+        patch,
+        ViewPatch::MoveNode { .. }
+            | ViewPatch::ResizeNode { .. }
+            | ViewPatch::ClearSize { .. }
+            | ViewPatch::BringNodesToFront { .. }
+            | ViewPatch::SetLayout { .. }
+    )
+}
+
+fn canvas_patch_nodes(patches: &[ViewPatch]) -> Vec<NodeId> {
+    let mut nodes = Vec::new();
+    for patch in patches {
+        match patch {
+            ViewPatch::AddNode { node, .. } => append_unique_node(&mut nodes, node.id().clone()),
+            ViewPatch::RemoveNode { node }
+            | ViewPatch::MoveNode { node, .. }
+            | ViewPatch::ResizeNode { node, .. }
+            | ViewPatch::ClearSize { node }
+            | ViewPatch::SetData { node, .. } => append_unique_node(&mut nodes, node.clone()),
+            ViewPatch::BringNodesToFront { nodes: raised } => {
+                for node in raised {
+                    append_unique_node(&mut nodes, node.clone());
+                }
+            }
+            ViewPatch::SetLayout { layout } => {
+                append_unique_node(&mut nodes, layout.id().clone());
+            }
+            _ => {}
+        }
+    }
+    nodes
+}
+
+fn rebase_layout_patches(
+    snapshot: &SemanticSnapshot,
+    scope: &project_model::SymbolScope,
+    document: &CanvasDocument,
+    patches: &[ViewPatch],
+) -> (Vec<ViewPatch>, Vec<NodeId>, Vec<NodeId>) {
+    let mut applied_patches = Vec::new();
+    let mut applied_nodes = Vec::new();
+    let mut skipped_nodes = Vec::new();
+    let exists = |node: &NodeId| document.node(node).is_some() || document.layout(node).is_some();
+    for patch in patches {
+        match patch {
+            ViewPatch::MoveNode { node, .. } => {
+                if exists(node) || is_generation_node_row(snapshot, scope, node) {
+                    append_unique_node(&mut applied_nodes, node.clone());
+                    applied_patches.push(patch.clone());
+                } else {
+                    append_unique_node(&mut skipped_nodes, node.clone());
+                }
+            }
+            ViewPatch::ResizeNode { node, .. } | ViewPatch::ClearSize { node } => {
+                if exists(node) {
+                    append_unique_node(&mut applied_nodes, node.clone());
+                    applied_patches.push(patch.clone());
+                } else {
+                    append_unique_node(&mut skipped_nodes, node.clone());
+                }
+            }
+            ViewPatch::BringNodesToFront { nodes } => {
+                let mut present = Vec::with_capacity(nodes.len());
+                for node in nodes {
+                    if exists(node) {
+                        append_unique_node(&mut applied_nodes, node.clone());
+                        append_unique_node(&mut present, node.clone());
+                    } else {
+                        append_unique_node(&mut skipped_nodes, node.clone());
+                    }
+                }
+                if !present.is_empty() {
+                    applied_patches.push(ViewPatch::BringNodesToFront { nodes: present });
+                }
+            }
+            ViewPatch::SetLayout { layout } => {
+                let node = layout.id();
+                let valid = document.node(node).is_none()
+                    && (document.layout(node).is_some()
+                        || is_generation_node_row(snapshot, scope, node));
+                if valid {
+                    append_unique_node(&mut applied_nodes, node.clone());
+                    applied_patches.push(patch.clone());
+                } else {
+                    append_unique_node(&mut skipped_nodes, node.clone());
+                }
+            }
+            ViewPatch::AddNode { .. } | ViewPatch::RemoveNode { .. } | ViewPatch::SetData { .. } => {}
+            _ => {}
+        }
+    }
+    (applied_patches, applied_nodes, skipped_nodes)
+}
+
 fn patch_touches_layout(patch: &ViewPatch, id: &NodeId) -> bool {
     match patch {
         ViewPatch::SetLayout { layout } => layout.id() == id,
@@ -2436,16 +2645,30 @@ pub(crate) fn encode_canvas_patches(
     snapshot: &SemanticSnapshot,
     scope: &project_model::SymbolScope,
 ) -> Result<(Vec<u8>, Vec<NodeId>), AppError> {
+    let (bytes, node_ids, _) =
+        encode_canvas_patches_with_document(document, patches, snapshot, scope, false)?;
+    Ok((bytes, node_ids))
+}
+
+pub(crate) fn encode_canvas_patches_with_document(
+    document: &CanvasDocument,
+    patches: &[ViewPatch],
+    snapshot: &SemanticSnapshot,
+    scope: &project_model::SymbolScope,
+    preserve_layouts: bool,
+) -> Result<(Vec<u8>, Vec<NodeId>, CanvasDocument), AppError> {
     let mut session = CanvasSessionV2::open(document.clone());
     let patch = CanvasPatch::new(session.content_revision()).with_patches(patches.to_vec());
     session.apply(patch)?;
     let mut pruned = session.document().clone();
-    pruned.retain_layout(|id| {
-        is_generation_node_row(snapshot, scope, id)
-            || patches
-                .iter()
-                .any(|patch| patch_touches_layout(patch, id))
-    });
+    if !preserve_layouts {
+        pruned.retain_layout(|id| {
+            is_generation_node_row(snapshot, scope, id)
+                || patches
+                    .iter()
+                    .any(|patch| patch_touches_layout(patch, id))
+        });
+    }
     let node_ids = patches
         .iter()
         .filter_map(|patch| match patch {
@@ -2461,7 +2684,7 @@ pub(crate) fn encode_canvas_patches(
         })
         .collect();
     let bytes = pruned.to_bytes()?;
-    Ok((bytes, node_ids))
+    Ok((bytes, node_ids, pruned))
 }
 
 pub(crate) fn validate_canvas_patches(
