@@ -67,8 +67,8 @@ use crate::design::media::viewer::{ViewerOpenResult, ViewerOrigin, visible_origi
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, DropZone, EmptyState, EmptyStateVariant, FloatingToolbar,
-    HoldToConfirmButton, IconButton, InputField, StatusBadge, StatusDot, StatusTone, Surface,
-    SurfaceVariant, ToolbarSeparator, action_button, typography,
+    HoldToConfirmButton, IconButton, InputField, SecondTicker, StatusBadge, StatusDot,
+    StatusTone, Surface, SurfaceVariant, ToolbarSeparator, action_button, typography,
 };
 use crate::plugin_ui;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
@@ -2504,6 +2504,8 @@ pub struct SemanticCanvasPanel {
     viewport: Viewport,
     run_bar: Entity<RunBar>,
     run_bar_phase: RunBarPhase,
+    elapsed_ticker: SecondTicker,
+    window_active: bool,
     candidate_strip: Option<Entity<CandidateStrip>>,
     candidate_node: Option<app::NodeKey>,
     snap_to_grid: bool,
@@ -2671,6 +2673,8 @@ impl SemanticCanvasPanel {
             viewport,
             run_bar,
             run_bar_phase,
+            elapsed_ticker: SecondTicker::new(),
+            window_active: true,
             candidate_strip: None,
             candidate_node: None,
             snap_to_grid: false,
@@ -2721,6 +2725,10 @@ impl SemanticCanvasPanel {
         panel.document_project = panel.project_identity(cx);
         panel.snapshot_version = panel.app_state.read(cx).semantic_snapshot_version();
         panel.subscribe(cx);
+        panel
+            ._subscriptions
+            .push(cx.on_release(|panel, _| panel.elapsed_ticker.stop()));
+        panel.sync_elapsed_ticker(cx);
         panel
     }
 
@@ -2778,6 +2786,7 @@ impl SemanticCanvasPanel {
                 }
                 AppStateEvent::TasksUpdated => {
                     this.remeasure_stale_nodes(cx);
+                    this.sync_elapsed_ticker(cx);
                     cx.notify();
                 }
                 AppStateEvent::ProjectsListChanged
@@ -2804,6 +2813,51 @@ impl SemanticCanvasPanel {
         self._subscriptions.push(snapshot);
     }
 
+    fn active_generation_start(&self, cx: &App) -> Option<Instant> {
+        if !self.window_active {
+            return None;
+        }
+        let now = cx.background_executor().now();
+        let state = self.app_state.read(cx);
+        self.projection
+            .cards()
+            .iter()
+            .filter_map(|card| {
+                let symbol = card
+                    .address()
+                    .and_then(|address| SymbolId::parse(address).ok())?;
+                let snapshot = state.active_generation_task(&symbol)?;
+                matches!(snapshot.state(), app::TaskState::Running)
+                    .then(|| now.checked_sub(snapshot.elapsed(now)).unwrap_or(now))
+            })
+            .min()
+    }
+
+    fn refresh_elapsed(&mut self, cx: &mut Context<Self>) -> Option<Instant> {
+        let earliest_start = self.active_generation_start(cx);
+        if earliest_start.is_some() {
+            cx.notify();
+        }
+        earliest_start
+    }
+
+    fn sync_elapsed_ticker(&mut self, cx: &mut Context<Self>) {
+        let earliest_start = self.active_generation_start(cx);
+        let ticker = self.elapsed_ticker.clone();
+        ticker.sync(earliest_start, cx, |panel, cx| panel.refresh_elapsed(cx));
+    }
+
+    pub fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.window_active == active {
+            return;
+        }
+        self.window_active = active;
+        self.sync_elapsed_ticker(cx);
+        if active {
+            cx.notify();
+        }
+    }
+
     fn active_generation(&self, card: &SemanticCard, cx: &App) -> Option<ActiveGeneration> {
         let symbol = card
             .address()
@@ -2822,7 +2876,7 @@ impl SemanticCanvasPanel {
                 .map(SharedString::from);
             return Some(ActiveGeneration {
                 status: GenerationStatus::from_task_state(snapshot.state()),
-                elapsed: snapshot.elapsed(Instant::now()),
+                elapsed: snapshot.elapsed(cx.background_executor().now()),
                 progress,
                 stage,
             });
@@ -2912,6 +2966,7 @@ impl SemanticCanvasPanel {
         apply_output_revisions(&mut projection, &mut self.output_revisions);
         self.install_projection(projection, timer.elapsed());
         self.rebuild_graph(cx);
+        self.sync_elapsed_ticker(cx);
     }
 
     fn output_file_changed(&mut self, path: &WorkspacePath, cx: &mut Context<Self>) {
@@ -3092,6 +3147,8 @@ impl SemanticCanvasPanel {
             viewport: Viewport::default(),
             run_bar,
             run_bar_phase,
+            elapsed_ticker: SecondTicker::new(),
+            window_active: true,
             candidate_strip: None,
             candidate_node: None,
             snap_to_grid: false,
@@ -3140,6 +3197,10 @@ impl SemanticCanvasPanel {
         panel.rebuild_graph(cx);
         panel.refresh_plugin_statuses(cx);
         panel.document_project = panel.project_identity(cx);
+        panel
+            ._subscriptions
+            .push(cx.on_release(|panel, _| panel.elapsed_ticker.stop()));
+        panel.sync_elapsed_ticker(cx);
         panel
     }
 
@@ -9467,6 +9528,7 @@ mod tests {
         NewSemanticProject, NodeId, NoteContent, Point, PrevizContent, SymbolId, ViewPatch,
         WorkspacePath,
     };
+    use gpui_kit::base::test_support::texts;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AppContext as _, Bounds, Entity, TestAppContext, px};
@@ -12299,6 +12361,196 @@ mod tests {
             });
         });
         cx.run_until_parked();
+        assert_eq!(notifications.get(), 1);
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn active_generation_elapsed_refreshes_once_per_second_and_stops_idle(
+        cx: &mut TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Canvas")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        harness.seed_snapshot_tasks();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        cx.executor().advance_clock(Duration::from_secs(60));
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let symbol = SymbolId::parse("shot").expect("symbol");
+        let task_id = cx.update(|cx| {
+            state
+                .read(cx)
+                .tasks()
+                .iter()
+                .find(|task| matches!(task.state(), app::TaskState::Running))
+                .expect("running task")
+                .id()
+                .clone()
+        });
+        cx.update(|cx| {
+            state.update(cx, |state, cx| {
+                state.register_generation_task(symbol.clone(), task_id.clone(), cx);
+            });
+        });
+        let card_id = NodeId::parse("generation-card").expect("node id");
+        let mut card = projection_card(
+            &card_id,
+            "Shot",
+            SemanticCardType::Reference,
+            Some(SemanticGenerationCategory::Image),
+        );
+        card.address = Some(symbol.as_str().to_owned());
+        card.position = Point::new(360.0, 240.0).expect("point");
+        let document = CanvasDocument::new("main".to_owned(), "Main".to_owned()).expect("canvas");
+        let panel = cx.update(|cx| {
+            cx.new(|cx| {
+                SemanticCanvasPanel::build(
+                    state.clone(),
+                    WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path"),
+                    document,
+                    None,
+                    cx,
+                )
+            })
+        });
+        panel.update(cx, |panel, cx| {
+            panel.projection = canvas_projection(vec![card], Vec::new());
+            panel.rebuild_graph(cx);
+            panel.sync_elapsed_ticker(cx);
+        });
+        let notifications = Rc::new(Cell::new(0));
+        let _subscription = cx.update(|cx| {
+            let notifications = notifications.clone();
+            cx.observe(&panel, move |_, _| {
+                notifications.set(notifications.get() + 1);
+            })
+        });
+        let (_root, window) = cx.add_window_view(|window, cx| {
+            gpui_kit::component::Root::new(panel.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+            window.render_frame(cx);
+        });
+        window.run_until_parked();
+        let painted = |window: &gpui_kit::Window| {
+            texts(window)
+                .into_iter()
+                .filter(|text| text.visible())
+                .map(|text| text.text().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let before_elapsed = window.update(|_, cx| {
+            let now = cx.background_executor().now();
+            state
+                .read(cx)
+                .active_generation_task(&symbol)
+                .expect("active generation")
+                .elapsed(now)
+        });
+        let before_label = crate::format::elapsed(before_elapsed);
+        let before_texts = window.update(|window, _| painted(window));
+        assert!(
+            before_texts.iter().any(|text| text.contains(&before_label)),
+            "canvas did not render elapsed {before_label:?}: {before_texts:?}"
+        );
+        notifications.set(0);
+        window
+            .cx
+            .background_executor
+            .advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        assert_eq!(notifications.get(), 1);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+        });
+        let after_elapsed = window.update(|_, cx| {
+            let now = cx.background_executor().now();
+            state
+                .read(cx)
+                .active_generation_task(&symbol)
+                .expect("active generation")
+                .elapsed(now)
+        });
+        let after_label = crate::format::elapsed(after_elapsed);
+        let after_texts = window.update(|window, _| painted(window));
+        assert_ne!(before_label, after_label);
+        assert!(
+            after_texts.iter().any(|text| text.contains(&after_label)),
+            "canvas did not render elapsed {after_label:?}: {after_texts:?}"
+        );
+        window.cx.update(|cx| {
+            state.update(cx, |state, cx| {
+                state.clear_generation_task(&symbol, &task_id, cx);
+            });
+        });
+        window.run_until_parked();
+        notifications.set(0);
+        window
+            .cx
+            .background_executor
+            .advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        assert_eq!(notifications.get(), 0);
+        window.cx.update(|cx| {
+            state.update(cx, |state, cx| {
+                state.register_generation_task(symbol.clone(), task_id.clone(), cx);
+            });
+        });
+        window.run_until_parked();
+        notifications.set(0);
+        window
+            .cx
+            .background_executor
+            .advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        assert_eq!(notifications.get(), 1);
+        window.cx.update(|cx| {
+            panel.update(cx, |panel, cx| panel.set_window_active(false, cx));
+        });
+        notifications.set(0);
+        window
+            .cx
+            .background_executor
+            .advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        assert_eq!(notifications.get(), 0);
+        window.cx.update(|cx| {
+            panel.update(cx, |panel, cx| panel.set_window_active(true, cx));
+        });
+        window.run_until_parked();
+        assert_eq!(notifications.get(), 1);
+        notifications.set(0);
+        window
+            .cx
+            .background_executor
+            .advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
         assert_eq!(notifications.get(), 1);
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }

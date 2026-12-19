@@ -235,6 +235,7 @@ pub struct LibraryEntry {
     address: String,
     name: SharedString,
     id: String,
+    scope: app::SymbolScope,
     group: LibraryEntryGroup,
     entity_kind: Option<String>,
     file: Option<String>,
@@ -270,6 +271,7 @@ impl LibraryEntry {
             address: address.clone(),
             name: name.into(),
             id,
+            scope: app::SymbolScope::Global,
             group,
             entity_kind: None,
             file: None,
@@ -313,6 +315,7 @@ impl LibraryEntry {
             address: address.clone(),
             name: row.display_name().to_owned().into(),
             id: row.root().as_str().to_owned(),
+            scope: row.scope().clone(),
             group,
             entity_kind,
             file: Some(row.file().to_owned()),
@@ -1029,7 +1032,12 @@ impl SemanticLibrary {
         if self.deleting_symbol.as_deref() == Some(symbol.as_str()) {
             return;
         }
-        let symbol_key = self.app_state.read(cx).node_key(&symbol);
+        let symbol_key = self
+            .entries
+            .iter()
+            .find(|entry| entry.address == address)
+            .map(|entry| app::NodeKey::new(entry.scope.clone(), symbol.clone()))
+            .unwrap_or_else(|| app::NodeKey::global(symbol.clone()));
         let handle = self.app_state.read(cx).handle().clone();
         let Ok(origin_epoch) = handle.project_epoch() else {
             return;
@@ -1066,7 +1074,7 @@ impl SemanticLibrary {
         cx: &mut Context<Self>,
     ) {
         let panel = cx.weak_entity();
-        let symbol = impact.symbol().clone();
+        let symbol = impact.key().clone();
         let display_name = impact.display_name().to_owned();
         let reference_count = impact.reference_count();
         window.open_app_dialog(cx, move |_, dialog_cx| {
@@ -1126,13 +1134,13 @@ impl SemanticLibrary {
 
     fn delete_symbol_permanently(
         &mut self,
-        symbol: app::SymbolId,
+        symbol: app::NodeKey,
         name: String,
         origin_epoch: app::ProjectEpoch,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let symbol_address = symbol.as_str().to_owned();
+        let symbol_address = symbol.id().as_str().to_owned();
         if self.deleting_symbol.as_deref() == Some(symbol_address.as_str()) {
             return;
         }
@@ -1141,12 +1149,11 @@ impl SemanticLibrary {
             return;
         }
         self.deleting_symbol = Some(symbol_address.clone());
-        let symbol_key = self.app_state.read(cx).node_key(&symbol);
         cx.spawn_in(window, async move |this, cx| {
             let result = handle
                 .delete_semantic_symbol_permanently(
                     origin_epoch.clone(),
-                    symbol_key,
+                    symbol,
                     app::CancellationToken::new(),
                 )
                 .await;

@@ -263,7 +263,7 @@ impl AppState {
                 } else {
                     self.tasks.push(task);
                 }
-                self.prune_generation_tasks(true);
+                self.prune_generation_tasks(false);
                 prune_finished_tasks(&mut self.tasks);
                 cx.emit(AppStateEvent::TasksUpdated);
                 true
@@ -434,10 +434,6 @@ impl AppState {
             .unwrap_or(app::SymbolScope::Global)
     }
 
-    pub(crate) fn node_scope(&self, symbol: &app::SymbolId) -> app::SymbolScope {
-        self.node_key(symbol).scope().clone()
-    }
-
     pub fn open_agent_session(&mut self, file: app::SessionFile, cx: &mut gpui_kit::Context<Self>) {
         self.pending_agent_session = Some(file);
         cx.emit(AppStateEvent::SessionOpenRequested);
@@ -521,23 +517,33 @@ impl AppState {
     }
 
     pub(crate) fn node_key(&self, symbol: &app::SymbolId) -> app::NodeKey {
-        if let Some(path) = self.active_canvas.as_ref()
-            && let Some(scope) = canvas_scope_for_path(path)
-            && self.semantic_snapshot.as_ref().is_some_and(|snapshot| {
-                snapshot
-                    .core()
-                    .row_in_scope(&scope, symbol.as_str())
-                    .is_some()
-            })
-        {
-            return app::NodeKey::new(scope, symbol.clone());
-        }
+        let active_scope = self
+            .active_canvas
+            .as_ref()
+            .and_then(canvas_scope_for_path);
         if let Some(snapshot) = &self.semantic_snapshot {
-            for row in snapshot.symbols() {
-                if row.root() == symbol && row.category() == app::SymbolCategory::GenerationNode {
-                    return app::NodeKey::new(row.scope().clone(), symbol.clone());
-                }
+            let mut matching = snapshot
+                .symbols()
+                .filter(|row| row.root() == symbol)
+                .map(|row| row.scope().clone())
+                .collect::<Vec<_>>();
+            matching.sort_by(|left, right| left.to_string().cmp(&right.to_string()));
+            matching.dedup();
+            if let Some(scope) = active_scope.as_ref()
+                && matching.contains(scope)
+            {
+                return app::NodeKey::new(scope.clone(), symbol.clone());
             }
+            if let Some(scope) = matching
+                .iter()
+                .find(|scope| matches!(**scope, app::SymbolScope::Canvas(_)))
+                .or_else(|| matching.first())
+            {
+                return app::NodeKey::new(scope.clone(), symbol.clone());
+            }
+        }
+        if let Some(scope) = active_scope {
+            return app::NodeKey::new(scope, symbol.clone());
         }
         app::NodeKey::global(symbol.clone())
     }
@@ -566,6 +572,14 @@ impl AppState {
         task_id: app::TaskId,
         cx: &mut gpui_kit::Context<Self>,
     ) {
+        if let Some(snapshot) = self.handle.task(&task_id) {
+            if let Some(existing) = self.tasks.iter_mut().find(|item| item.id() == &task_id) {
+                *existing = snapshot;
+            } else {
+                self.tasks.push(snapshot);
+                prune_finished_tasks(&mut self.tasks);
+            }
+        }
         let ended_start = self.starting_generation_nodes.remove(&node);
         let already_finished = self
             .tasks
@@ -658,6 +672,27 @@ impl AppState {
     }
 
     fn prune_generation_tasks(&mut self, keep_missing: bool) {
+        let missing = self
+            .active_generation_tasks
+            .values()
+            .filter(|task_id| {
+                !self
+                    .tasks
+                    .iter()
+                    .any(|snapshot| snapshot.id() == *task_id)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut restored = false;
+        for task_id in missing {
+            if let Some(snapshot) = self.handle.task(&task_id) {
+                self.tasks.push(snapshot);
+                restored = true;
+            }
+        }
+        if restored {
+            prune_finished_tasks(&mut self.tasks);
+        }
         let tasks = &self.tasks;
         prune_active_generation_tasks(&mut self.active_generation_tasks, keep_missing, |task_id| {
             tasks
