@@ -31,7 +31,7 @@ use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use crate::design::{
     DiffLine, DiffLineTone, DiffView, Disclosure, IconButton, StatusBadge, StatusBadgeVariant,
     StatusDot, StatusTone, Surface, SurfaceVariant, action_button, action_button_sized,
-    contain_vertical_scroll, persistent_scroll_handle, typography,
+    contain_vertical_scroll, persistent_scroll_handle, scaled, typography,
 };
 
 pub const COMMAND_OUTPUT_MAX_LINES: usize = 200;
@@ -1298,13 +1298,151 @@ fn patch_full_path(file: &app::PatchFileView) -> String {
     }
 }
 
+fn truncated_file_name(
+    file_name: &str,
+    max_width: Pixels,
+    measure: &impl Fn(&str) -> Pixels,
+) -> String {
+    if measure(file_name) <= max_width {
+        return file_name.to_owned();
+    }
+    let (stem, extension) = match file_name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() && !extension.is_empty() => {
+            (stem, format!(".{extension}"))
+        }
+        _ => (file_name, String::new()),
+    };
+    let stem_chars = stem.chars().collect::<Vec<_>>();
+    let total = stem_chars.len();
+    for kept in (0..total).rev() {
+        let front = kept.div_ceil(2);
+        let back = kept - front;
+        let front_text = stem_chars.iter().take(front).collect::<String>();
+        let back_text = stem_chars.iter().skip(total - back).collect::<String>();
+        let candidate = format!("{front_text}…{back_text}{extension}");
+        if measure(&candidate) <= max_width {
+            return candidate;
+        }
+    }
+    if measure(&extension) <= max_width {
+        return extension;
+    }
+    "…".to_owned()
+}
+
+fn truncated_patch_path(
+    path: &str,
+    max_width: Pixels,
+    measure: &impl Fn(&str) -> Pixels,
+) -> String {
+    if measure(path) <= max_width {
+        return path.to_owned();
+    }
+    let segments = path.split('/').collect::<Vec<_>>();
+    let Some((file_name, directories)) = segments.split_last() else {
+        return path.to_owned();
+    };
+    if directories.is_empty() {
+        return truncated_file_name(file_name, max_width, measure);
+    }
+    let directory_count = directories.len();
+    let mut best: Option<(Pixels, String)> = None;
+    for head in 0..=directory_count {
+        for tail in 0..=directory_count {
+            if head + tail >= directory_count {
+                continue;
+            }
+            let candidate = if head == 0 && tail == 0 {
+                format!("…/{file_name}")
+            } else if tail == 0 {
+                format!("{}/…/{file_name}", directories[..head].join("/"))
+            } else if head == 0 {
+                format!(
+                    "…/{}/{}",
+                    directories[directory_count - tail..].join("/"),
+                    file_name
+                )
+            } else {
+                format!(
+                    "{}/…/{}/{}",
+                    directories[..head].join("/"),
+                    directories[directory_count - tail..].join("/"),
+                    file_name
+                )
+            };
+            let width = measure(&candidate);
+            if width <= max_width
+                && best
+                    .as_ref()
+                    .map_or(true, |(best_width, _)| width > *best_width)
+            {
+                best = Some((width, candidate));
+            }
+        }
+    }
+    if let Some((_, candidate)) = best {
+        return candidate;
+    }
+    truncated_file_name(file_name, max_width, measure)
+}
+
 fn patch_path_label(path: &str, size: Size, cx: &App, fill: bool) -> impl IntoElement {
-    typography(div().min_w_0(), TypographyRole::Code, size, cx)
+    let theme = cx.global::<AppTheme>();
+    let metrics = theme.style.typography(TypographyRole::Code, size);
+    let font_size = scaled(metrics.size, cx);
+    let line_height = scaled(metrics.line_height, cx);
+    let font = Font {
+        weight: metrics.weight,
+        ..font(metrics.family)
+    };
+    let color = theme.colors.text.primary;
+    let path = path.to_owned();
+    let label = canvas(
+        move |bounds, window, _cx| {
+            let measured = |text: &str| {
+                let run = TextRun {
+                    len: text.len(),
+                    font: font.clone(),
+                    color,
+                    ..Default::default()
+                };
+                window
+                    .text_system()
+                    .shape_line(SharedString::from(text.to_owned()), font_size, &[run], None)
+                    .width()
+            };
+            let display = truncated_patch_path(&path, bounds.size.width, &measured);
+            let run = TextRun {
+                len: display.len(),
+                font,
+                color,
+                ..Default::default()
+            };
+            window.text_system().shape_line(
+                SharedString::from(display),
+                font_size,
+                &[run],
+                None,
+            )
+        },
+        move |bounds, line, window, cx| {
+            if let Err(error) = line.paint(
+                bounds.origin,
+                line_height,
+                TextAlign::Left,
+                Some(bounds.size.width),
+                window,
+                cx,
+            ) {
+                logging::warn!(reason = ?error, "patch approval path paint skipped");
+            }
+        },
+    );
+    label
+        .h(line_height)
+        .min_w_0()
         .when(fill, |label| label.w_full())
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .text_ellipsis_middle()
-        .child(SharedString::from(path.to_owned()))
+        .when(!fill, |label| label.flex_1())
 }
 
 fn patch_content_line_count(file: &app::PatchFileView) -> usize {
@@ -1664,13 +1802,14 @@ fn directory_row(id: impl Into<ElementId>, path: String, cx: &App) -> AnyElement
 mod tests {
     use std::time::Duration;
 
-    use gpui_kit::SharedString;
+    use gpui_kit::{SharedString, px};
 
     use super::{
         APPROVAL_PATH_MAX_CHARS, COMMAND_OUTPUT_MAX_LINES, MESSAGE_IMAGE_MAX_HEIGHT,
         MESSAGE_IMAGE_MAX_WIDTH, allow_all_sandboxed_available, approval_diff_lines,
         attachment_asset_type, fenced_markdown, fitted_frame, patch_content_line_count,
-        shortened_path, skill_summary, user_message_copy_payload, visible_tail,
+        shortened_path, skill_summary, truncated_patch_path, user_message_copy_payload,
+        visible_tail,
     };
     use crate::agent::tool_details::{SkillRead, ToolPresentation};
 
@@ -1893,6 +2032,31 @@ mod tests {
         assert!(shortened.starts_with("/Users/"));
         assert!(shortened.ends_with("/canvas"));
         assert_eq!(shortened_path("/tmp/a"), "/tmp/a");
+    }
+
+    #[test]
+    fn patch_paths_keep_file_names_and_elide_directories_first() {
+        let measure = |text: &str| px(text.chars().count() as f32 * 10.);
+        assert_eq!(
+            truncated_patch_path("nodes/shot.xml", px(140.), &measure),
+            "nodes/shot.xml"
+        );
+        assert_eq!(
+            truncated_patch_path("nodes/shot.xml", px(110.), &measure),
+            "…/shot.xml"
+        );
+        assert_eq!(
+            truncated_patch_path("media/imports/linxiao-portrait.png", px(300.), &measure),
+            "…/imports/linxiao-portrait.png"
+        );
+        let narrowed = truncated_patch_path(
+            "nodes/a-very-long-file-name-for-a-portrait.png",
+            px(180.),
+            &measure,
+        );
+        assert!(narrowed.ends_with(".png"));
+        assert!(narrowed.contains('…'));
+        assert!(narrowed.chars().count() <= 18);
     }
 
     #[test]
