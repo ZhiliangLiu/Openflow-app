@@ -434,6 +434,7 @@ async fn prompt_help_session_keying_rename_and_delete_detach() {
         "read_template",
         "semantic_query",
         "getCanvas",
+        "view_reference",
         "read",
         "ls",
         "find",

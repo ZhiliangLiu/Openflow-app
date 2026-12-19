@@ -10,8 +10,8 @@ use connectors::{FetchOptions, SearchOptions, WebClient};
 use futures::StreamExt;
 use media::contracts::{
     ClipMaterializationRequest, ClipMaterializer, FactRequirements, FrameExtractionRequest,
-    FrameSelector, MediaFactRequest as MediaProbeRequest, MediaFacts as ProbedMediaFacts,
-    MediaTimeRange,
+    FrameLocation, FrameSelector, MediaFactRequest as MediaProbeRequest,
+    MediaFacts as ProbedMediaFacts, MediaTimeRange,
 };
 use media::playback::PixelSize;
 use project_model::{
@@ -3913,23 +3913,8 @@ async fn materialize_semantic_media_input(
             let location = facts
                 .select_frame(selector)
                 .map_err(|_| app_error("project_model.ref.selector_out_of_bounds"))?;
-            let extraction = FrameExtractionRequest::new(
-                absolute,
-                digest,
-                location,
-                PixelSize(MAX_FRAME_EXTRACTION_EDGE, MAX_FRAME_EXTRACTION_EDGE),
-            )
-            .map_err(playback_error)?;
-            let extracted = {
-                let backend = Arc::clone(&backend);
-                let cancel = cancel.clone();
-                tokio::task::spawn_blocking(move || backend.extract_frame(&extraction, &cancel))
-                    .await
-                    .map_err(join_error)?
-            }
-            .map_err(playback_error)?;
-            let (_, _, frame) = extracted.into_parts();
-            let bytes = frame.encode_png().map_err(playback_error)?;
+            let bytes =
+                extract_probed_frame_png(&backend, absolute, digest, location, cancel).await?;
             Ok(MediaInput::bytes("image/png", bytes))
         }
         SlotTransform::Range => Err(app_error("media.clip_invalid_input")),
@@ -4009,6 +3994,87 @@ async fn probe_frame_facts(
     Ok((absolute, facts))
 }
 
+pub(crate) async fn probe_reference_video_facts(
+    handle: &AppHandle,
+    root: &WorkspaceRoot,
+    path: &WorkspacePath,
+    digest: &str,
+    cancel: &CancellationToken,
+) -> Result<ProbedMediaFacts, AppError> {
+    if cancel.is_cancelled() {
+        return Err(app_error("app.cancelled"));
+    }
+    let Some(backend) = handle.0.ports.semantic_media_facts().cloned() else {
+        return Err(app_error("media.capability_unavailable"));
+    };
+    let (_, facts) = probe_frame_facts(&backend, root, path, digest, cancel).await?;
+    if cancel.is_cancelled() {
+        return Err(app_error("app.cancelled"));
+    }
+    Ok(facts)
+}
+
+pub(crate) fn select_reference_video_frame(
+    selector: Option<SelectorValue>,
+    facts: &ProbedMediaFacts,
+) -> Result<FrameLocation, AppError> {
+    let selector = selector.ok_or_else(|| app_error("project_model.ref.selector_required"))?;
+    let frame_selector = frame_selector(Some(selector), SlotTransform::Whole)?;
+    facts
+        .select_frame(frame_selector)
+        .map_err(|_| app_error("project_model.ref.selector_out_of_bounds"))
+}
+
+pub(crate) async fn extract_reference_video_frame(
+    handle: &AppHandle,
+    root: &WorkspaceRoot,
+    path: &WorkspacePath,
+    digest: &str,
+    location: FrameLocation,
+    cancel: &CancellationToken,
+) -> Result<Vec<u8>, AppError> {
+    if cancel.is_cancelled() {
+        return Err(app_error("app.cancelled"));
+    }
+    let Some(backend) = handle.0.ports.semantic_media_facts().cloned() else {
+        return Err(app_error("media.capability_unavailable"));
+    };
+    let absolute = absolute_path(root.path(), path);
+    let bytes = extract_probed_frame_png(&backend, absolute, digest, location, cancel).await?;
+    if cancel.is_cancelled() {
+        return Err(app_error("app.cancelled"));
+    }
+    Ok(bytes)
+}
+
+async fn extract_probed_frame_png(
+    backend: &Arc<dyn media::contracts::MediaFactsBackend>,
+    absolute: PathBuf,
+    digest: &str,
+    location: FrameLocation,
+    cancel: &CancellationToken,
+) -> Result<Vec<u8>, AppError> {
+    let extraction = FrameExtractionRequest::new(
+        absolute,
+        digest,
+        location,
+        PixelSize(MAX_FRAME_EXTRACTION_EDGE, MAX_FRAME_EXTRACTION_EDGE),
+    )
+    .map_err(playback_error)?;
+    let encoded = {
+        let backend = Arc::clone(backend);
+        let cancel = cancel.clone();
+        tokio::task::spawn_blocking(move || {
+            let extracted = backend.extract_frame(&extraction, &cancel)?;
+            let (_, _, frame) = extracted.into_parts();
+            frame.encode_png()
+        })
+        .await
+        .map_err(join_error)?
+    };
+    encoded.map_err(playback_error)
+}
+
 async fn verify_source_digest(
     workspace: &Workspace,
     source: &SemanticMediaSource,
@@ -4073,10 +4139,18 @@ fn frame_selector(
 
 #[cfg(test)]
 mod tests {
-    use super::{explicit_creative_override, provider_schema_digest};
+    use super::{explicit_creative_override, provider_schema_digest, select_reference_video_frame};
 
     use std::collections::{BTreeMap, BTreeSet};
+    use std::time::Duration;
 
+    use media::contracts::{
+        FrameSchedule, MediaFacts as ContractMediaFacts, MediaType as ContractMediaType,
+    };
+    use media::playback::PixelSize;
+    use project_model::{
+        FrameIndex, RatioBasisPoints, SelectorValue, TimeMilliseconds,
+    };
     use providers::{
         CreativeField, ExclusiveRolePair, InputRoleSpec, MediaType, ModelParameterSchema,
         ParameterSpec, ParameterValueType, PromptSlotSyntax, ReferenceRole,
@@ -4265,5 +4339,70 @@ mod tests {
             .clone()
             .with_prompt_slot_syntax(PromptSlotSyntax::qwen_image_tag());
         assert_ne!(base, provider_schema_digest(&changed));
+    }
+
+    #[test]
+    fn reference_frame_selection_uses_the_vfr_presentation_schedule() {
+        let schedule = FrameSchedule::from_presentation_times(
+            vec![
+                Duration::from_millis(0),
+                Duration::from_millis(100),
+                Duration::from_millis(300),
+                Duration::from_millis(1000),
+            ],
+            Some(Duration::from_millis(1200)),
+        )
+        .expect("frame schedule");
+        let facts = ContractMediaFacts::new()
+            .with_media_type(ContractMediaType::Video)
+            .with_duration(Duration::from_millis(1200))
+            .with_frame_rate(24.0)
+            .with_dimensions(PixelSize(640, 360))
+            .with_frame_schedule(schedule);
+        let first =
+            select_reference_video_frame(Some(SelectorValue::First), &facts).expect("first frame");
+        assert_eq!(first.index(), 0);
+        assert_eq!(first.presentation_time(), Duration::from_millis(0));
+        let image = select_reference_video_frame(Some(SelectorValue::Image), &facts)
+            .expect("image selector uses the first frame");
+        assert_eq!(image.index(), 0);
+        let last =
+            select_reference_video_frame(Some(SelectorValue::Last), &facts).expect("last frame");
+        assert_eq!(last.index(), 3);
+        assert_eq!(last.presentation_time(), Duration::from_millis(1000));
+        let indexed = select_reference_video_frame(
+            Some(SelectorValue::Frame(FrameIndex::new(2))),
+            &facts,
+        )
+        .expect("indexed frame");
+        assert_eq!(indexed.index(), 2);
+        assert_eq!(indexed.presentation_time(), Duration::from_millis(300));
+        let timed = select_reference_video_frame(
+            Some(SelectorValue::Time(TimeMilliseconds::new(250))),
+            &facts,
+        )
+        .expect("timed frame");
+        assert_eq!(timed.index(), 1);
+        assert_eq!(timed.presentation_time(), Duration::from_millis(100));
+        let ratio = select_reference_video_frame(
+            Some(SelectorValue::Ratio(RatioBasisPoints::new(5000))),
+            &facts,
+        )
+        .expect("ratio frame");
+        assert_eq!(ratio.index(), 2);
+        assert_eq!(ratio.presentation_time(), Duration::from_millis(300));
+        let missing =
+            select_reference_video_frame(None, &facts).expect_err("selector required");
+        assert_eq!(
+            missing.code().as_str(),
+            "project_model.ref.selector_required"
+        );
+        let out_of_bounds =
+            select_reference_video_frame(Some(SelectorValue::Frame(FrameIndex::new(9))), &facts)
+                .expect_err("out of bounds");
+        assert_eq!(
+            out_of_bounds.code().as_str(),
+            "project_model.ref.selector_out_of_bounds"
+        );
     }
 }

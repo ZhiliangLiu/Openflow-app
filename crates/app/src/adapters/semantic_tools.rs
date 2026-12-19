@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use agent::{
     ExecutionMode, Tool, ToolAccess, ToolContent, ToolContext, ToolDefinition, ToolError,
@@ -12,24 +13,34 @@ use canvas::{
     CanvasDocument, CanvasNode, CanvasNodeData, CanvasNodeType, MediaContent, NodeId,
     NoteContent, Point, PrevizContent, ViewPatch, Viewport,
 };
+use media::contracts::{FrameLocation, MediaFacts as ProbedMediaFacts};
 use project_model::{
-    Diagnostic, RenameSubject, ResolvedTarget, SearchForms, SemanticSnapshot as CoreSemanticSnapshot,
-    SymbolCategory, SymbolId, SymbolRow, SymbolScope, Target, generate_scoped_id,
-    normalize_search_text, parse_id, parse_target, resolve, resolve_in_scope,
+    Diagnostic, MarkerTime, MediaFactEntry, MediaFactError, MediaType as SemanticMediaType,
+    RenameSubject, ResolvedTarget, SearchForms, SelectorValue,
+    SemanticSnapshot as CoreSemanticSnapshot, SymbolCategory, SymbolId, SymbolRow, SymbolScope,
+    Target, generate_scoped_id, normalize_search_text, parse_id, parse_target, resolve,
+    resolve_in_scope, selector_text, validate_media_source,
 };
 use serde_json::{Map, Value, json};
 use types::{CancellationToken, RunId};
-use workspace::{EntryType, FileContent, FileRevision, Workspace, WorkspaceError, WorkspacePath};
+use workspace::{
+    EntryType, FileContent, FileRevision, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot,
+};
 
+use crate::platform_entry::{
+    extract_reference_video_frame, probe_reference_video_facts, select_reference_video_frame,
+};
 use crate::project_library::LegacyMigrationSource;
 use crate::project_transaction::{AgentEditError, AgentTurnKey, ProjectEpoch};
 use crate::{
-    AppHandle, PortFuture, SemanticAgentDiagnostic, SemanticAgentFix, SemanticSnapshot, Shared,
-    StateMutex,
+    AppError, AppHandle, PortFuture, SemanticAgentDiagnostic, SemanticAgentFix, SemanticSnapshot,
+    Shared, StateMutex,
 };
 
 const LEGACY_MOUNT: &str = "legacy";
 const MAX_MIGRATION_MEDIA_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_VIEW_REFERENCES: usize = 8;
+const MAX_VIEW_REFERENCE_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_READ_BYTES: usize = 256 * 1024;
 const MAX_FIND_RESULTS: usize = 500;
 const MAX_GREP_RESULTS: usize = 200;
@@ -77,6 +88,7 @@ pub(crate) struct SemanticToolRun {
     migration_source: Option<Arc<LegacyMigrationSource>>,
     bases: StateMutex<BTreeMap<String, ObservedBase>>,
     results: StateMutex<BTreeMap<String, CachedResult>>,
+    view_calls: StateMutex<BTreeMap<String, Value>>,
     query_evidence: StateMutex<BTreeMap<String, BTreeSet<String>>>,
 }
 
@@ -100,6 +112,7 @@ impl SemanticToolRun {
             migration_source,
             bases: StateMutex::new(BTreeMap::new()),
             results: StateMutex::new(BTreeMap::new()),
+            view_calls: StateMutex::new(BTreeMap::new()),
             query_evidence: StateMutex::new(BTreeMap::new()),
         }
     }
@@ -328,6 +341,26 @@ impl SemanticToolRun {
         Ok(output)
     }
 
+    fn remember_view_call(&self, call: &ToolInvocation) -> Result<(), ToolError> {
+        let mut calls = self
+            .view_calls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(arguments) = calls.get(&call.call_id) {
+            if arguments == &call.arguments {
+                return Ok(());
+            }
+            return Err(ToolError::Denied("agent.tool_arguments_changed".to_owned()));
+        }
+        if calls.len() >= MAX_CACHED_RESULTS
+            && let Some(first) = calls.keys().next().cloned()
+        {
+            calls.remove(&first);
+        }
+        calls.insert(call.call_id.clone(), call.arguments.clone());
+        Ok(())
+    }
+
     fn note_query_source(&self, path: &str, revision: &str) {
         if path.is_empty() || revision.is_empty() || is_private_path(path) {
             return;
@@ -426,6 +459,7 @@ pub(crate) fn build_semantic_tools(run: Arc<SemanticToolRun>) -> Vec<Arc<dyn Too
         Arc::new(SemanticGrepTool::new(Arc::clone(&run))),
         Arc::new(SemanticQueryTool::new(Arc::clone(&run))),
         Arc::new(SemanticCanvasQueryTool::new(Arc::clone(&run))),
+        Arc::new(ViewReferenceTool::new(Arc::clone(&run))),
     ];
     if !run.read_only {
         tools.extend([
@@ -1668,6 +1702,1027 @@ impl Tool for SemanticCanvasQueryTool {
             )
         })
     }
+}
+
+struct ViewReferenceTool {
+    run: Arc<SemanticToolRun>,
+}
+
+impl ViewReferenceTool {
+    fn new(run: Arc<SemanticToolRun>) -> Self {
+        Self { run }
+    }
+}
+
+impl Tool for ViewReferenceTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new(
+            "view_reference",
+            "Inspect actual reference images from semantic media addresses. Takes 1-8 unbraced addresses such as alice/winter#image, shot07#at=80%, shot07#last, shot07#f=0, shot07#t=2.5s, shot07#first or media:imports/name.png, and returns ordered labelled images with source, version and actual frame facts. Pass canvas for canvas-local nodes; global entities and media:imports/outputs resolve without it. Video references require a frame selector and #image means the first frame. Duplicate references refer back to the first ordinal; failed items are reported without an ordinal. Viewing is separate from binding media to generation.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "canvas": {
+                        "type": "string",
+                        "description": "Canvas id required for canvas-local node addresses; global entities and media:imports/... or media:outputs/... references resolve without it."
+                    },
+                    "references": {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 },
+                        "minItems": 1,
+                        "maxItems": MAX_VIEW_REFERENCES,
+                        "description": "Unbraced semantic addresses to view, in order. Supports #image, #first, #last, #f=<index>, #t=<time>, #at=<percent>, adopted generation outputs, entity/variant primary media and media:imports/... or media:outputs/... paths."
+                    }
+                },
+                "required": ["references"],
+                "additionalProperties": false
+            }),
+        )
+        .with_access(ToolAccess::ReadOnly)
+        .with_execution_mode(ExecutionMode::Parallel)
+        .with_guideline("Use images returned by this tool or current visible, correctly labelled image attachments in the conversation as visual evidence. Never claim to have inspected a reference from its address, description or frame metadata alone, and do not re-view a reference whose correctly labelled image is already visible unless it changed or is unavailable. Viewing a reference does not bind it to generation.")
+    }
+
+    fn execute(
+        &self,
+        call: ToolInvocation,
+        context: ToolContext,
+    ) -> PortFuture<'_, Result<ToolOutput, ToolError>> {
+        Box::pin(async move {
+            self.run.verify_active(&context, false)?;
+            let canvas = parse_view_canvas_argument(&call.arguments)?;
+            let references = parse_view_reference_arguments(&call.arguments)?;
+            let snapshot = self.run.snapshot()?;
+            let handle = self.run.app_handle()?;
+            let (workspace, root) = handle
+                .current_project()
+                .map_err(|error| ToolError::Failed(error.code().as_str().to_owned()))?;
+            let scope = match &canvas {
+                Some(canvas) => SymbolScope::Canvas(canvas.clone()),
+                None => SymbolScope::Global,
+            };
+            let canvas_text = canvas.as_ref().map(|canvas| canvas.as_str().to_owned());
+            let execution = ViewReferenceExecutionContext {
+                handle: &handle,
+                snapshot: snapshot.as_ref(),
+                workspace: &workspace,
+                root: &root,
+                scope: &scope,
+                canvas: canvas_text.as_deref(),
+                cancel: &context.cancel,
+            };
+            let mut batch = ViewReferenceBatch::default();
+            let mut processed = Vec::with_capacity(references.len());
+            for (index, reference) in references.into_iter().enumerate() {
+                self.run.verify_active(&context, false)?;
+                let item = process_view_reference(
+                    &execution,
+                    index.saturating_add(1),
+                    &reference,
+                    &mut batch,
+                )
+                .await?;
+                self.run.verify_active(&context, false)?;
+                processed.push(item);
+            }
+            let output = build_view_reference_output(
+                canvas_text.as_deref(),
+                &scope,
+                processed,
+            )?;
+            self.run.remember_view_call(&call)?;
+            Ok(output)
+        })
+    }
+}
+
+fn build_view_reference_output(
+    canvas: Option<&str>,
+    scope: &SymbolScope,
+    processed: Vec<ProcessedViewReference>,
+) -> Result<ToolOutput, ToolError> {
+    let reference_count = processed.len();
+    let mut content = Vec::new();
+    let mut ready_count = 0usize;
+    let mut duplicate_count = 0usize;
+    let mut omitted_count = 0usize;
+    for item in processed {
+        let ProcessedViewReference {
+            value,
+            image,
+            status,
+        } = item;
+        let line = serde_json::to_string(&value)
+            .map_err(|_| ToolError::Failed("view_reference.serialize_failed".to_owned()))?;
+        content.push(ToolContent::Text(format!("{line}\n")));
+        if let Some(image) = image {
+            content.push(image);
+        }
+        match status {
+            ViewReferenceStatus::Ready => {
+                ready_count = ready_count.saturating_add(1);
+            }
+            ViewReferenceStatus::Duplicate => {
+                duplicate_count = duplicate_count.saturating_add(1);
+            }
+            ViewReferenceStatus::Omitted => {
+                omitted_count = omitted_count.saturating_add(1);
+            }
+        }
+    }
+    let details = json!({
+        "canvas": canvas,
+        "scope": scope.to_string(),
+        "referenceCount": reference_count,
+        "imageCount": ready_count,
+        "duplicateCount": duplicate_count,
+        "omittedCount": omitted_count,
+    });
+    Ok(ToolOutput {
+        content,
+        failed: ready_count == 0,
+        details: Some(details),
+        usage: None,
+    })
+}
+
+fn parse_view_canvas_argument(arguments: &Value) -> Result<Option<SymbolId>, ToolError> {
+    match arguments.get("canvas") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                parse_id(trimmed)
+                    .map(Some)
+                    .map_err(|_| ToolError::InvalidArguments("canvas".to_owned()))
+            }
+        }
+        Some(_) => Err(ToolError::InvalidArguments("canvas".to_owned())),
+    }
+}
+
+fn parse_view_reference_arguments(arguments: &Value) -> Result<Vec<String>, ToolError> {
+    let items = arguments
+        .get("references")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ToolError::InvalidArguments("references".to_owned()))?;
+    if items.is_empty() || items.len() > MAX_VIEW_REFERENCES {
+        return Err(ToolError::InvalidArguments("references".to_owned()));
+    }
+    let mut references = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(text) = item.as_str() else {
+            return Err(ToolError::InvalidArguments("references".to_owned()));
+        };
+        references.push(text.to_owned());
+    }
+    Ok(references)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ViewItemFailure {
+    code: String,
+    message: String,
+}
+
+impl ViewItemFailure {
+    fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ResolvedReferenceInfo {
+    reference: String,
+    address: String,
+    qualified_address: String,
+    canvas: Option<String>,
+    scope: String,
+    category: String,
+    display_name: String,
+    source_file: Option<String>,
+    source_revision: Option<String>,
+    media_path: WorkspacePath,
+    media_type: SemanticMediaType,
+    selector: Option<SelectorValue>,
+}
+
+struct ViewReferenceExecutionContext<'a> {
+    handle: &'a AppHandle,
+    snapshot: &'a SemanticSnapshot,
+    workspace: &'a Workspace,
+    root: &'a WorkspaceRoot,
+    scope: &'a SymbolScope,
+    canvas: Option<&'a str>,
+    cancel: &'a CancellationToken,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum MediaIdentity {
+    Still(WorkspacePath),
+    Video {
+        path: WorkspacePath,
+        frame_index: u64,
+    },
+}
+
+struct VideoProbeData {
+    digest: String,
+    source_size: u64,
+    facts: ProbedMediaFacts,
+}
+
+#[derive(Default)]
+struct ViewReferenceBatch {
+    video_probes: BTreeMap<WorkspacePath, Result<VideoProbeData, ViewItemFailure>>,
+    failures: BTreeMap<MediaIdentity, ViewItemFailure>,
+    image_ordinals: BTreeMap<MediaIdentity, u64>,
+    next_ordinal: u64,
+}
+
+enum ViewReferenceStatus {
+    Ready,
+    Duplicate,
+    Omitted,
+}
+
+struct ProcessedViewReference {
+    value: Value,
+    image: Option<ToolContent>,
+    status: ViewReferenceStatus,
+}
+
+struct ReferenceImageFacts {
+    mime_type: &'static str,
+    size_bytes: u64,
+    source_size_bytes: Option<u64>,
+    version: String,
+    width: Option<u32>,
+    height: Option<u32>,
+    video: Option<ReferenceVideoFacts>,
+}
+
+struct ReferenceVideoFacts {
+    duration_ms: Option<u64>,
+    fps: Option<f64>,
+    frame_count: Option<u64>,
+    variable_frame_rate: Option<bool>,
+    source_mime_type: Option<String>,
+    frame: ReferenceFrameFacts,
+}
+
+struct ReferenceFrameFacts {
+    index: u64,
+    presentation_time_ms: u64,
+    media_time_ms: u64,
+    timeline_origin_ms: u64,
+    duration_ms: u64,
+}
+
+async fn process_view_reference(
+    execution: &ViewReferenceExecutionContext<'_>,
+    position: usize,
+    reference: &str,
+    batch: &mut ViewReferenceBatch,
+) -> Result<ProcessedViewReference, ToolError> {
+    let info = match resolve_view_reference(
+        execution.snapshot.core(),
+        execution.scope,
+        execution.canvas,
+        reference,
+    ) {
+        Ok(info) => info,
+        Err(failure) => {
+            let value = omitted_item_value(position, reference, None, &failure);
+            return Ok(ProcessedViewReference {
+                value,
+                image: None,
+                status: ViewReferenceStatus::Omitted,
+            });
+        }
+    };
+    if execution.cancel.is_cancelled() {
+        return Err(ToolError::Cancelled);
+    }
+    if info.media_type.is_image() {
+        process_still_reference(execution, position, info, batch).await
+    } else if info.media_type.is_video() {
+        process_video_reference(execution, position, info, batch).await
+    } else {
+        let failure = ViewItemFailure::new(
+            "view_reference.not_viewable",
+            format!(
+                "reference resolves to {} media; view_reference only returns image frames",
+                semantic_media_type_name(info.media_type)
+            ),
+        );
+        let value = omitted_item_value(position, &info.reference, Some(&info), &failure);
+        Ok(ProcessedViewReference {
+            value,
+            image: None,
+            status: ViewReferenceStatus::Omitted,
+        })
+    }
+}
+
+fn resolve_view_reference(
+    snapshot: &CoreSemanticSnapshot,
+    scope: &SymbolScope,
+    canvas: Option<&str>,
+    reference: &str,
+) -> Result<ResolvedReferenceInfo, ViewItemFailure> {
+    let trimmed = reference.trim();
+    if trimmed.is_empty() {
+        return Err(ViewItemFailure::new(
+            "project_model.ref.invalid_id",
+            "reference must not be empty",
+        ));
+    }
+    if trimmed.starts_with("@{") || trimmed.contains('{') || trimmed.contains('}') {
+        return Err(ViewItemFailure::new(
+            "project_model.ref.unexpected_token",
+            "reference must be an unbraced semantic address such as alice/winter#image",
+        ));
+    }
+    let target = parse_target(trimmed).map_err(|diagnostic| diagnostic_failure(&diagnostic))?;
+    if matches!(
+        target.selector(),
+        Some(
+            SelectorValue::Name | SelectorValue::Summary | SelectorValue::Desc
+        )
+    ) {
+        let selector = target.selector().map(selector_text).unwrap_or_default();
+        return Err(ViewItemFailure::new(
+            "view_reference.not_viewable",
+            format!("selector #{selector} returns text, not an image"),
+        ));
+    }
+    let resolved = resolve_in_scope(snapshot, scope, &target).map_err(|diagnostic| {
+        if canvas.is_none()
+            && diagnostic.code().as_str() == "project_model.ref.scope_violation"
+        {
+            ViewItemFailure::new(
+                diagnostic.code().as_str(),
+                format!(
+                    "canvas is required for canvas-local node addresses: {}",
+                    diagnostic_message(&diagnostic)
+                ),
+            )
+        } else if canvas.is_none()
+            && diagnostic.code().as_str() == "project_model.ref.root_missing"
+        {
+            ViewItemFailure::new(
+                diagnostic.code().as_str(),
+                format!(
+                    "{} (pass canvas for canvas-local nodes)",
+                    diagnostic_message(&diagnostic)
+                ),
+            )
+        } else {
+            diagnostic_failure(&diagnostic)
+        }
+    })?;
+    let Some(media) = resolved.media() else {
+        let message = if resolved.output_text().is_some() {
+            "reference resolves to a text output, not an image".to_owned()
+        } else {
+            format!(
+                "reference resolves to {} with no adopted or primary media to view",
+                resolved.category().as_str()
+            )
+        };
+        return Err(ViewItemFailure::new(
+            "project_model.ref.media_missing",
+            message,
+        ));
+    };
+    let media_path = WorkspacePath::parse(media.path()).map_err(|_| {
+        ViewItemFailure::new(
+            "view_reference.invalid_media_source",
+            "media source must be a valid project-relative path",
+        )
+    })?;
+    deny_private_read(&media_path).map_err(|_| {
+        ViewItemFailure::new("protected_path", "media source is a protected private path")
+    })?;
+    validate_media_source(media_path.as_str()).map_err(|_| {
+        ViewItemFailure::new(
+            "view_reference.invalid_media_source",
+            "media source must be under media/imports/ or media/outputs/",
+        )
+    })?;
+    let media_type = media.media_type();
+    let mut selector = media.selector();
+    if media_type.is_video() && selector.is_none() {
+        match resolved.marker_time() {
+            Some(MarkerTime::Point(time)) => selector = Some(SelectorValue::Time(*time)),
+            Some(MarkerTime::Interval { .. }) => {
+                return Err(ViewItemFailure::new(
+                    "view_reference.marker_interval",
+                    "time marker interval does not identify a single video frame; use a point marker or a frame selector on the media",
+                ));
+            }
+            Some(_) | None => {}
+        }
+    }
+    if media_type.is_video() && selector.is_none() {
+        return Err(ViewItemFailure::new(
+            "project_model.ref.selector_required",
+            "video references require a frame selector: #first, #last, #f=<index>, #t=<time>, #at=<percent>, or #image for the first frame",
+        ));
+    }
+    let definition = resolved.definition();
+    let source_file = (!definition.path().is_empty() && definition.path() != media_path.as_str())
+        .then(|| definition.path().to_owned());
+    let source_revision =
+        (!definition.revision().is_empty()).then(|| definition.revision().to_owned());
+    let resolved_canvas = match resolved.scope() {
+        SymbolScope::Canvas(canvas_id) => Some(canvas_id.as_str().to_owned()),
+        _ => None,
+    };
+    Ok(ResolvedReferenceInfo {
+        reference: trimmed.to_owned(),
+        address: target.as_str().to_owned(),
+        qualified_address: resolved.scope().qualified_address(target.as_str()),
+        canvas: resolved_canvas,
+        scope: resolved.scope().to_string(),
+        category: resolved.category().as_str().to_owned(),
+        display_name: resolved.display_name().to_owned(),
+        source_file,
+        source_revision,
+        media_path,
+        media_type,
+        selector,
+    })
+}
+
+fn diagnostic_failure(diagnostic: &Diagnostic) -> ViewItemFailure {
+    ViewItemFailure::new(diagnostic.code().as_str(), diagnostic_message(diagnostic))
+}
+
+fn app_error_failure(error: &AppError) -> ViewItemFailure {
+    let code = error.code().as_str();
+    let message = match code {
+        "app.cancelled" => "cancelled",
+        "media.capability_unavailable" => "media facts backend is unavailable for video frame selection",
+        "project_model.ref.media_missing" => "media source is missing",
+        "project_model.stale_plan" => {
+            "media source changed since the semantic snapshot; refresh before viewing"
+        }
+        "project_model.ref.selector_required" => {
+            "video references require a frame selector: #first, #last, #f=<index>, #t=<time>, #at=<percent>, or #image for the first frame"
+        }
+        "project_model.ref.selector_out_of_bounds" => {
+            "frame selector is out of bounds or unavailable for this video"
+        }
+        "media.decode_failed" => "media backend could not decode the requested video frame",
+        "media.unsupported_codec" => "media backend cannot decode this video source",
+        _ => code,
+    };
+    ViewItemFailure::new(code, message)
+}
+
+fn fact_error_failure(error: MediaFactError, path: &str) -> ViewItemFailure {
+    match error {
+        MediaFactError::Missing => ViewItemFailure::new(
+            "project_model.ref.media_missing",
+            format!("media source {path} is missing"),
+        ),
+        MediaFactError::Unsupported => ViewItemFailure::new(
+            "media.unsupported_codec",
+            format!("media backend does not support {path}"),
+        ),
+        _ => ViewItemFailure::new(
+            "media.decode_failed",
+            format!("media source {path} is unreadable"),
+        ),
+    }
+}
+
+async fn process_still_reference(
+    execution: &ViewReferenceExecutionContext<'_>,
+    position: usize,
+    info: ResolvedReferenceInfo,
+    batch: &mut ViewReferenceBatch,
+) -> Result<ProcessedViewReference, ToolError> {
+    let identity = MediaIdentity::Still(info.media_path.clone());
+    if let Some(ordinal) = batch.image_ordinals.get(&identity).copied() {
+        let value = duplicate_item_value(&info, position, ordinal);
+        return Ok(ProcessedViewReference {
+            value,
+            image: None,
+            status: ViewReferenceStatus::Duplicate,
+        });
+    }
+    if let Some(failure) = batch.failures.get(&identity).cloned() {
+        let value = omitted_item_value(position, &info.reference, Some(&info), &failure);
+        return Ok(ProcessedViewReference {
+            value,
+            image: None,
+            status: ViewReferenceStatus::Omitted,
+        });
+    }
+    let loaded = load_still_reference(execution, &info).await;
+    if execution.cancel.is_cancelled() {
+        return Err(ToolError::Cancelled);
+    }
+    let (bytes, image_facts) = match loaded {
+        Ok(loaded) => loaded,
+        Err(failure) if failure.code == "app.cancelled" => return Err(ToolError::Cancelled),
+        Err(failure) => {
+            batch.failures.insert(identity, failure.clone());
+            let value = omitted_item_value(position, &info.reference, Some(&info), &failure);
+            return Ok(ProcessedViewReference {
+                value,
+                image: None,
+                status: ViewReferenceStatus::Omitted,
+            });
+        }
+    };
+    let ordinal = batch.next_ordinal.saturating_add(1);
+    batch.next_ordinal = ordinal;
+    let value = success_item_value(&info, position, ordinal, &image_facts);
+    let image = ToolContent::Image {
+        mime_type: image_facts.mime_type.to_owned(),
+        bytes,
+    };
+    batch.image_ordinals.insert(identity, ordinal);
+    Ok(ProcessedViewReference {
+        value,
+        image: Some(image),
+        status: ViewReferenceStatus::Ready,
+    })
+}
+
+async fn load_still_reference(
+    execution: &ViewReferenceExecutionContext<'_>,
+    info: &ResolvedReferenceInfo,
+) -> Result<(Vec<u8>, ReferenceImageFacts), ViewItemFailure> {
+    let fact = execution.snapshot.core().facts().get(info.media_path.as_str());
+    if let Some(error) = fact.and_then(|entry| entry.error()) {
+        return Err(fact_error_failure(error, info.media_path.as_str()));
+    }
+    let content = match execution
+        .workspace
+        .read_limited(
+            &info.media_path,
+            MAX_VIEW_REFERENCE_IMAGE_BYTES,
+            execution.cancel,
+        )
+        .await
+    {
+        Ok(content) => content,
+        Err(WorkspaceError::Cancelled) => {
+            return Err(ViewItemFailure::new("app.cancelled", "cancelled"));
+        }
+        Err(WorkspaceError::FileTooLarge) => {
+            return Err(ViewItemFailure::new(
+                "app.file_too_large",
+                format!(
+                    "image source exceeds the {} MiB view limit",
+                    MAX_VIEW_REFERENCE_IMAGE_BYTES / (1024 * 1024)
+                ),
+            ));
+        }
+        Err(WorkspaceError::NotFound) => {
+            return Err(ViewItemFailure::new(
+                "project_model.ref.media_missing",
+                format!("media source {} is missing", info.media_path),
+            ));
+        }
+        Err(error) => {
+            return Err(ViewItemFailure::new(
+                error.code().as_str(),
+                format!("failed to read media source {}", info.media_path),
+            ));
+        }
+    };
+    let (bytes, _) = content.into_parts();
+    let digest = blake3::hash(&bytes).to_hex().to_string();
+    let size_bytes = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if let Some(fact) = fact {
+        let stale = match fact.source_digest() {
+            Some(expected) => expected != digest.as_str(),
+            None => fact.size().is_some_and(|size| size != size_bytes),
+        };
+        if stale {
+            return Err(ViewItemFailure::new(
+                "project_model.stale_plan",
+                format!(
+                    "media source {} changed since the semantic snapshot; refresh before viewing",
+                    info.media_path
+                ),
+            ));
+        }
+    }
+    let Some(mime_type) = supported_still_image_mime(&bytes) else {
+        return Err(ViewItemFailure::new(
+            "media.unsupported_codec",
+            "unsupported still image format; supported formats are PNG, JPEG, WebP and GIF",
+        ));
+    };
+    let image_facts = ReferenceImageFacts {
+        mime_type,
+        size_bytes,
+        source_size_bytes: None,
+        version: digest,
+        width: fact.and_then(MediaFactEntry::width),
+        height: fact.and_then(MediaFactEntry::height),
+        video: None,
+    };
+    Ok((bytes, image_facts))
+}
+
+fn supported_still_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+async fn process_video_reference(
+    execution: &ViewReferenceExecutionContext<'_>,
+    position: usize,
+    info: ResolvedReferenceInfo,
+    batch: &mut ViewReferenceBatch,
+) -> Result<ProcessedViewReference, ToolError> {
+    if !batch.video_probes.contains_key(&info.media_path) {
+        let probe = load_video_probe(execution, &info).await;
+        if execution.cancel.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
+        batch.video_probes.insert(info.media_path.clone(), probe);
+    }
+    let (identity, location, digest, source_size, video_facts, dimensions) = {
+        let Some(probe_result) = batch.video_probes.get(&info.media_path) else {
+            return Err(ToolError::Failed("view_reference.internal".to_owned()));
+        };
+        let probe = match probe_result {
+            Ok(probe) => probe,
+            Err(failure) => {
+                if failure.code == "app.cancelled" {
+                    return Err(ToolError::Cancelled);
+                }
+                let value =
+                    omitted_item_value(position, &info.reference, Some(&info), failure);
+                return Ok(ProcessedViewReference {
+                    value,
+                    image: None,
+                    status: ViewReferenceStatus::Omitted,
+                });
+            }
+        };
+        let location = match select_reference_video_frame(info.selector, &probe.facts) {
+            Ok(location) => location,
+            Err(error) => {
+                if error.code().as_str() == "app.cancelled" {
+                    return Err(ToolError::Cancelled);
+                }
+                let failure = app_error_failure(&error);
+                let value =
+                    omitted_item_value(position, &info.reference, Some(&info), &failure);
+                return Ok(ProcessedViewReference {
+                    value,
+                    image: None,
+                    status: ViewReferenceStatus::Omitted,
+                });
+            }
+        };
+        let identity = MediaIdentity::Video {
+            path: info.media_path.clone(),
+            frame_index: location.index(),
+        };
+        if let Some(ordinal) = batch.image_ordinals.get(&identity).copied() {
+            let value = duplicate_item_value(&info, position, ordinal);
+            return Ok(ProcessedViewReference {
+                value,
+                image: None,
+                status: ViewReferenceStatus::Duplicate,
+            });
+        }
+        if let Some(failure) = batch.failures.get(&identity).cloned() {
+            let value = omitted_item_value(position, &info.reference, Some(&info), &failure);
+            return Ok(ProcessedViewReference {
+                value,
+                image: None,
+                status: ViewReferenceStatus::Omitted,
+            });
+        }
+        let video_facts = compute_video_facts(location, &probe.facts);
+        let dimensions = probe.facts.dimensions();
+        (
+            identity,
+            location,
+            probe.digest.clone(),
+            probe.source_size,
+            video_facts,
+            dimensions,
+        )
+    };
+    if execution.cancel.is_cancelled() {
+        return Err(ToolError::Cancelled);
+    }
+    let extracted = extract_reference_video_frame(
+        execution.handle,
+        execution.root,
+        &info.media_path,
+        &digest,
+        location,
+        execution.cancel,
+    )
+    .await;
+    if execution.cancel.is_cancelled() {
+        return Err(ToolError::Cancelled);
+    }
+    let bytes = match extracted {
+        Ok(bytes) => bytes,
+        Err(error) if error.code().as_str() == "app.cancelled" => {
+            return Err(ToolError::Cancelled);
+        }
+        Err(error) => {
+            let failure = app_error_failure(&error);
+            batch.failures.insert(identity, failure.clone());
+            let value = omitted_item_value(position, &info.reference, Some(&info), &failure);
+            return Ok(ProcessedViewReference {
+                value,
+                image: None,
+                status: ViewReferenceStatus::Omitted,
+            });
+        }
+    };
+    let output_size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    let image_facts = ReferenceImageFacts {
+        mime_type: "image/png",
+        size_bytes: output_size,
+        source_size_bytes: Some(source_size),
+        version: digest,
+        width: dimensions.map(|size| size.0),
+        height: dimensions.map(|size| size.1),
+        video: Some(video_facts),
+    };
+    let ordinal = batch.next_ordinal.saturating_add(1);
+    batch.next_ordinal = ordinal;
+    let value = success_item_value(&info, position, ordinal, &image_facts);
+    let image = ToolContent::Image {
+        mime_type: "image/png".to_owned(),
+        bytes,
+    };
+    batch.image_ordinals.insert(identity, ordinal);
+    Ok(ProcessedViewReference {
+        value,
+        image: Some(image),
+        status: ViewReferenceStatus::Ready,
+    })
+}
+
+async fn load_video_probe(
+    execution: &ViewReferenceExecutionContext<'_>,
+    info: &ResolvedReferenceInfo,
+) -> Result<VideoProbeData, ViewItemFailure> {
+    let fact = execution.snapshot.core().facts().get(info.media_path.as_str());
+    if let Some(error) = fact.and_then(|entry| entry.error()) {
+        return Err(fact_error_failure(error, info.media_path.as_str()));
+    }
+    let digest = match execution
+        .workspace
+        .digest_file(&info.media_path, execution.cancel)
+        .await
+    {
+        Ok(digest) => digest,
+        Err(WorkspaceError::Cancelled) => {
+            return Err(ViewItemFailure::new("app.cancelled", "cancelled"));
+        }
+        Err(WorkspaceError::NotFound) => {
+            return Err(ViewItemFailure::new(
+                "project_model.ref.media_missing",
+                format!("media source {} is missing", info.media_path),
+            ));
+        }
+        Err(error) => {
+            return Err(ViewItemFailure::new(
+                error.code().as_str(),
+                format!("failed to read media source {}", info.media_path),
+            ));
+        }
+    };
+    if let Some(fact) = fact {
+        let stale = match fact.source_digest() {
+            Some(expected) => expected != digest.blake3(),
+            None => fact.size().is_some_and(|size| size != digest.size()),
+        };
+        if stale {
+            return Err(ViewItemFailure::new(
+                "project_model.stale_plan",
+                format!(
+                    "media source {} changed since the semantic snapshot; refresh before viewing",
+                    info.media_path
+                ),
+            ));
+        }
+    }
+    let facts = probe_reference_video_facts(
+        execution.handle,
+        execution.root,
+        &info.media_path,
+        digest.blake3(),
+        execution.cancel,
+    )
+    .await
+    .map_err(|error| app_error_failure(&error))?;
+    Ok(VideoProbeData {
+        digest: digest.blake3().to_owned(),
+        source_size: digest.size(),
+        facts,
+    })
+}
+
+fn compute_video_facts(
+    location: FrameLocation,
+    facts: &ProbedMediaFacts,
+) -> ReferenceVideoFacts {
+    let schedule = facts.frame_schedule();
+    let duration = facts.presentation_duration();
+    let frame_count = schedule
+        .map(|schedule| u64::try_from(schedule.len()).unwrap_or(u64::MAX));
+    let fps = facts
+        .frame_rate()
+        .filter(|rate| rate.is_finite() && *rate > 0.0)
+        .or_else(|| {
+            let schedule = schedule?;
+            let duration = duration?;
+            if schedule.len() < 2 || duration.is_zero() {
+                return None;
+            }
+            let rate = schedule.len() as f64 / duration.as_secs_f64();
+            rate.is_finite().then_some(rate)
+        });
+    ReferenceVideoFacts {
+        duration_ms: duration.map(duration_milliseconds),
+        fps,
+        frame_count,
+        variable_frame_rate: facts.is_variable_frame_rate(),
+        source_mime_type: facts.mime_type().map(str::to_owned),
+        frame: ReferenceFrameFacts {
+            index: location.index(),
+            presentation_time_ms: duration_milliseconds(location.presentation_time()),
+            media_time_ms: duration_milliseconds(location.media_time()),
+            timeline_origin_ms: duration_milliseconds(location.timeline_origin()),
+            duration_ms: duration_milliseconds(location.duration()),
+        },
+    }
+}
+
+fn duration_milliseconds(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn semantic_media_type_name(media_type: SemanticMediaType) -> &'static str {
+    match media_type {
+        SemanticMediaType::Image => "image",
+        SemanticMediaType::Video => "video",
+        SemanticMediaType::Audio => "audio",
+        _ => "file",
+    }
+}
+
+fn reference_item_base(info: &ResolvedReferenceInfo, position: usize) -> Map<String, Value> {
+    let mut object = Map::new();
+    object.insert("position".to_owned(), json!(position));
+    object.insert("reference".to_owned(), json!(info.reference.as_str()));
+    object.insert("address".to_owned(), json!(info.address.as_str()));
+    object.insert(
+        "qualifiedAddress".to_owned(),
+        json!(info.qualified_address.as_str()),
+    );
+    object.insert("canvas".to_owned(), json!(info.canvas.as_deref()));
+    object.insert("scope".to_owned(), json!(info.scope.as_str()));
+    object.insert("category".to_owned(), json!(info.category.as_str()));
+    object.insert("displayName".to_owned(), json!(info.display_name.as_str()));
+    object
+}
+
+fn success_item_value(
+    info: &ResolvedReferenceInfo,
+    position: usize,
+    ordinal: u64,
+    image: &ReferenceImageFacts,
+) -> Value {
+    let mut object = reference_item_base(info, position);
+    object.insert("status".to_owned(), json!("ok"));
+    object.insert("ordinal".to_owned(), json!(ordinal));
+    object.insert("source".to_owned(), json!(info.media_path.as_str()));
+    object.insert("version".to_owned(), json!(image.version.as_str()));
+    object.insert(
+        "mediaType".to_owned(),
+        json!(semantic_media_type_name(info.media_type)),
+    );
+    object.insert("mimeType".to_owned(), json!(image.mime_type));
+    object.insert("sizeBytes".to_owned(), json!(image.size_bytes));
+    if let Some(source_size_bytes) = image.source_size_bytes {
+        object.insert("sourceSizeBytes".to_owned(), json!(source_size_bytes));
+    }
+    if let Some(selector) = info.selector {
+        object.insert("selector".to_owned(), json!(selector_text(selector)));
+    }
+    if let Some(width) = image.width {
+        object.insert("width".to_owned(), json!(width));
+    }
+    if let Some(height) = image.height {
+        object.insert("height".to_owned(), json!(height));
+    }
+    if let Some(file) = &info.source_file {
+        object.insert("sourceFile".to_owned(), json!(file.as_str()));
+    }
+    if let Some(revision) = &info.source_revision {
+        object.insert("sourceRevision".to_owned(), json!(revision.as_str()));
+    }
+    if let Some(video) = &image.video {
+        if let Some(duration_ms) = video.duration_ms {
+            object.insert("durationMs".to_owned(), json!(duration_ms));
+        }
+        if let Some(fps) = video.fps {
+            object.insert("fps".to_owned(), json!(fps));
+        }
+        if let Some(frame_count) = video.frame_count {
+            object.insert("frameCount".to_owned(), json!(frame_count));
+        }
+        if let Some(variable) = video.variable_frame_rate {
+            object.insert("variableFrameRate".to_owned(), json!(variable));
+        }
+        if let Some(source_mime_type) = &video.source_mime_type {
+            object.insert(
+                "sourceMimeType".to_owned(),
+                json!(source_mime_type.as_str()),
+            );
+        }
+        let frame = &video.frame;
+        let mut frame_object = Map::new();
+        frame_object.insert("index".to_owned(), json!(frame.index));
+        frame_object.insert(
+            "presentationTimeMs".to_owned(),
+            json!(frame.presentation_time_ms),
+        );
+        frame_object.insert("mediaTimeMs".to_owned(), json!(frame.media_time_ms));
+        frame_object.insert(
+            "timelineOriginMs".to_owned(),
+            json!(frame.timeline_origin_ms),
+        );
+        frame_object.insert("durationMs".to_owned(), json!(frame.duration_ms));
+        object.insert("frame".to_owned(), Value::Object(frame_object));
+    }
+    Value::Object(object)
+}
+
+fn duplicate_item_value(
+    info: &ResolvedReferenceInfo,
+    position: usize,
+    ordinal: u64,
+) -> Value {
+    let mut object = reference_item_base(info, position);
+    object.insert("status".to_owned(), json!("duplicate"));
+    object.insert("duplicateOf".to_owned(), json!(ordinal));
+    if let Some(selector) = info.selector {
+        object.insert("selector".to_owned(), json!(selector_text(selector)));
+    }
+    Value::Object(object)
+}
+
+fn omitted_item_value(
+    position: usize,
+    reference: &str,
+    info: Option<&ResolvedReferenceInfo>,
+    failure: &ViewItemFailure,
+) -> Value {
+    let mut object = match info {
+        Some(info) => reference_item_base(info, position),
+        None => {
+            let mut object = Map::new();
+            object.insert("position".to_owned(), json!(position));
+            object.insert("reference".to_owned(), json!(reference.trim()));
+            object
+        }
+    };
+    object.insert("status".to_owned(), json!("omitted"));
+    object.insert(
+        "error".to_owned(),
+        json!({
+            "code": failure.code.as_str(),
+            "message": failure.message.as_str(),
+        }),
+    );
+    Value::Object(object)
 }
 
 #[derive(Clone, Copy)]
@@ -3205,7 +4260,13 @@ mod tests {
         CompileResult, MediaFacts, ModelSchema, SemanticSnapshot, SemanticUpdate, SourceFile,
         SymbolScope, parse_source_in_scope, update_snapshot,
     };
+    use media::contracts::{
+        FrameSchedule, FrameSelector, MediaFacts as ContractMediaFacts,
+        MediaType as ContractMediaType,
+    };
+    use media::playback::PixelSize;
     use std::sync::Arc;
+    use std::time::Duration;
 
     fn node_diagnostics(
         snapshot: &SemanticSnapshot,
@@ -3642,5 +4703,494 @@ mod tests {
         let resolved = resolve(&snapshot, &root_target).expect("root resolved");
         let value = resolved_value(&snapshot, &resolved);
         assert_eq!(value["members"].as_array().map(Vec::len), Some(2));
+    }
+
+    fn view_reference_snapshot() -> (project_model::SemanticSnapshot, SymbolScope, String) {
+        let entity = "<entity id=\"alice\" kind=\"character\" name=\"Alice\"><variant id=\"default\" name=\"Base\"><desc>Base</desc></variant><variant id=\"winter\" name=\"Winter\"><desc>Winter</desc><media id=\"portrait\" src=\"media/imports/alice-winter.png\" name=\"Portrait\" /></variant></entity>";
+        let entity_revision = FileRevision::from_bytes(entity.as_bytes())
+            .as_str()
+            .to_owned();
+        let canvas = SymbolId::parse("episode01").expect("canvas id");
+        let scope = SymbolScope::Canvas(canvas);
+        let node = "<video-gen id=\"shot07\" name=\"Shot 7\"><params provider=\"studio\" model=\"video-preview\" duration=\"5\" /><prompt>test</prompt><markers><marker id=\"cue\" name=\"Cue\" t=\"1.25s\" /><marker id=\"range\" name=\"Range\" start=\"0.5s\" end=\"1s\" /></markers></video-gen>";
+        let result =
+            r#"{"version":2,"node":"shot07","src":"media/outputs/shot07.mp4"}"#;
+        let keyframe_node = "<image-gen id=\"keyframe07\" name=\"Keyframe 7\"><params provider=\"studio\" model=\"image-preview\" /><prompt>still</prompt></image-gen>";
+        let keyframe_result =
+            r#"{"version":2,"node":"keyframe07","src":"media/outputs/keyframe07.png"}"#;
+        let snapshot = update_snapshot(
+            None,
+            SemanticUpdate::new()
+                .with_file(parse_source_in_scope(
+                    SourceFile::new(
+                        "entities/alice.xml".to_owned(),
+                        entity_revision.clone(),
+                        Arc::from(entity.as_bytes()),
+                    ),
+                    None,
+                    SymbolScope::Global,
+                ))
+                .with_file(parse_source_in_scope(
+                    SourceFile::new(
+                        "canvases/episode01/nodes/shot07.xml".to_owned(),
+                        "rev-node".to_owned(),
+                        Arc::from(node.as_bytes()),
+                    ),
+                    None,
+                    scope.clone(),
+                ))
+                .with_file(parse_source_in_scope(
+                    SourceFile::new(
+                        "canvases/episode01/results/shot07.json".to_owned(),
+                        "rev-result".to_owned(),
+                        Arc::from(result.as_bytes()),
+                    ),
+                    None,
+                    scope.clone(),
+                ))
+                .with_file(parse_source_in_scope(
+                    SourceFile::new(
+                        "canvases/episode01/nodes/keyframe07.xml".to_owned(),
+                        "rev-keyframe-node".to_owned(),
+                        Arc::from(keyframe_node.as_bytes()),
+                    ),
+                    None,
+                    scope.clone(),
+                ))
+                .with_file(parse_source_in_scope(
+                    SourceFile::new(
+                        "canvases/episode01/results/keyframe07.json".to_owned(),
+                        "rev-keyframe-result".to_owned(),
+                        Arc::from(keyframe_result.as_bytes()),
+                    ),
+                    None,
+                    scope.clone(),
+                )),
+        );
+        (snapshot, scope, entity_revision)
+    }
+
+    #[test]
+    fn view_reference_resolves_entity_variant_outputs_markers_and_imports() {
+        let (snapshot, scope, entity_revision) = view_reference_snapshot();
+        let entity = resolve_view_reference(
+            &snapshot,
+            &SymbolScope::Global,
+            None,
+            "alice/winter#image",
+        )
+        .expect("entity variant media");
+        assert_eq!(entity.media_path.as_str(), "media/imports/alice-winter.png");
+        assert_eq!(entity.media_type, SemanticMediaType::Image);
+        assert_eq!(entity.selector, Some(SelectorValue::Image));
+        assert_eq!(entity.address, "alice/winter#image");
+        assert_eq!(entity.qualified_address, "alice/winter#image");
+        assert_eq!(entity.scope, "global");
+        assert!(entity.canvas.is_none());
+        assert_eq!(
+            entity.source_file.as_deref(),
+            Some("entities/alice.xml")
+        );
+        assert_eq!(
+            entity.source_revision.as_deref(),
+            Some(entity_revision.as_str())
+        );
+
+        let local = resolve_view_reference(
+            &snapshot,
+            &scope,
+            Some("episode01"),
+            "shot07#at=80%",
+        )
+        .expect("local adopted output");
+        assert_eq!(local.media_path.as_str(), "media/outputs/shot07.mp4");
+        assert_eq!(local.media_type, SemanticMediaType::Video);
+        assert_eq!(
+            local.selector,
+            Some(SelectorValue::Ratio(project_model::RatioBasisPoints::new(
+                8000
+            )))
+        );
+        assert_eq!(local.address, "shot07#at=0.8000");
+        assert_eq!(
+            local.qualified_address,
+            "canvas:episode01::shot07#at=0.8000"
+        );
+        assert_eq!(local.canvas.as_deref(), Some("episode01"));
+        assert_eq!(local.scope, "canvas:episode01");
+
+        let first = resolve_view_reference(
+            &snapshot,
+            &scope,
+            Some("episode01"),
+            "shot07#image",
+        )
+        .expect("video image selector means first frame");
+        assert_eq!(first.media_path.as_str(), "media/outputs/shot07.mp4");
+        assert_eq!(first.selector, Some(SelectorValue::Image));
+
+        let marker = resolve_view_reference(
+            &snapshot,
+            &scope,
+            Some("episode01"),
+            "shot07/cue",
+        )
+        .expect("point marker");
+        assert_eq!(marker.media_path.as_str(), "media/outputs/shot07.mp4");
+        assert_eq!(
+            marker.selector,
+            Some(SelectorValue::Time(project_model::TimeMilliseconds::new(
+                1250
+            )))
+        );
+        let interval = resolve_view_reference(
+            &snapshot,
+            &scope,
+            Some("episode01"),
+            "shot07/range",
+        )
+        .expect_err("interval marker has no single frame");
+        assert_eq!(interval.code, "view_reference.marker_interval");
+
+        let keyframe = resolve_view_reference(
+            &snapshot,
+            &scope,
+            Some("episode01"),
+            "keyframe07",
+        )
+        .expect("bare adopted still node");
+        assert_eq!(
+            keyframe.media_path.as_str(),
+            "media/outputs/keyframe07.png"
+        );
+        assert_eq!(keyframe.media_type, SemanticMediaType::Image);
+        assert!(keyframe.selector.is_none());
+        assert_eq!(keyframe.address, "keyframe07");
+        assert_eq!(keyframe.qualified_address, "canvas:episode01::keyframe07");
+        assert_eq!(keyframe.canvas.as_deref(), Some("episode01"));
+
+        let media = resolve_view_reference(
+            &snapshot,
+            &SymbolScope::Global,
+            None,
+            "media:imports/alice-winter.png#image",
+        )
+        .expect("direct import");
+        assert_eq!(
+            media.media_path.as_str(),
+            "media/imports/alice-winter.png"
+        );
+        assert_eq!(media.selector, Some(SelectorValue::Image));
+        assert!(media.canvas.is_none());
+    }
+
+    #[test]
+    fn view_reference_rejects_bad_addresses_private_paths_and_unscoped_nodes() {
+        let (snapshot, scope, _) = view_reference_snapshot();
+        let braced = resolve_view_reference(
+            &snapshot,
+            &SymbolScope::Global,
+            None,
+            "@{alice/winter#image}",
+        )
+        .expect_err("braced reference");
+        assert_eq!(braced.code, "project_model.ref.unexpected_token");
+        for bad in [
+            "https://example.com/a.png",
+            "../secret.png",
+            "entities/secret.xml",
+            "media/imports/../secret.png",
+        ] {
+            let failure = resolve_view_reference(&snapshot, &SymbolScope::Global, None, bad)
+                .expect_err(bad);
+            assert!(!failure.code.is_empty(), "{bad}");
+        }
+        let private = resolve_view_reference(
+            &snapshot,
+            &SymbolScope::Global,
+            None,
+            "media:imports/.secret.png#image",
+        )
+        .expect_err("private media path");
+        assert_eq!(private.code, "view_reference.invalid_media_source");
+        let protected = resolve_view_reference(
+            &snapshot,
+            &SymbolScope::Global,
+            None,
+            "media:imports/.git/secret.png#image",
+        )
+        .expect_err("protected private media path");
+        assert_eq!(protected.code, "protected_path");
+        for reference in [
+            "shot07#name",
+            "shot07#summary",
+            "shot07#desc",
+            "shot07/cue#name",
+            "keyframe07#name",
+            "alice/winter#name",
+            "alice/winter#desc",
+            "media:imports/alice-winter.png#name",
+        ] {
+            let text_selector =
+                resolve_view_reference(&snapshot, &scope, Some("episode01"), reference)
+                    .expect_err(reference);
+            assert_eq!(
+                text_selector.code, "view_reference.not_viewable",
+                "{reference}"
+            );
+        }
+        let unscoped = resolve_view_reference(
+            &snapshot,
+            &SymbolScope::Global,
+            None,
+            "shot07#last",
+        )
+        .expect_err("canvas local node without canvas");
+        assert_eq!(unscoped.code, "project_model.ref.scope_violation");
+        assert!(unscoped.message.contains("canvas"));
+        let missing_selector =
+            resolve_view_reference(&snapshot, &scope, Some("episode01"), "shot07")
+                .expect_err("video without frame selector");
+        assert_eq!(missing_selector.code, "project_model.ref.selector_required");
+    }
+
+    #[test]
+    fn view_reference_items_keep_unique_ordinals_and_refer_duplicates_back() {
+        let info = ResolvedReferenceInfo {
+            reference: "shot07#f=0".to_owned(),
+            address: "shot07#f=0".to_owned(),
+            qualified_address: "canvas:episode01::shot07#f=0".to_owned(),
+            canvas: Some("episode01".to_owned()),
+            scope: "canvas:episode01".to_owned(),
+            category: "generation_node".to_owned(),
+            display_name: "Shot 7".to_owned(),
+            source_file: Some("canvases/episode01/nodes/shot07.xml".to_owned()),
+            source_revision: Some("rev".to_owned()),
+            media_path: WorkspacePath::parse("media/outputs/shot07.mp4").expect("media path"),
+            media_type: SemanticMediaType::Video,
+            selector: Some(SelectorValue::Frame(project_model::FrameIndex::new(0))),
+        };
+        let image = ReferenceImageFacts {
+            mime_type: "image/png",
+            size_bytes: 1200,
+            source_size_bytes: Some(9000),
+            version: "digest".to_owned(),
+            width: Some(640),
+            height: Some(360),
+            video: Some(ReferenceVideoFacts {
+                duration_ms: Some(1200),
+                fps: Some(25.0),
+                frame_count: Some(30),
+                variable_frame_rate: Some(true),
+                source_mime_type: Some("video/mp4".to_owned()),
+                frame: ReferenceFrameFacts {
+                    index: 0,
+                    presentation_time_ms: 0,
+                    media_time_ms: 0,
+                    timeline_origin_ms: 0,
+                    duration_ms: 100,
+                },
+            }),
+        };
+        let success = success_item_value(&info, 1, 1, &image);
+        assert_eq!(success["status"], "ok");
+        assert_eq!(success["ordinal"].as_u64(), Some(1));
+        assert_eq!(success["address"], "shot07#f=0");
+        assert_eq!(success["canvas"], "episode01");
+        assert_eq!(success["source"], "media/outputs/shot07.mp4");
+        assert_eq!(success["version"], "digest");
+        assert!(success.get("sourceDigest").is_none());
+        assert_eq!(success["sourceSizeBytes"].as_u64(), Some(9000));
+        assert_eq!(success["selector"], "f=0");
+        assert_eq!(success["durationMs"].as_u64(), Some(1200));
+        assert_eq!(success["fps"].as_f64(), Some(25.0));
+        assert_eq!(success["frameCount"].as_u64(), Some(30));
+        assert_eq!(success["variableFrameRate"].as_bool(), Some(true));
+        assert_eq!(success["sourceMimeType"], "video/mp4");
+        assert!(success.get("frameIndex").is_none());
+        assert!(success.get("frameTimeMs").is_none());
+        assert!(success.get("mediaTimeMs").is_none());
+        assert_eq!(success["frame"]["index"].as_u64(), Some(0));
+        assert_eq!(success["frame"]["presentationTimeMs"].as_u64(), Some(0));
+        assert_eq!(success["frame"]["mediaTimeMs"].as_u64(), Some(0));
+        assert_eq!(success["frame"]["timelineOriginMs"].as_u64(), Some(0));
+        assert_eq!(success["frame"]["durationMs"].as_u64(), Some(100));
+        assert!(success["frame"].get("selector").is_none());
+        let mut duplicate_info = info.clone();
+        duplicate_info.reference = "shot07#first".to_owned();
+        duplicate_info.address = "shot07#first".to_owned();
+        duplicate_info.selector = Some(SelectorValue::First);
+        let duplicate = duplicate_item_value(&duplicate_info, 2, 1);
+        assert!(duplicate.get("ordinal").is_none());
+        assert_eq!(duplicate["status"], "duplicate");
+        assert_eq!(duplicate["duplicateOf"].as_u64(), Some(1));
+        assert_eq!(duplicate["reference"], "shot07#first");
+        assert_eq!(duplicate["selector"], "first");
+        assert!(duplicate.get("version").is_none());
+        assert!(duplicate.get("frame").is_none());
+        assert!(duplicate.get("source").is_none());
+        assert!(duplicate.get("sizeBytes").is_none());
+        let failure = ViewItemFailure::new(
+            "project_model.ref.scope_violation",
+            "canvas is required for canvas-local node addresses",
+        );
+        let omitted = omitted_item_value(3, "unknown#last", None, &failure);
+        assert!(omitted.get("ordinal").is_none());
+        assert_eq!(omitted["status"], "omitted");
+        assert_eq!(
+            omitted["error"]["code"],
+            "project_model.ref.scope_violation"
+        );
+        let scope = SymbolScope::Canvas(SymbolId::parse("episode01").expect("canvas"));
+        let output = build_view_reference_output(
+            Some("episode01"),
+            &scope,
+            vec![
+                ProcessedViewReference {
+                    value: success.clone(),
+                    image: Some(ToolContent::Image {
+                        mime_type: "image/png".to_owned(),
+                        bytes: vec![1, 2, 3],
+                    }),
+                    status: ViewReferenceStatus::Ready,
+                },
+                ProcessedViewReference {
+                    value: duplicate.clone(),
+                    image: None,
+                    status: ViewReferenceStatus::Duplicate,
+                },
+                ProcessedViewReference {
+                    value: omitted.clone(),
+                    image: None,
+                    status: ViewReferenceStatus::Omitted,
+                },
+            ],
+        )
+        .expect("partial output");
+        assert!(!output.failed);
+        assert_eq!(output.content.len(), 4);
+        match &output.content[0] {
+            ToolContent::Text(text) => assert!(text.contains("\"ordinal\":1")),
+            _ => panic!("first item must be a text label"),
+        }
+        match &output.content[1] {
+            ToolContent::Image { mime_type, bytes } => {
+                assert_eq!(mime_type.as_str(), "image/png");
+                assert_eq!(bytes.as_slice(), &[1, 2, 3]);
+            }
+            _ => panic!("ready image must follow its label"),
+        }
+        let details = output.details.expect("details");
+        assert!(details.get("items").is_none());
+        assert_eq!(details["referenceCount"].as_u64(), Some(3));
+        assert_eq!(details["imageCount"].as_u64(), Some(1));
+        assert_eq!(details["duplicateCount"].as_u64(), Some(1));
+        assert_eq!(details["omittedCount"].as_u64(), Some(1));
+        assert_eq!(details["scope"], "canvas:episode01");
+        let failed_output = build_view_reference_output(
+            None,
+            &SymbolScope::Global,
+            vec![ProcessedViewReference {
+                value: omitted,
+                image: None,
+                status: ViewReferenceStatus::Omitted,
+            }],
+        )
+        .expect("failed output");
+        assert!(failed_output.failed);
+        assert_eq!(failed_output.content.len(), 1);
+        let args = json!({"references": ["alice/winter#image"]});
+        assert_eq!(
+            parse_view_reference_arguments(&args)
+                .expect("one reference")
+                .len(),
+            1
+        );
+        assert!(
+            parse_view_reference_arguments(&json!({"references": []})).is_err()
+        );
+        let too_many = json!({
+            "references": (0..9).map(|index| format!("r{index}")).collect::<Vec<_>>()
+        });
+        assert!(parse_view_reference_arguments(&too_many).is_err());
+        assert!(parse_view_canvas_argument(&json!({"canvas": "Bad Id"})).is_err());
+        assert!(
+            parse_view_canvas_argument(&json!({"canvas": "episode01"}))
+                .expect("canvas")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn view_reference_still_mime_and_fact_errors_reject_clearly() {
+        assert_eq!(
+            supported_still_image_mime(b"\x89PNG\r\n\x1a\nrest"),
+            Some("image/png")
+        );
+        assert_eq!(
+            supported_still_image_mime(b"\xff\xd8\xff\xe0"),
+            Some("image/jpeg")
+        );
+        assert_eq!(supported_still_image_mime(b"GIF87a"), Some("image/gif"));
+        assert_eq!(supported_still_image_mime(b"GIF89a"), Some("image/gif"));
+        assert_eq!(
+            supported_still_image_mime(b"RIFF\x00\x00\x00\x00WEBP"),
+            Some("image/webp")
+        );
+        assert_eq!(
+            supported_still_image_mime(b"RIFF\x00\x00\x00\x00WAVE"),
+            None
+        );
+        assert_eq!(supported_still_image_mime(b"BM\x00\x00"), None);
+        assert_eq!(
+            supported_still_image_mime(b"\x00\x00\x00\x18ftypheic"),
+            None
+        );
+        assert_eq!(supported_still_image_mime(b"<svg></svg>"), None);
+        assert_eq!(
+            fact_error_failure(MediaFactError::Missing, "media/imports/a.png").code,
+            "project_model.ref.media_missing"
+        );
+        assert_eq!(
+            fact_error_failure(MediaFactError::Unsupported, "media/imports/a.png").code,
+            "media.unsupported_codec"
+        );
+        assert_eq!(
+            fact_error_failure(MediaFactError::Unreadable, "media/imports/a.png").code,
+            "media.decode_failed"
+        );
+    }
+
+    #[test]
+    fn view_reference_video_facts_follow_the_vfr_presentation_schedule() {
+        let schedule = FrameSchedule::from_presentation_times(
+            vec![
+                Duration::from_millis(0),
+                Duration::from_millis(100),
+                Duration::from_millis(300),
+                Duration::from_millis(1000),
+            ],
+            Some(Duration::from_millis(1200)),
+        )
+        .expect("frame schedule");
+        let facts = ContractMediaFacts::new()
+            .with_media_type(ContractMediaType::Video)
+            .with_mime_type("video/mp4")
+            .with_duration(Duration::from_millis(1200))
+            .with_dimensions(PixelSize(640, 360))
+            .with_frame_schedule(schedule);
+        let location = facts
+            .select_frame(FrameSelector::Index(2))
+            .expect("frame location");
+        let computed = compute_video_facts(location, &facts);
+        assert_eq!(computed.frame.index, 2);
+        assert_eq!(computed.frame.presentation_time_ms, 300);
+        assert_eq!(computed.frame.duration_ms, 700);
+        assert_eq!(computed.duration_ms, Some(1200));
+        assert_eq!(computed.frame_count, Some(4));
+        assert_eq!(computed.variable_frame_rate, Some(true));
+        assert_eq!(computed.source_mime_type.as_deref(), Some("video/mp4"));
+        let rate = computed.fps.expect("derived fps");
+        assert!((rate - 4.0 / 1.2).abs() < 1e-9);
     }
 }
