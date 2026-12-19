@@ -33,6 +33,7 @@ use super::count_badge::CountBadge;
 use super::icons::{Concept, concept};
 use super::rolling_number::RollingNumber;
 use super::scroll_region::{contain_vertical_scroll, persistent_scroll_handle};
+use super::second_ticker::SecondTicker;
 use super::toast::Toast;
 use super::{
     IconButton, StatusDot, StatusTone, action_button, action_button_sized, scaled,
@@ -243,7 +244,7 @@ pub struct TaskCenterPopover {
     retried: HashSet<TaskId>,
     resuming: HashSet<TaskId>,
     prune_task: Option<Task<()>>,
-    elapsed_task: Option<Task<()>>,
+    elapsed_ticker: SecondTicker,
     _subscription: Subscription,
 }
 
@@ -268,7 +269,7 @@ impl TaskCenterPopover {
             retried: HashSet::new(),
             resuming: HashSet::new(),
             prune_task: None,
-            elapsed_task: None,
+            elapsed_ticker: SecondTicker::new(),
             _subscription: subscription,
         };
         this.sync_tasks(cx);
@@ -351,29 +352,28 @@ impl TaskCenterPopover {
         }));
     }
 
-    fn schedule_elapsed_tick(&mut self, cx: &mut Context<Self>) {
-        self.elapsed_task = None;
-        if !self.open
-            || !self
-                .visible_tasks(cx)
-                .iter()
-                .any(|task| is_active(task.state()))
-        {
-            return;
+    fn earliest_elapsed_task_start(&self, now: Instant, cx: &App) -> Option<Instant> {
+        if !self.open {
+            return None;
         }
-        let interval = {
-            let motion = cx.global::<AppTheme>().style.motion;
-            motion.slow + motion.slow
-        };
-        self.elapsed_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(interval).await;
-            if let Err(error) = this.update(cx, |this, cx| {
-                this.schedule_elapsed_tick(cx);
+        self.visible_tasks(cx)
+            .iter()
+            .filter(|task| is_active(task.state()))
+            .filter_map(|task| now.checked_sub(task.elapsed(now)))
+            .min()
+    }
+
+    fn schedule_elapsed_tick(&mut self, cx: &mut Context<Self>) {
+        let earliest_start = self.earliest_elapsed_task_start(cx.background_executor().now(), cx);
+        let ticker = self.elapsed_ticker.clone();
+        ticker.sync(earliest_start, cx, |popover, cx| {
+            let earliest_start =
+                popover.earliest_elapsed_task_start(cx.background_executor().now(), cx);
+            if earliest_start.is_some() {
                 cx.notify();
-            }) {
-                logging::debug!(reason = ?error, "task center closed before elapsed tick");
             }
-        }));
+            earliest_start
+        });
     }
 
     fn request_cancel(&mut self, id: TaskId, cx: &mut Context<Self>) {
@@ -1200,11 +1200,12 @@ fn finished_within_retention(finished: Instant, now: Instant) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        FINISHED_TASK_RETENTION, TaskFollowUp, TaskGroup, finished_within_retention, group_tasks,
-        is_active, is_clearable, needs_attention, popover_max_height, popover_width,
-        result_is_openable, resume_available, task_elapsed_label, task_failure_reason,
-        task_follow_up, task_group, task_progress_percent, task_source_label, task_state_label,
-        task_type_icon, task_type_label,
+        FINISHED_TASK_RETENTION, TaskCenterPopover, TaskFollowUp, TaskGroup,
+        finished_within_retention, group_tasks, is_active, is_clearable, needs_attention,
+        popover_max_height, popover_width, result_is_openable, resume_available,
+        task_elapsed_label, task_failure_reason, task_follow_up, task_group,
+        task_progress_percent, task_source_label, task_state_label, task_type_icon,
+        task_type_label,
     };
     use app::test_support::TestAppHarness;
     use app::{
@@ -1216,10 +1217,13 @@ mod tests {
         App, Context, IntoElement, ParentElement as _, Render, Role, TestAppContext, px,
     };
     use gpui_kit::{Window, div};
+    use std::cell::Cell;
+    use std::rc::Rc;
     use std::time::{Duration, Instant};
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
     use crate::design::TaskCenterButton;
+    use crate::state::AppState;
 
     fn theme() -> AppTheme {
         ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)
@@ -1256,6 +1260,55 @@ mod tests {
         assert_eq!(button.bounds().size.height, compact);
         assert!(button.bounds().size.width > compact);
         assert!(button.visible());
+    }
+
+    #[gpui_kit::test]
+    fn task_center_elapsed_ticker_refreshes_active_tasks_and_stops_idle(
+        cx: &mut TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime
+            .block_on(TestAppHarness::start())
+            .expect("test app");
+        harness.seed_snapshot_tasks();
+        cx.update(|cx: &mut App| {
+            gpui_kit::init(cx);
+            theme::install(theme(), cx);
+        });
+        cx.executor().advance_clock(Duration::from_secs(60));
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(harness.handle(), cx)));
+        let popover = cx.update(|cx| cx.new(|cx| TaskCenterPopover::new(state.clone(), cx)));
+        cx.run_until_parked();
+        let notifications = Rc::new(Cell::new(0));
+        let _subscription = cx.update(|cx| {
+            let notifications = notifications.clone();
+            cx.observe(&popover, move |_, _| {
+                notifications.set(notifications.get() + 1);
+            })
+        });
+        cx.update(|cx| {
+            popover.update(cx, |popover, cx| {
+                popover.open = true;
+                popover.schedule_elapsed_tick(cx);
+            });
+        });
+        notifications.set(0);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert!(notifications.get() >= 1);
+        harness.clear_snapshot_tasks();
+        cx.update(|cx| {
+            state.update(cx, |state, cx| state.resync(cx));
+        });
+        cx.run_until_parked();
+        notifications.set(0);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(notifications.get(), 0);
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
     #[test]

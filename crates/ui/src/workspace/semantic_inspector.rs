@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::base::{ElementExt as _, Selectable as _, h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
@@ -64,8 +64,8 @@ use crate::design::{
     Disclosure, EmptyState, EmptyStateVariant, Field, FilterChip, HoldToConfirmButton,
     IconButton, InlineAlert, InputField, MentionAcceptance, MentionPicker, MentionState,
     ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent, ScrollRegion, SearchField,
-    SegmentedControl, SegmentedItem, SelectField, SelectTrigger, StatusBadge, StatusDot,
-    StatusTone, Surface, SurfaceVariant, SwitchField, TextareaField, action_button,
+    SecondTicker, SegmentedControl, SegmentedItem, SelectField, SelectTrigger, StatusBadge,
+    StatusDot, StatusTone, Surface, SurfaceVariant, SwitchField, TextareaField, action_button,
     action_button_sized, apply_mention, apply_reference_edit, check_menu_item,
     completion_with_recency_in_scope, contain_vertical_scroll, format_diagnostic,
     format_diagnostic_error, link_button, mention_page_size, mention_refinement_marker,
@@ -581,6 +581,8 @@ pub struct SemanticInspector {
     canvas_media: Vec<CanvasMediaNode>,
     inspector_width: Option<Pixels>,
     window_handle: AnyWindowHandle,
+    elapsed_ticker: SecondTicker,
+    window_active: bool,
     name_input: Entity<InputState>,
     alias_input: Entity<InputState>,
     variant_name_input: Entity<InputState>,
@@ -907,6 +909,7 @@ impl SemanticInspector {
                     this.refresh_generation_choices(window, cx);
                 }
                 crate::state::AppStateEvent::TasksUpdated => {
+                    this.sync_generation_ticker(cx);
                     cx.notify();
                 }
                 crate::state::AppStateEvent::ProjectsListChanged
@@ -925,6 +928,13 @@ impl SemanticInspector {
                 this.sync_from_snapshot(window, cx);
             }
         });
+        let activation_subscription = cx.observe_window_activation(window, |this, window, cx| {
+            this.set_window_active(window.is_window_active() && window.is_visible(), cx);
+        });
+        let visibility_subscription = cx.observe_window_visibility(window, |this, _, window, cx| {
+            this.set_window_active(window.is_window_active() && window.is_visible(), cx);
+        });
+        let window_active = window.is_window_active() && window.is_visible();
         let handle = app_state.read(cx).handle().clone();
         let thumbnails = cx.new(|cx| ThumbnailCache::new(handle.clone(), THUMBNAIL_BUDGET, cx));
         let extraction = ExtractionService::ensure(cx, Some(handle));
@@ -947,6 +957,8 @@ impl SemanticInspector {
             canvas_media: Vec::new(),
             inspector_width: None,
             window_handle: window.window_handle(),
+            elapsed_ticker: SecondTicker::new(),
+            window_active,
             name_input,
             alias_input,
             variant_name_input,
@@ -1054,9 +1066,15 @@ impl SemanticInspector {
                 inputs_frame_subscription,
                 state_subscription,
                 observed,
+                activation_subscription,
+                visibility_subscription,
                 reference_details_subscription,
             ],
         };
+        inspector
+            ._subscriptions
+            .push(cx.on_release(|inspector, _| inspector.elapsed_ticker.stop()));
+        inspector.sync_generation_ticker(cx);
         inspector.refresh_generation_choices(window, cx);
         inspector
     }
@@ -1383,6 +1401,7 @@ impl SemanticInspector {
         self.last_saved_variant_name.clear();
         self.media_title_saving = false;
         self.media_title_generation = self.media_title_generation.wrapping_add(1);
+        self.sync_generation_ticker(cx);
         self.name_input.update(cx, |input, cx| {
             input.set_value("", window, cx);
         });
@@ -1803,6 +1822,7 @@ impl SemanticInspector {
         self.renaming = false;
         self.rename_error = None;
         self.sync_from_snapshot(window, cx);
+        self.sync_generation_ticker(cx);
         cx.notify();
     }
 
@@ -1864,6 +1884,7 @@ impl SemanticInspector {
         });
         self.set_description("", window, cx);
         self.reset_thumbnails(cx);
+        self.sync_generation_ticker(cx);
         cx.notify();
     }
 
@@ -2257,6 +2278,7 @@ impl SemanticInspector {
         let Some(state) = self.scratch_generation.take() else {
             return;
         };
+        self.sync_generation_ticker(cx);
         self.cancel_scratch_task(&state, cx);
         let handle = self.app_state.read(cx).handle().clone();
         if handle.project_epoch().is_err() {
@@ -2330,6 +2352,7 @@ impl SemanticInspector {
             busy: false,
             error: None,
         });
+        self.sync_generation_ticker(cx);
     }
 
     fn generate_image_for_selected_entity(
@@ -2553,7 +2576,7 @@ impl SemanticInspector {
             let cancelling = snapshot.cancellation_requested();
             return Some(GenerationRunStatus {
                 status,
-                elapsed: snapshot.elapsed(std::time::Instant::now()),
+                elapsed: snapshot.elapsed(cx.background_executor().now()),
                 progress,
                 stage,
                 cancellable: !cancelling,
@@ -2799,8 +2822,9 @@ impl SemanticInspector {
         cx.notify();
     }
 
-    pub(crate) fn scratch_generation_moved(&mut self) {
+    pub(crate) fn scratch_generation_moved(&mut self, cx: &mut Context<Self>) {
         self.scratch_generation = None;
+        self.sync_generation_ticker(cx);
     }
 
     pub(crate) fn scratch_generation_failed(
@@ -3969,6 +3993,7 @@ impl SemanticInspector {
         self.sync_variant_inputs(&snapshot, &address, variant.as_deref(), window, cx);
         self.sync_generation_inputs(&snapshot, &address, window, cx);
         self.open_pending_inputs_focus(window, cx);
+        self.sync_generation_ticker(cx);
         cx.notify();
     }
 
@@ -10570,6 +10595,54 @@ impl SemanticInspector {
         .detach();
     }
 
+    fn earliest_generation_start(&self, cx: &App) -> Option<Instant> {
+        if !self.window_active {
+            return None;
+        }
+        let now = cx.background_executor().now();
+        let state = self.app_state.read(cx);
+        let generation_node = self.generation_node_id();
+        let scratch_node = self
+            .scratch_generation
+            .as_ref()
+            .map(|scratch| scratch.node_key.id().clone());
+        generation_node
+            .into_iter()
+            .chain(scratch_node)
+            .filter_map(|node| {
+                let snapshot = state.active_generation_task(&node)?;
+                Some(now.checked_sub(snapshot.elapsed(now)).unwrap_or(now))
+            })
+            .min()
+    }
+
+    fn refresh_generation_elapsed(&mut self, cx: &mut Context<Self>) -> Option<Instant> {
+        let earliest_start = self.earliest_generation_start(cx);
+        if earliest_start.is_some() {
+            cx.notify();
+        }
+        earliest_start
+    }
+
+    fn sync_generation_ticker(&mut self, cx: &mut Context<Self>) {
+        let earliest_start = self.earliest_generation_start(cx);
+        let ticker = self.elapsed_ticker.clone();
+        ticker.sync(earliest_start, cx, |inspector, cx| {
+            inspector.refresh_generation_elapsed(cx)
+        });
+    }
+
+    fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.window_active == active {
+            return;
+        }
+        self.window_active = active;
+        self.sync_generation_ticker(cx);
+        if active {
+            cx.notify();
+        }
+    }
+
     fn generation_task_active(&self, cx: &App) -> bool {
         self.generation_node_id()
             .is_some_and(|node| self.app_state.read(cx).node_is_generating(&node))
@@ -10610,7 +10683,7 @@ impl SemanticInspector {
             let cancelling = snapshot.cancellation_requested();
             return Some(GenerationRunStatus {
                 status,
-                elapsed: snapshot.elapsed(std::time::Instant::now()),
+                elapsed: snapshot.elapsed(cx.background_executor().now()),
                 progress,
                 stage,
                 cancellable: !cancelling,
@@ -17490,7 +17563,7 @@ impl SemanticInspector {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::Arc;
 
@@ -17527,6 +17600,7 @@ mod tests {
     use crate::canvas::nodes::semantic::CanvasMediaNode;
     use crate::canvas::nodes::semantic::SemanticInspectorTarget;
     use crate::design::EmptyStateVariant;
+    use gpui_kit::base::test_support::texts;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
@@ -21817,6 +21891,121 @@ summary: First episode
             assert!(error.contains("Resolution"), "{error}");
             assert!(!inspector.is_saving());
         });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn active_generation_elapsed_refreshes_in_inspector_without_input(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        project.harness.seed_snapshot_tasks();
+        cx.update(|cx| {
+            project.state.update(cx, |state, cx| state.resync(cx));
+        });
+        let symbol = SymbolId::parse("shot").expect("symbol");
+        let task_id = cx.update(|cx| {
+            project
+                .state
+                .read(cx)
+                .tasks()
+                .iter()
+                .find(|task| matches!(task.state(), app::TaskState::Running))
+                .expect("running task")
+                .id()
+                .clone()
+        });
+        cx.update(|cx| {
+            project.state.update(cx, |state, cx| {
+                state.register_generation_task(symbol.clone(), task_id, cx);
+            });
+        });
+        cx.executor().advance_clock(Duration::from_secs(60));
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.update(|window, cx| {
+            window.activate_window();
+            inspector.update(cx, |inspector, cx| inspector.select("shot", window, cx));
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            inspector.generation_kind == Some(GenerationKind::Image)
+                && inspector.prompt_editor.is_some()
+                && inspector.generation_schema().is_some()
+                && !inspector.generation_choices_loading
+                && !inspector.generation_choices_pending
+        });
+        let notifications = Rc::new(Cell::new(0));
+        let _subscription = window.cx.update(|cx| {
+            let notifications = notifications.clone();
+            cx.observe(&inspector, move |_, _| {
+                notifications.set(notifications.get() + 1);
+            })
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+        });
+        window.run_until_parked();
+        notifications.set(0);
+        let before_elapsed = window.update(|_, cx| {
+            let now = cx.background_executor().now();
+            project
+                .state
+                .read(cx)
+                .active_generation_task(&symbol)
+                .expect("active generation")
+                .elapsed(now)
+        });
+        let before_label = crate::format::elapsed(before_elapsed);
+        let before_texts = window.update(|window, _| {
+            texts(window)
+                .into_iter()
+                .filter(|text| text.visible())
+                .map(|text| text.text().to_owned())
+                .collect::<Vec<_>>()
+        });
+        assert!(
+            before_texts.iter().any(|text| text.contains(&before_label)),
+            "inspector did not render elapsed {before_label:?}: {before_texts:?}"
+        );
+        window
+            .cx
+            .background_executor
+            .advance_clock(Duration::from_secs(1));
+        window.run_until_parked();
+        assert!(
+            notifications.get() >= 1,
+            "inspector elapsed ticker did not notify"
+        );
+        window.update(|window, cx| {
+            window.render_frame(cx);
+        });
+        let after_elapsed = window.update(|_, cx| {
+            let now = cx.background_executor().now();
+            project
+                .state
+                .read(cx)
+                .active_generation_task(&symbol)
+                .expect("active generation")
+                .elapsed(now)
+        });
+        let after_label = crate::format::elapsed(after_elapsed);
+        let after_texts = window.update(|window, _| {
+            texts(window)
+                .into_iter()
+                .filter(|text| text.visible())
+                .map(|text| text.text().to_owned())
+                .collect::<Vec<_>>()
+        });
+        assert_ne!(before_label, after_label);
+        assert!(
+            after_texts.iter().any(|text| text.contains(&after_label)),
+            "inspector did not render elapsed {after_label:?}: {after_texts:?}"
+        );
         project
             .runtime
             .block_on(project.harness.shutdown())

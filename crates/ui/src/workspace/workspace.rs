@@ -301,6 +301,7 @@ pub struct WorkspaceShell {
     canvas_overlay: bool,
     split_state: Entity<ResizableState>,
     viewport_width: Pixels,
+    window_active: bool,
     semantic_canvas: Option<Entity<SemanticCanvasPanel>>,
     canvas_subscription: Option<Subscription>,
     canvas_observation: Option<Subscription>,
@@ -403,6 +404,7 @@ impl WorkspaceShell {
             canvas_overlay: false,
             split_state: cx.new(|_| ResizableState::default()),
             viewport_width: window.viewport_size().width,
+            window_active: window.is_window_active() && window.is_visible(),
             semantic_canvas: None,
             canvas_subscription: None,
             canvas_observation: None,
@@ -655,8 +657,8 @@ impl WorkspaceShell {
                                 {
                                     workspace.install_canvas_view(path.clone(), view, false, cx);
                                 }
-                                workspace.inspector.update(cx, |inspector, _cx| {
-                                    inspector.scratch_generation_moved();
+                                workspace.inspector.update(cx, |inspector, cx| {
+                                    inspector.scratch_generation_moved(cx);
                                 });
                                 if let Some(canvas) = workspace.semantic_canvas.clone()
                                     && let Some(node_id) = receipt
@@ -870,8 +872,28 @@ impl WorkspaceShell {
                     cx.notify();
                 }
             }));
+        shell
+            ._subscriptions
+            .push(cx.observe_window_activation(window, |this, window, cx| {
+                this.set_window_active(window.is_window_active() && window.is_visible(), cx);
+            }));
+        shell
+            ._subscriptions
+            .push(cx.observe_window_visibility(window, |this, _, window, cx| {
+                this.set_window_active(window.is_window_active() && window.is_visible(), cx);
+            }));
         shell.refresh_project(cx);
         shell
+    }
+
+    fn set_window_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.window_active == active {
+            return;
+        }
+        self.window_active = active;
+        if let Some(canvas) = self.semantic_canvas.clone() {
+            canvas.update(cx, |canvas, cx| canvas.set_window_active(active, cx));
+        }
     }
 
     fn refresh_project(&mut self, cx: &mut Context<Self>) {
@@ -1113,7 +1135,10 @@ impl WorkspaceShell {
         let app_state = self.app_state.clone();
         let prefs = self.prefs.clone();
         let panel = cx.new(|cx| SemanticCanvasPanel::from_view(app_state, view, cx));
-        panel.update(cx, |panel, cx| panel.attach_preferences(prefs, cx));
+        panel.update(cx, |panel, cx| {
+            panel.attach_preferences(prefs, cx);
+            panel.set_window_active(self.window_active, cx);
+        });
         let subscription = subscribe_canvas_events(&panel, cx);
         let observation = cx.observe(&panel, |this, _, cx| {
             this.refresh_status_nodes_edges_cache(cx);
