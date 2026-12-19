@@ -11,24 +11,24 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable as _, Icon, Side, Sizable, Size};
+use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Side, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _, *};
 use project_model::{SearchForms, SearchMatcher, SearchQuery};
 use rich_text::{EditorEvent, RichTextEditor};
 use rust_i18n::t;
 
-use theme::{AppTheme, FocusRingPlacement, TypographyRole};
+use theme::{AppTheme, TypographyRole};
 
 use crate::builtin_names::builtin_template_name;
 use crate::design::icons::{Concept, concept};
 use crate::design::dialog::AppDialogWindowExt as _;
 use crate::design::{
-    ActionState, AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, Field,
-    IconButton, InputField, MENTION_LIMIT, MentionAcceptance, MentionCandidate,
-    MentionCandidateKind, MentionPicker, MentionState, MultiStateButton, SelectTrigger,
-    action_button, action_button_sized, apply_mention, check_menu_item,
-    completion_with_recency_in_scope, contain_vertical_scroll, insert_reference,
+    ActionState, AppDialog, AppMenu, AppMenuItem, ComposerFrame, DialogActions, DialogSize,
+    DialogVariant, Field, IconButton, InputField, MENTION_LIMIT, MentionAcceptance,
+    MentionCandidate, MentionCandidateKind, MentionPicker, MentionState, MultiStateButton,
+    SelectTrigger, SelectTriggerVariant, action_button, action_button_sized, apply_mention,
+    check_menu_item, completion_with_recency_in_scope, contain_vertical_scroll, insert_reference,
     mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
     reference_addresses, reference_catalog_in_scope,
     reopen_closed_chip_for_refinement_in_scope, text_scale, typography,
@@ -44,6 +44,29 @@ pub const COMPOSER_MIN_ROWS: usize = 1;
 pub const COMPOSER_MAX_ROWS: usize = 8;
 const CONTEXT_WARNING_PERCENT: f64 = 80.;
 const CONTEXT_LIMIT_PRESETS: [u64; 5] = [32_000, 64_000, 128_000, 200_000, 500_000];
+const COMPOSER_TOOLBAR_SINGLE_ROW_MIN_WIDTH: f32 = 620.;
+const COMPOSER_TOOLBAR_LABELS_MIN_WIDTH: f32 = 340.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ComposerToolbarLayout {
+    Compact,
+    Labeled,
+    SingleRow,
+}
+
+fn composer_toolbar_layout(width: Option<Pixels>, cx: &App) -> ComposerToolbarLayout {
+    let Some(width) = width else {
+        return ComposerToolbarLayout::Compact;
+    };
+    let scale = text_scale(cx);
+    if width >= px(COMPOSER_TOOLBAR_SINGLE_ROW_MIN_WIDTH) * scale {
+        ComposerToolbarLayout::SingleRow
+    } else if width >= px(COMPOSER_TOOLBAR_LABELS_MIN_WIDTH) * scale {
+        ComposerToolbarLayout::Labeled
+    } else {
+        ComposerToolbarLayout::Compact
+    }
+}
 
 fn context_warning(usage: &app::ContextUsage) -> bool {
     usage.tokens >= usage.compact_at || usage.percent >= CONTEXT_WARNING_PERCENT
@@ -850,6 +873,7 @@ pub(crate) fn render_pending_mention_tray<T: 'static>(
                         ))
                         .items_center()
                         .gap_1()
+                        .test_support()
                         .child(body)
                         .child(
                             IconButton::new(
@@ -892,6 +916,7 @@ pub struct Composer {
     session_context_limit: app::ContextLimit,
     input_height: Option<Pixels>,
     input_scroll: ScrollHandle,
+    toolbar_width: Option<Pixels>,
     _input_subscription: Option<Subscription>,
     _input_observation: Option<Subscription>,
 }
@@ -978,6 +1003,7 @@ impl Composer {
             session_context_limit: app::ContextLimit::Auto,
             input_height: None,
             input_scroll,
+            toolbar_width: None,
             _input_subscription: input_subscription,
             _input_observation: input_observation,
         }
@@ -2039,7 +2065,7 @@ impl Composer {
             .and_then(|index| self.models.get(index))
             .map(|model| model.label.clone())
             .unwrap_or_else(|| SharedString::from(t!("agent.model.default").into_owned()));
-        let label = SharedString::from(
+        let full_label = SharedString::from(
             t!("agent.model.trigger", model = model_label.as_str()).into_owned(),
         );
         let entries = self
@@ -2049,12 +2075,15 @@ impl Composer {
             .map(|(index, model)| (index, model.label.clone()))
             .collect::<Vec<_>>();
         let button = SelectTrigger::new("agent-composer-model")
+            .variant(SelectTriggerVariant::Ghost)
             .with_size(Size::Small)
             .w_full()
             .min_w_0()
-            .label(label.clone())
-            .tooltip(label.clone())
-            .accessibility_label(label.clone())
+            .icon(Icon::new(concept(Concept::Model)))
+            .label(model_label)
+            .tooltip(full_label.clone())
+            .accessibility_label(full_label)
+            .selected(selected.is_some())
             .dropdown_menu(move |menu, _, cx| {
                 let default_label = SharedString::from(t!("agent.model.default").into_owned());
                 let default_handler = {
@@ -2097,14 +2126,18 @@ impl Composer {
             });
         div()
             .id("agent-composer-model-slot")
-            .w_full()
+            .flex_1()
             .min_w_0()
             .test_support()
             .child(button)
             .into_any_element()
     }
 
-    fn render_reasoning_selector(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_reasoning_selector(
+        &self,
+        show_label: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let active = self
             .selected_model
             .and_then(|index| self.models.get(index))
@@ -2120,7 +2153,7 @@ impl Composer {
         let off_supported = levels.contains(&app::ThinkingLevel::Off);
         let composer = cx.entity().downgrade();
         let level_label = reasoning_label(current);
-        let label = SharedString::from(
+        let full_label = SharedString::from(
             t!("agent.reasoning.trigger", level = level_label.as_str()).into_owned(),
         );
         let entries = app::ThinkingLevel::ALL
@@ -2128,10 +2161,13 @@ impl Composer {
             .filter(|level| *level != app::ThinkingLevel::Off && levels.contains(level))
             .collect::<Vec<_>>();
         let button = SelectTrigger::new("agent-composer-reasoning")
+            .variant(SelectTriggerVariant::Ghost)
             .with_size(Size::Small)
-            .label(label.clone())
-            .tooltip(label.clone())
-            .accessibility_label(label)
+            .icon(Icon::new(concept(Concept::Thinking)))
+            .when(show_label, |button| button.label(level_label))
+            .tooltip(full_label.clone())
+            .accessibility_label(full_label)
+            .selected(current.is_some())
             .dropdown_menu(move |menu, _, cx| {
                 let on_default = {
                     let composer = composer.clone();
@@ -2220,7 +2256,11 @@ impl Composer {
         )
     }
 
-    fn render_permission_selector(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_permission_selector(
+        &self,
+        show_label: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.global::<AppTheme>();
         let policy = self.approval_policy;
         let composer = cx.entity().downgrade();
@@ -2240,12 +2280,15 @@ impl Composer {
             .into_owned(),
         );
         let button = SelectTrigger::new("agent-composer-permission")
+            .variant(SelectTriggerVariant::Ghost)
             .with_size(Size::Small)
             .icon(icon)
             .text_color(color)
+            .when(show_label, |button| button.label(label))
             .accessibility_label(accessibility_label)
             .tooltip(tooltip)
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _,  _| {
+            .selected(policy != app::AgentApprovalPolicy::AskForApproval)
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
                 [
                     app::AgentApprovalPolicy::AskForApproval,
                     app::AgentApprovalPolicy::ApproveForMe,
@@ -2264,7 +2307,11 @@ impl Composer {
             .into_any_element()
     }
 
-    fn render_context_usage(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_context_usage(
+        &self,
+        show_percent: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let usage = self.context_usage.as_ref()?;
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
@@ -2288,7 +2335,7 @@ impl Composer {
                 .is_some_and(|usage| usage.tokens > 0);
         let composer = cx.entity().downgrade();
         let tooltip_summary = summary.clone();
-        let button = Button::new("agent-context-usage")
+        let mut button = Button::new("agent-context-usage")
             .ghost()
             .compact()
             .with_size(Size::Small)
@@ -2299,12 +2346,15 @@ impl Composer {
                     .value(percent_value as f32)
                     .color(readout_color)
                     .accessibility_label(progress_accessibility_label),
-            )
-            .child(
+            );
+        if show_percent {
+            button = button.child(
                 typography(div(), TypographyRole::Metadata, size, cx)
                     .text_color(readout_color)
                     .child(summary.percent.clone()),
-            )
+            );
+        }
+        let button = button
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, window, cx| {
                 let composer = composer.clone();
                 let model_max_available = model_max_context_available(model_window);
@@ -2465,24 +2515,122 @@ impl Composer {
         };
         let stop = (running || stopping).then(|| {
             action_button("agent-composer-stop", !stopping, cx)
-                .ghost()
+                .outline()
                 .small()
+                .icon(Icon::new(concept(Concept::Stop)))
                 .label(if stopping {
                     t!("agent.composer.stopping").into_owned()
                 } else {
                     t!("agent.composer.stop").into_owned()
                 })
+                .flex_shrink_0()
                 .on_click(cx.listener(|composer, _, _, cx| {
                     if !composer.stopping {
                         cx.emit(ComposerEvent::Stop);
                     }
                 }))
         });
+        let theme = cx.global::<AppTheme>();
         h_flex()
             .items_center()
-            .gap_1()
+            .gap(theme.style.space.field_detail_gap)
             .children(stop)
             .child(button)
+            .into_any_element()
+    }
+
+    fn render_toolbar(
+        &self,
+        theme: &AppTheme,
+        layout: ComposerToolbarLayout,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let show_labels = layout != ComposerToolbarLayout::Compact;
+        let gap = theme.style.space.field_detail_gap;
+        let model_selector = (!self.models.is_empty()).then(|| self.render_model_selector(cx));
+        let reasoning_selector = self.render_reasoning_selector(show_labels, cx);
+        let permission_selector =
+            self.render_permission_selector(layout == ComposerToolbarLayout::SingleRow, cx);
+        let context_usage = self.render_context_usage(show_labels, cx);
+        let action = div()
+            .id("agent-composer-action-slot")
+            .flex_shrink_0()
+            .ml_auto()
+            .test_support()
+            .child(self.render_action(cx))
+            .into_any_element();
+        let probe = {
+            let composer = cx.weak_entity();
+            let measured = self.toolbar_width;
+            container_query(move |size, window, cx| {
+                if measured != Some(size.width) {
+                    let width = size.width;
+                    let composer = composer.clone();
+                    window.defer(cx, move |_, cx| {
+                        if let Some(composer) = composer.upgrade() {
+                            composer.update(cx, |composer, cx| {
+                                if composer.toolbar_width != Some(width) {
+                                    composer.toolbar_width = Some(width);
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    });
+                }
+                div()
+            })
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_0()
+        };
+        let content = match layout {
+            ComposerToolbarLayout::SingleRow => h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(gap)
+                .when_some(model_selector, |row, model| row.child(model))
+                .when_some(reasoning_selector, |row, reasoning| row.child(reasoning))
+                .child(permission_selector)
+                .when_some(context_usage, |row, usage| row.child(usage))
+                .child(action)
+                .into_any_element(),
+            ComposerToolbarLayout::Compact | ComposerToolbarLayout::Labeled => {
+                let top_row = (model_selector.is_some() || reasoning_selector.is_some()).then(|| {
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap(gap)
+                        .when_some(model_selector, |row, model| row.child(model))
+                        .when_some(reasoning_selector, |row, reasoning| row.child(reasoning))
+                });
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(gap)
+                    .when_some(top_row, |column, row| column.child(row))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(gap)
+                            .child(permission_selector)
+                            .when_some(context_usage, |row, usage| row.child(usage))
+                            .child(action),
+                    )
+                    .into_any_element()
+            }
+        };
+        v_flex()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .child(probe)
+            .child(content)
             .into_any_element()
     }
 }
@@ -2505,10 +2653,9 @@ impl Render for Composer {
         let scale = text_scale(cx);
         let line_height = text_metrics.line_height * scale;
         let minimum_height = metrics.input_height;
-        let vertical_padding =
-            ((minimum_height - line_height) / 2. - theme.style.border.width).max(Pixels::ZERO);
-        let frame_chrome = vertical_padding * 2. + theme.style.border.width * 2.;
-        let max_height = line_height * COMPOSER_MAX_ROWS as f32 + frame_chrome;
+        let vertical_padding = ((minimum_height - line_height) / 2.).max(Pixels::ZERO);
+        let content_chrome = vertical_padding * 2.;
+        let max_height = line_height * COMPOSER_MAX_ROWS as f32 + content_chrome;
         let height = self.input_height.map(|measured| {
             motion::transition(
                 ElementId::from(("agent-composer-height", cx.entity_id())),
@@ -2524,12 +2671,7 @@ impl Render for Composer {
                 cx,
             )
         });
-        let viewport_height = height.map(|height| (height - frame_chrome).max(Pixels::ZERO));
-        let composer_border = if focused {
-            colors.border.focus
-        } else {
-            colors.border.default
-        };
+        let viewport_height = height.map(|height| (height - content_chrome).max(Pixels::ZERO));
         let composer = cx.weak_entity();
         let drill_composer = cx.weak_entity();
         let back_composer = cx.weak_entity();
@@ -2562,24 +2704,18 @@ impl Render for Composer {
             .is_some_and(|measured| measured > max_height);
         let scrollbar_gutter = Scrollbar::width();
         let scroll = self.input_scroll.clone();
-        let composer = cx.weak_entity();
-        let frame = v_flex()
+        let measure_composer = cx.weak_entity();
+        let input_body = div()
+            .id("agent-composer-input")
+            .test_support()
             .relative()
             .w_full()
+            .min_w_0()
             .min_h(minimum_height)
-            .when_some(height, |frame, height| frame.h(height))
-            .overflow_hidden()
-            .px(metrics.input_padding_x)
+            .when_some(height, |body, height| body.h(height))
             .py(vertical_padding)
-            .rounded(theme.style.radius.md)
-            .bg(colors.surface.sunken)
-            .border(theme.style.border.width)
-            .border_color(composer_border)
-            .when(focused, |composer| {
-                composer.shadow(theme.focus_ring(FocusRingPlacement::Inset, colors.surface.sunken))
-            })
-            .when_some(self.input.clone(), |frame, input| {
-                frame.child(
+            .when_some(self.input.clone(), |body, input| {
+                body.child(
                     div()
                         .relative()
                         .w_full()
@@ -2610,13 +2746,13 @@ impl Render for Composer {
                                             else {
                                                 return;
                                             };
-                                            let height = content_height + frame_chrome;
+                                            let height = content_height + content_chrome;
                                             if measured == Some(height)
                                                 || content_height <= Pixels::ZERO
                                             {
                                                 return;
                                             }
-                                            let composer = composer.clone();
+                                            let composer = measure_composer.clone();
                                             window.defer(cx, move |_, cx| {
                                                 if let Some(composer) = composer.upgrade() {
                                                     composer.update(cx, |composer, cx| {
@@ -2637,88 +2773,42 @@ impl Render for Composer {
                             )
                         }),
                 )
-            })
-            .when(empty, |composer| {
-                composer.child(
-                    h_flex()
-                        .id("agent-composer-placeholder")
-                        .test_support()
-                        .absolute()
-                        .top(vertical_padding)
-                        .left(metrics.input_padding_x)
-                        .right(metrics.input_padding_x + scrollbar_gutter)
-                        .h(line_height)
-                        .items_center()
-                        .overflow_hidden()
-                        .on_click(cx.listener(|composer, _, window, cx| composer.focus(window, cx)))
-                        .child(
-                            typography(
-                                div().min_w_0().truncate(),
-                                TypographyRole::Control,
-                                size,
-                                cx,
-                            )
-                            .text_color(colors.text.muted)
-                            .child(t!("agent.composer.placeholder").into_owned()),
-                        ),
-                )
-            })
-            .id("agent-composer-frame")
-            .test_support();
-        let model_selector = (!self.models.is_empty()).then(|| self.render_model_selector(cx));
-        let reasoning_selector = self.render_reasoning_selector(cx);
-        let selector_row = (model_selector.is_some() || reasoning_selector.is_some()).then(|| {
+            });
+        let focus_placeholder =
+            cx.listener(|composer: &mut Composer, _, window, cx| composer.focus(window, cx));
+        let placeholder = empty.then(|| {
             h_flex()
-                .w_full()
-                .min_w_0()
-                .gap_1()
+                .id("agent-composer-placeholder")
+                .test_support()
+                .absolute()
+                .top(vertical_padding)
+                .left_0()
+                .right(scrollbar_gutter)
+                .h(line_height)
                 .items_center()
-                .when_some(model_selector, |row, selector| {
-                    row.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_x_hidden()
-                            .child(selector),
-                    )
-                })
-                .when_some(reasoning_selector, |row, selector| row.child(selector))
+                .overflow_hidden()
+                .on_click(focus_placeholder)
+                .child(
+                    typography(div().min_w_0().truncate(), TypographyRole::Control, size, cx)
+                        .text_color(colors.text.muted)
+                        .child(t!("agent.composer.placeholder").into_owned()),
+                )
+                .into_any_element()
         });
-        let permission = self.render_permission_selector(cx);
-        let context_usage = self.render_context_usage(cx);
-        let action_slot = div()
-            .id("agent-composer-action-slot")
-            .flex_shrink_0()
-            .test_support()
-            .child(self.render_action(cx))
+        let input_body = input_body
+            .when_some(placeholder, |body, placeholder| body.child(placeholder))
             .into_any_element();
-        let footer: AnyElement = v_flex()
-            .w_full()
-            .min_w_0()
-            .gap_2()
-            .when_some(selector_row, |column, row| column.child(row))
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .items_center()
-                            .gap_1()
-                            .child(permission)
-                            .when_some(context_usage, |row, usage| row.child(usage)),
-                    )
-                    .child(action_slot),
-            )
-            .into_any_element();
+        let toolbar_layout = composer_toolbar_layout(self.toolbar_width, cx);
+        let toolbar = self.render_toolbar(&theme, toolbar_layout, cx);
+        let frame = ComposerFrame::new("agent-composer-frame")
+            .focused(focused)
+            .when_some(pending_mentions, |frame, tray| frame.tray(tray))
+            .child(input_body)
+            .toolbar(toolbar);
         v_flex()
             .id("agent-composer")
             .w_full()
-            .gap_2()
+            .gap(theme.style.space.control_gap)
             .p(theme.style.space.panel_padding)
             .bg(colors.surface.panel)
             .border_t(theme.style.border.width)
@@ -2733,10 +2823,8 @@ impl Render for Composer {
                     composer.drop_reference(drag.address(), window, cx);
                 },
             ))
-            .when_some(pending_mentions, |column, tray| column.child(tray))
             .child(frame)
             .when_some(picker, |column, picker| column.child(picker))
-            .child(footer)
     }
 }
 
@@ -4392,6 +4480,7 @@ mod tests {
 
     struct ComposerLineMetrics {
         border: Pixels,
+        frame_padding: Pixels,
         padding_x: Pixels,
         line_height: Pixels,
         input_height: Pixels,
@@ -4406,11 +4495,11 @@ mod tests {
             let line_height = text.line_height * crate::design::text_scale(cx);
             ComposerLineMetrics {
                 border: style.border.width,
-                padding_x: metrics.input_padding_x,
+                frame_padding: style.space.field_detail_gap,
+                padding_x: style.space.field_detail_gap + style.space.control_padding_x,
                 line_height,
                 input_height: metrics.input_height,
-                vertical_padding: ((metrics.input_height - line_height) / 2. - style.border.width)
-                    .max(Pixels::ZERO),
+                vertical_padding: ((metrics.input_height - line_height) / 2.).max(Pixels::ZERO),
             }
         })
     }
@@ -4448,6 +4537,7 @@ mod tests {
         let metrics = composer_line_metrics(window);
         let (frame, editor, placeholder) = composer_bounds(window);
         let placeholder = placeholder.expect("the empty composer shows its placeholder");
+        let input = bounds_of(window, "agent-composer-input");
         assert_eq!(
             editor.left() - frame.left(),
             metrics.border + metrics.padding_x
@@ -4456,10 +4546,14 @@ mod tests {
         assert_eq!(placeholder.top(), editor.top());
         assert_eq!(editor.size.height, metrics.line_height);
         assert_eq!(placeholder.size.height, metrics.line_height);
-        assert_eq!(frame.size.height, metrics.input_height);
+        assert_eq!(input.size.height, metrics.input_height);
+        assert_eq!(
+            input.top() - frame.top(),
+            metrics.border + metrics.frame_padding
+        );
         assert_eq!(
             editor.top() - frame.top(),
-            metrics.border + metrics.vertical_padding
+            metrics.border + metrics.frame_padding + metrics.vertical_padding
         );
 
         let empty_caret = composer_caret_bounds(&composer, window).expect("empty caret");
@@ -4478,7 +4572,11 @@ mod tests {
         assert!(placeholder.is_none());
         assert_eq!(typed_editor.left(), editor.left());
         assert_eq!(typed_editor.size.height, metrics.line_height);
-        assert_eq!(typed_frame.size.height, metrics.input_height);
+        assert_eq!(
+            height_of(window, "agent-composer-input"),
+            metrics.input_height
+        );
+        assert_eq!(typed_frame.size.height, frame.size.height);
         let typed_caret = composer_caret_bounds(&composer, window).expect("typed caret");
         assert_eq!(typed_caret.left(), empty_caret.left());
         assert!(
@@ -4496,8 +4594,12 @@ mod tests {
         assert!(placeholder.is_none());
         assert_eq!(multiline_editor.size.height, metrics.line_height * 2.);
         assert_eq!(
-            multiline_frame.size.height,
+            height_of(window, "agent-composer-input"),
             metrics.input_height + metrics.line_height
+        );
+        assert!(
+            multiline_frame.size.height > frame.size.height,
+            "wrapped text grows the single composer frame"
         );
     }
 
@@ -4641,34 +4743,100 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn composer_toolbar_truncates_the_model_name_before_the_reasoning_button(
-        cx: &mut TestAppContext,
-    ) {
+    fn composer_toolbar_wraps_into_two_control_rows_and_anchors_the_action(cx: &mut TestAppContext) {
         install_test_theme(cx);
-        let (narrow_composer, narrow) = composer_at_width(cx, px(360.));
+        let (narrow_composer, narrow) = composer_at_width(cx, px(320.));
         configure_toolbar_models(&narrow_composer, narrow);
         settle(narrow);
+        let narrow_frame = bounds_of(narrow, "agent-composer-frame");
         let narrow_model = bounds_of(narrow, "agent-composer-model-slot");
-        let reasoning = bounds_of(narrow, "agent-composer-reasoning-slot");
-        let readout = bounds_of(narrow, "agent-context-usage");
-        let send = bounds_of(narrow, "agent-composer-action-slot");
+        let narrow_reasoning = bounds_of(narrow, "agent-composer-reasoning-slot");
+        let narrow_permission = bounds_of(narrow, "agent-composer-permission-slot");
+        let narrow_readout = bounds_of(narrow, "agent-context-usage");
+        let narrow_action = bounds_of(narrow, "agent-composer-action-slot");
+        let (border, frame_padding) = narrow.update(|_, cx| {
+            let style = &cx.global::<AppTheme>().style;
+            (style.border.width, style.space.field_detail_gap)
+        });
+        assert!(
+            narrow_reasoning.bottom() <= narrow_permission.top(),
+            "narrow controls wrap into two deliberate rows: {narrow_reasoning:?} vs {narrow_permission:?}"
+        );
+        assert_eq!(narrow_model.top(), narrow_reasoning.top());
+        assert!(
+            (narrow_frame.right() - border - frame_padding - narrow_action.right()).abs() <= px(1.),
+            "the action slot stays anchored at the trailing edge: {narrow_action:?} inside {narrow_frame:?}"
+        );
+        assert!(
+            narrow_readout.left() >= narrow_permission.right()
+                && narrow_action.left() >= narrow_readout.right(),
+            "the bottom row keeps permission, usage and action in order"
+        );
+        assert!(
+            narrow_action.right() <= narrow_frame.right()
+                && narrow_action.left() >= narrow_frame.left()
+                && narrow_action.size.width > Pixels::ZERO,
+            "the action slot is never truncated"
+        );
+
+        let (labeled_composer, labeled) = composer_at_width(cx, px(400.));
+        configure_toolbar_models(&labeled_composer, labeled);
+        settle(labeled);
+        let labeled_reasoning = bounds_of(labeled, "agent-composer-reasoning-slot");
+        let labeled_permission = bounds_of(labeled, "agent-composer-permission-slot");
+        assert!(
+            labeled_reasoning.size.width > narrow_reasoning.size.width,
+            "narrow widths drop the reasoning text before hiding the choice"
+        );
+        assert_eq!(
+            labeled_permission.size.width, narrow_permission.size.width,
+            "permission stays visible as an icon choice on narrow panels"
+        );
 
         let (wide_composer, wide) = composer_at_width(cx, px(720.));
         configure_toolbar_models(&wide_composer, wide);
         settle(wide);
-        let natural_model = bounds_of(wide, "agent-composer-model-slot");
+        let wide_frame = bounds_of(wide, "agent-composer-frame");
+        let wide_model = bounds_of(wide, "agent-composer-model-slot");
+        let wide_reasoning = bounds_of(wide, "agent-composer-reasoning-slot");
+        let wide_permission = bounds_of(wide, "agent-composer-permission-slot");
+        let wide_action = bounds_of(wide, "agent-composer-action-slot");
+        assert!(
+            (wide_model.center().y - wide_reasoning.center().y).abs() <= px(1.)
+                && (wide_model.center().y - wide_permission.center().y).abs() <= px(1.),
+            "wide toolbars keep every control on one row"
+        );
+        assert!(
+            wide_permission.size.width > narrow_permission.size.width,
+            "wide single-row layout shows the permission name"
+        );
+        assert!(
+            (wide_frame.right() - border - frame_padding - wide_action.right()).abs() <= px(1.),
+            "the wide action slot stays anchored at the trailing edge"
+        );
+    }
 
+    #[gpui_kit::test]
+    fn pending_reference_tray_shares_the_composer_frame(cx: &mut TestAppContext) {
+        let (composer, window) = composer_at_width(cx, px(360.));
+        composer.update_in(window, |composer, _, cx| {
+            composer.seed_default_mention("@{linxiao}", "林霄", cx);
+        });
+        settle(window);
+        let frame = bounds_of(window, "agent-composer-frame");
+        let input = bounds_of(window, "agent-composer-input");
+        let chip = window.update(|window, _| {
+            window
+                .find("composer-mention-chip-@{linxiao}")
+                .bounds()
+        });
         assert!(
-            narrow_model.size.width < natural_model.size.width,
-            "the narrow footer gives the model name less width: {narrow_model:?} vs {natural_model:?}"
+            chip.top() >= frame.top() && chip.bottom() <= input.top(),
+            "the pending reference tray sits inside the single frame above the input: {chip:?}"
         );
         assert!(
-            reasoning.bottom() <= readout.top(),
-            "the selectors sit above the permission and context controls: {reasoning:?} vs {readout:?}"
-        );
-        assert!(
-            readout.left() <= send.left(),
-            "the context readout clears the send button: {readout:?} vs {send:?}"
+            chip.left() >= frame.left() && chip.right() <= frame.right(),
+            "the tray shares the frame insets instead of drawing a second field"
         );
     }
 
@@ -4677,9 +4845,7 @@ mod tests {
         let (composer, window) = assistant_width_composer(cx);
         settle(window);
         let metrics = composer_line_metrics(window);
-        let cap = metrics.line_height * COMPOSER_MAX_ROWS as f32
-            + metrics.border * 2.
-            + metrics.vertical_padding * 2.;
+        let cap = metrics.line_height * COMPOSER_MAX_ROWS as f32 + metrics.vertical_padding * 2.;
 
         let long_text = "paragraph\n\n".repeat(24);
         composer.update_in(window, |composer, window, cx| {
@@ -4687,6 +4853,7 @@ mod tests {
         });
         settle(window);
         let capped_frame = height_of(window, "agent-composer-frame");
+        let capped_input = height_of(window, "agent-composer-input");
         let capped_measured = measured_input_height(&composer, window);
         let capped_editor = height_of(window, "rich-text-editor");
         assert!(
@@ -4694,12 +4861,12 @@ mod tests {
             "long content measures past the eight-row cap: {capped_measured:?} vs {cap:?}"
         );
         assert!(
-            (capped_frame - cap).abs() <= px(1.),
-            "the composer frame stops at the eight-row cap: {capped_frame:?} vs {cap:?}"
+            (capped_input - cap).abs() <= px(1.),
+            "the composer input stops at the eight-row cap: {capped_input:?} vs {cap:?}"
         );
         assert!(
-            capped_editor > capped_frame,
-            "content taller than the frame scrolls inside it: {capped_editor:?} vs {capped_frame:?}"
+            capped_editor > capped_input,
+            "content taller than the input scrolls inside it: {capped_editor:?} vs {capped_input:?}"
         );
 
         let viewport = composer.read_with(window, |composer, _| composer.input_scroll.bounds());
@@ -4717,15 +4884,16 @@ mod tests {
             "the capped composer scrolls its content: {scrolled_top:?} vs {editor_top:?}"
         );
         assert!(
-            (height_of(window, "agent-composer-frame") - cap).abs() <= px(1.),
-            "scrolling inside the capped composer keeps the frame at the cap"
+            (height_of(window, "agent-composer-input") - cap).abs() <= px(1.)
+                && (height_of(window, "agent-composer-frame") - capped_frame).abs() <= px(1.),
+            "scrolling inside the capped composer keeps the frame height"
         );
 
         composer.update_in(window, |composer, window, cx| {
             composer.set_value("", window, cx);
         });
         settle(window);
-        let cleared_frame = height_of(window, "agent-composer-frame");
+        let cleared_input = height_of(window, "agent-composer-input");
         let cleared_measured = measured_input_height(&composer, window);
         assert_eq!(
             composer.read_with(window, |composer, _| composer.input_scroll.offset().y),
@@ -4733,8 +4901,8 @@ mod tests {
             "clearing the text drops the stale scroll offset"
         );
         assert!(
-            (cleared_frame - metrics.input_height).abs() <= px(1.),
-            "clearing the content returns the frame to one row: {cleared_frame:?} vs {:?}",
+            (cleared_input - metrics.input_height).abs() <= px(1.),
+            "clearing the content returns the input to one row: {cleared_input:?} vs {:?}",
             metrics.input_height
         );
         assert!(

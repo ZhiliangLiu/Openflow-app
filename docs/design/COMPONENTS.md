@@ -138,6 +138,7 @@ SegmentedControl::new("projects-view", self.view)
 | Component | What to try in the gallery |
 | --- | --- |
 | InputField | Toggle read-only to verify the value becomes static text that Tab skips; toggle invalid, disabled and prefix to compare the frame states. |
+| ComposerFrame | Toggle Focused, Tray, Toolbar and Width; confirm the single frame owns the border, radius, insets and outer focus treatment, the tray shares the frame without a second border, and the toolbar keeps its trailing action visible at 320 and 400 widths. |
 | TextareaField | Toggle invalid and disabled; switch to frameless to confirm the outer field frame disappears. |
 | SelectField | Toggle invalid and disabled; confirm the single outer focus ring and no double dimmed opacity. |
 | SelectTrigger | Toggle Invalid, Disabled and Selected; switch Variant between Field and Ghost; set size; open the menu and confirm the chevron rotates, a label names the trigger for assistive tech, and disabled does not open. |
@@ -179,6 +180,16 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | Tokens | `surface.panel/sunken/raised`, `border.default`, `border.strong()`, `radius.card` / `radius.md` / `radius.overlay`, `shadow(Elevation::{Node, Popover, Overlay})`, `floating_shadow()`, `style.space.panel_padding` |
 | States | Paint the shadow on the outer surface and clip children inside the rounded inner surface. Interactive cards strengthen the border on hover and use an outset focus ring. |
 | Replaces | `design.rs:438` `settings_card`, `design.rs:544` `raised_surface`, `agent/cards.rs:137` `status_card`, `home/projects.rs:734` card body and `:691` `project_card_button`, `home/assets.rs:1102` card body, `shell/command_palette.rs:890-905` panel frame, `canvas/panel.rs:829` toolbar and `:928` zoom bar frame, `canvas/panel.rs:1535` add-node panel frame, `home/home.rs:1040-1056` hint card |
+
+#### ComposerFrame
+
+| Item | Content |
+| --- | --- |
+| Purpose | Presentational single-surface frame for an AI chat or prompt composer: it owns the boundary, rounded corners, focus treatment and insets shared by the editable content, an optional reference or attachment tray and a toolbar |
+| API | `ComposerFrame::new(id).focused(bool).tray(impl IntoElement).toolbar(impl IntoElement)` + `ParentElement` for the editable content |
+| Tokens | `surface.sunken`, `border_control()` resting stroke, `border_strong()` hover, `border.focus` + `composer_focus_shadow(surface.panel)` outer focus treatment, `radius.md`, `space.field_detail_gap` frame inset and slot gap, `space.control_padding_x` content inset so the text and padded toolbar controls share one start edge |
+| States and layout | No draft state; the caller owns content, measured height and scroll ownership. The tray sits inside the frame above the content with no nested field border, and the toolbar sits below it. Body cards, inputs and mentions keep their own roles and contrast; the content inset leaves room for child focus rings and the outer focus glow stays unclipped |
+| Replaces | The local input frame in `crates/ui/src/agent/composer.rs` |
 
 #### PageScaffold
 

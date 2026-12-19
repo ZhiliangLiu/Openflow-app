@@ -11,6 +11,7 @@ use gpui_kit::component::button::{ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -37,7 +38,8 @@ use super::row::navigation_profile;
 use super::toast::{Toast, ToastLayer};
 use super::{
     ActionState, AppDialog, AppMenu, AppMenuItem, AppSidebar, AppSplit, ArtTone, BrandBackdrop,
-    Celebration, CelebrationGate, CheckboxField, ChoiceCard, ColorSwatch, ColumnWidth, CountBadge,
+    Celebration, CelebrationGate, CheckboxField, ChoiceCard, ColorSwatch, ColumnWidth, ComposerFrame,
+    CountBadge,
     CoverArt, DialogActions, DialogSize, DialogVariant, DiffLine, DiffLineTone, DiffView,
     Disclosure, DropZone, EmptyState,
     EmptyStateVariant, FeatureRow, Field, FieldRow, FilterBar, FilterChip, FloatingToolbar,
@@ -138,6 +140,7 @@ pub enum StoryId {
     SearchField,
     Input,
     Textarea,
+    ComposerFrame,
     Select,
     SelectTrigger,
     NumberField,
@@ -255,6 +258,15 @@ pub const CATALOG: &[StoryEntry] = &[
         module_path: "design::controls::TextareaField",
         summary: "Multi-line field with Multiline typography, validation border and frameless mode.",
         icon: Concept::Document,
+    },
+    StoryEntry {
+        id: StoryId::ComposerFrame,
+        name: "ComposerFrame",
+        category: StoryCategory::Inputs,
+        origin: ComponentOrigin::Custom,
+        module_path: "design::composer_frame::ComposerFrame",
+        summary: "Single responsive composer surface with shared insets, focus treatment, optional tray and toolbar.",
+        icon: Concept::Assistant,
     },
     StoryEntry {
         id: StoryId::Select,
@@ -782,6 +794,10 @@ struct PlaygroundProps {
     media_copy: bool,
     mention_compact: bool,
     mention_drill: bool,
+    composer_focused: bool,
+    composer_tray: bool,
+    composer_toolbar: bool,
+    composer_narrow: bool,
     segment_full: bool,
     table_mono: bool,
     disclosure_border: bool,
@@ -912,6 +928,10 @@ impl Default for PlaygroundProps {
             media_copy: false,
             mention_compact: true,
             mention_drill: true,
+            composer_focused: true,
+            composer_tray: true,
+            composer_toolbar: true,
+            composer_narrow: false,
             segment_full: false,
             table_mono: true,
             disclosure_border: false,
@@ -1671,6 +1691,98 @@ impl ComponentGalleryView {
                         .disabled(p.disabled),
                 )
                 .into_any_element(),
+            StoryId::ComposerFrame => {
+                let focused = p.composer_focused;
+                let tray_enabled = p.composer_tray;
+                let toolbar_enabled = p.composer_toolbar;
+                let narrow = p.composer_narrow;
+                let gap = theme.style.space.field_detail_gap;
+                let content = div()
+                    .w_full()
+                    .min_w_0()
+                    .py(theme.style.space.field_detail_gap)
+                    .child(
+                        typography(
+                            div().min_w_0().truncate(),
+                            TypographyRole::Control,
+                            theme.style.default_size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.muted)
+                        .child("Continue… @ to mention nodes or files, / for skills"),
+                    );
+                let tray = h_flex()
+                    .flex_wrap()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        Tag::new()
+                            .outline()
+                            .with_size(Size::Small)
+                            .child("character/profile"),
+                    )
+                    .child(
+                        Tag::new()
+                            .outline()
+                            .with_size(Size::Small)
+                            .child("rain-coat.png"),
+                    );
+                let toolbar = h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(gap)
+                    .child(
+                        SelectTrigger::new("demo-composer-model")
+                            .variant(SelectTriggerVariant::Ghost)
+                            .with_size(Size::Small)
+                            .icon(Icon::new(concept(Concept::Model)))
+                            .label("qwen3.8-flash-next")
+                            .tooltip("Model: qwen3.8-flash-next")
+                            .accessibility_label("Model: qwen3.8-flash-next")
+                            .selected(true)
+                            .dropdown_menu(|menu, _, _| {
+                                menu.item(PopupMenuItem::new("qwen3.8-flash-next"))
+                            }),
+                    )
+                    .child(
+                        SelectTrigger::new("demo-composer-permission")
+                            .variant(SelectTriggerVariant::Ghost)
+                            .with_size(Size::Small)
+                            .icon(Icon::new(concept(Concept::PermissionAsk)))
+                            .tooltip(
+                                "Ask for approval: Ask before running commands outside the sandbox or that need approval.",
+                            )
+                            .accessibility_label("Execution permission: Ask for approval")
+                            .dropdown_menu(|menu, _, _| {
+                                menu.item(PopupMenuItem::new("Ask for approval"))
+                            }),
+                    )
+                    .child(
+                        action_button("demo-composer-send", true, cx)
+                            .primary()
+                            .small()
+                            .label("Send")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.props.click_count += 1;
+                                this.props.last_event = SharedString::from("Composer action");
+                                cx.notify();
+                            })),
+                    );
+                let mut frame = ComposerFrame::new("demo-composer-frame")
+                    .focused(focused)
+                    .child(content);
+                if tray_enabled {
+                    frame = frame.tray(tray);
+                }
+                if toolbar_enabled {
+                    frame = frame.toolbar(toolbar);
+                }
+                div()
+                    .w(px(if narrow { 320. } else { 400. }))
+                    .child(frame)
+                    .into_any_element()
+            }
             StoryId::Select => div()
                 .w(px(260.))
                 .child(
@@ -3799,6 +3911,46 @@ impl ComponentGalleryView {
                 self.bool_control_row("Selected", "prop-st-selected", p.selected, cx, |p, v| {
                     p.selected = v;
                 }),
+            ],
+            StoryId::ComposerFrame => vec![
+                self.bool_control_row(
+                    "Focused",
+                    "prop-composer-focused",
+                    p.composer_focused,
+                    cx,
+                    |p, v| {
+                        p.composer_focused = v;
+                    },
+                ),
+                self.bool_control_row(
+                    "Tray",
+                    "prop-composer-tray",
+                    p.composer_tray,
+                    cx,
+                    |p, v| {
+                        p.composer_tray = v;
+                    },
+                ),
+                self.bool_control_row(
+                    "Toolbar",
+                    "prop-composer-toolbar",
+                    p.composer_toolbar,
+                    cx,
+                    |p, v| {
+                        p.composer_toolbar = v;
+                    },
+                ),
+                self.prop_row(
+                    "Width",
+                    SegmentedControl::new("prop-composer-width", p.composer_narrow)
+                        .small()
+                        .item(SegmentedItem::text(true, "Narrow 320"))
+                        .item(SegmentedItem::text(false, "Panel 400"))
+                        .on_change(cx.listener(|this, value: &bool, _, cx| {
+                            this.props.composer_narrow = *value;
+                            cx.notify();
+                        })),
+                ),
             ],
             StoryId::NumberField => vec![
                 self.size_control_row("prop-num-size", cx),
