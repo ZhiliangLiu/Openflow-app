@@ -161,9 +161,21 @@ Character references: when the person must appear full body, prefer a full-body 
 
 These are typical values; a user's script or asset description overrides them.
 
-### When scale must be exact
+### First frames
 
 Generate a first frame first with an image model using the location and character references plus the scale wording; regenerate until the proportions are right, then drive the video from that image with the `first-frame` input role. MiniMax H3 and Seedance do not allow first/last frames together with reference images in one request, so the person must already be in that first frame. See [long-video-chaining](../../../long-video-chaining/SKILL.md) for FL2V vs R2V.
+
+This is the route whenever faces, positions or scale must be exact, not only scale. Write the prompt with the "First frames and multi-reference composition" rules in [image-prompting](../../../image-prompting/SKILL.md).
+
+Acceptance check before wiring a candidate as `first-frame`:
+
+1. Each face is the same person as its reference: not swapped between characters, not averaged.
+2. Each person is at the stated position, facing and depth layer; left/right matches the spatial map and adjacent shots.
+3. Scale anchors from the prompt hold (e.g. sill at hip).
+4. People and prop counts are right; no extra figures.
+5. Light direction matches the location.
+
+To repair a failed check, start with the ladder in [generationAndRevision.md](generationAndRevision.md) (wording first). When composition, scale and light pass but a face is wrong, do not reroll the whole frame: run an image-gen re-anchor pass that keeps the candidate's framing, pose and light and restores the face from `@{character#image}` ([long-video-chaining](../../../long-video-chaining/SKILL.md), Topology B), changing only the face.
 
 ## 9. Common failures
 
@@ -171,6 +183,7 @@ Generate a first frame first with an image model using the location and characte
 |---|---|---|
 | The shot slides back to a medium shot on its own | Viewpoint not locked | One viewpoint per shot; change only on a hard cut |
 | Face bent and deformed | Wrote "ultra-wide / extremely wide" to shoot a face | Choose a band by purpose; write degrees plus distance |
+| Faces swapped between two characters, or a face looks like an average of the reference | Bare references expand long descriptions that compete with the images; people not bound to positions | Use `#image` references with a few anchors, bind each person to a position; repair a wrong face with a re-anchor pass (section 8, First frames) |
 | Frame becomes empty, people pushed away | Bare "extreme long shot" or "establishing shot" | Write viewpoint, distance, and result together |
 | Camera movement averaged and not working | Compound camera move in one shot | Keep only one main axis |
 | Space falls apart as soon as the camera moves | A single front reference cannot support volume | Add an angle from the other side; use a 3/4 view for location sheets |
