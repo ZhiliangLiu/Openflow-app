@@ -583,7 +583,12 @@ impl TaskCenterPopover {
         .detach();
     }
 
-    fn open_generation_task(&mut self, id: TaskId, cx: &mut Context<Self>) {
+    fn open_generation_task(
+        &mut self,
+        id: TaskId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let app_state = self.app_state.clone();
         let task = app_state
             .read(cx)
@@ -605,6 +610,10 @@ impl TaskCenterPopover {
         app_state.update(cx, |state, cx| {
             state.request_generation_node(directory, node, cx);
         });
+        self.open = false;
+        self.trigger_focus.focus(window, cx);
+        self.schedule_elapsed_tick(cx);
+        cx.notify();
     }
 }
 
@@ -1065,8 +1074,10 @@ fn render_row(
     let open_click: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)> = Rc::new({
         let weak = weak.clone();
         let id = id.clone();
-        move |_, _, cx| {
-            if let Err(error) = weak.update(cx, |this, cx| this.open_generation_task(id.clone(), cx)) {
+        move |_, window, cx| {
+            if let Err(error) = weak.update(cx, |this, cx| {
+                this.open_generation_task(id.clone(), window, cx)
+            }) {
                 logging::debug!(reason = ?error, "task center closed before open node");
             }
         }
@@ -1086,9 +1097,9 @@ fn render_row(
             {
                 return;
             }
-            if let Err(error) =
-                weak.update(cx, |this, cx| this.open_generation_task(id.clone(), cx))
-            {
+            if let Err(error) = weak.update(cx, |this, cx| {
+                this.open_generation_task(id.clone(), window, cx)
+            }) {
                 logging::debug!(reason = ?error, "task center closed before open node");
             }
             cx.stop_propagation();
@@ -1212,6 +1223,7 @@ fn render_row(
                 .when_some(still_unknown_note, |body, note| {
                     body.child(
                         typography(div(), TypographyRole::Caption, size, cx)
+                            .id(SharedString::from(format!("task-center-still-unknown-{id}")))
                             .text_color(colors.status.warning)
                             .child(note),
                     )
@@ -1737,6 +1749,32 @@ mod tests {
         ));
         assert!(!generation_task_action(&accepted, TaskType::AgentRun));
         assert_eq!(task_result_unknown_detail(&accepted, TaskType::AgentRun), None);
+    }
+
+    #[test]
+    fn task_center_snapshot_fixture_contains_both_review_states() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        harness.seed_task_center_snapshot_tasks();
+        let (snapshot, _events) = harness.handle().subscribe();
+        let accepted = snapshot
+            .tasks()
+            .iter()
+            .find(|task| task.task_type() == TaskType::ImageGeneration)
+            .expect("accepted review task");
+        assert!(matches!(accepted.state(), TaskState::ResultUnknown(_)));
+        assert!(task_result_unknown_accepted(accepted.state()));
+        let unaccepted = snapshot
+            .tasks()
+            .iter()
+            .find(|task| task.task_type() == TaskType::VideoGeneration)
+            .expect("unaccepted review task");
+        assert!(matches!(unaccepted.state(), TaskState::ResultUnknown(_)));
+        assert!(!task_result_unknown_accepted(unaccepted.state()));
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
     #[test]

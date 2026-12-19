@@ -118,13 +118,13 @@ tasks.tooltip.dismiss:
   zh-CN: '从列表中忽略此任务'
 tasks.detail.result_unknown_accepted:
   en: 'Provider accepted it but the result didn''t come back. It may be billed.'
-  zh-CN: '服务商已受理但结果没取回，可能已扣费'
+  zh-CN: '供应商已受理但结果未取回，可能已扣费。'
 tasks.detail.result_unknown_not_accepted:
   en: 'Not sure the request reached the provider. Check your provider dashboard for charges.'
-  zh-CN: '不确定请求是否到达服务商，可到服务商后台核对扣费'
+  zh-CN: '不确定请求是否到达供应商，可到供应商后台核对扣费。'
 tasks.note.still_unknown:
   en: 'Still no result from the provider. The task remains under review.'
-  zh-CN: '服务商仍未返回结果，任务继续待核对。'
+  zh-CN: '供应商仍未返回结果，任务继续待核对。'
 tasks.notice.resumed:
   en: 'Recovered the submitted result. Review the candidate takes.'
   zh-CN: '已恢复已提交的结果，请在候选中查看。'

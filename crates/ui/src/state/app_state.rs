@@ -290,7 +290,7 @@ impl AppState {
             }
             AppEvent::TaskRemoved { task } => {
                 self.tasks.retain(|item| item.id() != &task);
-                self.prune_generation_tasks(true);
+                self.prune_generation_tasks(false);
                 cx.emit(AppStateEvent::TasksUpdated);
                 true
             }

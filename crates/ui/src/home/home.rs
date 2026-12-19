@@ -2662,6 +2662,7 @@ impl HomeView {
                                 .when_some(still_unknown_note, |body, note| {
                                     body.child(
                                         typography(div(), TypographyRole::Caption, size, cx)
+                                            .id(SharedString::from(format!("{id}-still-unknown")))
                                             .text_color(theme.colors.status.warning)
                                             .child(note),
                                     )

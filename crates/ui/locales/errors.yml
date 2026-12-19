@@ -356,6 +356,9 @@ error.app.task_not_found:
 error.app.task_not_resumable:
   en: 'The task cannot be resumed because its saved progress is missing or invalid.'
   zh-CN: '无法继续此任务，保存的进度已丢失或无效。'
+error.app.task_already_running:
+  en: 'This task is already being checked. Wait for the check to finish.'
+  zh-CN: '此任务正在核对中，请等待核对完成。'
 error.app.task_not_retryable:
   en: 'This task cannot be retried. Its original inputs are no longer available.'
   zh-CN: '此任务无法重试，原始输入已不可用。'

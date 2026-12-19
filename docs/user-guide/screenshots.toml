@@ -31,7 +31,7 @@ shows = "Home 页：左侧栏（搜索触发框、页脚分隔线）、中央 co
 id = "home-activity"
 route = "home-activity"
 chapter = "01-getting-started.md"
-shows = "Home 页运行中活动视图：任务队列中的进行中与近期完成任务、实时进度条以及 Assistant activity 动态。"
+shows = "Home 页运行中活动视图：任务队列中的进行中与近期完成任务、实时进度条以及 Assistant activity 动态，包含已受理与未受理两条`结果待核对`记录及其计费提示。"
 
 [[screenshot]]
 id = "projects-directory"
@@ -223,7 +223,7 @@ shows = "文档编辑器 + caret 处的 `@` 浮层：标题/快捷键提示分�
 id = "task-center"
 overlay = "task-center"
 chapter = "06-ai-assistant-skills-and-templates.md"
-shows = "Background tasks 浮层：固定 header + 活动数徽章、`Clear completed`、关闭 `×`/Esc；active/recent 分组；紧凑行按钮；亚秒完成显示 `<1s`；内部滚动、浮起阴影。"
+shows = "Background tasks 浮层：固定 header、`Clear completed`、关闭 `×`/Esc；`结果待核对`行显示标题（类型 · 节点）、已受理/未受理详情与计费提示、仅受理时出现的`再查一次`与始终显示的`忽略`；亚秒完成显示 `<1s`；内部滚动、浮起阴影。"
 
 [[screenshot]]
 id = "assistant-panel"

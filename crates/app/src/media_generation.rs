@@ -989,10 +989,11 @@ fn record_remote_id(record: &SemanticTaskRecord) -> Option<&str> {
 
 fn record_has_acceptance(record: &SemanticTaskRecord) -> bool {
     record_remote_id(record).is_some()
-        || record
-            .checkpoint
-            .as_ref()
-            .is_some_and(|checkpoint| checkpoint_has_acceptance(checkpoint.clone()))
+        || record.checkpoint.as_ref().is_some_and(|checkpoint| {
+            checkpoint_has_acceptance(checkpoint.clone())
+                || !checkpoint.files.is_empty()
+                || !checkpoint.assets.is_empty()
+        })
 }
 
 fn is_pre_acceptance_rejection(error_code: Option<&str>) -> bool {
@@ -1337,6 +1338,7 @@ fn recovered_generation_snapshot(
 
 async fn dismiss_superseded_generation_records(
     handle: &AppHandle,
+    runtime_id: u64,
     workspace: &Workspace,
     project_id: &str,
     node: &NodeKey,
@@ -1344,15 +1346,22 @@ async fn dismiss_superseded_generation_records(
     ready_created_at_milliseconds: i64,
 ) -> Result<(), AppError> {
     let directory = WorkspacePath::parse(SEMANTIC_TASKS_DIRECTORY)?;
+    let write_guard = handle
+        .0
+        .media
+        .begin_write(runtime_id)
+        .map_err(AppError::from)?;
+    let lane = handle.0.media.write_lock.lock().await;
     let entries = match workspace.list(&directory).await {
         Ok(entries) => entries,
         Err(WorkspaceError::NotFound) => {
+            drop(lane);
+            drop(write_guard);
             handle.remove_tasks(std::slice::from_ref(ready_task_id));
             return Ok(());
         }
         Err(error) => return Err(error.into()),
     };
-    let _lane = handle.0.media.write_lock.lock().await;
     let cancel = CancellationToken::new();
     let mut removed = vec![ready_task_id.clone()];
     for entry in entries {
@@ -1368,7 +1377,7 @@ async fn dismiss_superseded_generation_records(
         let Ok(task_id) = TaskId::parse(stem) else {
             continue;
         };
-        if &task_id == ready_task_id {
+        if &task_id == ready_task_id || handle.0.media.semantic_attempt_claimed(&task_id) {
             continue;
         }
         let Ok(Some(mut loaded)) = read_semantic_record(workspace, project_id, &task_id).await
@@ -1401,7 +1410,8 @@ async fn dismiss_superseded_generation_records(
         }
         removed.push(task_id);
     }
-    drop(_lane);
+    drop(lane);
+    drop(write_guard);
     handle.remove_tasks(&removed);
     Ok(())
 }
@@ -2458,6 +2468,7 @@ impl SemanticTaskStore {
         };
         if let Err(error) = dismiss_superseded_generation_records(
             handle,
+            self.runtime_id,
             &self.workspace,
             self.project.as_str(),
             &node,
@@ -3155,6 +3166,10 @@ impl MediaCoordinator {
             coordinator: Arc::clone(self),
             task_id: task_id.clone(),
         })
+    }
+
+    fn semantic_attempt_claimed(&self, task_id: &TaskId) -> bool {
+        self.lock_state().semantic_claims.contains(task_id)
     }
 
     fn release_semantic_claim(&self, task_id: &TaskId) {
@@ -3993,16 +4008,21 @@ impl AppHandle {
     }
 
     async fn dismiss_generation_task_inner(&self, task: TaskId) -> Result<(), AppError> {
-        {
+        let runtime_id = {
             let state = self.state();
             state.available()?;
-            state.project()?;
-        }
+            state.project()?.id
+        };
         let (workspace, semantic) = self.semantic_workspace()?;
         let project = semantic.manifest().id().clone();
         let path = semantic_task_record_path(&task).map_err(|_| app_error("app.not_found"))?;
         let cancel = CancellationToken::new();
         {
+            let _write_guard = self
+                .0
+                .media
+                .begin_write(runtime_id)
+                .map_err(AppError::from)?;
             let _lane = self.0.media.write_lock.lock().await;
             let Some(mut loaded) =
                 read_semantic_record(&workspace, project.as_str(), &task).await?
@@ -4011,6 +4031,9 @@ impl AppHandle {
             };
             if !matches!(loaded.record.state, SemanticTaskState::ResultUnknown) {
                 return Err(app_error("app.task_not_resumable"));
+            }
+            if self.0.media.semantic_attempt_claimed(&task) {
+                return Err(app_error("app.task_already_running"));
             }
             if !loaded.record.dismissed {
                 loaded.record.dismissed = true;
@@ -4044,7 +4067,7 @@ impl AppHandle {
         let Some(loaded) = loaded else {
             return Err(app_error("app.task_not_resumable"));
         };
-        if matches!(loaded.record.state, SemanticTaskState::Cancelled) {
+        if matches!(loaded.record.state, SemanticTaskState::Cancelled) || loaded.record.dismissed {
             return Err(app_error("app.task_not_resumable"));
         }
         let project_id = semantic.snapshot().project_id().to_owned();
@@ -6187,6 +6210,64 @@ mod semantic_candidate_tests {
         assert!(takes[0].is_adopted());
         assert_eq!(takes[1].id(), &CandidateTakeId::new(second_task, 0));
         assert!(!takes[1].is_adopted());
+    }
+
+    #[test]
+    fn pre_acceptance_reclassification_requires_an_exact_code_and_no_acceptance() {
+        for code in [
+            "providers.rate_limited",
+            "providers.insufficient_balance",
+            "providers.unauthorized",
+            "providers.invalid_config",
+            "providers.not_submitted",
+            "providers.request_too_large",
+            "providers.unsupported",
+        ] {
+            assert!(is_pre_acceptance_rejection(Some(code)), "{code}");
+        }
+        for code in [
+            "providers.result_unknown",
+            "providers.server_error",
+            "providers.network",
+            "providers.unsupported_request",
+            "app.cancelled",
+        ] {
+            assert!(!is_pre_acceptance_rejection(Some(code)), "{code}");
+        }
+        assert!(!is_pre_acceptance_rejection(None));
+
+        let project = ProjectId::new();
+        let task = TaskId::new();
+        let node = NodeKey::new(
+            SymbolScope::scratch("test").expect("scope"),
+            SymbolId::parse("hero").expect("node"),
+        );
+        let mut record = candidate_record(
+            &project,
+            &task,
+            &node,
+            SemanticTaskState::ResultUnknown,
+            false,
+            "candidate.mp4".to_owned(),
+            "a".repeat(64),
+            1,
+        );
+        record.error_code = Some("providers.rate_limited".to_owned());
+        assert!(!record_has_acceptance(&record));
+        let prepared = MediaCheckpoint::prepared("studio", "adapter", "revision");
+        assert!(!checkpoint_has_acceptance(prepared.clone()));
+        record.checkpoint = Some(prepared);
+        assert!(!record_has_acceptance(&record));
+
+        let mut accepted = MediaCheckpoint::prepared("studio", "adapter", "revision");
+        accepted.stage = Some(SubmissionStage::Accepted);
+        record.checkpoint = Some(accepted);
+        assert!(record_has_acceptance(&record));
+
+        let mut remote = MediaCheckpoint::prepared("studio", "adapter", "revision");
+        remote.provider_data = Some(providers::ProviderTaskData::new("job-1"));
+        record.checkpoint = Some(remote);
+        assert!(record_has_acceptance(&record));
     }
 
     #[test]

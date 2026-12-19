@@ -1133,6 +1133,16 @@ async fn recovery_surfaces_accepted_remote_records_with_generation_identity() {
         None,
     );
     write_record_value(&handle, &unaccepted_task, unaccepted).await;
+    let accepted_rejection_task = TaskId::new();
+    let accepted_rejection = ambiguous_record(
+        &baseline,
+        &accepted_rejection_task,
+        NODE,
+        now_milliseconds().saturating_add(30),
+        "providers.rate_limited",
+        Some("job-rate-limited"),
+    );
+    write_record_value(&handle, &accepted_rejection_task, accepted_rejection).await;
     reopen_project(&handle, &directory).await;
 
     let snapshot = handle.task(&accepted_task).expect("accepted snapshot");
@@ -1159,6 +1169,20 @@ async fn recovery_surfaces_accepted_remote_records_with_generation_identity() {
     };
     assert!(unaccepted_error.params().get("remote_id").is_none());
     assert_eq!(unaccepted_snapshot.task_type(), TaskType::ImageGeneration);
+
+    let accepted_rejection_snapshot = handle
+        .task(&accepted_rejection_task)
+        .expect("accepted rejection stays under review");
+    let TaskState::ResultUnknown(accepted_rejection_error) = accepted_rejection_snapshot.state()
+    else {
+        panic!("accepted rejection must stay under review");
+    };
+    assert!(matches!(
+        accepted_rejection_error.params().get("remote_id"),
+        Some(app::ParamValue::Text(value)) if value.as_str() == "job-rate-limited"
+    ));
+    let stored = record_value(&handle, &accepted_rejection_task).await;
+    assert_eq!(stored["state"], "resultUnknown");
     app.shutdown().await.expect("shutdown");
 }
 

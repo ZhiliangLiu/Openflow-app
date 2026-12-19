@@ -1058,6 +1058,52 @@ impl TestAppHarness {
         self.handle.state().tasks.seed_snapshot_tasks(snapshots);
     }
 
+    pub fn seed_task_center_snapshot_tasks(&self) {
+        let (source, _) = self.snapshot_activity_source();
+        let generation_source = |label: &str, node: &str| {
+            let source = match NodeId::parse(node) {
+                Ok(node) => source.clone().with_node(node),
+                Err(_) => source.clone(),
+            };
+            source.with_node_label(label)
+        };
+        let accepted_error = AppError::builder(ErrorCode::from_static("providers.result_unknown"))
+            .param("remote_id", "snapshot-remote")
+            .build();
+        let snapshots = vec![
+            snapshot_task(
+                TaskState::ResultUnknown(accepted_error),
+                "Hero shot",
+                TaskType::ImageGeneration,
+                None,
+                None,
+                generation_source("Hero shot", "hero"),
+                None,
+            ),
+            snapshot_task(
+                TaskState::ResultUnknown(AppError::new(ErrorCode::from_static(
+                    "providers.result_unknown",
+                ))),
+                "Opening shot",
+                TaskType::VideoGeneration,
+                None,
+                None,
+                generation_source("Opening shot", "opening"),
+                None,
+            ),
+            snapshot_task(
+                TaskState::Succeeded,
+                "",
+                TaskType::AssetImport,
+                None,
+                Some(1.0),
+                source.clone(),
+                None,
+            ),
+        ];
+        self.handle.state().tasks.seed_snapshot_tasks(snapshots);
+    }
+
     pub fn seed_snapshot_completed_activity(&self) {
         let (source, completed_result) = self.snapshot_activity_source();
         self.handle
