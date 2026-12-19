@@ -1234,7 +1234,10 @@ impl TranscriptModel {
             .unwrap_or(0);
         if expanding {
             let body_spec = match self.rows.get(index) {
-                Some(TranscriptRow::ToolCall { row, .. }) if row.presentation.skills.is_empty() => {
+                Some(TranscriptRow::ToolCall { row, .. })
+                    if row.presentation.skills.is_empty()
+                        && row.presentation.asked_questions.is_empty() =>
+                {
                     let markdown = row.presentation.body_markdown(row.full);
                     Some((markdown, row.presentation.truncated(), row.full))
                 }
@@ -1998,22 +2001,31 @@ impl TranscriptModel {
             }
             let presentation = Arc::new(tool_details::format_tool(&call, &self.skills));
             let expanded = self.expanded_tools.contains(&tool_key);
+            let old_count = self
+                .index
+                .tool_detail_counts
+                .get(&tool_key)
+                .copied()
+                .unwrap_or(0);
             let mut updated_body = None;
+            let mut clear_detail_rows = false;
             if let Some(TranscriptRow::ToolCall { row, .. }) = self.rows.get_mut(index) {
                 row.call = call;
                 row.presentation = presentation;
-                if expanded && row.presentation.skills.is_empty() {
-                    let markdown = row.presentation.body_markdown(row.full);
-                    updated_body = Some((markdown, row.presentation.truncated(), row.full));
+                if expanded {
+                    if row.presentation.skills.is_empty()
+                        && row.presentation.asked_questions.is_empty()
+                    {
+                        let markdown = row.presentation.body_markdown(row.full);
+                        updated_body = Some((markdown, row.presentation.truncated(), row.full));
+                    } else {
+                        clear_detail_rows = true;
+                    }
                 }
             }
-            if let Some((markdown, truncated, full)) = updated_body {
-                let old_count = self
-                    .index
-                    .tool_detail_counts
-                    .get(&tool_key)
-                    .copied()
-                    .unwrap_or(0);
+            if clear_detail_rows && old_count > 0 {
+                self.splice_detail_rows(index, old_count, Vec::new(), cx);
+            } else if let Some((markdown, truncated, full)) = updated_body {
                 let new_rows = if markdown.is_empty() {
                     Vec::new()
                 } else {
@@ -2539,7 +2551,10 @@ impl TranscriptModel {
         let mut markdown = None;
         if let Some(TranscriptRow::ToolCall { row, .. }) = self.rows.get_mut(index) {
             row.full = full;
-            if expanded && row.presentation.skills.is_empty() {
+            if expanded
+                && row.presentation.skills.is_empty()
+                && row.presentation.asked_questions.is_empty()
+            {
                 markdown = Some((
                     row.presentation.body_markdown(full),
                     row.presentation.truncated(),
@@ -2943,6 +2958,68 @@ mod tests {
         assert_eq!(tools[0].1.skills.len(), 1);
         assert!(tools[0].1.sections.is_empty());
         assert_eq!(tools[0].1.skills[0].name, "workflow");
+    }
+
+    #[gpui_kit::test]
+    fn expanded_request_input_drops_raw_details_when_answered(cx: &mut TestAppContext) {
+        let model = cx
+            .update(|cx| cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx)));
+        let arguments = serde_json::json!({
+            "question": "Confirm the look",
+            "questions": [{
+                "id": "look",
+                "header": "Look",
+                "question": "Which look?",
+                "type": "choice",
+                "options": [{"label": "Rain coat"}, {"label": "Robe"}]
+            }]
+        });
+        let call = |status, result: Option<&str>| app::ToolCallView {
+            id: "call-1".to_owned(),
+            name: "requestInput".to_owned(),
+            arguments: arguments.clone(),
+            status,
+            result: result.map(str::to_owned),
+            question: None,
+        };
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                model.push_stream_event(
+                    AgentEvent::Tool {
+                        block_id: "call-1".to_owned(),
+                        call: call(app::ToolStatus::Running, None),
+                    },
+                    cx,
+                );
+                model.toggle_tool("call-1", cx);
+            });
+        });
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                model.push_stream_event(
+                    AgentEvent::Tool {
+                        block_id: "call-1".to_owned(),
+                        call: call(
+                            app::ToolStatus::Success,
+                            Some(
+                                "{\"status\":\"answered\",\"answers\":[{\"id\":\"look\",\"header\":\"Look\",\"question\":\"Which look?\",\"selected\":[\"Rain coat\"],\"text\":null,\"custom\":null,\"note\":null}]}",
+                            ),
+                        ),
+                    },
+                    cx,
+                );
+            });
+        });
+        let rows = cx.update(|cx| model.read(cx).rows().to_vec());
+        assert!(rows.iter().any(|row| matches!(
+            row,
+            TranscriptRow::ToolCall { row, .. } if row.presentation.asked_questions.len() == 1
+        )));
+        assert!(
+            !rows
+                .iter()
+                .any(|row| matches!(row, TranscriptRow::ToolDetailChunk { .. }))
+        );
     }
 
     #[gpui_kit::test]

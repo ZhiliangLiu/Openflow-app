@@ -41,7 +41,7 @@ use super::{
     FormActions, FormSection, GenerativeArt, HeroHeader, HeroHeaderVariant, HoldToConfirmButton,
     HorizontalScroller, IconButton, IconButtonVariant, InlineAlert, InputField, MentionCandidate,
     MentionPicker, MentionState, MultiStateButton, NavItem, NavSection, NumberField,
-    OverlayHeader, OverlayPanel, ReferenceDetailsContent, ReferenceDetailsPanel,
+    OptionCard, OverlayHeader, OverlayPanel, ReferenceDetailsContent, ReferenceDetailsPanel,
     ReferenceEditChoice, ReferenceEditCursor, ReferenceEditField, ReferenceEditOptions,
     RollingMode, RollingNumber, Row, ScrollRegion, SearchField, SectionHeader, SegmentedControl,
     SegmentedItem, SelectionBar, SelectField, SelectTrigger, SelectTriggerVariant, SettingRow,
@@ -143,6 +143,7 @@ pub enum StoryId {
     Switch,
     SegmentedControl,
     ChoiceAndSwatch,
+    OptionCard,
     Forms,
     Surface,
     FeatureAndScroller,
@@ -329,6 +330,15 @@ pub const CATALOG: &[StoryEntry] = &[
         module_path: "design::choice::{ChoiceCard, ColorSwatch, ThemePreview}",
         summary: "Visual selection cards with live theme previews and accent swatches.",
         icon: Concept::Appearance,
+    },
+    StoryEntry {
+        id: StoryId::OptionCard,
+        name: "OptionCard",
+        category: StoryCategory::Inputs,
+        origin: ComponentOrigin::Custom,
+        module_path: "design::option_card::OptionCard",
+        summary: "Single- and multi-select option card with recommended badge, description, media thumbnail, missing-media placeholder and focus state.",
+        icon: Concept::Copied,
     },
     StoryEntry {
         id: StoryId::Forms,
@@ -754,6 +764,12 @@ struct PlaygroundProps {
     hero_subtitle: bool,
     nav_title: bool,
     choice_preview: bool,
+    option_recommended: bool,
+    option_description: bool,
+    option_media: bool,
+    option_image_first: bool,
+    option_missing_media: bool,
+    option_multi: bool,
     surface_clip: bool,
     badge_roll: bool,
     segmented_icon_mode: bool,
@@ -877,6 +893,12 @@ impl Default for PlaygroundProps {
             hero_subtitle: true,
             nav_title: true,
             choice_preview: true,
+            option_recommended: true,
+            option_description: true,
+            option_media: true,
+            option_image_first: true,
+            option_missing_media: false,
+            option_multi: false,
             surface_clip: true,
             badge_roll: true,
             segmented_icon_mode: false,
@@ -2002,6 +2024,79 @@ impl ComponentGalleryView {
                                 },
                             )),
                     )
+                    .into_any_element()
+            }
+            StoryId::OptionCard => {
+                let media_source = self.compare_images.first().map(|(item, presentation)| {
+                    (item.source().clone(), item.asset_type(), presentation.clone())
+                });
+                let media_for = |id: &'static str| -> Option<AnyElement> {
+                    if !p.option_media || p.option_missing_media {
+                        return None;
+                    }
+                    let (source, asset_type, presentation) = media_source.clone()?;
+                    Some(
+                        MediaFrame::new(id, source)
+                            .asset_type(asset_type)
+                            .fit(MediaFit::Cover)
+                            .fill_container()
+                            .presentation(presentation)
+                            .show_state_icon(false)
+                            .show_state_copy(false)
+                            .into_any_element(),
+                    )
+                };
+                let mut first = OptionCard::new("demo-option-card-1", "Rain coat")
+                    .multiple(p.option_multi)
+                    .selected(p.selected)
+                    .disabled(p.disabled)
+                    .media_missing(p.option_missing_media)
+                    .image_first(p.option_image_first)
+                    .focused(p.selected);
+                if p.option_recommended {
+                    first = first.recommended(
+                        t!("agent.question.recommended").into_owned(),
+                    );
+                }
+                if p.option_description {
+                    first = first
+                        .description("Oiled canvas rain coat with rain beads catching the lantern light.");
+                }
+                if let Some(media) = media_for("demo-option-media-1") {
+                    first = first.media(media);
+                }
+                let first = first.on_click(cx.listener(|this, _, _, cx| {
+                    this.props.selected = true;
+                    this.props.last_event = SharedString::from("OptionCard -> Rain coat");
+                    cx.notify();
+                }));
+                let mut second = OptionCard::new("demo-option-card-2", "Cyan linen robe")
+                    .multiple(p.option_multi)
+                    .selected(false)
+                    .disabled(p.disabled)
+                    .media_missing(p.option_missing_media)
+                    .image_first(p.option_image_first);
+                if p.option_description {
+                    second = second.description(
+                        "Keeps the cyan linen continuity established in the earlier shots.",
+                    );
+                }
+                if let Some(media) = media_for("demo-option-media-2") {
+                    second = second.media(media);
+                }
+                let second = second.on_click(cx.listener(|this, _, _, cx| {
+                    this.props.selected = false;
+                    this.props.last_event = SharedString::from("OptionCard -> Cyan linen robe");
+                    cx.notify();
+                }));
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .grid()
+                    .grid_cols(if p.option_media && p.option_image_first { 2 } else { 1 })
+                    .gap(theme.style.space.control_gap)
+                    .child(first)
+                    .child(second)
                     .into_any_element()
             }
             StoryId::Forms => {
@@ -3695,6 +3790,52 @@ impl ComponentGalleryView {
                         p.disabled = v;
                     },
                 ),
+            ],
+            StoryId::OptionCard => vec![
+                self.bool_control_row("Selected", "prop-option-selected", p.selected, cx, |p, v| {
+                    p.selected = v;
+                }),
+                self.bool_control_row(
+                    "Recommended",
+                    "prop-option-recommended",
+                    p.option_recommended,
+                    cx,
+                    |p, v| p.option_recommended = v,
+                ),
+                self.bool_control_row(
+                    "Description",
+                    "prop-option-description",
+                    p.option_description,
+                    cx,
+                    |p, v| p.option_description = v,
+                ),
+                self.bool_control_row(
+                    "Media",
+                    "prop-option-media",
+                    p.option_media,
+                    cx,
+                    |p, v| p.option_media = v,
+                ),
+                self.bool_control_row(
+                    "Image first",
+                    "prop-option-image-first",
+                    p.option_image_first,
+                    cx,
+                    |p, v| p.option_image_first = v,
+                ),
+                self.bool_control_row(
+                    "Missing media",
+                    "prop-option-missing-media",
+                    p.option_missing_media,
+                    cx,
+                    |p, v| p.option_missing_media = v,
+                ),
+                self.bool_control_row("Disabled", "prop-option-disabled", p.disabled, cx, |p, v| {
+                    p.disabled = v;
+                }),
+                self.bool_control_row("Multi", "prop-option-multi", p.option_multi, cx, |p, v| {
+                    p.option_multi = v;
+                }),
             ],
             StoryId::Forms => vec![
                 self.bool_control_row("Required", "prop-fm-req", p.field_required, cx, |p, v| {

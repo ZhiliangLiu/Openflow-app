@@ -5,6 +5,7 @@ use serde_json::Value;
 pub(crate) const PREVIEW_MAX_BYTES: usize = 8_192;
 pub(crate) const PREVIEW_MAX_LINES: usize = 200;
 const JSON_WRAP_COLUMNS: usize = 96;
+const LEGACY_QUESTION_SUMMARY_CHARS: usize = 96;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SectionLabel {
@@ -88,26 +89,42 @@ pub(crate) struct SkillRead {
     pub location: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AskedQuestion {
+    pub id: Option<String>,
+    pub header: Option<String>,
+    pub question: String,
+    pub selected: Vec<String>,
+    pub text: Option<String>,
+    pub custom: Option<String>,
+    pub note: Option<String>,
+    pub skipped: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ToolPresentation {
+    pub summary: Option<String>,
     pub target: Option<String>,
     pub files: Vec<PatchEntry>,
     pub exit_status: Option<String>,
     pub sections: Vec<ToolSection>,
     pub skills: Vec<SkillRead>,
     pub skill_reference: Option<String>,
+    pub asked_questions: Vec<AskedQuestion>,
     pub error: Option<String>,
 }
 
 impl ToolPresentation {
     fn empty() -> Self {
         Self {
+            summary: None,
             target: None,
             files: Vec::new(),
             exit_status: None,
             sections: Vec::new(),
             skills: Vec::new(),
             skill_reference: None,
+            asked_questions: Vec::new(),
             error: None,
         }
     }
@@ -271,6 +288,7 @@ pub(crate) fn format_tool(tool: &ToolCallView, skills: &[SkillEntry]) -> ToolPre
         "read_skill" => skill_presentation(tool, skills),
         "exec_command" | "write_stdin" | "ls" | "shell" => command_presentation(tool),
         "apply_patch" | "write" => patch_presentation(tool),
+        "requestInput" => request_input_presentation(tool).unwrap_or_else(|| generic_presentation(tool)),
         _ => generic_presentation(tool),
     };
     if matches!(tool.status, ToolStatus::Error | ToolStatus::Interrupted) {
@@ -505,6 +523,222 @@ fn patch_presentation(tool: &ToolCallView) -> ToolPresentation {
     presentation
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct QuestionArgument {
+    id: Option<String>,
+    header: Option<String>,
+    question: String,
+}
+
+fn request_input_presentation(tool: &ToolCallView) -> Option<ToolPresentation> {
+    let payload = parse_json_line(tool.result.as_deref()?)?;
+    let status = payload.get("status").and_then(Value::as_str)?;
+    let arguments = parse_question_arguments(&tool.arguments);
+    let legacy_question = tool
+        .arguments
+        .get("question")
+        .and_then(Value::as_str)
+        .map(single_line_summary)
+        .filter(|question| !question.is_empty());
+    let has_structured_arguments = tool
+        .arguments
+        .get("questions")
+        .or_else(|| tool.arguments.get("fields"))
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty());
+    let legacy = !has_structured_arguments && legacy_question.is_some();
+    let (asked_questions, summary) = match status {
+        "answered" => {
+            let answers = payload.get("answers").and_then(Value::as_array)?;
+            let mut questions = Vec::new();
+            for (index, answer) in answers.iter().enumerate() {
+                let Some(answer) = answer.as_object() else {
+                    continue;
+                };
+                let id = answer.get("id").and_then(Value::as_str);
+                let matched = id
+                    .and_then(|id| {
+                        arguments
+                            .iter()
+                            .find(|argument| argument.id.as_deref() == Some(id))
+                    })
+                    .or_else(|| arguments.get(index));
+                let header = non_empty_string(answer.get("header"))
+                    .or_else(|| matched.and_then(|argument| argument.header.clone()));
+                let question = non_empty_string(answer.get("question"))
+                    .or_else(|| matched.map(|argument| argument.question.clone()))
+                    .unwrap_or_default();
+                let selected = answer
+                    .get("selected")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                questions.push(AskedQuestion {
+                    id: id.map(str::to_owned),
+                    header,
+                    question,
+                    selected,
+                    text: non_empty_string(answer.get("text")),
+                    custom: non_empty_string(answer.get("custom")),
+                    note: non_empty_string(answer.get("note")),
+                    skipped: false,
+                });
+            }
+            if questions.is_empty() {
+                return None;
+            }
+            let summary = if legacy {
+                legacy_question
+                    .as_deref()
+                    .map(|question| truncate_question(question, LEGACY_QUESTION_SUMMARY_CHARS))
+                    .unwrap_or_else(|| asked_questions_summary(questions.len()))
+            } else {
+                asked_questions_summary(questions.len())
+            };
+            (questions, summary)
+        }
+        "skipped" => {
+            let mut questions = arguments
+                .iter()
+                .map(|argument| AskedQuestion {
+                    id: argument.id.clone(),
+                    header: argument.header.clone(),
+                    question: argument.question.clone(),
+                    selected: Vec::new(),
+                    text: None,
+                    custom: None,
+                    note: None,
+                    skipped: true,
+                })
+                .collect::<Vec<_>>();
+            if questions.is_empty() {
+                questions.push(AskedQuestion {
+                    id: None,
+                    header: None,
+                    question: String::new(),
+                    selected: Vec::new(),
+                    text: None,
+                    custom: None,
+                    note: None,
+                    skipped: true,
+                });
+            }
+            let summary = if legacy {
+                legacy_question
+                    .as_deref()
+                    .map(|question| truncate_question(question, LEGACY_QUESTION_SUMMARY_CHARS))
+                    .unwrap_or_else(|| asked_questions_summary(questions.len()))
+            } else if questions.len() == 1 && questions[0].question.is_empty() {
+                t!("agent.question.summary.skipped").into_owned()
+            } else {
+                asked_questions_summary(questions.len())
+            };
+            (questions, summary)
+        }
+        _ => return None,
+    };
+    let mut presentation = ToolPresentation::empty();
+    presentation.summary = Some(summary);
+    presentation.target = asked_questions
+        .first()
+        .and_then(|question| question.header.clone());
+    presentation.asked_questions = asked_questions;
+    Some(presentation)
+}
+
+fn parse_json_line(text: &str) -> Option<Value> {
+    let trimmed = text.trim();
+    if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+        return Some(value);
+    }
+    let first = trimmed.lines().next()?.trim();
+    if !first.starts_with('{') {
+        return None;
+    }
+    serde_json::from_str::<Value>(first).ok()
+}
+
+fn parse_question_arguments(arguments: &Value) -> Vec<QuestionArgument> {
+    let list = arguments
+        .get("questions")
+        .or_else(|| arguments.get("fields"))
+        .and_then(Value::as_array);
+    if let Some(items) = list {
+        let parsed = items
+            .iter()
+            .filter_map(|item| {
+                let object = item.as_object()?;
+                let id = non_empty_string(object.get("id"))
+                    .or_else(|| non_empty_string(object.get("field")))
+                    .or_else(|| non_empty_string(object.get("key")));
+                let header = non_empty_string(object.get("header"))
+                    .or_else(|| non_empty_string(object.get("title")));
+                let question = non_empty_string(object.get("question"))
+                    .or_else(|| non_empty_string(object.get("prompt")))
+                    .or_else(|| non_empty_string(object.get("text")))
+                    .unwrap_or_default();
+                Some(QuestionArgument {
+                    id,
+                    header,
+                    question,
+                })
+            })
+            .collect::<Vec<_>>();
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+    arguments
+        .get("question")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|question| !question.is_empty())
+        .map(|question| {
+            vec![QuestionArgument {
+                id: None,
+                header: None,
+                question: question.to_owned(),
+            }]
+        })
+        .unwrap_or_default()
+}
+
+fn non_empty_string(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+fn asked_questions_summary(count: usize) -> String {
+    let integer = crate::format::integer(i64::try_from(count).unwrap_or(i64::MAX));
+    let key = if count == 1 {
+        "agent.question.summary.asked_one"
+    } else {
+        "agent.question.summary.asked"
+    };
+    t!(key, count = integer).into_owned()
+}
+
+fn truncate_question(question: &str, max_chars: usize) -> String {
+    if question.chars().count() <= max_chars {
+        return question.to_owned();
+    }
+    let mut truncated = question
+        .chars()
+        .take(max_chars.saturating_sub(1))
+        .collect::<String>();
+    truncated.push('…');
+    truncated
+}
+
 fn generic_presentation(tool: &ToolCallView) -> ToolPresentation {
     let mut presentation = ToolPresentation::empty();
     if !tool.arguments.is_null() && tool.arguments.as_object().is_none_or(|map| !map.is_empty()) {
@@ -682,6 +916,7 @@ mod tests {
     use super::{
         CodeLanguage, PatchChange, SectionLabel, format_tool, json_display, markdown_preview,
         parse_patch, single_line_summary, split_command_result, truncate_preview,
+        truncate_question,
     };
 
     fn catalog() -> Vec<SkillEntry> {
@@ -1055,5 +1290,104 @@ mod tests {
         let markdown = presentation.body_markdown(false);
         assert!(markdown.contains("````text"));
         assert!(markdown.contains(content));
+    }
+
+    #[test]
+    fn structured_request_input_summarizes_questions_and_answers() {
+        let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let arguments = json!({
+            "question": "Confirm the look",
+            "questions": [
+                {"id": "look", "header": "Look", "question": "Which look?", "type": "choice", "options": [{"label": "Rain coat"}, {"label": "Robe"}]},
+                {"id": "notes", "header": "Notes", "question": "Anything else?", "type": "text"}
+            ]
+        });
+        let result = json!({
+            "status": "answered",
+            "answers": [
+                {"id": "look", "header": "Look", "question": "Which look?", "selected": ["Rain coat"], "text": null, "custom": "Hood", "note": "Keep the collar"},
+                {"id": "notes", "header": "Notes", "question": "Anything else?", "selected": [], "text": "Bring fog", "custom": null, "note": null}
+            ]
+        })
+        .to_string();
+        let presentation = format_tool(
+            &tool("requestInput", arguments, Some(result.as_str())),
+            &[],
+        );
+        assert_eq!(presentation.summary.as_deref(), Some("Asked 2 questions"));
+        assert_eq!(presentation.target.as_deref(), Some("Look"));
+        assert_eq!(presentation.asked_questions.len(), 2);
+        assert_eq!(
+            presentation.asked_questions[0].selected,
+            vec!["Rain coat".to_owned()]
+        );
+        assert_eq!(presentation.asked_questions[0].custom.as_deref(), Some("Hood"));
+        assert_eq!(
+            presentation.asked_questions[0].note.as_deref(),
+            Some("Keep the collar")
+        );
+        assert_eq!(presentation.asked_questions[1].text.as_deref(), Some("Bring fog"));
+    }
+
+    #[test]
+    fn skipped_request_input_marks_each_question_skipped() {
+        let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let arguments = json!({
+            "question": "Confirm the look",
+            "questions": [
+                {"id": "look", "header": "Look", "question": "Which look?", "type": "choice", "options": [{"label": "Rain coat"}, {"label": "Robe"}]}
+            ]
+        });
+        let result = "{\"status\":\"skipped\"}\nNever treat an unanswered question or silence as agreement.";
+        let presentation = format_tool(
+            &tool("requestInput", arguments, Some(result)),
+            &[],
+        );
+        assert_eq!(presentation.summary.as_deref(), Some("Asked 1 question"));
+        assert_eq!(presentation.target.as_deref(), Some("Look"));
+        assert_eq!(presentation.asked_questions.len(), 1);
+        assert!(presentation.asked_questions[0].skipped);
+    }
+
+    #[test]
+    fn legacy_request_input_uses_the_truncated_question_and_raw_fallback() {
+        let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let question = "Describe the rain on the inn door and the lantern light in one sentence";
+        let result = json!({
+            "status": "answered",
+            "answers": [{
+                "id": "answer",
+                "header": "",
+                "question": question,
+                "selected": [],
+                "text": "Rain on the door",
+                "custom": null,
+                "note": null
+            }]
+        })
+        .to_string();
+        let presentation = format_tool(
+            &tool(
+                "requestInput",
+                json!({"question": question}),
+                Some(result.as_str()),
+            ),
+            &[],
+        );
+        let expected = truncate_question(question, super::LEGACY_QUESTION_SUMMARY_CHARS);
+        assert_eq!(presentation.summary.as_deref(), Some(expected.as_str()));
+        assert_eq!(presentation.target, None);
+        assert_eq!(
+            presentation.asked_questions[0].text.as_deref(),
+            Some("Rain on the door")
+        );
+
+        let old = format_tool(
+            &tool("requestInput", json!({"question": "Old"}), Some("调用方回答：{}")),
+            &[],
+        );
+        assert_eq!(old.summary, None);
+        assert!(old.asked_questions.is_empty());
+        assert!(!old.sections.is_empty());
     }
 }

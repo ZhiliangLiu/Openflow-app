@@ -367,13 +367,13 @@ impl Tool for AskingTool {
                 "Proceed?",
             );
             request.tool_call_id = Some(invocation.call_id);
-            request.fields = vec![QuestionField {
-                field: "decision".to_owned(),
-                title: "Decision".to_owned(),
-                field_type: "select".to_owned(),
-                options: vec!["approve".to_owned(), "reject".to_owned()],
-                required: true,
-            }];
+            let mut decision = QuestionField::new("decision", "Decision", "select");
+            decision.options = vec![
+                QuestionOption::new("approve", "approve"),
+                QuestionOption::new("reject", "reject"),
+            ];
+            decision.required = true;
+            request.fields = vec![decision];
             let _answer = context.questions.ask(request, context.cancel).await?;
             Ok(ToolOutput::text("confirmed"))
         })

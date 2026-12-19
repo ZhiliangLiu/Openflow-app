@@ -709,6 +709,129 @@ fn render_skill_cards(
         .into_any_element()
 }
 
+fn localized_answer_label(label: &str) -> String {
+    match label {
+        "approve" => t!("agent.question.option.approve").into_owned(),
+        "reject" => t!("agent.question.option.reject").into_owned(),
+        "yes" => t!("agent.question.option.yes").into_owned(),
+        "no" => t!("agent.question.option.no").into_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn render_asked_questions(
+    tool_id: &str,
+    presentation: &ToolPresentation,
+    selection: Option<&ChatTextSelectionHandle>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    surface_inset(cx)
+        .gap(theme.style.space.control_gap)
+        .children(
+            presentation
+                .asked_questions
+                .iter()
+                .enumerate()
+                .map(|(index, question)| {
+                    let question_key = question
+                        .id
+                        .clone()
+                        .unwrap_or_else(|| question.question.clone());
+                    let mut card = v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(theme.style.space.field_detail_gap)
+                        .when(index > 0, |card| {
+                            card.pt(theme.style.space.control_gap)
+                                .border_t(theme.style.border.width)
+                                .border_color(theme.border_hairline())
+                        });
+                    if let Some(header) = question.header.as_deref() {
+                        card = card.child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .gap(theme.style.space.control_gap)
+                                .child(
+                                    Tag::new().outline().with_size(Size::Small).child(
+                                        typography(
+                                            div(),
+                                            TypographyRole::Metadata,
+                                            size,
+                                            cx,
+                                        )
+                                        .text_color(theme.colors.text.primary)
+                                        .child(SharedString::from(header.to_owned())),
+                                    ),
+                                ),
+                        );
+                    }
+                    if !question.question.trim().is_empty() {
+                        card = card.child(div().min_w_0().child(styled_plain_text(
+                            ElementId::Name(
+                                format!("agent-asked-question-{tool_id}-{question_key}").into(),
+                            ),
+                            SharedString::from(question.question.clone()),
+                            TypographyRole::Body,
+                            theme.colors.text.primary,
+                            selection,
+                            cx,
+                        )));
+                    }
+                    let mut answers: Vec<(&'static str, String)> = Vec::new();
+                    if !question.selected.is_empty() {
+                        answers.push((
+                            "selected",
+                            question
+                                .selected
+                                .iter()
+                                .map(|label| localized_answer_label(label))
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                        ));
+                    }
+                    if let Some(text) = question.text.as_deref() {
+                        answers.push(("text", text.to_owned()));
+                    }
+                    if let Some(custom) = question.custom.as_deref() {
+                        answers.push((
+                            "custom",
+                            t!("agent.question.summary.other", value = custom).into_owned(),
+                        ));
+                    }
+                    if let Some(note) = question.note.as_deref() {
+                        answers.push((
+                            "note",
+                            t!("agent.question.summary.note", value = note).into_owned(),
+                        ));
+                    }
+                    if question.skipped {
+                        answers.push(("skipped", t!("agent.question.summary.skipped").into_owned()));
+                    }
+                    for (answer_kind, answer) in answers {
+                        card = card.child(div().min_w_0().child(styled_plain_text(
+                            ElementId::Name(
+                                format!(
+                                    "agent-asked-answer-{tool_id}-{question_key}-{answer_kind}"
+                                )
+                                .into(),
+                            ),
+                            SharedString::from(answer),
+                            TypographyRole::Body,
+                            theme.colors.text.secondary,
+                            selection,
+                            cx,
+                        )));
+                    }
+                    card.into_any_element()
+                }),
+        )
+        .into_any_element()
+}
+
 pub(crate) fn render_tool_call(
     tool: &app::ToolCallView,
     presentation: &ToolPresentation,
@@ -738,23 +861,44 @@ pub(crate) fn render_tool_call(
             )
         })
         .when(!skill_read, |summary| {
-            let display_name = tool_display_name(&tool.name);
+            let display_name = presentation
+                .summary
+                .clone()
+                .unwrap_or_else(|| tool_display_name(&tool.name).to_string());
             let target = presentation
                 .target
                 .as_deref()
                 .map(single_line_summary)
                 .filter(|target| !target.is_empty() && target.as_str() != display_name.trim());
+            let has_summary = presentation.summary.is_some();
             summary
                 .child(
-                    typography(div().flex_shrink_0(), TypographyRole::Control, size, cx)
-                        .child(display_name),
+                    typography(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .when(has_summary, |label| label.flex_1())
+                            .when(!has_summary, |label| label.flex_shrink_0()),
+                        TypographyRole::Control,
+                        size,
+                        cx,
+                    )
+                    .child(display_name),
                 )
                 .when_some(target, |summary, target| {
                     summary.child(
-                        typography(div().flex_1().min_w_0(), TypographyRole::Metadata, size, cx)
-                            .truncate()
-                            .text_color(theme.colors.text.secondary)
-                            .child(SharedString::from(target)),
+                        typography(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .when(has_summary, |label| label.flex_shrink_0())
+                                .when(!has_summary, |label| label.flex_1()),
+                            TypographyRole::Metadata,
+                            size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.secondary)
+                        .child(SharedString::from(target)),
                     )
                 })
         })
@@ -768,7 +912,8 @@ pub(crate) fn render_tool_call(
     } else {
         "agent.tool.error"
     };
-    let has_inline_body = presentation.error.is_some() || skill_read;
+    let asked_questions = !presentation.asked_questions.is_empty();
+    let has_inline_body = presentation.error.is_some() || skill_read || asked_questions;
     let skill_cards = skill_read.then(|| {
         render_skill_cards(
             &tool.id,
@@ -777,6 +922,9 @@ pub(crate) fn render_tool_call(
             selection,
             cx,
         )
+    });
+    let asked_cards = asked_questions.then(|| {
+        render_asked_questions(&tool.id, presentation, selection, cx)
     });
     v_flex()
         .w_full()
@@ -813,7 +961,8 @@ pub(crate) fn render_tool_call(
                             cx,
                         ))
                     })
-                    .when_some(skill_cards, |body, cards| body.child(cards)),
+                    .when_some(skill_cards, |body, cards| body.child(cards))
+                    .when_some(asked_cards, |body, cards| body.child(cards)),
             )
         })
         .into_any_element()
@@ -1826,12 +1975,14 @@ mod tests {
     fn skill_summaries_name_one_skill_or_count_the_overflow() {
         let _guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         let single = ToolPresentation {
+            summary: None,
             target: None,
             files: Vec::new(),
             exit_status: None,
             sections: Vec::new(),
             skills: vec![skill("workflow", "Video production workflow")],
             skill_reference: None,
+            asked_questions: Vec::new(),
             error: None,
         };
         assert_eq!(
