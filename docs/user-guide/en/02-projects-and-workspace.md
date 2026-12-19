@@ -177,6 +177,7 @@ The bottom status bar displays live workspace state:
 - Active view metadata (`N nodes · M edges` on a canvas, or `Markdown` / `Text` in a document).
 - Capability alerts (`N capabilities unavailable`) when optional dependencies or providers need attention.
 - `Tasks` button to open the `Background tasks` center.
+- Trash button with a count badge (hidden when the trash is empty and capped at `99+`) to toggle the `Trash` panel. Its tooltip shows the shortcut: `Trash (⌘⇧R)` on macOS or `Trash (Ctrl+Shift+R)` elsewhere.
 
 ## Project-Wide Undo and Redo
 
@@ -214,16 +215,33 @@ You can restore at two granularities:
 
 ## Trash (`Cmd/Ctrl+Shift+R`)
 
-Replaced, superseded, or removed media files are not deleted immediately—Openflow moves them to `Trash` for **7 days** so you can recover earlier takes or reference images. Open the `Trash` drawer from `More` → `Trash` or with `Cmd/Ctrl+Shift+R`.
+Discarded generation candidates, candidates whose generation node no longer exists, and replaced, removed or deleted media files are not deleted immediately—Openflow moves them to `Trash` for **7 days** so you can recover earlier takes or reference images. Items still waiting in a node's candidate strip are not listed in the trash; they keep their own countdown in the strip. Open the `Trash` panel from the status-bar trash button, from `More` → `Trash`, or with `Cmd/Ctrl+Shift+R`.
 
 ![Workspace Trash Drawer](../assets/screenshots/en/workspace-trash.png)
 
-Check the item count and total size above `Empty trash`. The icon beside each file identifies its media type.
+The panel header shows the item count and total size, for example `5 items · 12.3 MB`, followed by the reminder that items are deleted automatically after their countdown. The panel groups entries by removal date (`Today`, `Yesterday`, and `Earlier`) and shows them as a thumbnail grid: images show a thumbnail, videos show a poster with a duration badge, audio shows a waveform or audio icon tile, and documents or other files show a type icon with the file extension. Candidate cards are titled with the node display name and take number (for example `Rainy doorway · #2`), falling back to the file name when the node no longer exists; other cards use the file name. Each card caption shows the reason (`Replaced`, `Variant removed`, `Source deleted`, `Superseded result`, `Candidate not adopted`, `Discarded`, or `Moved to trash`) and its cleanup countdown (`Cleans in N days`, or `Cleans soon`; the final day and cleanup-soon state use the warning color). Hovering or focusing a card reveals `Restore` and a `More actions` menu with `Preview` and `Delete permanently`.
 
-Each trashed item displays its reason (`Replaced`, `Variant removed`, `Source deleted`, `Superseded result`, `Candidate not adopted`, or `Moved to trash`), file size, and remaining retention (`N days left`, `Less than a day left`, or `Expired`).
+### Filtering and Selection
 
-- **Restore**: Click `Restore` on any row to return the file to its original project path.
-- **Active-input protection**: When you click `Empty trash`, Openflow permanently deletes unreferenced items to free disk space and warns if any candidate takes will break. Any file still referenced as an active input by an entity, node, or document is automatically protected and kept (`N items were kept because they are still referenced.`).
+- **Filters**: Use the `All`, `Candidates`, `Media`, and `Other` segments at the top of the panel. Each segment shows its item count, and selecting one immediately narrows the grid.
+- **Select items**: Click a card to select only that item, `Cmd/Ctrl` + click to toggle one item, or `Shift` + click to select a contiguous range. The `Select all` checkbox selects every item in the current filter (it shows a mixed state when only some items are selected).
+- **Keyboard**: Use the arrow keys to move focus in the grid, `Space` to open the media viewer for the focused image, video or audio item, `Enter` to restore the selection, `Delete` or `Backspace` to ask for permanent deletion, and `Cmd/Ctrl+A` to select all items in the current filter. Double-clicking a media card also opens the viewer.
+- **Bulk actions**: When a selection exists, the toolbar replaces `Empty trash` with `Restore N` and `Delete permanently`, with `Delete permanently` as the rightmost action. Filter changes remove items that are no longer visible from the selection.
+
+### Restoring and Permanent Deletion
+
+- **Restore**: Restore one item from its card or restore all selected items with `Restore N`. A restored discarded candidate returns to its node's candidate strip with a fresh 7-day retention period and shows a `Restored to <node> candidates` toast with a `Show` action that centers the node on the canvas. If the candidate's generation node was deleted, it is restored to project assets under `media/outputs/` and shows `Node was deleted — restored to Assets (media/outputs/…)`. Other restored media returns to its original project path.
+- **Restore feedback**: When several items are restored, Openflow shows one summary toast (`Restored N items`) and counts any failures; a failed restore shows a localized error message.
+- **Permanent deletion and `Empty trash`**: Both ask for confirmation in a destructive dialog that names the item count and total size and states `This can’t be undone`. Cancel closes the dialog without changing anything. Once deleted, the files are removed from the trash and their candidate records are dropped from the task record.
+- **Active-input protection**: Any file still referenced as an active input by an entity, node, or document is automatically protected and kept during `Empty trash`; the completion notice reports the freed space and how many items were kept (`N items were kept because they are still referenced.`).
+
+### Panel States
+
+While the first load runs, the panel shows a skeleton card grid. When the trash is empty it shows a `Trash is empty` state explaining that discarded candidates and replaced or removed media stay here until their countdown ends. If a filter has no matches, the panel offers `Show all` to clear it. When loading fails, the panel shows the error with a `Retry` action; actions that are disabled while a trash operation is running explain the reason in a tooltip.
+
+### Mid-panel restore from Inspector
+
+If an entity in the `Inspector` reports `Media file is missing.`, use its `Restore from trash` action to recover the file directly from the trash.
 
 ---
 

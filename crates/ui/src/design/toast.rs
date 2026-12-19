@@ -53,11 +53,25 @@ struct ToastAction {
     run: Rc<ToastCallback>,
 }
 
+#[cfg(test)]
+impl Toast {
+    pub(crate) fn message_text(&self) -> String {
+        self.message.to_string()
+    }
+
+    pub(crate) fn action_labels(&self) -> Vec<String> {
+        self.actions
+            .iter()
+            .map(|action| action.label.to_string())
+            .collect()
+    }
+}
+
 pub(crate) struct Toast {
     message: SharedString,
     status: ToastStatus,
     id: Option<ToastId>,
-    action: Option<ToastAction>,
+    actions: Vec<ToastAction>,
     content: Option<ToastContent>,
     on_close: Option<Box<ToastCallback>>,
     autohide: bool,
@@ -69,7 +83,7 @@ impl Toast {
             message: message.into(),
             status,
             id: None,
-            action: None,
+            actions: Vec::new(),
             content: None,
             on_close: None,
             autohide: true,
@@ -103,7 +117,7 @@ impl Toast {
         label: impl Into<SharedString>,
         run: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
-        self.action = Some(ToastAction {
+        self.actions.push(ToastAction {
             label: label.into(),
             run: Rc::new(run),
         });
@@ -136,7 +150,7 @@ impl Toast {
         if !self.autohide {
             return None;
         }
-        match (&self.status, self.action.is_some()) {
+        match (&self.status, !self.actions.is_empty()) {
             (ToastStatus::Info | ToastStatus::Success, true) => Some(UNDO_TIMEOUT),
             (ToastStatus::Info | ToastStatus::Success, false) => Some(INFO_TIMEOUT),
             (ToastStatus::Error, true) => None,
@@ -406,19 +420,32 @@ impl ToastLayer {
                         .child(entry.toast.message.clone()),
                 )
                 .children(entry.toast.content.as_ref().map(|content| content(cx)))
-                .when_some(entry.toast.action.as_ref(), |body, action| {
-                    let run = action.run.clone();
+                .when(!entry.toast.actions.is_empty(), |body| {
                     body.child(
-                        action_button(
-                            ElementId::NamedChild(parent_id.clone(), "toast-action".into()),
-                            !closing,
-                            cx,
-                        )
-                        .cursor_default()
-                        .small()
-                        .self_start()
-                        .label(action.label.clone())
-                        .on_click(move |_, window, cx| run(window, cx)),
+                        h_flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(theme.style.space.control_gap)
+                            .children(entry.toast.actions.iter().enumerate().map(
+                                |(index, action)| {
+                                    let run = action.run.clone();
+                                    let child_id: SharedString = if index == 0 {
+                                        SharedString::from("toast-action")
+                                    } else {
+                                        SharedString::from(format!("toast-action-{index}"))
+                                    };
+                                    action_button(
+                                        ElementId::NamedChild(parent_id.clone(), child_id),
+                                        !closing,
+                                        cx,
+                                    )
+                                    .cursor_default()
+                                    .small()
+                                    .self_start()
+                                    .label(action.label.clone())
+                                    .on_click(move |_, window, cx| run(window, cx))
+                                },
+                            )),
                     )
                 }),
         )

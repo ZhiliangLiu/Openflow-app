@@ -104,6 +104,9 @@ workspace.status.edges:
 workspace.status.edges_one:
   en: '%{count} edge'
   zh-CN: '连线 %{count}'
+workspace.status.trash_tooltip:
+  en: 'Trash (%{shortcut})'
+  zh-CN: '回收站（%{shortcut}）'
 workspace.panel.inspector:
   en: 'Inspector'
   zh-CN: '检查器'

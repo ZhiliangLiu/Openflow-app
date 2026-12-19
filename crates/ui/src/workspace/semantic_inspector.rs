@@ -127,6 +127,7 @@ pub enum SemanticInspectorEvent {
         session: app::SessionFile,
         node: String,
     },
+    OpenTrash,
 }
 
 enum PendingEdit {
@@ -2314,9 +2315,22 @@ impl SemanticInspector {
             .read(cx)
             .semantic_snapshot()
             .and_then(|snapshot| Self::scratch_entity_target(&snapshot, &entity, &variant));
+        let inspector_weak = cx.weak_entity();
         candidate_strip.update(cx, |strip, cx| {
             strip.set_source_entity_hint(Some((entity.clone(), variant.clone())), cx);
             strip.set_scratch_entity_target(target, cx);
+            strip.set_open_trash_handler(
+                move |_, cx| {
+                    if let Some(inspector) = inspector_weak.upgrade()
+                        && let Err(error) = inspector.update(cx, |_, cx| {
+                            cx.emit(SemanticInspectorEvent::OpenTrash);
+                        })
+                    {
+                        logging::warn!(reason = ?error, "inspector open trash event dropped");
+                    }
+                },
+                cx,
+            );
         });
         self.scratch_generation = Some(ScratchGenerationState {
             entity,

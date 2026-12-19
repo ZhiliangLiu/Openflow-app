@@ -477,7 +477,7 @@ Replaces: the text segmented control and accent color text buttons in `settings/
 
 #### Toast
 
-Keep the `Toast::{info, success, error}` API of `crates/ui/src/design/toast.rs` (`toast.rs:21-113`). Changes: the card becomes `Surface` Floating + a 3 px tone color bar on the left; `ToastMotion` is constructed from `style.motion` (entrance `motion.normal`, exit `motion.fast`, offset `distance_short`), no longer `ToastMotion::sonner()` (`toast.rs:369`, whose 400 / 200 ms are in `gpui-base-0.12.0/src/toast.rs:46-55`); the `AUTO_DISMISS_TIMEOUT` rule is per tone as specified in the interaction guidelines.
+Keep the `Toast::{info, success, error}` API of `crates/ui/src/design/toast.rs` (`toast.rs:21-113`). Changes: the card becomes `Surface` Floating + a 3 px tone color bar on the left; `ToastMotion` is constructed from `style.motion` (entrance `motion.normal`, exit `motion.fast`, offset `distance_short`), no longer `ToastMotion::sonner()` (`toast.rs:369`, whose 400 / 200 ms are in `gpui-base-0.12.0/src/toast.rs:46-55`); the `AUTO_DISMISS_TIMEOUT` rule is per tone as specified in the interaction guidelines. `.action(label, run)` can be called more than once to place a short row of actions on one toast, such as `Undo` + `View trash` on the 8 s discard toast; the first action keeps the `toast-action` test id and later actions use `toast-action-N`.
 
 #### StatusBadge and StatusDot
 
@@ -566,6 +566,18 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | Tokens | `media_backdrop()`, `media_checker()`, `radius.sm`; loading fade-in `motion.fast` |
 | Logic and tests | Unit-test the decode size steps, Cover / Contain target pixel calculation, and EXIF orientation as pure functions |
 | Replaces | `canvas/node_card.rs:433` `thumbnail`, the image area in `home/assets.rs:1160-1176`, the cover image in `home/projects.rs:800-820` |
+
+#### TrashCard
+
+| Item | Content |
+| --- | --- |
+| Purpose | Trash panel thumbnail card: image, video poster, audio waveform/icon tile, concept icon tile with extension, or skeleton placeholder |
+| API | `TrashCard::new(id, thumbnail: TrashCardThumbnail, title, caption)`, `.caption_warning(bool)`, `.focused(bool)`, `.busy(bool)`, `.preview_enabled(bool)`, `.restore_label(…)`, `.more_label(…)`, `.preview_label(…)`, `.delete_label(…)`, `.disabled_reason(…)`, `.selected(bool)`, `.on_click(…)`, `.on_restore(…)`, `.on_preview(…)`, `.on_delete(…)`; `TrashCardThumbnail::{image(source), video(source), audio(), file(asset_type, extension), skeleton()}` with `.presentation(Option<ThumbnailPresentation>)`, `.duration(Option<Duration>)`, `.peaks(Option<Arc<[f32]>>)`, `.poster_failed(bool)` |
+| Rendering | `Surface`-style `surface.raised` card with `radius.card`; the thumbnail is a 4:3 `MediaFrame` Cover for images and video (`MediaBadge::Duration` on video), a neutral `surface.sunken` audio tile with `Waveform` when peaks exist or the `Audio` concept icon otherwise, and a `surface.sunken` concept icon tile with an extension badge for documents/other files. Skeleton cards show Kit `Skeleton` thumbnail and text bars. |
+| Tokens | `surface.raised/sunken`, `border.default`, `accent.default`, `state.*` layers, `status.warning` for the caption warning, `focus_ring(Outset, surface.panel)` when focused, `radius.card/sm/xs/full`, `space.*`, `IconButton`, `action_button_sized`, `AppMenu`, `AppMenuItem`, `Waveform`, `MediaFrame` |
+| States | Selected draws a 2 px `accent.default` outer ring with the surface gap outside the thumbnail plus an 18 px check badge in the top-left; focused shows the focus ring and reveals the overlay; hovering or focusing reveals a `Restore` primary small button and a `More actions` outline icon button opening `Preview` (disabled when not previewable) and `Delete permanently` (danger) in the `AppMenu`. The overlay stops propagation so card selection is unaffected; disabled actions use `disabled_reason` in the tooltip. The cursor is the arrow. |
+| Rules | Building block for `workspace/trash`; the screen owns selection, clicks, filtering, menus' command behavior and the virtualized grid. |
+| Replaces | The text `Row` trash entries in `workspace/project_trash.rs` (`trash_entry_row`). |
 
 #### MediaCard and MediaGrid
 

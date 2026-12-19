@@ -60,8 +60,11 @@ node.candidate.loading:
   en: 'Loading candidate takes…'
   zh-CN: '正在读取候选结果…'
 node.candidate.trash_days:
-  en: '%{days} days left in trash'
-  zh-CN: '回收站中剩余 %{days} 天'
+  en: 'Auto-cleans in %{days} days'
+  zh-CN: '将在 %{days} 天后自动清理'
+node.candidate.trash_days_one:
+  en: 'Auto-cleans in 1 day'
+  zh-CN: '将在 1 天后自动清理'
 node.candidate.adopt:
   en: 'Adopt'
   zh-CN: '采纳'
@@ -474,6 +477,27 @@ workspace.inspector.scratch_generation.new_variant_name:
   en: 'Generated variant'
   zh-CN: '生成变体'
 
+node.candidate.discard_action:
+  en: 'Move to trash'
+  zh-CN: '移入回收站'
+node.candidate.discard_adopted_reason:
+  en: 'Adopted results can’t be moved to trash'
+  zh-CN: '已采纳的结果无法移入回收站'
+node.candidate.discard_in_progress:
+  en: 'Moving to trash…'
+  zh-CN: '正在移入回收站…'
+node.candidate.discard_others:
+  en: 'Discard other candidates'
+  zh-CN: '丢弃其他候选'
+node.candidate.discarded_toast:
+  en: 'Moved %{count} candidates to trash'
+  zh-CN: '已将 %{count} 个候选移入回收站'
+node.candidate.discarded_toast_one:
+  en: 'Moved to trash'
+  zh-CN: '已移入回收站'
+node.candidate.view_trash:
+  en: 'View trash'
+  zh-CN: '查看回收站'
 node.candidate.adopted_not_undoable:
   en: 'Candidate take adopted (exceeds undo history limit)'
   zh-CN: '已采纳候选结果（超出撤销历史上限，无法直接撤销）'

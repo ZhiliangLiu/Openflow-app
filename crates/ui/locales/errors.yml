@@ -41,6 +41,9 @@ error.app.invalid_restore_path:
 error.app.invalid_trash_entry:
   en: 'This trash entry is not valid.'
   zh-CN: '该回收站条目无效。'
+error.app.candidate_adopted:
+  en: 'Adopted results can’t be moved to trash.'
+  zh-CN: '已采纳的结果无法移入回收站。'
 error.app.media_reference_pending:
   en: 'Media references are still updating. Try again shortly.'
   zh-CN: '媒体引用仍在更新，请稍后重试。'

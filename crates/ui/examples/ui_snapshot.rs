@@ -3003,6 +3003,74 @@ fn capture_task_center_window(
 }
 
 const HISTORY_SAMPLE_DIRECTORY: &str = "history-sample";
+
+fn fixture_png(color: [u8; 4]) -> Vec<u8> {
+    let image = image::RgbaImage::from_pixel(320, 180, image::Rgba(color));
+    let mut bytes = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut bytes);
+    if let Err(error) =
+        image::DynamicImage::ImageRgba8(image).write_to(&mut cursor, image::ImageFormat::Png)
+    {
+        logging::warn!(reason = %error, "snapshot png fixture encode failed");
+    }
+    bytes
+}
+
+async fn trash_fixture_entry(
+    handle: &AppHandle,
+    path: &str,
+    bytes: &[u8],
+    reason: TrashReason,
+    symbol: Option<&str>,
+    candidate: Option<&str>,
+) -> Result<Option<app::TrashId>, String> {
+    let path = WorkspacePath::parse(path).map_err(|error| format!("{error:?}"))?;
+    let mut entry = MediaTrashCandidate::new(
+        path,
+        FileRevision::from_bytes(bytes),
+        reason,
+    );
+    if let Some(symbol) = symbol {
+        entry = entry.with_symbol(symbol);
+    }
+    if let Some(candidate) = candidate {
+        entry = entry.with_candidate(candidate);
+    }
+    let request = MediaTrashRequest::new()
+        .with_candidate(entry)
+        .without_undo();
+    let report = handle
+        .trash_media(request, Default::default())
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    Ok(report.entries().first().map(|entry| entry.id().clone()))
+}
+
+fn age_trash_entry(
+    directory: &Path,
+    id: &app::TrashId,
+    age: chrono::Duration,
+) -> Result<(), String> {
+    let path = directory.join(format!(".openflow/trash/entries/{}.json", id.as_str()));
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("failed to read trash fixture entry: {error}"))?;
+    let mut value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| format!("failed to parse trash fixture entry: {error}"))?;
+    let removed_at = (chrono::Utc::now() - age)
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "removed_at".to_owned(),
+            serde_json::Value::String(removed_at),
+        );
+    }
+    let encoded = serde_json::to_vec_pretty(&value)
+        .map_err(|error| format!("failed to encode trash fixture entry: {error}"))?;
+    std::fs::write(&path, encoded)
+        .map_err(|error| format!("failed to write trash fixture entry: {error}"))?;
+    Ok(())
+}
+
 fn prepare_history_sample(
     runtime: &tokio::runtime::Runtime,
     handle: &AppHandle,
@@ -3013,6 +3081,10 @@ fn prepare_history_sample(
     }
     std::fs::create_dir_all(directory)
         .map_err(|error| format!("failed to create history sample directory: {error}"))?;
+    std::fs::create_dir_all(directory.join("media/imports"))
+        .map_err(|error| format!("failed to create history media directory: {error}"))?;
+    std::fs::create_dir_all(directory.join("media/outputs"))
+        .map_err(|error| format!("failed to create history outputs directory: {error}"))?;
     runtime.block_on(async {
         handle
             .create_semantic_project(
@@ -3047,24 +3119,107 @@ fn prepare_history_sample(
             .result()
             .await
             .map_err(|error| format!("{error:?}"))?;
+        let old_bytes = fixture_png([92, 126, 158, 255]);
+        std::fs::write(directory.join("media/imports/old.png"), &old_bytes)
+            .map_err(|error| format!("failed to write history media fixture: {error}"))?;
         let media_path =
             WorkspacePath::parse("media/imports/old.png").map_err(|error| format!("{error:?}"))?;
-        let bytes = b"old cover bytes";
-        handle
-            .write_project_file(&media_path, "old cover bytes", None)
-            .await
-            .map_err(|error| format!("{error:?}"))?;
         handle
             .trash_media(
                 MediaTrashRequest::new().with_candidate(MediaTrashCandidate::new(
                     media_path,
-                    FileRevision::from_bytes(bytes),
+                    FileRevision::from_bytes(&old_bytes),
                     TrashReason::Replaced,
                 )),
                 Default::default(),
             )
             .await
             .map_err(|error| format!("{error:?}"))?;
+        let node_path = WorkspacePath::parse("canvases/main/nodes/shot01.xml")
+            .map_err(|error| format!("{error:?}"))?;
+        handle
+            .write_project_file(
+                &node_path,
+                "<image-gen id=\"shot01\" name=\"雨夜推门\">\n  <params provider=\"snapshot-media\" model=\"snapshot-image\" />\n  <prompt>雨夜客栈门口，灯笼映着湿漉漉的石阶。</prompt>\n</image-gen>\n",
+                None,
+            )
+            .await
+            .map_err(|error| format!("{error:?}"))?;
+        handle
+            .refresh_semantic_snapshot()
+            .await
+            .map_err(|error| format!("{error:?}"))?;
+        let image_take = fixture_png([158, 122, 92, 255]);
+        std::fs::write(directory.join("media/outputs/shot01-take-01.png"), &image_take)
+            .map_err(|error| format!("failed to write candidate fixture: {error}"))?;
+        trash_fixture_entry(
+            &handle,
+            "media/outputs/shot01-take-01.png",
+            &image_take,
+            TrashReason::CandidateDiscarded,
+            Some("shot01"),
+            Some("task-shot01:0"),
+        )
+        .await?;
+        let expiring = fixture_png([122, 158, 92, 255]);
+        std::fs::write(directory.join("media/outputs/shot01-take-02.png"), &expiring)
+            .map_err(|error| format!("failed to write candidate fixture: {error}"))?;
+        let expiring_id = trash_fixture_entry(
+            &handle,
+            "media/outputs/shot01-take-02.png",
+            &expiring,
+            TrashReason::CandidateDiscarded,
+            Some("shot01"),
+            Some("task-shot01:1"),
+        )
+        .await?;
+        if let Some(id) = expiring_id {
+            age_trash_entry(
+                directory,
+                &id,
+                chrono::Duration::days(6) + chrono::Duration::hours(18),
+            )?;
+        }
+        let video = snapshot_video_bytes();
+        std::fs::write(directory.join("media/outputs/shot01-take-03.mp4"), &video)
+            .map_err(|error| format!("failed to write video candidate fixture: {error}"))?;
+        trash_fixture_entry(
+            &handle,
+            "media/outputs/shot01-take-03.mp4",
+            &video,
+            TrashReason::CandidateDiscarded,
+            Some("shot01"),
+            Some("task-shot01:2"),
+        )
+        .await?;
+        let orphan = fixture_png([158, 92, 122, 255]);
+        std::fs::write(directory.join("media/outputs/orphan-take.png"), &orphan)
+            .map_err(|error| format!("failed to write orphan fixture: {error}"))?;
+        trash_fixture_entry(
+            &handle,
+            "media/outputs/orphan-take.png",
+            &orphan,
+            TrashReason::CandidateNotAdopted,
+            Some("deleted-shot"),
+            Some("task-orphan:0"),
+        )
+        .await?;
+        let notes_path = WorkspacePath::parse("media/imports/treatment-notes.md")
+            .map_err(|error| format!("{error:?}"))?;
+        let notes = "# Treatment\n\nRain on the inn steps.\n";
+        handle
+            .write_project_file(&notes_path, notes, None)
+            .await
+            .map_err(|error| format!("{error:?}"))?;
+        trash_fixture_entry(
+            &handle,
+            "media/imports/treatment-notes.md",
+            notes.as_bytes(),
+            TrashReason::Manual,
+            None,
+            None,
+        )
+        .await?;
         handle
             .close_project()
             .await
