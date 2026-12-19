@@ -5,6 +5,7 @@ use chrono::DateTime;
 use chrono::SecondsFormat;
 use chrono::TimeDelta;
 use chrono::Utc;
+use project_model::NodeKey;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
@@ -38,6 +39,8 @@ pub enum TrashReason {
     SourceDeleted,
     TakeSuperseded,
     CandidateNotAdopted,
+    #[serde(rename = "candidateDiscarded")]
+    CandidateDiscarded,
     Manual,
     #[serde(other)]
     Unknown,
@@ -84,6 +87,7 @@ pub struct TrashEntry {
     removed_at: DateTime<Utc>,
     symbol: Option<String>,
     candidate: Option<String>,
+    extra: BTreeMap<String, Value>,
 }
 
 impl TrashEntry {
@@ -123,8 +127,19 @@ impl TrashEntry {
         self.symbol.as_deref()
     }
 
+    pub fn node(&self) -> Option<&str> {
+        self.symbol.as_deref()
+    }
+
     pub fn candidate(&self) -> Option<&str> {
         self.candidate.as_deref()
+    }
+
+    pub fn candidate_index(&self) -> Option<u32> {
+        self.candidate
+            .as_deref()?
+            .rsplit_once(':')
+            .and_then(|(_, index)| index.parse::<u32>().ok())
     }
 
     pub fn file_path(&self) -> Result<WorkspacePath, AppError> {
@@ -228,6 +243,39 @@ impl TrashReport {
 
     pub fn bytes(&self) -> u64 {
         self.bytes
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum TrashRestoreOutcome {
+    ToCandidates {
+        entry: TrashId,
+        node: NodeKey,
+    },
+    ToPath {
+        entry: TrashId,
+        path: WorkspacePath,
+    },
+    Failed {
+        entry: TrashId,
+        error: AppError,
+    },
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct TrashRestoreReport {
+    outcomes: Vec<TrashRestoreOutcome>,
+}
+
+impl TrashRestoreReport {
+    pub(crate) fn new(outcomes: Vec<TrashRestoreOutcome>) -> Self {
+        Self { outcomes }
+    }
+
+    pub fn outcomes(&self) -> &[TrashRestoreOutcome] {
+        &self.outcomes
     }
 }
 
@@ -415,8 +463,19 @@ impl TrashEntry {
             removed_at: self.removed_at.to_rfc3339_opts(SecondsFormat::Secs, true),
             symbol: self.symbol.clone(),
             candidate: self.candidate.clone(),
-            extra: BTreeMap::new(),
+            extra: self.extra.clone(),
         }
+    }
+
+    pub(crate) fn with_reason(&self, reason: TrashReason) -> Self {
+        let mut entry = self.clone();
+        entry.reason = reason;
+        entry
+    }
+
+    pub(crate) fn encode_record(&self) -> Result<Vec<u8>, AppError> {
+        serde_json::to_vec_pretty(&self.to_record())
+            .map_err(|_| app_error("app.invalid_trash_entry"))
     }
 }
 
@@ -440,6 +499,7 @@ fn entry_from_record(id: TrashId, record: TrashEntryRecord) -> Option<TrashEntry
         removed_at,
         symbol: record.symbol,
         candidate: record.candidate,
+        extra: record.extra,
     })
 }
 
@@ -563,23 +623,68 @@ fn page_digest(entries: &[TrashEntry]) -> String {
 
 async fn load_trash_page(
     workspace: &Workspace,
+    semantic: &Arc<crate::semantic::SemanticProject>,
     cancel: &CancellationToken,
 ) -> Result<TrashPage, AppError> {
     let stored = stored_trash_entries(workspace, cancel).await?;
-    let used_bytes = stored
+    let project_id = semantic.project_id();
+    let snapshot = semantic.snapshot();
+    let mut entries = Vec::new();
+    for stored in stored {
+        if trash_entry_is_hidden_pending_candidate(
+            workspace,
+            project_id.as_str(),
+            &snapshot,
+            &stored.entry,
+        )
+        .await
+        {
+            continue;
+        }
+        entries.push(stored.entry);
+    }
+    let used_bytes = entries
         .iter()
-        .map(|stored| stored.entry.size())
+        .map(|entry| entry.size())
         .fold(0u64, u64::saturating_add);
-    let entries = stored
-        .into_iter()
-        .map(|stored| stored.entry)
-        .collect::<Vec<_>>();
     let digest = page_digest(&entries);
     Ok(TrashPage {
         entries,
         used_bytes,
         digest,
     })
+}
+
+async fn trash_entry_is_hidden_pending_candidate(
+    workspace: &Workspace,
+    project_id: &str,
+    snapshot: &SemanticSnapshot,
+    entry: &TrashEntry,
+) -> bool {
+    if entry.reason() != TrashReason::CandidateNotAdopted {
+        return false;
+    }
+    let location =
+        match crate::media_generation::trash_candidate_location(workspace, project_id, entry).await
+        {
+            Ok(Some(location)) => location,
+            Ok(None) => return false,
+            Err(error) => {
+                logging::warn!(
+                    target = %entry.id().as_str(),
+                    error.code = %error.code(),
+                    "app.semantic_task_record_skipped"
+                );
+                return false;
+            }
+        };
+    if location.discarded {
+        return false;
+    }
+    snapshot
+        .core()
+        .row_in_scope(location.node.scope(), location.node.id().as_str())
+        .is_some()
 }
 
 struct ReferenceTexts {
@@ -810,6 +915,7 @@ impl AppHandle {
                 removed_at: Utc::now(),
                 symbol: candidate.symbol.clone(),
                 candidate: candidate.candidate.clone(),
+                extra: BTreeMap::new(),
             };
             pending.push((entry, revision));
         }
@@ -882,11 +988,28 @@ impl AppHandle {
     }
 
     pub fn project_trash(&self, _query: TrashQuery) -> Result<TaskHandle<TrashPage>, AppError> {
-        let (workspace, _semantic) = self.semantic_workspace()?;
+        let (workspace, semantic) = self.semantic_workspace()?;
         let cancel = CancellationToken::new();
         let task_cancel = cancel.clone();
-        let future = async move { load_trash_page(&workspace, &task_cancel).await };
+        let future = async move { load_trash_page(&workspace, &semantic, &task_cancel).await };
         Ok(self.runtime_task_handle(future, Some(cancel)))
+    }
+
+    pub async fn restore_trash_entries(
+        &self,
+        entries: Vec<TrashId>,
+    ) -> Result<TrashRestoreReport, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.restore_trash_entries_inner(entries).await })
+            .await
+    }
+
+    async fn restore_trash_entries_inner(
+        &self,
+        entries: Vec<TrashId>,
+    ) -> Result<TrashRestoreReport, AppError> {
+        let (outcomes, _) = self.restore_trash_entries_with_receipts(&entries).await?;
+        Ok(TrashRestoreReport::new(outcomes))
     }
 
     pub async fn restore_trashed_media(
@@ -902,6 +1025,28 @@ impl AppHandle {
         &self,
         entry: TrashId,
     ) -> Result<TransactionReceipt, AppError> {
+        let entries = [entry];
+        let (outcomes, receipts) = self.restore_trash_entries_with_receipts(&entries).await?;
+        let Some(outcome) = outcomes.first() else {
+            return Err(app_error("app.invalid_trash_entry"));
+        };
+        match outcome {
+            TrashRestoreOutcome::Failed { error, .. } => Err(error.clone()),
+            TrashRestoreOutcome::ToCandidates { .. } | TrashRestoreOutcome::ToPath { .. } => {
+                receipts
+                    .into_iter()
+                    .next()
+                    .flatten()
+                    .ok_or_else(|| app_error("app.semantic_transaction_invalid"))
+            }
+        }
+    }
+
+    async fn restore_trash_entries_with_receipts(
+        &self,
+        entries: &[TrashId],
+    ) -> Result<(Vec<TrashRestoreOutcome>, Vec<Option<TransactionReceipt>>), AppError> {
+        self.state().available()?;
         let (workspace, semantic) = self.semantic_workspace()?;
         let cancel = CancellationToken::new();
         let _lane = semantic.lane.lock().await;
@@ -909,27 +1054,220 @@ impl AppHandle {
         if journal_pending(&workspace).await? {
             return Err(app_error("app.media_reference_pending"));
         }
-        let stored = stored_trash_entries(&workspace, &cancel)
-            .await?
-            .into_iter()
-            .find(|stored| stored.entry.id() == &entry)
-            .ok_or_else(|| app_error("project_model.media_purged"))?;
-        let revision = verified_trash_revision(&workspace, &stored, &cancel).await?;
+        let project = semantic.project_id();
+        let mut remaining = stored_trash_entries(&workspace, &cancel).await?;
+        let mut outcomes = Vec::with_capacity(entries.len());
+        let mut receipts = Vec::with_capacity(entries.len());
+        let mut affected_nodes = BTreeSet::new();
+        let mut succeeded = false;
+        for id in entries {
+            let Some(position) = remaining
+                .iter()
+                .position(|stored| stored.entry.id() == id)
+            else {
+                outcomes.push(TrashRestoreOutcome::Failed {
+                    entry: id.clone(),
+                    error: app_error("project_model.media_purged"),
+                });
+                receipts.push(None);
+                continue;
+            };
+            let stored = remaining.remove(position);
+            match self
+                .restore_trash_entry(&workspace, &semantic, &project, stored, &cancel)
+                .await
+            {
+                Ok((outcome, receipt, affected_node)) => {
+                    if let Some(node) = affected_node {
+                        affected_nodes.insert(node);
+                    }
+                    succeeded = true;
+                    outcomes.push(outcome);
+                    receipts.push(Some(receipt));
+                }
+                Err(error) => {
+                    outcomes.push(TrashRestoreOutcome::Failed {
+                        entry: id.clone(),
+                        error,
+                    });
+                    receipts.push(None);
+                }
+            }
+        }
+        if succeeded {
+            self.emit_trash_changed(&semantic);
+        }
+        self.emit_candidate_events_for_nodes(&workspace, &semantic, &project, &affected_nodes)
+            .await;
+        Ok((outcomes, receipts))
+    }
+
+    async fn restore_trash_entry(
+        &self,
+        workspace: &Workspace,
+        semantic: &Arc<crate::semantic::SemanticProject>,
+        project: &ProjectId,
+        stored: StoredTrashEntry,
+        cancel: &CancellationToken,
+    ) -> Result<(TrashRestoreOutcome, TransactionReceipt, Option<NodeKey>), AppError> {
+        let entry_id = stored.entry.id().clone();
+        if stored.entry.node().is_some() && stored.entry.candidate_index().is_some() {
+            return self
+                .restore_candidate_trash_entry(workspace, semantic, project, stored, cancel)
+                .await;
+        }
+        let revision = verified_trash_revision(workspace, &stored, cancel).await?;
         let original = stored.entry.original_path().clone();
         if workspace.stat(&original).await?.is_some() {
             return Err(app_error("project_model.revision_conflict"));
         }
         let file = trash_file_path(&stored.entry)?;
         let transaction = ProjectTransaction::new(semantic.epoch().clone())
-            .with_patch(ProjectPatch::move_file(file, original, revision))
+            .with_patch(ProjectPatch::move_file(file, original.clone(), revision))
             .with_patch(ProjectPatch::delete(
                 stored.entry_path.clone(),
                 stored.entry_revision.clone(),
             ));
-        let receipt = self.commit_locked(transaction, cancel).await?;
-        remove_trash_entry_directory(&workspace, &entry).await;
-        self.emit_trash_changed(&semantic);
-        Ok(receipt)
+        let receipt = self.commit_locked(transaction, cancel.clone()).await?;
+        remove_trash_entry_directory(workspace, &entry_id).await;
+        Ok((
+            TrashRestoreOutcome::ToPath {
+                entry: entry_id,
+                path: original,
+            },
+            receipt,
+            None,
+        ))
+    }
+
+    async fn restore_candidate_trash_entry(
+        &self,
+        workspace: &Workspace,
+        semantic: &Arc<crate::semantic::SemanticProject>,
+        project: &ProjectId,
+        stored: StoredTrashEntry,
+        cancel: &CancellationToken,
+    ) -> Result<(TrashRestoreOutcome, TransactionReceipt, Option<NodeKey>), AppError> {
+        let entry_id = stored.entry.id().clone();
+        let location = crate::media_generation::trash_candidate_location(
+            workspace,
+            project.as_str(),
+            &stored.entry,
+        )
+        .await?;
+        let node_exists = location.as_ref().is_some_and(|location| {
+            semantic
+                .snapshot()
+                .core()
+                .row_in_scope(location.node.scope(), location.node.id().as_str())
+                .is_some()
+        });
+        if let Some(location) = location {
+            if node_exists {
+                let update =
+                    crate::media_generation::restored_semantic_candidate_for_trash_entry(
+                        workspace,
+                        project.as_str(),
+                        &stored.entry,
+                    )
+                    .await?
+                    .ok_or_else(|| app_error("project_model.media_purged"))?;
+                let node = update.node.clone();
+                let entry_bytes = stored
+                    .entry
+                    .with_reason(TrashReason::CandidateNotAdopted)
+                    .encode_record()?;
+                let transaction = ProjectTransaction::new(semantic.epoch().clone())
+                    .with_patches([
+                        ProjectPatch::write(update.path, update.bytes, Some(update.revision)),
+                        ProjectPatch::write(
+                            stored.entry_path.clone(),
+                            entry_bytes,
+                            Some(stored.entry_revision.clone()),
+                        ),
+                    ])
+                    .without_undo();
+                let receipt = self.commit_locked(transaction, cancel.clone()).await?;
+                return Ok((
+                    TrashRestoreOutcome::ToCandidates {
+                        entry: entry_id,
+                        node: node.clone(),
+                    },
+                    receipt,
+                    Some(node),
+                ));
+            }
+            let affected = location.node;
+            let (outcome, receipt) = self
+                .restore_orphaned_candidate(workspace, semantic, project, stored, cancel)
+                .await?;
+            return Ok((outcome, receipt, Some(affected)));
+        }
+        let (outcome, receipt) = self
+            .restore_orphaned_candidate(workspace, semantic, project, stored, cancel)
+            .await?;
+        Ok((outcome, receipt, None))
+    }
+
+    async fn restore_orphaned_candidate(
+        &self,
+        workspace: &Workspace,
+        semantic: &Arc<crate::semantic::SemanticProject>,
+        project: &ProjectId,
+        stored: StoredTrashEntry,
+        cancel: &CancellationToken,
+    ) -> Result<(TrashRestoreOutcome, TransactionReceipt), AppError> {
+        let revision = verified_trash_revision(workspace, &stored, cancel).await?;
+        let source = trash_file_path(&stored.entry)?;
+        let file_name = stored
+            .entry
+            .original_path()
+            .as_str()
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| app_error("app.invalid_trash_entry"))?;
+        let destination = unique_output_path(workspace, file_name, cancel).await?;
+        let mut patches = vec![
+            ProjectPatch::move_file(source, destination.clone(), revision),
+            ProjectPatch::delete(
+                stored.entry_path.clone(),
+                stored.entry_revision.clone(),
+            ),
+        ];
+        match crate::media_generation::removed_semantic_candidate_for_trash_entry(
+            workspace,
+            project.as_str(),
+            &stored.entry,
+        )
+        .await
+        {
+            Ok(Some(update)) => patches.push(ProjectPatch::write(
+                update.path,
+                update.bytes,
+                Some(update.revision),
+            )),
+            Ok(None) => {}
+            Err(error) => {
+                logging::warn!(
+                    target = %stored.entry.id().as_str(),
+                    error.code = %error.code(),
+                    "app.semantic_task_record_skipped"
+                );
+            }
+        }
+        let transaction =
+            ProjectTransaction::new(semantic.epoch().clone()).with_patches(patches);
+        let receipt = self.commit_locked(transaction, cancel.clone()).await?;
+        let entry_id = stored.entry.id().clone();
+        remove_trash_entry_directory(workspace, &entry_id).await;
+        Ok((
+            TrashRestoreOutcome::ToPath {
+                entry: entry_id,
+                path: destination,
+            },
+            receipt,
+        ))
     }
 
     pub fn purge_project_trash(
@@ -946,12 +1284,18 @@ impl AppHandle {
         let future = async move {
             let _lane = semantic.lane.lock().await;
             handle.validate_epoch(&semantic, None)?;
-            let page = load_trash_page(&workspace, &task_cancel).await?;
+            let page = load_trash_page(&workspace, &semantic, &task_cancel).await?;
             if page.digest() != approval.digest() {
                 return Err(app_error("project_model.stale_plan"));
             }
             handle
-                .purge_entries(&workspace, &semantic, approval.entries(), &task_cancel)
+                .purge_entries(
+                    &workspace,
+                    &semantic,
+                    approval.entries(),
+                    &page,
+                    &task_cancel,
+                )
                 .await
         };
         Ok(self.runtime_task_handle(future, Some(cancel)))
@@ -962,6 +1306,7 @@ impl AppHandle {
         workspace: &Workspace,
         semantic: &Arc<crate::semantic::SemanticProject>,
         selected: &[TrashId],
+        page: &TrashPage,
         cancel: &CancellationToken,
     ) -> Result<TrashReport, AppError> {
         if journal_pending(workspace).await? {
@@ -969,18 +1314,35 @@ impl AppHandle {
         }
         let (references, active_inputs) = reference_guard(workspace, semantic, cancel).await?;
         let stored = stored_trash_entries(workspace, cancel).await?;
+        let project = semantic.project_id();
+        let listed_ids = page
+            .entries()
+            .iter()
+            .map(|entry| entry.id().as_str())
+            .collect::<BTreeSet<_>>();
         let mut purged = Vec::new();
         let mut retained = Vec::new();
         let mut bytes = 0u64;
         let mut seen = std::collections::BTreeSet::new();
+        let mut affected_nodes = BTreeSet::new();
         for id in selected {
             if !seen.insert(id.as_str()) {
+                continue;
+            }
+            if !listed_ids.contains(id.as_str()) {
                 continue;
             }
             if cancel.is_cancelled() {
                 if !purged.is_empty() {
                     self.emit_trash_changed(semantic);
                 }
+                self.emit_candidate_events_for_nodes(
+                    workspace,
+                    semantic,
+                    &project,
+                    &affected_nodes,
+                )
+                .await;
                 return Err(app_error("app.cancelled"));
             }
             let Some(stored) = stored.iter().find(|stored| stored.entry.id() == id) else {
@@ -990,11 +1352,47 @@ impl AppHandle {
                 retained.push(id.clone());
                 continue;
             }
+            let affected_node = match remove_semantic_candidate_for_purge(
+                workspace,
+                semantic,
+                &stored.entry,
+                cancel,
+            )
+            .await
+            {
+                Ok(node) => node,
+                Err(error) => {
+                    if !purged.is_empty() {
+                        self.emit_trash_changed(semantic);
+                    }
+                    self.emit_candidate_events_for_nodes(
+                        workspace,
+                        semantic,
+                        &project,
+                        &affected_nodes,
+                    )
+                    .await;
+                    return Err(error);
+                }
+            };
             if let Err(error) = remove_trash_entry(workspace, stored, cancel).await {
+                if let Some(node) = affected_node {
+                    affected_nodes.insert(node);
+                }
                 if !purged.is_empty() {
                     self.emit_trash_changed(semantic);
                 }
+                self.emit_candidate_events_for_nodes(
+                    workspace,
+                    semantic,
+                    &project,
+                    &affected_nodes,
+                )
+                .await;
                 return Err(error);
+            }
+            if let Some(node) = affected_node {
+                affected_nodes.insert(node);
             }
             bytes = bytes.saturating_add(stored.entry.size());
             purged.push(id.clone());
@@ -1007,6 +1405,7 @@ impl AppHandle {
             );
             self.emit_trash_changed(semantic);
         }
+        self.emit_candidate_events_for_nodes(workspace, semantic, &project, &affected_nodes).await;
         Ok(TrashReport {
             purged,
             retained,
@@ -1024,7 +1423,7 @@ impl AppHandle {
         if journal_pending(workspace).await? {
             return Err(app_error("app.media_reference_pending"));
         }
-        let page = load_trash_page(workspace, &cancel).await?;
+        let page = load_trash_page(workspace, semantic, &cancel).await?;
         let now = Utc::now();
         let expired = page
             .entries()
@@ -1041,14 +1440,23 @@ impl AppHandle {
         }
         let (references, active_inputs) = reference_guard(workspace, semantic, &cancel).await?;
         let stored = stored_trash_entries(workspace, &cancel).await?;
+        let project = semantic.project_id();
         let mut purged = Vec::new();
         let mut retained = Vec::new();
         let mut bytes = 0u64;
+        let mut affected_nodes = BTreeSet::new();
         for id in expired {
             if cancel.is_cancelled() {
                 if !purged.is_empty() {
                     self.emit_trash_changed(semantic);
                 }
+                self.emit_candidate_events_for_nodes(
+                    workspace,
+                    semantic,
+                    &project,
+                    &affected_nodes,
+                )
+                .await;
                 return Err(app_error("app.cancelled"));
             }
             let Some(stored) = stored.iter().find(|stored| stored.entry.id() == &id) else {
@@ -1058,18 +1466,66 @@ impl AppHandle {
                 retained.push(id);
                 continue;
             }
-            match remove_trash_entry(workspace, stored, &cancel).await {
-                Ok(()) => {
-                    bytes = bytes.saturating_add(stored.entry.size());
-                    purged.push(id);
-                }
+            let affected_node = match remove_semantic_candidate_for_purge(
+                workspace,
+                semantic,
+                &stored.entry,
+                &cancel,
+            )
+            .await
+            {
+                Ok(node) => node,
                 Err(error) if error.code().as_str() == "app.cancelled" => {
                     if !purged.is_empty() {
                         self.emit_trash_changed(semantic);
                     }
+                    self.emit_candidate_events_for_nodes(
+                        workspace,
+                        semantic,
+                        &project,
+                        &affected_nodes,
+                    )
+                    .await;
                     return Err(error);
                 }
                 Err(error) => {
+                    logging::warn!(
+                        target = %id.as_str(),
+                        error.code = %error.code(),
+                        "app.expired_project_trash_entry_purge_failed"
+                    );
+                    retained.push(id);
+                    continue;
+                }
+            };
+            match remove_trash_entry(workspace, stored, &cancel).await {
+                Ok(()) => {
+                    if let Some(node) = affected_node {
+                        affected_nodes.insert(node);
+                    }
+                    bytes = bytes.saturating_add(stored.entry.size());
+                    purged.push(id);
+                }
+                Err(error) if error.code().as_str() == "app.cancelled" => {
+                    if let Some(node) = affected_node {
+                        affected_nodes.insert(node);
+                    }
+                    if !purged.is_empty() {
+                        self.emit_trash_changed(semantic);
+                    }
+                    self.emit_candidate_events_for_nodes(
+                        workspace,
+                        semantic,
+                        &project,
+                        &affected_nodes,
+                    )
+                    .await;
+                    return Err(error);
+                }
+                Err(error) => {
+                    if let Some(node) = affected_node {
+                        affected_nodes.insert(node);
+                    }
                     logging::warn!(
                         target = %id.as_str(),
                         error.code = %error.code(),
@@ -1087,12 +1543,74 @@ impl AppHandle {
             );
             self.emit_trash_changed(semantic);
         }
+        self.emit_candidate_events_for_nodes(workspace, semantic, &project, &affected_nodes).await;
         Ok(TrashReport {
             purged,
             retained,
             bytes,
         })
     }
+
+    async fn emit_candidate_events_for_nodes(
+        &self,
+        workspace: &Workspace,
+        semantic: &Arc<crate::semantic::SemanticProject>,
+        project: &ProjectId,
+        nodes: &BTreeSet<NodeKey>,
+    ) {
+        for node in nodes {
+            crate::media_generation::emit_semantic_candidates_changed(
+                self,
+                workspace,
+                project,
+                semantic.epoch(),
+                node,
+            )
+            .await;
+        }
+    }
+}
+
+async fn remove_semantic_candidate_for_purge(
+    workspace: &Workspace,
+    semantic: &Arc<crate::semantic::SemanticProject>,
+    entry: &TrashEntry,
+    cancel: &CancellationToken,
+) -> Result<Option<NodeKey>, AppError> {
+    let project = semantic.project_id();
+    crate::media_generation::remove_semantic_candidate_for_trash_entry(
+        workspace,
+        project.as_str(),
+        entry,
+        cancel,
+    )
+    .await
+}
+
+async fn unique_output_path(
+    workspace: &Workspace,
+    file_name: &str,
+    cancel: &CancellationToken,
+) -> Result<WorkspacePath, AppError> {
+    let first = WorkspacePath::parse(&format!("media/outputs/{file_name}"))?;
+    if workspace.stat(&first).await?.is_none() {
+        return Ok(first);
+    }
+    let (stem, extension) = match file_name.rfind('.') {
+        Some(index) if index > 0 => (&file_name[..index], &file_name[index..]),
+        _ => (file_name, ""),
+    };
+    for counter in 1u32..=10_000u32 {
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        let candidate =
+            WorkspacePath::parse(&format!("media/outputs/{stem}-{counter}{extension}"))?;
+        if workspace.stat(&candidate).await?.is_none() {
+            return Ok(candidate);
+        }
+    }
+    Err(app_error("app.conflict"))
 }
 
 async fn create_trash_directories(workspace: &Workspace, id: &TrashId) -> Result<(), AppError> {
@@ -1215,6 +1733,7 @@ pub(crate) async fn stage_paths_trash(
             removed_at: Utc::now(),
             symbol: None,
             candidate: None,
+            extra: BTreeMap::new(),
         };
         let file_path = trash_file_path(&entry)?;
         let entry_path = trash_entry_path(entry.id())?;
@@ -1308,6 +1827,7 @@ pub(crate) async fn stage_entity_media_trash(
             removed_at: Utc::now(),
             symbol: None,
             candidate: None,
+            extra: BTreeMap::new(),
         };
         let file_path = trash_file_path(&entry)?;
         let entry_path = trash_entry_path(entry.id())?;
@@ -1395,5 +1915,41 @@ mod tests {
         assert!(result.is_err());
         assert!(project_dir.join("media/imports/a.png").exists());
         app.shutdown().await.expect("shutdown");
+    }
+
+    #[test]
+    fn candidate_discarded_reason_uses_camel_case_serde_tag() {
+        let encoded = serde_json::to_string(&TrashReason::CandidateDiscarded).expect("encode");
+        assert_eq!(encoded, "\"candidateDiscarded\"");
+        let decoded: TrashReason =
+            serde_json::from_str("\"candidateDiscarded\"").expect("decode");
+        assert_eq!(decoded, TrashReason::CandidateDiscarded);
+        assert_eq!(
+            serde_json::from_str::<TrashReason>("\"unexpected\"").expect("unknown reason"),
+            TrashReason::Unknown
+        );
+    }
+
+    #[test]
+    fn trash_entry_candidate_index_parses_task_and_index() {
+        let entry = TrashEntry {
+            id: TrashId::new(),
+            original_path: WorkspacePath::parse(
+                ".openflow/tasks/candidates/hero-task-2.png",
+            )
+            .expect("path"),
+            blake3: "0".repeat(64),
+            size: 1,
+            reason: TrashReason::CandidateNotAdopted,
+            removed_at: Utc::now(),
+            symbol: Some("hero".to_owned()),
+            candidate: Some("task-id:2".to_owned()),
+            extra: BTreeMap::new(),
+        };
+        assert_eq!(entry.node(), Some("hero"));
+        assert_eq!(entry.candidate_index(), Some(2));
+        let mut missing = entry.clone();
+        missing.candidate = None;
+        assert_eq!(missing.candidate_index(), None);
     }
 }
