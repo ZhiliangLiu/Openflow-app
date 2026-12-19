@@ -33,6 +33,7 @@ use crate::design::{
 };
 use crate::format;
 use crate::i18n::localize_error;
+use crate::shell::menu_and_window::OpenSettings;
 use crate::state::{AppState, AppStateEvent};
 use crate::workspace::assemble_film::AssembleFilmState;
 
@@ -257,6 +258,7 @@ pub struct AssembleFilmPanel {
     preview: Option<FilmPreviewState>,
     preview_generation: u64,
     preview_renderer: Option<Rc<PreviewRenderer>>,
+    clip_scroll: ScrollHandle,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -292,6 +294,7 @@ impl AssembleFilmPanel {
             preview: None,
             preview_generation: 0,
             preview_renderer: None,
+            clip_scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle().tab_stop(true),
             _subscriptions: subscriptions,
         }
@@ -352,7 +355,15 @@ impl AssembleFilmPanel {
             .selected_timeline()
             .map(|timeline| timeline.clips);
         if previous_selection != selection {
-            cx.notify();
+            if matches!(
+                self.preview.as_ref(),
+                Some(FilmPreviewState::Preparing { .. })
+            ) {
+                self.stop_preview(cx);
+            } else {
+                self.scroll_current_clip_into_view();
+                cx.notify();
+            }
         }
         let active = self
             .state
@@ -459,6 +470,7 @@ impl AssembleFilmPanel {
             .selected_timeline()
             .filter(|timeline| !timeline.clips.is_empty())
         else {
+            self.stop_preview(cx);
             return;
         };
         self.stop_preview(cx);
@@ -670,6 +682,7 @@ impl AssembleFilmPanel {
             subscription: Some(subscription),
             current_index,
         });
+        self.scroll_current_clip_into_view();
         cx.notify();
     }
 
@@ -739,7 +752,15 @@ impl AssembleFilmPanel {
 
     fn set_clip_selected(&mut self, node_id: &str, selected: bool, cx: &mut Context<Self>) {
         if self.state.set_clip_selected(node_id, selected) {
-            cx.notify();
+            if matches!(
+                self.preview.as_ref(),
+                Some(FilmPreviewState::Preparing { .. })
+            ) {
+                self.stop_preview(cx);
+            } else {
+                self.scroll_current_clip_into_view();
+                cx.notify();
+            }
         }
     }
 
@@ -765,6 +786,7 @@ impl AssembleFilmPanel {
         if let Some(FilmPreviewState::Fallback(preview)) = self.preview.as_mut() {
             preview.index = index;
         }
+        self.scroll_current_clip_into_view();
         self.preview_generation = self.preview_generation.wrapping_add(1);
         let generation = self.preview_generation;
         let app_handle = self.app_state.read(cx).handle().clone();
@@ -919,6 +941,7 @@ impl AssembleFilmPanel {
                 {
                     *current_index = next_index;
                 }
+                self.scroll_current_clip_into_view();
                 cx.notify();
             }
             return;
@@ -971,7 +994,38 @@ impl AssembleFilmPanel {
         if let Some(FilmPreviewState::Ready { current_index, .. }) = self.preview.as_mut() {
             *current_index = index;
         }
+        self.scroll_current_clip_into_view();
         cx.notify();
+    }
+
+    fn scroll_current_clip_into_view(&self) {
+        let node_id = match self.preview.as_ref() {
+            Some(FilmPreviewState::Ready {
+                timeline,
+                current_index,
+                ..
+            }) => timeline
+                .clips
+                .get(*current_index)
+                .map(|clip| clip.node_id.as_str()),
+            Some(FilmPreviewState::Fallback(preview)) => preview
+                .clips
+                .get(preview.index)
+                .map(|clip| clip.node_id.as_str()),
+            _ => None,
+        };
+        let Some(node_id) = node_id else {
+            return;
+        };
+        let Some(index) = self.state.timeline.as_ref().and_then(|timeline| {
+            timeline
+                .clips
+                .iter()
+                .position(|clip| clip.node_id == node_id)
+        }) else {
+            return;
+        };
+        self.clip_scroll.scroll_to_item(index);
     }
 
     fn preview_clip_start(&self, node_id: &str) -> Option<u64> {
@@ -1089,7 +1143,7 @@ impl AssembleFilmPanel {
         timeline: &FilmTimeline,
         frames: &FilmFrames,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Vec<AnyElement> {
         let theme = cx.global::<AppTheme>();
         let space = theme.style.space.clone();
         let current_node_id = match self.preview.as_ref() {
@@ -1107,7 +1161,7 @@ impl AssembleFilmPanel {
                 .map(|clip| clip.node_id.clone()),
             _ => None,
         };
-        let mut list = v_flex().w_full().gap(space.control_gap);
+        let mut rows = Vec::with_capacity(timeline.clips.len());
         for clip in &timeline.clips {
             let selected = self.state.is_clip_selected(&clip.node_id);
             let current = current_node_id.as_deref() == Some(clip.node_id.as_str());
@@ -1209,9 +1263,9 @@ impl AssembleFilmPanel {
                     .child(clip.title.clone()),
                 );
             }
-            list = list.child(row);
+            rows.push(row.into_any_element());
         }
-        list.into_any_element()
+        rows
     }
 
     fn render_stale_banner(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1413,18 +1467,21 @@ impl AssembleFilmPanel {
                     .child(preview_frame(player_area))
                     .child(caption(caption_text, cx))
                     .child(
-                        typography(
-                            div()
-                                .id("assemble-film-preview-ffmpeg-fallback")
-                                .test_support(),
-                            TypographyRole::Caption,
-                            ControlSize::Small,
-                            cx,
+                        InlineAlert::new(
+                            "assemble-film-preview-ffmpeg-fallback",
+                            SharedString::from(
+                                t!("assemble_film.preview.ffmpeg_fallback").into_owned(),
+                            ),
                         )
-                        .text_color(theme.colors.text.secondary)
-                        .child(
-                            t!("assemble_film.preview.ffmpeg_fallback")
-                                .to_string(),
+                        .tone(StatusTone::Info)
+                        .action(
+                            action_button("assemble-film-preview-open-settings", true, cx)
+                                .label(t!("shell.action.open_settings").to_string())
+                                .outline()
+                                .with_size(ControlSize::Small)
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(OpenSettings), cx);
+                                }),
                         ),
                     );
                 if stale {
@@ -1635,18 +1692,28 @@ impl Render for AssembleFilmPanel {
                 .into_any_element()
             }
             Some(timeline) => {
-                let mut content = v_flex().w_full().gap(space.control_gap);
-                if !timeline.clips.is_empty() {
-                    content = content.child(self.render_clips(timeline, &frames, cx));
+                let mut region = ScrollRegion::new("assemble-film-scroll")
+                    .scroll_handle(self.clip_scroll.clone());
+                let rows = self.render_clips(timeline, &frames, cx);
+                let row_count = rows.len();
+                for (index, row) in rows.into_iter().enumerate() {
+                    let wrapper = div().w_full().child(row);
+                    let wrapper = if index + 1 < row_count || !timeline.missing_video.is_empty() {
+                        wrapper.pb(space.control_gap)
+                    } else {
+                        wrapper
+                    };
+                    region = region.child(wrapper);
                 }
                 if !timeline.missing_video.is_empty() {
-                    content = content.child(Surface::new().variant(SurfaceVariant::Inset).padding(space.control_gap).child(
-                        self.render_missing_video(timeline, cx),
-                    ));
+                    region = region.child(
+                        Surface::new()
+                            .variant(SurfaceVariant::Inset)
+                            .padding(space.control_gap)
+                            .child(self.render_missing_video(timeline, cx)),
+                    );
                 }
-                ScrollRegion::new("assemble-film-scroll")
-                    .child(content)
-                    .into_any_element()
+                region.into_any_element()
             }
         };
 

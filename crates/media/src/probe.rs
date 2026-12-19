@@ -472,12 +472,23 @@ fn preview_dimensions(width: u32, height: u32) -> (u32, u32) {
     )
 }
 
-fn parse_render_progress_line(line: &str) -> Option<u64> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RenderProgressLine {
+    Time(u64),
+    End,
+}
+
+fn parse_render_progress_line(line: &str) -> Option<RenderProgressLine> {
     let (key, value) = line.trim().split_once('=')?;
-    if key != "out_time_us" && key != "out_time_ms" {
-        return None;
+    match key {
+        "out_time_us" | "out_time_ms" => value
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .map(RenderProgressLine::Time),
+        "progress" if value.trim() == "end" => Some(RenderProgressLine::End),
+        _ => None,
     }
-    value.trim().parse::<u64>().ok()
 }
 
 fn read_render_progress(
@@ -499,10 +510,13 @@ fn read_render_progress(
                 break;
             }
         };
-        let Some(time_us) = parse_render_progress_line(&line) else {
-            continue;
+        let fraction = match parse_render_progress_line(&line) {
+            Some(RenderProgressLine::Time(time_us)) => {
+                (time_us as f64 / total_us as f64).clamp(0.0, 1.0) as f32
+            }
+            Some(RenderProgressLine::End) => 1.0,
+            None => continue,
         };
-        let fraction = (time_us as f64 / total_us as f64).clamp(0.0, 1.0) as f32;
         if fraction > last_fraction {
             last_fraction = fraction;
             progress(fraction);
@@ -844,15 +858,88 @@ mod tests {
     fn parses_ffmpeg_progress_time_lines_in_microseconds() {
         assert_eq!(
             parse_render_progress_line("out_time_us=1500000"),
-            Some(1_500_000)
+            Some(RenderProgressLine::Time(1_500_000))
         );
         assert_eq!(
             parse_render_progress_line("out_time_ms=750000"),
-            Some(750_000)
+            Some(RenderProgressLine::Time(750_000))
         );
         assert_eq!(parse_render_progress_line("out_time_us=N/A"), None);
+        assert_eq!(
+            parse_render_progress_line("progress=end"),
+            Some(RenderProgressLine::End)
+        );
         assert_eq!(parse_render_progress_line("progress=continue"), None);
         assert_eq!(parse_render_progress_line("frame=42"), None);
+    }
+
+    #[test]
+    fn preview_progress_reaches_completion_on_end_line() {
+        let reported = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorder = reported.clone();
+        let progress: Arc<dyn Fn(f32) + Send + Sync> = Arc::new(move |fraction| {
+            recorder
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push(fraction);
+        });
+        read_render_progress(
+            b"out_time_us=500000\nprogress=continue\nprogress=end\n".as_slice(),
+            1000,
+            progress,
+        );
+        let reported = reported
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        assert_eq!(reported.first().copied(), Some(0.5));
+        assert_eq!(reported.last().copied(), Some(1.0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelled_preview_render_stops_the_child_and_removes_partial_output() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let script = temp.path().join("fake-ffmpeg.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nfor arg in \"$@\"; do out=\"$arg\"; done\nprintf 'out_time_us=500000\\nprogress=continue\\n'\nprintf 'partial' > \"$out\"\nexec sleep 30\n",
+        )
+        .expect("script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("permissions");
+        let output = temp.path().join("preview.mp4");
+        let cancel = CancellationToken::new();
+        let cancel_thread = cancel.clone();
+        let renderer = FfmpegRenderer::new(script, temp.path().join("missing-ffprobe"));
+        let output_thread = output.clone();
+        let render = thread::spawn(move || {
+            renderer.render_assembled_film(
+                &[video_segment("shot_01.mp4", 1000, ConcatAudio::Silence)],
+                1280,
+                720,
+                24,
+                &output_thread,
+                AssembledFilmProfile::Preview,
+                &cancel_thread,
+                Arc::new(|_: f32| {}),
+            )
+        });
+        let started = Instant::now();
+        while !output.exists() && started.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(output.exists(), "fake ffmpeg did not create partial output");
+        thread::sleep(Duration::from_millis(100));
+        cancel.cancel();
+        let result = render.join().expect("render thread");
+        assert_eq!(
+            result.expect_err("cancelled render"),
+            MediaProbeError::Cancelled
+        );
+        assert!(!output.exists());
     }
 
     #[test]

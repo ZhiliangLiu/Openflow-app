@@ -388,6 +388,12 @@ fn assemble_film_preview_row_click_seeks_to_clip_start_and_keeps_selection(
         .expect("preview playback session");
     fake.complete_open(session, Ok(video_metadata(Duration::from_secs(8))));
     draw_window(&mut window);
+    fake.advance(Duration::from_millis(3500));
+    draw_window(&mut window);
+    window.update(|window, _| {
+        assert_eq!(window.find("assemble-film-clip-shot_b").selected(), Some(true));
+        assert_ne!(window.find("assemble-film-clip-shot_a").selected(), Some(true));
+    });
     window.update(|window, cx| {
         window.click("assemble-film-clip-shot_b", cx);
     });
@@ -402,6 +408,7 @@ fn assemble_film_preview_row_click_seeks_to_clip_start_and_keeps_selection(
     let selected = window.update(|_, cx| panel.read(cx).state().is_clip_selected("shot_b"));
     assert!(selected);
     window.update(|window, _| {
+        assert_eq!(window.find("assemble-film-clip-shot_b").selected(), Some(true));
         assert!(window.try_find("assemble-film-preview-stale").is_none());
         assert!(window.try_find("assemble-film-preview-caption").is_some());
     });
@@ -475,6 +482,38 @@ fn assemble_film_preview_cancel_returns_to_idle(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn assemble_film_preview_selection_change_while_preparing_cancels_render(
+    cx: &mut TestAppContext,
+) {
+    let _locale_guard = ui::i18n::scope_locale(ui::i18n::LocalePreference::En, None);
+    install_test_theme(cx);
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let (panel, mut window) =
+        open_preview_panel(cx, handle, preview_timeline(), pending_renderer());
+    window.update(|window, cx| {
+        window.click("assemble-film-preview", cx);
+    });
+    draw_window(&mut window);
+    wait_until(&runtime, &mut window, "preparing preview", |window| {
+        window.try_find("assemble-film-preview-cancel").is_some()
+    });
+    window.update(|window, cx| {
+        window.click("assemble-film-clip-check-shot_b", cx);
+    });
+    draw_window(&mut window);
+    let selected = window.update(|_, cx| panel.read(cx).state().is_clip_selected("shot_b"));
+    assert!(!selected);
+    window.update(|window, _| {
+        assert!(window.try_find("assemble-film-preview-cancel").is_none());
+        assert!(window.try_find("assemble-film-preview-preparing").is_none());
+    });
+    assert!(!preview_playback_active(&mut window));
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
 fn assemble_film_preview_capability_unavailable_falls_back_to_clip_preview(
     cx: &mut TestAppContext,
 ) {
@@ -512,6 +551,11 @@ fn assemble_film_preview_capability_unavailable_falls_back_to_clip_preview(
         assert!(
             window
                 .try_find("assemble-film-preview-ffmpeg-fallback")
+                .is_some()
+        );
+        assert!(
+            window
+                .try_find("assemble-film-preview-open-settings")
                 .is_some()
         );
         assert!(window.try_find("assemble-film-preview-error").is_none());

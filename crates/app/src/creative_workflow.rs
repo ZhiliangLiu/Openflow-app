@@ -1,6 +1,6 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Local};
 use media::probe::{
@@ -253,34 +253,61 @@ impl AppHandle {
             }
             let durations = if clip_durations.iter().any(Option::is_none) {
                 let settings = self.settings().await.ok();
-                let tools = crate::media_generation::resolve_ffmpeg_tools(
+                match crate::media_generation::resolve_ffmpeg_tools(
                     settings.as_ref().map(crate::Settings::values),
-                )
-                .ok_or_else(|| app_error("media.capability_unavailable"))?;
-                let probe_segments = segments;
-                let probe_durations = clip_durations;
-                let probe_cancel = cancel.clone();
-                self.on_runtime(async move {
-                    tokio::task::spawn_blocking(move || {
-                        let renderer = FfmpegRenderer::new(tools.ffmpeg, tools.ffprobe);
-                        resolve_preview_durations(
-                            Some(&renderer),
-                            &probe_segments,
-                            &probe_durations,
-                            &probe_cancel,
-                        )
-                    })
-                    .await
-                    .map_err(|_| app_error("media.render_failed"))?
-                })
-                .await?
+                ) {
+                    Some(tools) => {
+                        let probe_segments = segments;
+                        let probe_durations = clip_durations;
+                        let probe_cancel = cancel.clone();
+                        let probe = self
+                            .on_runtime(async move {
+                                tokio::task::spawn_blocking(move || {
+                                    let renderer =
+                                        FfmpegRenderer::new(tools.ffmpeg, tools.ffprobe);
+                                    resolve_preview_durations(
+                                        Some(&renderer),
+                                        &probe_segments,
+                                        &probe_durations,
+                                        &probe_cancel,
+                                    )
+                                })
+                                .await
+                                .map_err(|_| app_error("media.render_failed"))?
+                            })
+                            .await;
+                        match probe {
+                            Ok(durations) => Some(durations),
+                            Err(error) if error.code().as_str() == "app.cancelled" => {
+                                return Err(error);
+                            }
+                            Err(_) => None,
+                        }
+                    }
+                    None => None,
+                }
             } else {
-                resolve_preview_durations(None, &segments, &clip_durations, cancel)?
+                Some(resolve_preview_durations(
+                    None,
+                    &segments,
+                    &clip_durations,
+                    cancel,
+                )?)
             };
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
             let Some(path) = film_preview_cached_path(&cache_directory, &key) else {
                 return Err(app_error("media.render_failed"));
             };
-            return Ok(cached_film_preview_result(path, &durations, &progress));
+            mark_film_preview_used(&path);
+            return Ok(match durations {
+                Some(durations) => cached_film_preview_result(path, &durations, &progress),
+                None => {
+                    logging::debug!(state = "degraded", "film preview markers unavailable");
+                    cached_film_preview_without_markers(path, timeline.total_duration_ms, &progress)
+                }
+            });
         }
 
         let settings = self.settings().await.ok();
@@ -335,6 +362,10 @@ impl AppHandle {
                 return Err(error);
             }
         };
+        if cancel.is_cancelled() {
+            discard_render_temp(&workspace, &temp_name).await;
+            return Err(app_error("app.cancelled"));
+        }
         match workspace
             .rename(&temp_workspace_path, &final_workspace_path)
             .await
@@ -348,8 +379,13 @@ impl AppHandle {
                 return Err(error.into());
             }
         }
-        if let Err(error) =
-            evict_film_previews(&cache_directory, &workspace, FILM_PREVIEW_CACHE_KEEP).await
+        if let Err(error) = evict_film_previews(
+            &cache_directory,
+            &workspace,
+            FILM_PREVIEW_CACHE_KEEP,
+            Some(&final_name),
+        )
+        .await
         {
             logging::warn!(
                 error.code = %error.code(),
@@ -372,7 +408,7 @@ fn film_preview_key(root: &Path, timeline: &FilmTimeline) -> Result<String, AppE
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
         clips.push(FilmPreviewClipFingerprint {
-            visual_path: clip.visual_path.clone(),
+            visual_path: resolved.to_string_lossy().into_owned(),
             size_bytes: metadata.len(),
             modified_seconds: modified.as_secs(),
             modified_nanos: modified.subsec_nanos(),
@@ -449,6 +485,29 @@ fn cached_film_preview_result(
     film_preview_file(path, durations_ms)
 }
 
+fn cached_film_preview_without_markers(
+    path: PathBuf,
+    total_ms: u64,
+    progress: &Arc<dyn Fn(f32) + Send + Sync>,
+) -> FilmPreviewFile {
+    progress(1.0);
+    FilmPreviewFile::new(path, Vec::new(), total_ms)
+}
+
+fn mark_film_preview_used(path: &Path) {
+    let touched = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(SystemTime::now()));
+    if let Err(error) = touched {
+        logging::debug!(
+            state = "degraded",
+            reason = %error,
+            "film preview cache touch failed"
+        );
+    }
+}
+
 fn resolve_preview_durations(
     renderer: Option<&FfmpegRenderer>,
     segments: &[ConcatSegment],
@@ -475,7 +534,11 @@ fn resolve_preview_durations(
     Ok(durations)
 }
 
-fn film_preview_evictions(entries: &[(String, u64)], keep: usize) -> Vec<String> {
+fn film_preview_evictions(
+    entries: &[(String, u128)],
+    keep: usize,
+    protected: Option<&str>,
+) -> Vec<String> {
     let mut ordered = entries.to_vec();
     ordered.sort_by(|left, right| {
         right
@@ -487,6 +550,7 @@ fn film_preview_evictions(entries: &[(String, u64)], keep: usize) -> Vec<String>
         .into_iter()
         .skip(keep)
         .map(|(name, _)| name)
+        .filter(|name| Some(name.as_str()) != protected)
         .collect()
 }
 
@@ -494,6 +558,7 @@ async fn evict_film_previews(
     directory: &Path,
     workspace: &Workspace,
     keep: usize,
+    protected: Option<&str>,
 ) -> Result<usize, AppError> {
     let mut entries = Vec::new();
     let mut reader = tokio::fs::read_dir(directory)
@@ -521,11 +586,11 @@ async fn evict_film_previews(
             .modified()
             .ok()
             .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map(|duration| duration.as_millis() as u64)
+            .map(|duration| duration.as_nanos())
             .unwrap_or_default();
         entries.push((name, modified));
     }
-    let stale = film_preview_evictions(&entries, keep);
+    let stale = film_preview_evictions(&entries, keep, protected);
     let mut removed = 0usize;
     for name in stale {
         let Ok(path) = WorkspacePath::parse(&name) else {
@@ -601,7 +666,7 @@ async fn discard_render_temp(workspace: &Workspace, relative: &str) {
             if let Err(error) = workspace.remove(target.confirmed_by_user()).await {
                 logging::warn!(
                     state = "degraded",
-                    reason = ?error,
+                    error.code = %error.code(),
                     "app.assemble_film_temporary_cleanup_failed"
                 );
             }
@@ -610,7 +675,7 @@ async fn discard_render_temp(workspace: &Workspace, relative: &str) {
         Err(error) => {
             logging::warn!(
                 state = "degraded",
-                reason = ?error,
+                error.code = %error.code(),
                 "app.assemble_film_temporary_inspection_failed"
             );
         }
@@ -870,6 +935,15 @@ mod tests {
                 &[first.clone(), second.clone()]
             )
         );
+        assert_ne!(
+            base,
+            film_preview_cache_key(1920, 1080, 30, &[first.clone(), second.clone()])
+        );
+        let changed_path = preview_fingerprint("media/c.mp4", 20, 200, Some(2000));
+        assert_ne!(
+            base,
+            film_preview_cache_key(1920, 1080, 24, &[first.clone(), changed_path])
+        );
         let changed_size = preview_fingerprint("media/b.mp4", 21, 200, Some(2000));
         assert_ne!(
             base,
@@ -884,6 +958,11 @@ mod tests {
         assert_ne!(
             base,
             film_preview_cache_key(1920, 1080, 24, &[first.clone(), changed_duration])
+        );
+        let unknown_duration = preview_fingerprint("media/b.mp4", 20, 200, None);
+        assert_ne!(
+            base,
+            film_preview_cache_key(1920, 1080, 24, &[first.clone(), unknown_duration])
         );
     }
 
@@ -952,8 +1031,60 @@ mod tests {
             ("second.mp4".to_owned(), 40),
             ("older.mp4".to_owned(), 20),
         ];
-        let stale = film_preview_evictions(&entries, 3);
+        let stale = film_preview_evictions(&entries, 3, None);
         assert_eq!(stale, vec!["older.mp4".to_owned(), "oldest.mp4".to_owned()]);
+        let protected = film_preview_evictions(&entries, 3, Some("oldest.mp4"));
+        assert_eq!(protected, vec!["older.mp4".to_owned()]);
+        let newest_protected = film_preview_evictions(&entries, 3, Some("newest.mp4"));
+        assert_eq!(
+            newest_protected,
+            vec!["older.mp4".to_owned(), "oldest.mp4".to_owned()]
+        );
+    }
+
+    #[test]
+    fn cached_preview_without_markers_still_reports_progress() {
+        let reported = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorder = reported.clone();
+        let progress: Arc<dyn Fn(f32) + Send + Sync> = Arc::new(move |fraction| {
+            recorder
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push(fraction);
+        });
+        let preview = cached_film_preview_without_markers(
+            PathBuf::from("cached.mp4"),
+            4_200,
+            &progress,
+        );
+        assert!(preview.clip_starts_ms.is_empty());
+        assert_eq!(preview.total_ms, 4_200);
+        assert_eq!(
+            *reported
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()),
+            vec![1.0]
+        );
+    }
+
+    #[test]
+    fn film_preview_cache_touch_marks_the_file_recently_used() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("preview.mp4");
+        std::fs::write(&path, b"preview").expect("preview");
+        let old_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("open preview")
+            .set_modified(old_time)
+            .expect("old modified time");
+        mark_film_preview_used(&path);
+        let modified = std::fs::metadata(&path)
+            .expect("preview metadata")
+            .modified()
+            .expect("preview modified time");
+        assert!(modified > old_time);
     }
 
     #[test]
