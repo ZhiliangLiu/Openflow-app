@@ -224,7 +224,7 @@ A title card is a regular `<video-gen>` node whose asset is the node's `Text on 
 
 Selecting a title-card node opens a focused layout in the `Inspector`:
 
-- **Preview frame**: A live preview at the node's aspect ratio renders the first second (or the middle of shorter clips). It refreshes after changes to the text, parameters, or background image. While rendering, the previous frame stays visible dimmed with a small spinner; superseded requests are cancelled. If FFmpeg or a required font or filter is unavailable, the frame explains the problem, offers `Retry`, and adds `Open Settings` when FFmpeg or font settings may resolve it.
+- **Preview frame**: A live preview at the node's aspect ratio renders the first second (or the middle of shorter clips). When no explicit `Aspect ratio` is set, the node uses the project canvas aspect ratio. It refreshes after changes to the text, parameters, or background image. While rendering, the previous frame stays visible dimmed with a small spinner; superseded requests are cancelled. If FFmpeg or a required font or filter is unavailable, the frame explains the problem, offers `Retry`, and adds `Open Settings` when FFmpeg or font settings may resolve it.
 - **Grouped parameters**: Instead of one flat schema list, title-card settings are grouped as `Text`, `Picture`, `Timing`, and `Output`. Short choices use segmented controls, colors use swatches with a hex field, and seconds use compact number fields with an `s` suffix.
 
 | Group | Control | Options or default |
@@ -243,7 +243,7 @@ Selecting a title-card node opens a focused layout in the `Inspector`:
 | `Picture` | `Motion` | `Still` (default), `Push in`, `Pull out`, `Pan left`, `Pan right` |
 | `Timing` | `Duration` | `5` s default, 0.5–60 s |
 | `Timing` | `Fade in` / `Fade out` | `0.5` s each by default, 0–3 s |
-| `Output` | `Aspect ratio` | `16:9` (default), `9:16`, `1:1`, `4:3`, `21:9` |
+| `Output` | `Aspect ratio` | Canvas aspect ratio when unset (fallback `16:9`), `9:16`, `1:1`, `4:3`, `21:9` |
 | `Output` | `Resolution` | `720p`, `1080p` (default), `4K` |
 | `Output` | `Frame rate` | `24 fps` (default), `25 fps`, `30 fps` |
 

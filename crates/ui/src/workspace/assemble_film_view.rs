@@ -848,6 +848,7 @@ impl AssembleFilmPanel {
                 )
                 .with_size(ControlSize::Small)
                 .tooltip(insert_label)
+                .reveal_on_hover(group_id.clone())
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(AssembleFilmEvent::InsertTitleCardAfter(
                         plus_node_id.clone(),
@@ -859,8 +860,6 @@ impl AssembleFilmPanel {
                         .min_w_0()
                         .justify_center()
                         .py(space.field_detail_gap)
-                        .opacity(theme.style.disabled_opacity())
-                        .group_hover(group_id, |style| style.opacity(1.))
                         .child(plus),
                 );
             }

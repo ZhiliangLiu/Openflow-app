@@ -1,4 +1,5 @@
 use std::collections::{HashSet, VecDeque};
+use std::future::Future;
 
 use project_model::{FilmTimeline, SemanticSnapshot, SymbolId};
 
@@ -82,6 +83,100 @@ pub fn title_card_placement(
         x += STEP;
     }
     (x, y)
+}
+
+pub async fn relink_sequence_successors(
+    handle: &app::AppHandle,
+    successors: &[(app::NodeKey, String)],
+    new_address: &str,
+) -> Result<(), app::AppError> {
+    if successors.is_empty() {
+        return Ok(());
+    }
+    let bindings = successors
+        .iter()
+        .map(|(key, _)| {
+            app::SemanticInputBindingRequest::new(
+                key.clone(),
+                "sequence".to_owned(),
+                new_address.to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let removals = successors
+        .iter()
+        .map(|(key, old_target)| {
+            app::SemanticInputRemoval::new(
+                key.clone(),
+                vec!["sequence".to_owned()],
+                old_target.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let rollback = successors
+        .iter()
+        .map(|(key, _)| {
+            app::SemanticInputRemoval::new(
+                key.clone(),
+                vec!["sequence".to_owned()],
+                new_address.to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let bind_handle = handle.clone();
+    let remove_handle = handle.clone();
+    relink_sequence_steps(
+        bindings,
+        removals,
+        rollback,
+        move |bindings| {
+            let handle = bind_handle.clone();
+            async move {
+                handle
+                    .bind_semantic_generation_inputs(bindings, Default::default())
+                    .await
+                    .map(|_| ())
+            }
+        },
+        move |removals| {
+            let handle = remove_handle.clone();
+            async move {
+                handle
+                    .remove_semantic_generation_inputs(removals, Default::default())
+                    .await
+                    .map(|_| ())
+            }
+        },
+    )
+    .await
+}
+
+async fn relink_sequence_steps<Bind, BindFuture, Remove, RemoveFuture>(
+    bindings: Vec<app::SemanticInputBindingRequest>,
+    removals: Vec<app::SemanticInputRemoval>,
+    rollback: Vec<app::SemanticInputRemoval>,
+    bind: Bind,
+    mut remove: Remove,
+) -> Result<(), app::AppError>
+where
+    Bind: FnOnce(Vec<app::SemanticInputBindingRequest>) -> BindFuture,
+    BindFuture: Future<Output = Result<(), app::AppError>>,
+    Remove: FnMut(Vec<app::SemanticInputRemoval>) -> RemoveFuture,
+    RemoveFuture: Future<Output = Result<(), app::AppError>>,
+{
+    bind(bindings).await?;
+    match remove(removals).await {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            if let Err(rollback_error) = remove(rollback).await {
+                logging::debug!(
+                    error.code = %rollback_error.code().as_str(),
+                    "assemble film title card relink rollback failed"
+                );
+            }
+            Err(error)
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -235,5 +330,102 @@ mod tests {
             &[(80.0, 80.0, 320.0, 240.0), (560.0, 80.0, 320.0, 240.0)],
         );
         assert_eq!(placed, (920.0, 80.0));
+    }
+
+    fn sequence_successor() -> app::NodeKey {
+        app::NodeKey::new(
+            app::SymbolScope::Canvas(app::SymbolId::parse("main").expect("canvas")),
+            app::SymbolId::parse("shot_b").expect("node"),
+        )
+    }
+
+    fn relink_error() -> app::AppError {
+        app::AppError::builder(app::ErrorCode::from_static("media.render_failed")).build()
+    }
+
+    #[test]
+    fn relink_rolls_back_new_sequence_links_when_old_removal_fails() {
+        use std::cell::RefCell;
+        use std::future::ready;
+        use std::rc::Rc;
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let bind_calls = calls.clone();
+        let remove_calls = calls.clone();
+        let mut remove_attempts = 0usize;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let result = runtime.block_on(super::relink_sequence_steps(
+            vec![app::SemanticInputBindingRequest::new(
+                sequence_successor(),
+                "sequence",
+                "title_card",
+            )],
+            vec![app::SemanticInputRemoval::new(
+                sequence_successor(),
+                vec!["sequence".to_owned()],
+                "shot_a",
+            )],
+            vec![app::SemanticInputRemoval::new(
+                sequence_successor(),
+                vec!["sequence".to_owned()],
+                "title_card",
+            )],
+            move |_| {
+                bind_calls.borrow_mut().push("bind");
+                ready(Ok::<(), app::AppError>(()))
+            },
+            move |_| {
+                remove_attempts += 1;
+                remove_calls.borrow_mut().push(if remove_attempts == 1 {
+                    "remove-old"
+                } else {
+                    "rollback-new"
+                });
+                if remove_attempts == 1 {
+                    ready(Err::<(), app::AppError>(relink_error()))
+                } else {
+                    ready(Ok::<(), app::AppError>(()))
+                }
+            },
+        ));
+        assert!(result.is_err());
+        assert_eq!(*calls.borrow(), vec!["bind", "remove-old", "rollback-new"]);
+    }
+
+    #[test]
+    fn relink_bind_failure_leaves_existing_links_untouched() {
+        use std::cell::Cell;
+        use std::future::ready;
+        use std::rc::Rc;
+        let removed = Rc::new(Cell::new(false));
+        let remove_flag = removed.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let result = runtime.block_on(super::relink_sequence_steps(
+            vec![app::SemanticInputBindingRequest::new(
+                sequence_successor(),
+                "sequence",
+                "missing_card",
+            )],
+            vec![app::SemanticInputRemoval::new(
+                sequence_successor(),
+                vec!["sequence".to_owned()],
+                "shot_a",
+            )],
+            vec![app::SemanticInputRemoval::new(
+                sequence_successor(),
+                vec!["sequence".to_owned()],
+                "missing_card",
+            )],
+            move |_| ready(Err::<(), app::AppError>(relink_error())),
+            move |_| {
+                remove_flag.set(true);
+                ready(Ok::<(), app::AppError>(()))
+            },
+        ));
+        assert!(result.is_err());
+        assert!(!removed.get());
     }
 }

@@ -2,6 +2,12 @@ _version: 2
 title_card.node_name:
   en: 'Title card'
   zh-CN: '静帧字幕卡'
+title_card.provider_name:
+  en: 'Openflow Local'
+  zh-CN: 'Openflow 本地合成'
+title_card.model_name:
+  en: 'Title card'
+  zh-CN: '静帧字幕卡'
 title_card.action.render:
   en: 'Render'
   zh-CN: '渲染'

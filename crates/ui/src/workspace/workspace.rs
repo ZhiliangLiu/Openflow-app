@@ -4273,43 +4273,17 @@ impl WorkspaceShell {
                 }
             };
             let new_address = receipt.id().as_str().to_owned();
-            let mut relink_error = None;
-            if !successors.is_empty() {
-                let removals = successors
-                    .iter()
-                    .map(|(key, old_target)| {
-                        app::SemanticInputRemoval::new(
-                            key.clone(),
-                            vec!["sequence".to_owned()],
-                            old_target.clone(),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                let bindings = successors
-                    .into_iter()
-                    .map(|(key, _)| {
-                        app::SemanticInputBindingRequest::new(
-                            key,
-                            "sequence".to_owned(),
-                            new_address.clone(),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                let relink_result: Result<(), app::AppError> =
-                    match handle
-                        .remove_semantic_generation_inputs(removals, Default::default())
-                        .await
-                    {
-                        Ok(_) => handle
-                            .bind_semantic_generation_inputs(bindings, Default::default())
-                            .await
-                            .map(|_| ()),
-                        Err(error) => Err(error),
-                    };
-                if let Err(error) = relink_result {
-                    relink_error = Some(error);
-                }
-            }
+            let relink_error = if successors.is_empty() {
+                None
+            } else {
+                crate::workspace::assemble_film::relink_sequence_successors(
+                    &handle,
+                    &successors,
+                    &new_address,
+                )
+                .await
+                .err()
+            };
             let reloaded = handle.open_semantic_canvas(&canvas_path).await.ok();
             if let Err(report) = this.update_in(cx, |workspace, window, cx| {
                 if workspace.active_project_key != expected_project {

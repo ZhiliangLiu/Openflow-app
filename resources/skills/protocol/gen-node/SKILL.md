@@ -76,7 +76,7 @@ Saving a generated result back to an entity is always an explicit user action (S
 </video-gen>
 ```
 
-Local title cards (`openflow-local` / `title-card`) are always available free of charge, use literal `<prompt>` text with no `@{...}` references, and accept at most one `first-frame` background image. Their parameter keys keep underscores (`font_size`, `text_color`, `text_style`, `background_color`, `fade_in`, `fade_out`, `text_fade`); see [video-prompting · Local title cards](../../video-prompting/SKILL.md#local-title-cards) for all parameter keys, defaults, and examples.
+Local title cards (`openflow-local` / `title-card`) are always available free of charge, use literal `<prompt>` text with no `@{...}` references (the prompt may be empty to draw no text), and accept at most one `first-frame` background image. Their parameter keys keep underscores (`font_size`, `text_color`, `text_style`, `background_color`, `fade_in`, `fade_out`, `text_fade`); `ratio` defaults to the canvas aspect ratio when unset. See [video-prompting · Local title cards](../../video-prompting/SKILL.md#local-title-cards) for all parameter keys, defaults, and examples.
 
 For reference-sheet nodes, use `@{<entity>#desc}` (or `@{<entity>/<variant>#desc}`) in `<prompt>` instead of copying description text. For multi-segment chaining, clean handover frames, image re-anchoring, and `sequence` versus `first-frame` topologies, read [long-video-chaining](../../long-video-chaining/SKILL.md).
 

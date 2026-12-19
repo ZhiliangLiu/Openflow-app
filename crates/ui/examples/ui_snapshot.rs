@@ -68,6 +68,7 @@ const COMPACT_PANEL_MAX_WIDTH: f32 = 1100.0;
 const PRIMARY_BUTTON_OFFSET_FROM_MAIN_CENTER: (f32, f32) = (-150.0, 58.0);
 
 const SAMPLE_PROJECT_DIRECTORY: &str = "openflow-semantic-sample";
+const TITLE_CARD_PROJECT_DIRECTORY: &str = "openflow-title-card-sample";
 const SEMANTIC_SAMPLE_ENTITY: &str = r#"<entity id="linxiao" kind="character" name="林霄">
   <alias>Lin Xiao</alias>
   <summary>主角，左眉尾有一道浅疤</summary>
@@ -1326,13 +1327,6 @@ async fn prepare_semantic_sample(handle: &AppHandle, directory: &Path) -> Result
         .await?;
     handle
         .write_project_file(
-            &WorkspacePath::parse("canvases/main/nodes/title_card.xml")?,
-            SEMANTIC_SAMPLE_TITLE_CARD,
-            None,
-        )
-        .await?;
-    handle
-        .write_project_file(
             &WorkspacePath::parse(REFERENCE_DOCUMENT_FILE)?,
             REFERENCE_DOCUMENT_CONTENT,
             None,
@@ -1384,6 +1378,20 @@ async fn prepare_semantic_sample(handle: &AppHandle, directory: &Path) -> Result
                 .build()
         })?;
     }
+    handle.refresh_semantic_snapshot().await?;
+    Ok(())
+}
+
+async fn prepare_title_card_sample(handle: &AppHandle, directory: &Path) -> Result<(), AppError> {
+    prepare_semantic_sample(handle, directory).await?;
+    prepare_semantic_canvas_sample(handle).await?;
+    handle
+        .write_project_file(
+            &WorkspacePath::parse("canvases/main/nodes/title_card.xml")?,
+            SEMANTIC_SAMPLE_TITLE_CARD,
+            None,
+        )
+        .await?;
     handle.refresh_semantic_snapshot().await?;
     Ok(())
 }
@@ -1892,6 +1900,7 @@ struct SnapshotProjects<'a> {
     runtime: &'a tokio::runtime::Runtime,
     sample_directory: &'a Path,
     reference_directory: &'a Path,
+    title_card_directory: &'a Path,
 }
 
 struct CaptureEnvironment<'a> {
@@ -1995,6 +2004,19 @@ fn ensure_reference_project(projects: &SnapshotProjects<'_>) -> Result<(), Strin
         .map_err(|error| format!("failed to prepare reference project: {error:?}"))
 }
 
+fn ensure_title_card_project(projects: &SnapshotProjects<'_>) -> Result<(), String> {
+    if projects.title_card_directory.join("openflow.toml").exists() {
+        return Ok(());
+    }
+    projects
+        .runtime
+        .block_on(prepare_title_card_sample(
+            projects.handle,
+            projects.title_card_directory,
+        ))
+        .map_err(|error| format!("failed to prepare title card project: {error:?}"))
+}
+
 fn reset_snapshot_panels(shell: &Entity<AppShell>, cx: &mut HeadlessAppContext) {
     cx.update(|cx| {
         let Some(workspace) = shell.read(cx).workspace().cloned() else {
@@ -2096,22 +2118,33 @@ fn capture_route(
     cx: &mut HeadlessAppContext,
 ) -> Result<(), String> {
     let reference = is_reference_fixture(spec.fixture);
+    let title_card = spec.fixture == FixtureState::SemanticTitleCardInspector;
     let home_activity = spec.fixture == FixtureState::HomeActivity;
     let autosave = cx.update(|cx| environment.preferences.read(cx).autosave());
     if home_activity {
         environment.harness.seed_snapshot_tasks();
         resync_snapshot_state(environment.shell, cx);
     }
-    if reference {
+    if reference || title_card {
         cx.update(|cx| {
             environment.preferences.update(cx, |preferences, cx| {
                 preferences.set_autosave(false, cx);
             });
         });
+    }
+    if reference {
         ensure_reference_project(environment.projects)?;
         switch_snapshot_project(
             environment.projects,
             environment.projects.reference_directory,
+            window_handle,
+            cx,
+        )?;
+    } else if title_card {
+        ensure_title_card_project(environment.projects)?;
+        switch_snapshot_project(
+            environment.projects,
+            environment.projects.title_card_directory,
             window_handle,
             cx,
         )?;
@@ -2122,12 +2155,17 @@ fn capture_route(
         resync_snapshot_state(environment.shell, cx);
         settle(cx, FRAME_STEP_DELAY);
     }
-    if reference {
+    if reference || title_card {
         cx.update(|cx| {
             environment.preferences.update(cx, |preferences, cx| {
                 preferences.set_autosave(autosave, cx);
             });
         });
+        let project_directory = if reference {
+            environment.projects.reference_directory
+        } else {
+            environment.projects.title_card_directory
+        };
         let restored = switch_snapshot_project(
             environment.projects,
             environment.projects.sample_directory,
@@ -2141,15 +2179,22 @@ fn capture_route(
                 environment
                     .projects
                     .handle
-                    .forget_project(environment.projects.reference_directory),
+                    .forget_project(project_directory),
             )
-            .map_err(|error| format!("failed to forget reference project: {error:?}"));
+            .map_err(|error| {
+                let label = if reference {
+                    "reference"
+                } else {
+                    "title card"
+                };
+                format!("failed to forget {label} project: {error:?}")
+            });
         if result.is_err() {
             if let Err(restore_error) = restored {
                 eprintln!("failed to restore the sample project: {restore_error}");
             }
             if let Err(forget_error) = forgotten {
-                eprintln!("failed to remove the reference project from the list: {forget_error}");
+                eprintln!("failed to remove the snapshot project from the list: {forget_error}");
             }
             return result;
         }
@@ -2365,8 +2410,8 @@ fn capture_route_inner(
         })
         .map_err(|error| format!("failed to open semantic panel: {error}"))?;
         if spec.fixture == FixtureState::SemanticTitleCardInspector {
-            for _ in 0..300 {
-                let ready = cx.update(|cx| {
+            for _ in 0..400 {
+                let schema_ready = cx.update(|cx| {
                     shell.read(cx).workspace().is_some_and(|workspace| {
                         workspace
                             .read(cx)
@@ -2379,10 +2424,20 @@ fn capture_route_inner(
                             })
                     })
                 });
-                if ready {
+                let preview_ready = cx
+                    .update_window(window_handle, |_, window, cx| {
+                        shell.read(cx).workspace().is_some_and(|workspace| {
+                            let inspector = workspace.read(cx).inspector_panel().read(cx);
+                            inspector.title_card_preview_error_code().is_some()
+                                || inspector.title_card_preview_frame_ready(window, cx)
+                        })
+                    })
+                    .unwrap_or(false);
+                if schema_ready && preview_ready {
                     break;
                 }
                 settle(cx, Duration::from_millis(10));
+                pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
             }
         }
         if spec.fixture == FixtureState::SemanticInspectorGeneration {
@@ -3506,6 +3561,15 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             reference_directory.display()
         )
     })?;
+    let title_card_directory = harness
+        .data_directory()
+        .join(TITLE_CARD_PROJECT_DIRECTORY);
+    std::fs::create_dir_all(&title_card_directory).map_err(|error| {
+        format!(
+            "failed to create title card project directory {}: {error}",
+            title_card_directory.display()
+        )
+    })?;
     runtime
         .block_on(pin_sample_project_timestamps(&handle))
         .map_err(|error| format!("failed to pin sample project timestamps: {error:?}"))?;
@@ -3541,6 +3605,7 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             runtime: &runtime,
             sample_directory: &project_directory,
             reference_directory: &reference_directory,
+            title_card_directory: &title_card_directory,
         };
         open_snapshot_window(
             handle,

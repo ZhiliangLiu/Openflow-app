@@ -130,6 +130,22 @@ pub fn localize_key(key: &str) -> String {
     rust_i18n::t!(key).into_owned()
 }
 
+pub fn provider_display_name(id: &str, fallback: &str) -> String {
+    if id == "openflow-local" {
+        rust_i18n::t!("title_card.provider_name").into_owned()
+    } else {
+        fallback.to_owned()
+    }
+}
+
+pub fn model_display_name(provider_id: &str, model_id: &str, fallback: &str) -> String {
+    if provider_id == "openflow-local" && model_id == "title-card" {
+        rust_i18n::t!("title_card.model_name").into_owned()
+    } else {
+        fallback.to_owned()
+    }
+}
+
 pub fn parameter_label(key: &str) -> Option<String> {
     let key = key.trim();
     if key.is_empty() {

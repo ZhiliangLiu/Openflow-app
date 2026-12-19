@@ -3238,6 +3238,17 @@ impl SemanticInspector {
             .and_then(|preview| preview.path.as_deref())
     }
 
+    pub fn title_card_preview_frame_ready(&self, window: &Window, cx: &App) -> bool {
+        let Some(request) = self.title_card_preview_request(window, cx) else {
+            return false;
+        };
+        self.thumbnails
+            .read(cx)
+            .presentation(&request)
+            .image()
+            .is_some()
+    }
+
     pub fn generation_prompt_focused(&self, window: &Window, cx: &App) -> bool {
         self.prompt_editor
             .as_ref()
@@ -3294,16 +3305,28 @@ impl SemanticInspector {
         {
             return value.clone();
         }
+        if key == "ratio" {
+            return self.title_card_default_ratio(cx);
+        }
         self.title_card_schema_field(key)
             .and_then(|field| field.default_value())
             .unwrap_or_default()
             .to_owned()
     }
 
+    fn title_card_default_ratio(&self, cx: &App) -> String {
+        self.app_state
+            .read(cx)
+            .semantic_snapshot()
+            .map(|snapshot| snapshot.creative_defaults().aspect_ratio().to_owned())
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "16:9".to_owned())
+    }
+
     fn title_card_ratio_value(&self, cx: &App) -> String {
         let value = self.title_card_current_value("ratio", cx);
         if value.is_empty() {
-            "16:9".to_owned()
+            self.title_card_default_ratio(cx)
         } else {
             value
         }
@@ -3341,20 +3364,20 @@ impl SemanticInspector {
     }
 
     fn title_card_values_valid(&self, cx: &App) -> bool {
-        const COLOR_KEYS: [&str; 2] = ["text_color", "background_color"];
-        const NUMBER_KEYS: [&str; 3] = ["duration", "fade_in", "fade_out"];
-        for key in COLOR_KEYS {
-            if let Some(input) = self.generation_param_inputs.get(key)
-                && normalize_title_card_color(&input.read(cx).value()).is_none()
+        let Some(schema) = self.generation_schema.as_ref() else {
+            return true;
+        };
+        for field in schema.parameters() {
+            let Some(input) = self.generation_param_inputs.get(field.key()) else {
+                continue;
+            };
+            let value = input.read(cx).value();
+            if matches!(field.key(), "text_color" | "background_color")
+                && normalize_title_card_color(&value).is_none()
             {
                 return false;
             }
-        }
-        for key in NUMBER_KEYS {
-            if let Some(field) = self.title_card_schema_field(key)
-                && let Some(input) = self.generation_param_inputs.get(key)
-                && !parameter_value_compatible(field, &input.read(cx).value())
-            {
+            if !parameter_value_compatible(field, &value) {
                 return false;
             }
         }
@@ -10726,6 +10749,9 @@ impl SemanticInspector {
         if !schema.parameters().is_empty() {
             self.generation_params_expanded = true;
         }
+        let title_card_ratio_default =
+            local_title_card_model(schema.provider(), schema.model())
+                .then(|| self.title_card_default_ratio(cx));
         let mut inputs = BTreeMap::new();
         let mut subscriptions = Vec::new();
         let mut incompatible = BTreeSet::new();
@@ -10735,6 +10761,19 @@ impl SemanticInspector {
                 .iter()
                 .find(|(name, _)| name == field.key())
                 .map(|(_, value)| value.clone())
+                .or_else(|| {
+                    if field.key() == "ratio" {
+                        title_card_ratio_default
+                            .clone()
+                            .filter(|value| {
+                                let allowed = field.allowed_values();
+                                allowed.is_empty()
+                                    || allowed.iter().any(|option| option == value)
+                            })
+                    } else {
+                        None
+                    }
+                })
                 .or_else(|| field.default_value().map(str::to_owned))
                 .unwrap_or_default();
             if !parameter_value_compatible(field, &current) {
@@ -10924,9 +10963,16 @@ impl SemanticInspector {
                         };
                         choices.push(GenerationModelChoice {
                             provider: descriptor.id.clone(),
-                            provider_label: descriptor.label.clone(),
+                            provider_label: crate::i18n::provider_display_name(
+                                &descriptor.id,
+                                &descriptor.label,
+                            ),
                             model: model.id.clone(),
-                            model_label: model.label.clone(),
+                            model_label: crate::i18n::model_display_name(
+                                &descriptor.id,
+                                &model.id,
+                                &model.label,
+                            ),
                             kind,
                         });
                     }
@@ -15719,9 +15765,14 @@ impl SemanticInspector {
         if !current.is_empty() {
             return current;
         }
-        self.title_card_schema_field(key)
-            .and_then(|field| field.default_value())
-            .map(str::to_owned)
+        let fallback = if key == "ratio" {
+            Some(self.title_card_default_ratio(cx))
+        } else {
+            self.title_card_schema_field(key)
+                .and_then(|field| field.default_value())
+                .map(str::to_owned)
+        };
+        fallback
             .filter(|value| options.iter().any(|option| option == value))
             .or_else(|| options.first().cloned())
             .unwrap_or_default()
@@ -19586,6 +19637,13 @@ summary: First episode
     }
 
     fn start_inspector_project(cx: &mut gpui_kit::TestAppContext) -> InspectorProject {
+        start_inspector_project_with_defaults(cx, app::CreativeDefaults::default())
+    }
+
+    fn start_inspector_project_with_defaults(
+        cx: &mut gpui_kit::TestAppContext,
+        defaults: app::CreativeDefaults,
+    ) -> InspectorProject {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -19600,7 +19658,7 @@ summary: First episode
             .block_on(
                 handle.create_semantic_project(
                     app::NewSemanticProject::new(directory.path().to_path_buf(), "Inspector")
-                        .with_creative_defaults(app::CreativeDefaults::default()),
+                        .with_creative_defaults(defaults),
                 ),
             )
             .expect("project created");
@@ -23416,6 +23474,50 @@ summary: First episode
             let inspector = inspector.read(cx);
             assert_eq!(inspector.title_card_preview_requests(), base_requests + 1);
             assert!((inspector.title_card_preview_request_seconds() - 1.0).abs() < f64::EPSILON);
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn title_card_ratio_defaults_to_the_canvas_aspect_ratio_when_unset(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let defaults = app::CreativeDefaults::new("9:16", "1080p", 24, "en").expect("defaults");
+        let project = start_inspector_project_with_defaults(cx, defaults);
+        write_inspector_source(
+            &project,
+            "canvases/main/nodes/title_card.xml",
+            r#"<video-gen id="title_card" name="Title card">
+  <params provider="openflow-local" model="title-card" />
+  <prompt />
+</video-gen>
+"#,
+            cx,
+        );
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.simulate_resize(size(px(960.), px(2400.)));
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("title_card", window, cx));
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            inspector.generation_schema().is_some_and(|schema| {
+                schema.provider() == "openflow-local" && schema.model() == "title-card"
+            })
+        });
+        window.update(|_, cx| {
+            let inspector = inspector.read(cx);
+            assert_eq!(inspector.title_card_ratio_value(cx), "9:16");
+            assert!((inspector.title_card_aspect(cx) - 9.0 / 16.0).abs() < 1e-6);
+            assert_eq!(
+                inspector.generation_parameter_value("ratio", cx).as_deref(),
+                Some("9:16")
+            );
         });
         project
             .runtime

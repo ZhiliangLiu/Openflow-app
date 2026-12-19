@@ -1,6 +1,6 @@
 ---
 name: video-prompting
-description: 'Model-specific video prompt syntax and structural constraints for Seedance and MiniMax H3 generation nodes.'
+description: 'Model-specific video prompt syntax and structural constraints for Seedance, MiniMax H3 and local title-card generation nodes.'
 metadata:
   version: "3.0.0"
   displayName: Video prompt syntax
@@ -137,7 +137,7 @@ Parameters and defaults (all optional; omit to use the defaults):
 | Key | Values / type | Default |
 | --- | --- | --- |
 | `duration` | seconds 0.5–60 | `5` |
-| `ratio` | `16:9`, `9:16`, `1:1`, `4:3`, `21:9` | `16:9` |
+| `ratio` | `16:9`, `9:16`, `1:1`, `4:3`, `21:9` | canvas aspect ratio when unset (fallback `16:9`) |
 | `resolution` | `720p`, `1080p`, `4k` | `1080p` |
 | `fps` | `24`, `25`, `30` | `24` |
 | `layout` | `center`, `lower-third`, `top-left`, `bottom-left`, `none` | `center` |

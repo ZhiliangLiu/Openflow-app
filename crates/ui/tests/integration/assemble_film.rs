@@ -390,3 +390,41 @@ fn assemble_film_inserts_a_title_card_after_a_clip_and_focuses_its_text_field(
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
+
+#[test]
+fn relink_failure_keeps_the_existing_sequence_successor() {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write_file(
+        &handle,
+        &runtime,
+        "canvases/main/nodes/shot_b.xml",
+        SHOT_B_SEQUENCED_XML,
+    );
+    write_file(&handle, &runtime, "canvases/main/nodes/shot_a.xml", SHOT_A_XML);
+    refresh(&handle, &runtime);
+    let successor = app::NodeKey::new(
+        app::SymbolScope::Canvas(app::SymbolId::parse("main").expect("canvas")),
+        app::SymbolId::parse("shot_b").expect("successor"),
+    );
+    let result = runtime.block_on(ui::workspace::assemble_film::relink_sequence_successors(
+        &handle,
+        &[(successor, "shot_a".to_owned())],
+        "missing_card",
+    ));
+    assert!(result.is_err());
+    let path = WorkspacePath::parse("canvases/main/nodes/shot_b.xml").expect("successor path");
+    let successor = runtime
+        .block_on(handle.read_project_file(&path))
+        .expect("successor node");
+    let successor = String::from_utf8(successor).expect("utf8");
+    assert!(
+        successor.contains("<ref role=\"sequence\" target=\"shot_a\" />"),
+        "{successor}"
+    );
+    assert!(!successor.contains("missing_card"), "{successor}");
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
