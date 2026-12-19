@@ -191,6 +191,9 @@ project_trash.summary:
 project_trash.summary_one:
   en: '%{count} item · %{size}'
   zh-CN: '%{count} 项 · %{size}'
+project_trash.retention_hint:
+  en: 'Items are deleted automatically after their countdown'
+  zh-CN: '倒计时结束后，条目会自动删除'
 project_trash.loading:
   en: 'Loading trash…'
   zh-CN: '正在加载回收站…'
@@ -198,8 +201,8 @@ project_trash.empty_title:
   en: 'Trash is empty'
   zh-CN: '回收站为空'
 project_trash.empty_body:
-  en: 'Replaced or removed media stays here for 7 days.'
-  zh-CN: '替换或删除的媒体会在这里保留 7 天。'
+  en: 'Discarded candidates and replaced or removed media stay here until their countdown ends.'
+  zh-CN: '丢弃的候选结果以及被替换或移除的媒体会保留在这里，直到倒计时结束。'
 project_trash.reason.replaced:
   en: 'Replaced'
   zh-CN: '已替换'
@@ -215,12 +218,24 @@ project_trash.reason.take_superseded:
 project_trash.reason.candidate_not_adopted:
   en: 'Candidate not adopted'
   zh-CN: '候选未采纳'
+project_trash.reason.candidate_discarded:
+  en: 'Discarded'
+  zh-CN: '已丢弃'
 project_trash.reason.manual:
   en: 'Moved to trash'
   zh-CN: '已移入回收站'
 project_trash.reason.unknown:
   en: 'Removed'
   zh-CN: '已移除'
+project_trash.cleans_in_days:
+  en: 'Cleans in %{count} days'
+  zh-CN: '将在 %{count} 天后清理'
+project_trash.cleans_in_days_one:
+  en: 'Cleans in 1 day'
+  zh-CN: '将在 1 天后清理'
+project_trash.cleans_soon:
+  en: 'Cleans soon'
+  zh-CN: '即将清理'
 project_trash.days_left:
   en: '%{count} days left'
   zh-CN: '剩余 %{count} 天'
@@ -233,18 +248,99 @@ project_trash.expires_today:
 project_trash.expired:
   en: 'Expired'
   zh-CN: '已过期'
+project_trash.group.today:
+  en: 'Today'
+  zh-CN: '今天'
+project_trash.group.yesterday:
+  en: 'Yesterday'
+  zh-CN: '昨天'
+project_trash.group.earlier:
+  en: 'Earlier'
+  zh-CN: '更早'
+project_trash.filter.all:
+  en: 'All (%{count})'
+  zh-CN: '全部 (%{count})'
+project_trash.filter.candidates:
+  en: 'Candidates (%{count})'
+  zh-CN: '候选 (%{count})'
+project_trash.filter.media:
+  en: 'Media (%{count})'
+  zh-CN: '媒体 (%{count})'
+project_trash.filter.other:
+  en: 'Other (%{count})'
+  zh-CN: '其他 (%{count})'
+project_trash.select_all:
+  en: 'Select all'
+  zh-CN: '全选'
+project_trash.select_none_reason:
+  en: 'There are no items to select'
+  zh-CN: '没有可选择的项目'
 project_trash.restore_action:
   en: 'Restore'
   zh-CN: '恢复'
+project_trash.restore_selected:
+  en: 'Restore %{count}'
+  zh-CN: '恢复 %{count}'
+project_trash.delete_permanently:
+  en: 'Delete permanently'
+  zh-CN: '永久删除'
+project_trash.more_actions:
+  en: 'More actions'
+  zh-CN: '更多操作'
+project_trash.preview_action:
+  en: 'Preview'
+  zh-CN: '预览'
+project_trash.preview_unavailable:
+  en: 'Preview is unavailable in this window'
+  zh-CN: '当前窗口无法打开预览'
+project_trash.busy_reason:
+  en: 'Wait for the current trash action to finish'
+  zh-CN: '请等待当前回收站操作完成'
+project_trash.no_matches_title:
+  en: 'No items match this filter'
+  zh-CN: '没有符合筛选条件的项目'
+project_trash.show_all:
+  en: 'Show all'
+  zh-CN: '显示全部'
+project_trash.error.title:
+  en: 'Trash unavailable'
+  zh-CN: '回收站不可用'
+project_trash.retry:
+  en: 'Retry'
+  zh-CN: '重试'
 project_trash.row_meta:
   en: '%{reason} · %{size} · %{expiry}'
   zh-CN: '%{reason} · %{size} · %{expiry}'
 project_trash.restored:
-  en: 'Restored “%{path}”.'
-  zh-CN: '已恢复“%{path}”。'
+  en: 'Restored “%{path}”'
+  zh-CN: '已恢复“%{path}”'
+project_trash.restore.to_candidates:
+  en: 'Back in %{node}''s candidates'
+  zh-CN: '已放回「%{node}」的候选结果'
+project_trash.restore.show:
+  en: 'Show'
+  zh-CN: '显示'
+project_trash.restore.orphaned:
+  en: 'Node was deleted — restored to Assets (%{path})'
+  zh-CN: '节点已删除 — 已恢复到素材（%{path}）'
+project_trash.restore.batch:
+  en: 'Restored %{count} items'
+  zh-CN: '已恢复 %{count} 项'
+project_trash.restore.batch_one:
+  en: 'Restored %{count} item'
+  zh-CN: '已恢复 %{count} 项'
+project_trash.restore.batch_partial:
+  en: 'Restored %{restored} of %{total} items, %{failed} failed'
+  zh-CN: '已恢复 %{restored} / %{total} 项，%{failed} 项失败'
 project_trash.purge.action:
   en: 'Empty trash'
-  zh-CN: '立即清空'
+  zh-CN: '清空回收站'
+project_trash.purge.empty_reason:
+  en: 'Trash is empty'
+  zh-CN: '回收站为空'
+project_trash.purge.confirm:
+  en: 'Delete'
+  zh-CN: '删除'
 project_trash.purge.title:
   en: 'Permanently delete %{count} items?'
   zh-CN: '永久删除 %{count} 项？'
@@ -252,8 +348,8 @@ project_trash.purge.title_one:
   en: 'Permanently delete %{count} item?'
   zh-CN: '永久删除 %{count} 项？'
 project_trash.purge.body:
-  en: 'This frees %{size} and cannot be undone.'
-  zh-CN: '将释放 %{size}，此操作无法撤销。'
+  en: 'This frees %{size}. This can’t be undone.'
+  zh-CN: '将释放 %{size}。此操作无法撤销。'
 project_trash.purge.candidates:
   en: ' %{count} candidate takes will break.'
   zh-CN: '将损坏 %{count} 个候选结果。'
@@ -269,6 +365,3 @@ project_trash.purge.retained:
 project_trash.purge.retained_one:
   en: '%{count} item was kept because it is still referenced.'
   zh-CN: '%{count} 项因仍被引用而保留。'
-project_trash.error.title:
-  en: 'Trash unavailable'
-  zh-CN: '回收站不可用'

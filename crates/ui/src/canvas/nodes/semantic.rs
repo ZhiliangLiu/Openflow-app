@@ -2078,6 +2078,7 @@ pub enum SemanticCanvasEvent {
         source_variant: Option<String>,
     },
     OpenInspectorAndFocusInputs(SemanticInspectorTarget),
+    OpenTrash,
 }
 
 impl gpui_kit::EventEmitter<SemanticCanvasEvent> for SemanticCanvasPanel {}
@@ -3578,6 +3579,7 @@ impl SemanticCanvasPanel {
 
     fn wire_run_bar(&mut self, cx: &mut Context<Self>) {
         let panel = cx.weak_entity();
+        let open_trash_panel = cx.weak_entity();
         self.run_bar.update(cx, |bar, cx| {
             bar.set_locate_handler(
                 move |symbol, window, cx| {
@@ -3585,6 +3587,18 @@ impl SemanticCanvasPanel {
                         panel.update(cx, |panel, cx| {
                             panel.locate_symbol(symbol, window, cx);
                         });
+                    }
+                },
+                cx,
+            );
+            bar.set_open_trash_handler(
+                move |_, cx| {
+                    if let Some(panel) = open_trash_panel.upgrade()
+                        && let Err(error) = panel.update(cx, |_, cx| {
+                            cx.emit(SemanticCanvasEvent::OpenTrash);
+                        })
+                    {
+                        logging::warn!(reason = ?error, "run bar open trash event dropped");
                     }
                 },
                 cx,
@@ -4111,8 +4125,26 @@ impl SemanticCanvasPanel {
         {
             if self.candidate_node.as_ref() != Some(&key) {
                 let app_state = self.app_state.clone();
-                self.candidate_strip =
-                    Some(cx.new(|cx| CandidateStrip::new(app_state, key.clone(), cx)));
+                let strip = cx.new(|cx| CandidateStrip::new(app_state, key.clone(), cx));
+                let panel_weak = cx.weak_entity();
+                strip.update(cx, |strip, cx| {
+                    strip.set_open_trash_handler(
+                        move |_, cx| {
+                            if let Some(panel) = panel_weak.upgrade()
+                                && let Err(error) = panel.update(cx, |_, cx| {
+                                    cx.emit(SemanticCanvasEvent::OpenTrash);
+                                })
+                            {
+                                logging::warn!(
+                                    reason = ?error,
+                                    "canvas open trash event dropped"
+                                );
+                            }
+                        },
+                        cx,
+                    );
+                });
+                self.candidate_strip = Some(strip);
                 self.candidate_node = Some(key);
             }
         } else {

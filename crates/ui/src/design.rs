@@ -43,6 +43,7 @@ pub mod table;
 pub mod tabs;
 pub mod task_center;
 pub(crate) mod toast;
+pub mod trash_card;
 
 pub use action_state::{ActionState, MultiStateButton};
 pub use brand::{BrandBackdrop, CoverArt};
@@ -107,6 +108,7 @@ pub use surface::{InteractiveSurface, Surface, SurfaceVariant};
 pub use table::{ColumnAlign, ColumnWidth, SimpleTable, TableColumn, TableRow};
 pub use tabs::{TabItem, Tabs, TabsVariant};
 pub use task_center::{TaskCenterButton, TaskCenterPopover};
+pub use trash_card::{TrashCard, TrashCardThumbnail};
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{

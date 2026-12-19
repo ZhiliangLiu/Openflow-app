@@ -38,7 +38,8 @@ use crate::design::{
     AppMenu, AppMenuItem, AppSplit, ArtTone, EmptyState, EmptyStateVariant, GenerativeArt,
     IconButton, OverlayHeader, OverlayPanel, SegmentedControl, SegmentedItem, SelectTrigger,
     SelectTriggerVariant, SplitPanel, StatusDot, StatusTone, TabItem, Tabs, TabsVariant,
-    TaskCenterPopover, TextStateSwap, action_button, scaled, typography,
+    CountBadge, TaskCenterPopover, TextStateSwap, action_button, scaled, selected_control,
+    typography,
 };
 use crate::document::panel::{
     DocumentDirtyChanged, DocumentPanel, DocumentReferenceJump, DocumentViewMode,
@@ -132,7 +133,7 @@ const RIGHT_WIDTH_MAX: f32 = 640.0;
 const CENTER_WIDTH_MIN: f32 = 420.0;
 const COMPACT_INSPECTOR_WIDTH: f32 = 320.0;
 const HISTORY_PANEL_WIDTH: f32 = 440.0;
-const TRASH_PANEL_WIDTH: f32 = 420.0;
+const TRASH_PANEL_WIDTH: f32 = 560.0;
 const STATUS_SEPARATOR: &str = " · ";
 
 const WORKSPACE_MODE_CONTROLS: [(CenterMode, &str); 3] = [
@@ -357,6 +358,8 @@ pub struct WorkspaceShell {
     pending_local_state: Vec<PendingLocalStateUpdate>,
     assemble_film_generation: u64,
     mini_player_visible: bool,
+    trash_count: usize,
+    trash_count_generation: u64,
     status_nodes_edges_cache: Option<StatusNodesEdgesCache>,
     _new_project_dialog: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -460,6 +463,8 @@ impl WorkspaceShell {
             pending_local_state: Vec::new(),
             assemble_film_generation: 0,
             mini_player_visible,
+            trash_count: 0,
+            trash_count_generation: 0,
             status_nodes_edges_cache: None,
             _new_project_dialog: None,
             _subscriptions: Vec::new(),
@@ -482,6 +487,9 @@ impl WorkspaceShell {
                     AppStateEvent::SnapshotReplaced | AppStateEvent::DocumentChanged
                 ) {
                     this.arm_save_badge_settle(cx);
+                }
+                if matches!(event, AppStateEvent::TrashChanged) {
+                    this.refresh_trash_count(true, cx);
                 }
             },
         );
@@ -742,6 +750,9 @@ impl WorkspaceShell {
                             .push(window, cx);
                     }
                 }
+                SemanticInspectorEvent::OpenTrash => {
+                    this.open_trash(window, cx);
+                }
                 SemanticInspectorEvent::OpenInAssistant { session, .. } => {
                     let session = session.clone();
                     this.right_tab = WorkspaceRightTab::Assistant;
@@ -881,6 +892,29 @@ impl WorkspaceShell {
                     cx.notify();
                 }
             }));
+        let workspace = cx.weak_entity();
+        let workspace_path = workspace.clone();
+        shell.trash.update(cx, |trash, cx| {
+            trash.set_focus_node_handler(move |node, window, cx| {
+                if let Some(workspace) = workspace.upgrade() {
+                    if let Err(error) = workspace.update(cx, |workspace, cx| {
+                        workspace.focus_restored_node(node.clone(), window, cx);
+                    }) {
+                        logging::warn!(reason = ?error, "trash focus node handler failed");
+                    }
+                }
+            });
+            trash.set_focus_path_handler(move |path, window, cx| {
+                if let Some(workspace) = workspace_path.upgrade() {
+                    if let Err(error) = workspace.update(cx, |workspace, cx| {
+                        workspace.focus_restored_path(path.clone(), window, cx);
+                    }) {
+                        logging::warn!(reason = ?error, "trash focus path handler failed");
+                    }
+                }
+            });
+            cx.notify();
+        });
         shell
             ._subscriptions
             .push(cx.observe_window_activation(window, |this, window, cx| {
@@ -910,6 +944,8 @@ impl WorkspaceShell {
         let project_key = self.project_key(cx);
         if project_key != self.active_project_key {
             self.active_project_key = project_key.clone();
+            self.trash_count = 0;
+            self.refresh_trash_count(false, cx);
             self.inspector.update(cx, |inspector, _| {
                 inspector.clear_project_memory();
             });
@@ -2246,6 +2282,139 @@ impl WorkspaceShell {
         self.trash
             .update(cx, |trash, cx| trash.set_active(false, cx));
         cx.notify();
+    }
+
+    pub fn trash_count(&self) -> usize {
+        self.trash_count
+    }
+
+    fn toggle_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.trash_open {
+            self.trash_open = false;
+            self.deactivate_trash(cx);
+            cx.notify();
+        } else {
+            self.open_trash(window, cx);
+        }
+    }
+
+    fn focus_restored_node(
+        &mut self,
+        node: app::NodeKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.trash_open = false;
+        self.deactivate_trash(cx);
+        let app::SymbolScope::Canvas(canvas) = node.scope() else {
+            let address = node.qualified_address();
+            self.open_inspector(address, window, cx);
+            return;
+        };
+        let Ok(path) = app::WorkspacePath::parse(&format!(
+            "canvases/{}/canvas.json",
+            canvas.as_str()
+        )) else {
+            return;
+        };
+        let Ok(node_id) = app::NodeId::parse(node.id().as_str()) else {
+            return;
+        };
+        self.locate_canvas_node(path, node_id, window, cx);
+        cx.notify();
+    }
+
+    fn focus_restored_path(
+        &mut self,
+        path: app::WorkspacePath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.trash_open = false;
+        self.deactivate_trash(cx);
+        self.history_open = false;
+        self.deactivate_history(cx);
+        self.library_overlay = false;
+        self.compact_left_overlay = false;
+        self.left_auto_collapsed = false;
+        if self.is_compact() {
+            self.compact_right_open = false;
+            self.compact_left_visible = true;
+        } else {
+            self.layout.left_collapsed = false;
+            self.persist_layout(cx);
+        }
+        self.left
+            .update(cx, |left, cx| left.select_in_tree(&path, window, cx));
+        self.reset_columns(cx);
+        cx.notify();
+    }
+
+    fn refresh_trash_count(&mut self, debounce: bool, cx: &mut Context<Self>) {
+        let project = self.project_key(cx);
+        self.trash_count_generation = self.trash_count_generation.wrapping_add(1);
+        let generation = self.trash_count_generation;
+        if project.is_none() {
+            if self.trash_count != 0 {
+                self.trash_count = 0;
+                cx.notify();
+            }
+            return;
+        }
+        let handle = self.app_state.read(cx).handle().clone();
+        let debounce_delay = debounce.then(|| {
+            cx.try_global::<AppTheme>()
+                .map(|theme| theme.style.motion.fast)
+                .unwrap_or(Duration::ZERO)
+        });
+        cx.spawn(async move |this, cx| {
+            if let Some(delay) = debounce_delay {
+                cx.background_executor().timer(delay).await;
+            }
+            let active = this
+                .update(cx, |workspace, cx| {
+                    workspace.trash_count_generation == generation
+                        && workspace.project_key(cx) == project
+                })
+                .unwrap_or(false);
+            if !active {
+                return;
+            }
+            let receiver =
+                crate::state::runtime::run_task(handle.project_trash(app::TrashQuery::new()));
+            let result = match receiver.await {
+                Ok(result) => result,
+                Err(_) => Err(crate::state::runtime::runtime_unavailable()),
+            };
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            if let Err(error) = this.update(cx, |workspace, cx| {
+                if workspace.trash_count_generation != generation
+                    || workspace.project_key(cx) != project
+                {
+                    return;
+                }
+                match result {
+                    Ok(page) => {
+                        let count = page.entries().len();
+                        if workspace.trash_count != count {
+                            workspace.trash_count = count;
+                            cx.notify();
+                        }
+                    }
+                    Err(error) => {
+                        logging::debug!(
+                            code = %error.code().as_str(),
+                            "trash count unavailable"
+                        );
+                    }
+                }
+            }) {
+                logging::debug!(reason = ?error, "trash count update dropped");
+            }
+        })
+        .detach();
     }
 
     pub fn open_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4476,7 +4645,30 @@ fn subscribe_canvas_events(
     cx: &mut Context<WorkspaceShell>,
 ) -> Subscription {
     cx.subscribe(panel, |_this, _, event: &SemanticCanvasEvent, cx| {
+        if matches!(event, SemanticCanvasEvent::OpenTrash) {
+            let workspace = cx.weak_entity();
+            cx.spawn(async move |_this, cx| {
+                let Some(window) =
+                    cx.update(|cx| cx.active_window().or_else(|| cx.windows().first().copied()))
+                else {
+                    return;
+                };
+                let Some(workspace) = workspace.upgrade() else {
+                    return;
+                };
+                if let Err(error) = window.update(cx, |_, window, cx| {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.open_trash(window, cx);
+                    });
+                }) {
+                    logging::warn!(reason = ?error, "canvas open trash update failed");
+                }
+            })
+            .detach();
+            return;
+        }
         let (target, focus_prompt, focus_inputs, source) = match event {
+            SemanticCanvasEvent::OpenTrash => return,
             SemanticCanvasEvent::OpenInspector(target) => (target.clone(), false, false, None),
             SemanticCanvasEvent::OpenInspectorAndFocusPrompt(target) => {
                 (target.clone(), true, false, None)
@@ -4611,6 +4803,14 @@ fn mention_target(source: &app::MentionSource) -> Option<MentionTarget> {
             Some(MentionTarget::Asset(path))
         }
         app::MentionSource::Template { .. } => None,
+    }
+}
+
+fn trash_shortcut_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "⌘⇧R"
+    } else {
+        "Ctrl+Shift+R"
     }
 }
 
@@ -5173,6 +5373,31 @@ impl Render for WorkspaceShell {
         let tab_bar = self.tab_bar(cx);
         let columns = self.columns(window, cx);
         let muted = theme.colors.text.muted;
+        let trash_status_tooltip = SharedString::from(
+            t!(
+                "workspace.status.trash_tooltip",
+                shortcut = trash_shortcut_label()
+            )
+            .into_owned(),
+        );
+        let status_button_height = scaled(theme.style.layout.workspace_status_bar_height, cx);
+        let trash_status_button = selected_control(
+            action_button("workspace-trash", true, cx)
+                .ghost()
+                .icon(concept(Concept::Delete))
+                .accessibility_label(trash_status_tooltip.clone())
+                .tooltip(trash_status_tooltip)
+                .h(status_button_height)
+                .min_w(status_button_height)
+                .px_0()
+                .when(self.trash_count > 0, |button| {
+                    button.child(CountBadge::new(self.trash_count).id("workspace-trash-count"))
+                })
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_trash(window, cx))),
+            self.trash_open,
+            cx,
+        )
+        .into_any_element();
         let status_bar = h_flex()
             .h(theme.style.layout.workspace_status_bar_height)
             .flex_shrink_0()
@@ -5193,7 +5418,8 @@ impl Render for WorkspaceShell {
                     .when(self.mini_player.read(cx).visible(cx), |row| {
                         row.child(div().min_w_0().w(px(260.)).child(self.mini_player.clone()))
                     })
-                    .child(self.task_center.clone()),
+                    .child(self.task_center.clone())
+                    .child(trash_status_button),
             )
             .child(
                 h_flex()

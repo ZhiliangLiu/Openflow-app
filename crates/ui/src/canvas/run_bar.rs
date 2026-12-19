@@ -324,6 +324,7 @@ impl RunBarGate {
 }
 
 type LocateHandler = Rc<dyn Fn(&app::SymbolId, &mut Window, &mut App)>;
+type OpenTrashHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub fn scheduled_for_run(layers: &[Vec<app::NodeKey>], node: &app::SymbolId) -> bool {
     layers
@@ -357,6 +358,7 @@ pub struct RunBar {
     pause_after_each_layer: bool,
     plan_generation: u64,
     locate: Option<LocateHandler>,
+    open_trash: Option<OpenTrashHandler>,
     focus_handle: FocusHandle,
     _subscription: Subscription,
     _observed: Subscription,
@@ -409,6 +411,7 @@ impl RunBar {
             pause_after_each_layer: false,
             plan_generation: 0,
             locate: None,
+            open_trash: None,
             focus_handle: cx.focus_handle().tab_stop(true),
             _subscription: subscription,
             _observed: observed,
@@ -471,6 +474,15 @@ impl RunBar {
         cx: &mut Context<Self>,
     ) {
         self.locate = Some(Rc::new(handler));
+        cx.notify();
+    }
+
+    pub fn set_open_trash_handler(
+        &mut self,
+        handler: impl Fn(&mut Window, &mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_trash = Some(Rc::new(handler));
         cx.notify();
     }
 
@@ -877,11 +889,20 @@ impl RunBar {
                 .or_default()
                 .push(take.clone());
         }
+        let open_trash = self.open_trash.clone();
         grouped
             .into_iter()
             .map(|(node, takes)| {
                 let strip = cx.new(|cx| CandidateStrip::new(self.app_state.clone(), node, cx));
-                strip.update(cx, |strip, cx| strip.ingest(takes, cx));
+                strip.update(cx, |strip, cx| {
+                    strip.ingest(takes, cx);
+                    if let Some(handler) = open_trash.clone() {
+                        strip.set_open_trash_handler(
+                            move |window, cx| handler(window, cx),
+                            cx,
+                        );
+                    }
+                });
                 strip
             })
             .collect()

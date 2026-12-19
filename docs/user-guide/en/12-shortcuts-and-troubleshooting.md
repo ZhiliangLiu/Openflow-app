@@ -86,6 +86,20 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 | `↑` / `←` | Select previous candidate take |
 | `↓` / `→` | Select next candidate take |
 | `Enter` | Adopt selected candidate take |
+| `Space` | Preview the selected candidate take in the media viewer |
+| `Delete` / `Backspace` | Move the selected non-adopted candidate take to trash (adopted takes cannot be discarded) |
+
+### Trash Panel
+
+| Shortcut | Action |
+| --- | --- |
+| Arrow keys | Move focus in the thumbnail grid |
+| `Space` | Open the media viewer for the focused image, video or audio item |
+| `Enter` | Restore the selection |
+| `Delete` / `Backspace` | Ask for permanent deletion of the selection |
+| `Cmd/Ctrl+A` | Select all items in the current filter |
+| `Cmd/Ctrl` + click | Toggle one item in the selection |
+| `Shift` + click | Select a contiguous range |
 
 ### Media Viewer
 

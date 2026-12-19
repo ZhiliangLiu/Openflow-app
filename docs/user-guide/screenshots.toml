@@ -127,7 +127,7 @@ shows = "Version history 抽屉：overlay 只显示一层 `Version history` 标�
 id = "workspace-trash"
 overlay = "workspace-trash"
 chapter = "02-projects-and-workspace.md"
-shows = "Trash 抽屉：overlay 只显示一层 `Trash` 标题；条目计数/总大小摘要位于 purge 动作上方；按资源类型显示的图标；双行条目（路径/原因/大小/剩余天数）；Restore 与紧凑 purge 子工具栏。"
+shows = "Trash 抽屉：overlay 只显示一层 `Trash` 标题；条目计数/总大小摘要与自动清理提示；All / Candidates / Media / Other 分段筛选与全选；Today / Yesterday / Earlier 分组缩略图卡片网格（含丢弃的候选、孤儿候选、被替换媒体、文档与即将到期条目）；卡片悬停恢复与更多操作。"
 
 [[screenshot]]
 id = "semantic-library"

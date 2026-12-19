@@ -49,6 +49,7 @@ use super::{
     StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, SwitchField,
     TableColumn, TableRow, TaskCenterButton, TextStateSwap, TextareaField, ThemePreview,
     TabItem, Tabs, TabsVariant, ToggleChip, ToggleGroup, ToolbarSeparator, ReferenceChip,
+    TrashCard, TrashCardThumbnail,
     action_button, action_button_sized, category_name, completion,
     diagnostic_message, list_row, selected_control, typography,
 };
@@ -168,6 +169,7 @@ pub enum StoryId {
     Dialog,
     OverlayPanel,
     MediaFrame,
+    TrashCard,
     CompareView,
     HeroAndBrand,
     GenerativeAndCelebration,
@@ -555,6 +557,15 @@ pub const CATALOG: &[StoryEntry] = &[
         module_path: "design::media::frame::MediaFrame",
         summary: "Media viewport for all placeholder states, fit modes, backdrops and filmstrip/viewer styles.",
         icon: Concept::Image,
+    },
+    StoryEntry {
+        id: StoryId::TrashCard,
+        name: "TrashCard",
+        category: StoryCategory::MediaAndBrand,
+        origin: ComponentOrigin::Custom,
+        module_path: "design::trash_card::TrashCard",
+        summary: "Trash thumbnail card with selection ring, hover actions, audio waveform and file tiles.",
+        icon: Concept::Delete,
     },
     StoryEntry {
         id: StoryId::CompareView,
@@ -3248,6 +3259,109 @@ impl ComponentGalleryView {
                     .paint_size(Some(tile_size))
                     .into_any_element()
             }
+            StoryId::TrashCard => {
+                let state = p.media_state.to_state();
+                let cards = [
+                    (
+                        "trash-demo-image",
+                        TrashCardThumbnail::image(MediaSource::Placeholder(state.clone())),
+                        "Rainy doorway · #2",
+                        "Discarded · Cleans in 3 days",
+                        false,
+                        p.selected,
+                    ),
+                    (
+                        "trash-demo-video",
+                        TrashCardThumbnail::video(MediaSource::Placeholder(state)).duration(
+                            Some(std::time::Duration::from_secs(10)),
+                        ),
+                        "doorway.mp4",
+                        "Replaced · Cleans in 1 day",
+                        true,
+                        false,
+                    ),
+                    (
+                        "trash-demo-audio",
+                        TrashCardThumbnail::audio()
+                            .duration(Some(std::time::Duration::from_secs(42))),
+                        "theme.wav",
+                        "Moved to trash · Cleans in 6 days",
+                        false,
+                        false,
+                    ),
+                    (
+                        "trash-demo-file",
+                        TrashCardThumbnail::file(
+                            AssetType::Document,
+                            Some(SharedString::from("MD")),
+                        ),
+                        "story-notes.md",
+                        "Moved to trash · Cleans soon",
+                        true,
+                        false,
+                    ),
+                ];
+                let mut grid = v_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .items_start()
+                    .gap(theme.style.space.section_gap);
+                for (id, thumbnail, title, caption, warning, selected) in cards {
+                    let event_name = SharedString::from(format!("{id} actions"));
+                    grid = grid.child(
+                        div().w(px(220.)).child(
+                            TrashCard::new(id, thumbnail, title, caption)
+                                .with_size(p.size)
+                                .selected(selected)
+                                .busy(p.disabled)
+                                .caption_warning(warning)
+                                .restore_label("Restore")
+                                .more_label("More actions")
+                                .preview_label("Preview")
+                                .delete_label("Delete permanently")
+                                .disabled_reason("Wait for the current trash action to finish")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.props.click_count += 1;
+                                    this.props.last_event = SharedString::from("TrashCard selected");
+                                    cx.notify();
+                                }))
+                                .on_restore({
+                                    let event_name = event_name.clone();
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.props.click_count += 1;
+                                        this.props.last_event = event_name.clone();
+                                        cx.notify();
+                                    })
+                                })
+                                .on_preview({
+                                    let event_name = event_name.clone();
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.props.click_count += 1;
+                                        this.props.last_event = event_name.clone();
+                                        cx.notify();
+                                    })
+                                })
+                                .on_delete(cx.listener(move |this, _, _, cx| {
+                                    this.props.click_count += 1;
+                                    this.props.last_event = event_name.clone();
+                                    cx.notify();
+                                })),
+                        ),
+                    );
+                }
+                grid.child(
+                    div().w(px(220.)).child(
+                        TrashCard::new(
+                            "trash-demo-skeleton",
+                            TrashCardThumbnail::skeleton(),
+                            "",
+                            "",
+                        )
+                        .with_size(p.size),
+                    ),
+                )
+                .into_any_element()
+            }
             StoryId::CompareView => {
                 let [(before, before_image), (after, after_image)] = self.compare_images.as_slice()
                 else {
@@ -4571,6 +4685,15 @@ impl ComponentGalleryView {
                         p.overlay_elevated = v;
                     },
                 ),
+            ],
+            StoryId::TrashCard => vec![
+                self.bool_control_row("Selected", "prop-trash-selected", p.selected, cx, |p, v| {
+                    p.selected = v;
+                }),
+                self.bool_control_row("Busy", "prop-trash-busy", p.disabled, cx, |p, v| {
+                    p.disabled = v;
+                }),
+                self.size_control_row("prop-trash-size", cx),
             ],
             StoryId::MediaFrame => vec![
                 self.bool_control_row(
