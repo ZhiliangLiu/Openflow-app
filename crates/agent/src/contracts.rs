@@ -1639,11 +1639,63 @@ impl PatchApproval {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PatchFileChange {
+    Added,
+    #[default]
+    Updated,
+    Deleted,
+    Moved,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PatchDiffLineKind {
+    Context,
+    Added,
+    Removed,
+    Gap,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatchDiffLine {
+    pub kind: PatchDiffLineKind,
+    pub line: Option<u32>,
+    pub text: String,
+    pub skipped: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatchFileView {
     pub path: String,
     pub additions: usize,
     pub deletions: usize,
+    #[serde(default)]
+    pub change: PatchFileChange,
+    #[serde(default)]
+    pub moved_from: Option<String>,
+    #[serde(default)]
+    pub diff: Vec<PatchDiffLine>,
+    #[serde(default)]
+    pub omitted_lines: usize,
+    #[serde(default)]
+    pub binary: bool,
+}
+
+impl PatchFileView {
+    pub fn new(path: impl Into<String>, additions: usize, deletions: usize) -> Self {
+        Self {
+            path: path.into(),
+            additions,
+            deletions,
+            change: PatchFileChange::default(),
+            moved_from: None,
+            diff: Vec::new(),
+            omitted_lines: 0,
+            binary: false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
