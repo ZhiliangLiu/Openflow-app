@@ -872,6 +872,9 @@ pub(crate) fn render_tool_call(
             summary.child(
                 typography(
                     div()
+                        .id(ElementId::Name(
+                            format!("agent-tool-skill-summary-{}", tool.id).into(),
+                        ))
                         .flex_1()
                         .min_w_0()
                         .truncate()
@@ -896,19 +899,23 @@ pub(crate) fn render_tool_call(
                 .map(single_line_summary)
                 .filter(|target| !target.is_empty() && target.as_str() != display_name.trim());
             let has_summary = presentation.summary.is_some();
+            let has_target = target.is_some();
             let label_tooltip = display_name.clone();
             summary
                 .child(
                     typography(
                         div()
+                            .id(ElementId::Name(
+                                format!("agent-tool-label-{}", tool.id).into(),
+                            ))
                             .min_w_0()
                             .truncate()
                             .tooltip(move |window, cx| {
                                 Tooltip::new(SharedString::from(label_tooltip.clone()))
                                     .build(window, cx)
                             })
-                            .when(has_summary, |label| label.flex_1())
-                            .when(!has_summary, |label| label.flex_shrink_0()),
+                            .when(has_summary || !has_target, |label| label.flex_1())
+                            .when(!has_summary && has_target, |label| label.flex_shrink_0()),
                         TypographyRole::Control,
                         size,
                         cx,
@@ -920,14 +927,16 @@ pub(crate) fn render_tool_call(
                     summary.child(
                         typography(
                             div()
+                                .id(ElementId::Name(
+                                    format!("agent-tool-target-{}", tool.id).into(),
+                                ))
+                                .flex_1()
                                 .min_w_0()
                                 .truncate()
                                 .tooltip(move |window, cx| {
                                     Tooltip::new(SharedString::from(target_tooltip.clone()))
                                         .build(window, cx)
-                                })
-                                .when(has_summary, |label| label.flex_shrink_0())
-                                .when(!has_summary, |label| label.flex_1()),
+                                }),
                             TypographyRole::Metadata,
                             size,
                             cx,
@@ -942,15 +951,6 @@ pub(crate) fn render_tool_call(
                 .text_color(theme.colors.text.secondary)
                 .child(status_label),
         );
-    let failure_preview = (!expanded)
-        .then(|| {
-            presentation
-                .error
-                .as_deref()
-                .map(single_line_summary)
-                .filter(|reason| !reason.is_empty())
-        })
-        .flatten();
     let error_key = if matches!(tool.status, app::ToolStatus::Interrupted) {
         "agent.tool.interrupted"
     } else {
@@ -986,33 +986,6 @@ pub(crate) fn render_tool_call(
                 })
                 .summary(summary),
         )
-        .when_some(failure_preview, |column, reason| {
-            let tooltip = reason.clone();
-            column.child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .pt(theme.style.space.field_detail_gap)
-                    .child(
-                        typography(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .truncate()
-                                .pl(theme.style.space.panel_padding + theme.style.space.control_gap)
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(SharedString::from(tooltip.clone()))
-                                        .build(window, cx)
-                                }),
-                            TypographyRole::Caption,
-                            size,
-                            cx,
-                        )
-                        .text_color(tone.color(theme))
-                        .child(SharedString::from(reason)),
-                    ),
-            )
-        })
         .when(expanded && has_inline_body, |column| {
             column.child(
                 v_flex()

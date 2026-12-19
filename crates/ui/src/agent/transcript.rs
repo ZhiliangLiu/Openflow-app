@@ -192,15 +192,10 @@ impl TranscriptRow {
                 .height_px
             }
             Self::ThinkingCard { .. }
+            | Self::ToolCall { .. }
             | Self::BrowserTurn { .. }
             | Self::SubAgent { .. }
             | Self::StatusNotice { .. } => BlockMetrics::fixed(36.0).height_px,
-            Self::ToolCall { row, .. } => BlockMetrics::fixed(if row.presentation.error.is_some() {
-                54.0
-            } else {
-                36.0
-            })
-            .height_px,
             Self::PromptProposal { expanded, .. } => {
                 BlockMetrics::fixed(if *expanded { 280.0 } else { 120.0 }).height_px
             }
@@ -1046,7 +1041,12 @@ impl TranscriptModel {
                         changed.push(index);
                     }
                 }
-                TranscriptRow::UserMessage { .. } | TranscriptRow::AssistantReferences { .. } => {
+                TranscriptRow::UserMessage { view, .. } => {
+                    if view.content.contains("@{") {
+                        changed.push(index);
+                    }
+                }
+                TranscriptRow::AssistantReferences { .. } => {
                     changed.push(index);
                 }
                 _ => {}

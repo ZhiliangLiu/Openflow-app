@@ -6,7 +6,6 @@ pub(crate) const PREVIEW_MAX_BYTES: usize = 8_192;
 pub(crate) const PREVIEW_MAX_LINES: usize = 12;
 const JSON_WRAP_COLUMNS: usize = 96;
 const LEGACY_QUESTION_SUMMARY_CHARS: usize = 96;
-const REDACTED_TARGET_VALUE: &str = "•••";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SectionLabel {
@@ -269,8 +268,7 @@ pub(crate) fn truncate_preview(text: &str) -> (String, bool) {
     let mut end = 0;
     let mut lines = 0;
     for (offset, ch) in text.char_indices() {
-        if offset + ch.len_utf8() > PREVIEW_MAX_BYTES || (lines >= PREVIEW_MAX_LINES && ch == '\n')
-        {
+        if offset + ch.len_utf8() > PREVIEW_MAX_BYTES || lines >= PREVIEW_MAX_LINES {
             break;
         }
         if ch == '\n' {
@@ -756,26 +754,8 @@ fn generic_presentation(tool: &ToolCallView) -> ToolPresentation {
 fn safe_target(name: &str, arguments: &Value) -> Option<String> {
     match name {
         "read" | "edit" => argument_text(arguments, &["path", "file_path"]),
-        "grep" => argument_text(arguments, &["pattern"])
-            .or_else(|| argument_text(arguments, &["path"])),
-        "find" => argument_text(arguments, &["pattern"])
-            .filter(|pattern| pattern != "*")
-            .or_else(|| argument_text(arguments, &["path"])),
-        "web_search" => argument_text(arguments, &["query"]),
-        "web_fetch" => argument_text(arguments, &["url"])
-            .and_then(|url| safe_url_target(&url)),
-        "browser" => argument_text(arguments, &["url"])
-            .and_then(|url| safe_url_target(&url)),
-        "spawn_agent" => argument_text(arguments, &["name"])
-            .or_else(|| argument_text(arguments, &["team"])),
-        "wait_agent" => wait_targets(arguments),
-        "ls" => argument_text(arguments, &["path"]),
+        "ls" | "grep" | "find" => argument_text(arguments, &["path"]),
         "write_stdin" => argument_text(arguments, &["session_id"]),
-        "exec_command" | "shell" => {
-            let command = single_line_summary(&command_line(arguments));
-            let redacted = redact_command_target(&command);
-            (!redacted.is_empty()).then_some(redacted)
-        }
         _ => None,
     }
 }
@@ -787,133 +767,6 @@ fn argument_text(arguments: &Value, keys: &[&str]) -> Option<String> {
             .and_then(Value::as_str)
             .map(single_line_summary)
             .filter(|value| !value.is_empty())
-    })
-}
-
-fn wait_targets(arguments: &Value) -> Option<String> {
-    let targets = arguments.get("targets")?.as_array()?;
-    let names = targets
-        .iter()
-        .filter_map(Value::as_str)
-        .map(single_line_summary)
-        .filter(|target| !target.is_empty())
-        .collect::<Vec<_>>();
-    (!names.is_empty()).then(|| names.join(", "))
-}
-
-fn safe_url_target(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    let scheme_len = if lower.starts_with("https://") {
-        8
-    } else if lower.starts_with("http://") {
-        7
-    } else {
-        return None;
-    };
-    let prefix = trimmed.get(..scheme_len)?;
-    let rest = trimmed.get(scheme_len..)?;
-    let without_fragment = rest.split('#').next().unwrap_or("");
-    let without_query = without_fragment.split('?').next().unwrap_or("");
-    let authority_end = without_query.find('/').unwrap_or(without_query.len());
-    let authority = without_query.get(..authority_end)?;
-    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
-    if host.is_empty() {
-        return None;
-    }
-    let path = without_query.get(authority_end..)?;
-    let shown = format!("{prefix}{host}{path}");
-    let summary = single_line_summary(&shown);
-    (!summary.is_empty()).then_some(summary)
-}
-
-fn redact_command_target(command: &str) -> String {
-    if command.is_empty() {
-        return String::new();
-    }
-    let mut output = Vec::new();
-    let mut mask_next = false;
-    for token in command.split(' ') {
-        if mask_next {
-            let bare = token.trim_matches(|character: char| character == '"' || character == '\'');
-            if token.starts_with('-') {
-                mask_next = false;
-            } else if bare.eq_ignore_ascii_case("bearer") || bare.eq_ignore_ascii_case("basic") {
-                output.push(token.to_owned());
-                continue;
-            } else {
-                output.push(REDACTED_TARGET_VALUE.to_owned());
-                mask_next = false;
-                continue;
-            }
-        }
-        if let Some((key, _)) = token.split_once('=') {
-            if sensitive_key(key) {
-                output.push(format!("{key}={}", REDACTED_TARGET_VALUE));
-            } else {
-                output.push(token.to_owned());
-            }
-            continue;
-        }
-        let trimmed = token.trim_matches(|character: char| {
-            character == '"' || character == '\'' || character == ':'
-        });
-        let lower = trimmed.to_ascii_lowercase();
-        if sensitive_key(trimmed) && (token.starts_with('-') || token.ends_with(':')) {
-            output.push(token.to_owned());
-            mask_next = true;
-            continue;
-        }
-        if lower == "bearer" || lower == "basic" {
-            output.push(token.to_owned());
-            mask_next = true;
-            continue;
-        }
-        output.push(token.to_owned());
-    }
-    output.join(" ")
-}
-
-fn sensitive_key(raw: &str) -> bool {
-    let normalized = raw
-        .trim_matches(|character: char| {
-            !character.is_ascii_alphanumeric() && character != '-' && character != '_'
-        })
-        .trim_start_matches('-')
-        .chars()
-        .map(|character| {
-            if character == '-' {
-                '_'
-            } else {
-                character.to_ascii_lowercase()
-            }
-        })
-        .collect::<String>();
-    if normalized.is_empty() {
-        return false;
-    }
-    let joined = normalized.replace('_', "");
-    if joined.contains("apikey")
-        || joined.contains("accesskey")
-        || joined.contains("privatekey")
-        || joined.contains("secretkey")
-    {
-        return true;
-    }
-    normalized.split('_').any(|part| {
-        matches!(
-            part,
-            "password"
-                | "passwd"
-                | "secret"
-                | "token"
-                | "credential"
-                | "credentials"
-                | "authorization"
-        )
     })
 }
 
@@ -1271,14 +1124,11 @@ mod tests {
     }
 
     #[test]
-    fn multiline_commands_keep_a_single_line_target_and_full_command_section() {
+    fn multiline_commands_stay_out_of_the_collapsed_target() {
         let command = "python3 -c \"\nfor i in [1, 5, 8]:\n    print(i)\n\"";
         for name in ["exec_command", "shell"] {
             let presentation = format_tool(&tool(name, json!({"cmd": command}), None), &[]);
-            let target = presentation.target.as_deref().unwrap_or_default();
-            assert!(!target.contains('\n'));
-            assert!(!target.contains('\r'));
-            assert_eq!(target, single_line_summary(command));
+            assert_eq!(presentation.target, None);
             assert_eq!(presentation.sections.len(), 1);
             assert_eq!(presentation.sections[0].label, SectionLabel::Command);
             assert_eq!(presentation.sections[0].language, CodeLanguage::Text);
@@ -1319,23 +1169,43 @@ mod tests {
         assert_eq!(read.target.as_deref(), Some("entities/linxiao.xml"));
         let edit = format_tool(&tool("edit", json!({"path": "docs/script.md"}), None), &[]);
         assert_eq!(edit.target.as_deref(), Some("docs/script.md"));
+        let write = format_tool(
+            &tool("write", json!({"path": "docs/new.md", "content": "hello"}), None),
+            &[],
+        );
+        assert_eq!(write.target.as_deref(), Some("docs/new.md"));
+        let patch = format_tool(
+            &tool(
+                "apply_patch",
+                json!({"patch": "*** Add File: docs/new.md\n+hello"}),
+                None,
+            ),
+            &[],
+        );
+        assert_eq!(patch.target.as_deref(), Some("docs/new.md"));
         let grep = format_tool(
             &tool("grep", json!({"pattern": "雨夜", "path": "docs"}), None),
             &[],
         );
-        assert_eq!(grep.target.as_deref(), Some("雨夜"));
+        assert_eq!(grep.target.as_deref(), Some("docs"));
+        let grep_pattern_only =
+            format_tool(&tool("grep", json!({"pattern": "secret-token"}), None), &[]);
+        assert_eq!(grep_pattern_only.target, None);
         let find = format_tool(
             &tool("find", json!({"pattern": "shot", "path": "nodes"}), None),
             &[],
         );
-        assert_eq!(find.target.as_deref(), Some("shot"));
+        assert_eq!(find.target.as_deref(), Some("nodes"));
         let find_all = format_tool(
             &tool("find", json!({"pattern": "*", "path": "nodes"}), None),
             &[],
         );
         assert_eq!(find_all.target.as_deref(), Some("nodes"));
+        let find_pattern_only =
+            format_tool(&tool("find", json!({"pattern": "secret-token"}), None), &[]);
+        assert_eq!(find_pattern_only.target, None);
         let search = format_tool(&tool("web_search", json!({"query": "openflow docs"}), None), &[]);
-        assert_eq!(search.target.as_deref(), Some("openflow docs"));
+        assert_eq!(search.target, None);
         let fetch = format_tool(
             &tool(
                 "web_fetch",
@@ -1344,7 +1214,7 @@ mod tests {
             ),
             &[],
         );
-        assert_eq!(fetch.target.as_deref(), Some("https://example.com/a/b"));
+        assert_eq!(fetch.target, None);
         let local = format_tool(
             &tool("web_fetch", json!({"url": "file:///etc/passwd"}), None),
             &[],
@@ -1354,29 +1224,19 @@ mod tests {
             &tool("browser", json!({"action": "navigate", "url": "https://example.com/p?q=1"}), None),
             &[],
         );
-        assert_eq!(browser.target.as_deref(), Some("https://example.com/p"));
+        assert_eq!(browser.target, None);
         let browser_snapshot = format_tool(&tool("browser", json!({"action": "snapshot"}), None), &[]);
         assert_eq!(browser_snapshot.target, None);
         let spawn = format_tool(
             &tool("spawn_agent", json!({"task": "Review the shots", "name": "review"}), None),
             &[],
         );
-        assert_eq!(spawn.target.as_deref(), Some("review"));
-        let spawn_team = format_tool(
-            &tool("spawn_agent", json!({"task": "Review the shots", "team": "story"}), None),
-            &[],
-        );
-        assert_eq!(spawn_team.target.as_deref(), Some("story"));
-        let spawn_task_only = format_tool(
-            &tool("spawn_agent", json!({"task": "Review the shots"}), None),
-            &[],
-        );
-        assert_eq!(spawn_task_only.target, None);
+        assert_eq!(spawn.target, None);
         let wait = format_tool(
             &tool("wait_agent", json!({"targets": ["a.jsonl", "b.jsonl"]}), None),
             &[],
         );
-        assert_eq!(wait.target.as_deref(), Some("a.jsonl, b.jsonl"));
+        assert_eq!(wait.target, None);
         let report = format_tool(&tool("report", json!({"content": "secret"}), None), &[]);
         assert_eq!(report.target, None);
         let plan = format_tool(
@@ -1392,20 +1252,14 @@ mod tests {
     }
 
     #[test]
-    fn command_targets_redact_credentials_while_details_keep_the_raw_command() {
+    fn command_targets_never_expose_command_text_or_environment_values() {
         let command = "curl -H \"Authorization: Bearer sk-secret\" --token top-secret https://example.com";
         let presentation = format_tool(
             &tool("exec_command", json!({"cmd": command}), None),
             &[],
         );
-        let target = presentation.target.as_deref().unwrap_or_default();
-        assert!(!target.contains("sk-secret"));
-        assert!(!target.contains("top-secret"));
-        assert!(target.contains("•"));
-        assert_eq!(
-            presentation.sections[0].content,
-            command
-        );
+        assert_eq!(presentation.target, None);
+        assert_eq!(presentation.sections[0].content, command);
         let env = format_tool(
             &tool(
                 "shell",
@@ -1414,16 +1268,19 @@ mod tests {
             ),
             &[],
         );
-        let env_target = env.target.as_deref().unwrap_or_default();
-        assert!(!env_target.contains("sk-env-secret"));
-        assert!(env_target.contains("OPENAI_API_KEY=•"));
+        assert_eq!(env.target, None);
+        assert_eq!(
+            env.sections[0].content,
+            "export OPENAI_API_KEY=sk-env-secret && echo ok"
+        );
         let normal = format_tool(
             &tool("shell", json!({"cmd": "git commit -m \"fix token refresh\""}), None),
             &[],
         );
+        assert_eq!(normal.target, None);
         assert_eq!(
-            normal.target.as_deref(),
-            Some("git commit -m \"fix token refresh\"")
+            normal.sections[0].content,
+            "git commit -m \"fix token refresh\""
         );
     }
 
@@ -1432,18 +1289,23 @@ mod tests {
         let text = "line\n".repeat(super::PREVIEW_MAX_LINES + 1);
         let (preview, truncated) = truncate_preview(&text);
         assert!(truncated);
-        assert_eq!(preview.matches('\n').count(), super::PREVIEW_MAX_LINES);
+        assert_eq!(preview, "line\n".repeat(super::PREVIEW_MAX_LINES));
         let short = "line\n".repeat(super::PREVIEW_MAX_LINES - 1);
         let (preview, truncated) = truncate_preview(&short);
         assert!(!truncated);
         assert_eq!(preview, short);
+        let mut complete = "line\n".repeat(super::PREVIEW_MAX_LINES - 1);
+        complete.push_str("last");
+        let (preview, truncated) = truncate_preview(&complete);
+        assert!(!truncated);
+        assert_eq!(preview, complete);
     }
 
     #[test]
-    fn command_target_trims_whitespace_and_crlf_while_section_keeps_full_command() {
+    fn command_targets_stay_empty_while_sections_keep_full_commands() {
         let command = "  echo hello  \r\n";
         let presentation = format_tool(&tool("exec_command", json!({"cmd": command}), None), &[]);
-        assert_eq!(presentation.target.as_deref(), Some("echo hello"));
+        assert_eq!(presentation.target, None);
         assert_eq!(presentation.sections.len(), 1);
         assert_eq!(presentation.sections[0].label, SectionLabel::Command);
         assert_eq!(presentation.sections[0].content, command);
