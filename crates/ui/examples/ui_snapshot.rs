@@ -2251,6 +2251,30 @@ fn arrange_spine_snapshot_canvas(
     if !changed {
         return Err("spine canvas arrangement was not saved".to_owned());
     }
+    let mut fitted = false;
+    for _ in 0..300 {
+        let ready = cx
+            .update_window(window_handle, |_, window, cx| {
+                window.render_frame(cx);
+                if window.try_find("semantic-canvas-fit").is_none() {
+                    return false;
+                }
+                window.click("semantic-canvas-fit", cx);
+                true
+            })
+            .map_err(|error| {
+                format!("window unavailable while fitting the spine canvas: {error}")
+            })?;
+        if ready {
+            fitted = true;
+            break;
+        }
+        settle(cx, Duration::from_millis(10));
+        pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+    }
+    if !fitted {
+        return Err("spine canvas fit control never became ready".to_owned());
+    }
     settle(cx, Duration::from_millis(200));
     pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     Ok(())

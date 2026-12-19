@@ -939,14 +939,15 @@ fn topological_video_order(
             .copied()
             .filter(|node| !done.contains(node) && indegree.get(node).copied().unwrap_or(0) == 0)
             .min_by(|left, right| compare_video_order(*left, *right, data));
-        let chosen = match candidate {
-            Some(node) => node,
-            None => members
+        let Some(chosen) = candidate else {
+            let mut remaining: Vec<usize> = members
                 .iter()
                 .copied()
                 .filter(|node| !done.contains(node))
-                .min_by(|left, right| compare_video_order(*left, *right, data))
-                .ok_or(CanvasError::InvalidCommand)?,
+                .collect();
+            remaining.sort_by(|left, right| compare_video_order(*left, *right, data));
+            ordered.extend(remaining);
+            break;
         };
         done.insert(chosen);
         ordered.push(chosen);
@@ -1039,15 +1040,8 @@ fn order_spine_videos(
         }
         members.sort_unstable();
         let ordered = topological_video_order(&members, &order_adjacency, data)?;
-        let mean_y = if members.is_empty() {
-            0.0
-        } else {
-            members
-                .iter()
-                .map(|node| data.world[*node].y())
-                .sum::<f64>()
-                / members.len() as f64
-        };
+        let mean_y =
+            members.iter().map(|node| data.world[*node].y()).sum::<f64>() / members.len() as f64;
         let sort_key = members
             .iter()
             .map(|node| data.sort_keys[*node].clone())
@@ -1396,8 +1390,8 @@ fn place_shared_lane(
     entries.sort_by(|left, right| {
         left.1
             .cmp(&right.1)
-            .then_with(|| left.2.total_cmp(&right.2))
             .then_with(|| left.3.total_cmp(&right.3))
+            .then_with(|| left.2.total_cmp(&right.2))
             .then_with(|| data.sort_keys[left.0].cmp(&data.sort_keys[right.0]))
             .then_with(|| left.0.cmp(&right.0))
     });
@@ -1405,12 +1399,17 @@ fn place_shared_lane(
         .iter()
         .map(|entry| (entry.0, entry.3))
         .collect();
+    let lane_height = entries
+        .iter()
+        .map(|entry| data.heights[entry.0])
+        .sum::<f64>()
+        + node_gap * (entries.len().saturating_sub(1)) as f64;
     let total_weight: f64 = entries
         .iter()
         .map(|entry| data.heights[entry.0] + node_gap)
         .sum();
     let max_lane_height = (spine_height * 1.25).max(1.0);
-    let columns = ((total_weight / max_lane_height).ceil() as usize).clamp(1, entries.len());
+    let columns = ((lane_height / max_lane_height).ceil() as usize).clamp(1, entries.len());
     let target_weight = total_weight / columns as f64;
     let mut chunks: Vec<Vec<usize>> = Vec::new();
     let mut current: Vec<usize> = Vec::new();
