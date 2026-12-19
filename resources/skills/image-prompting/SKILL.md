@@ -40,7 +40,7 @@ Rules that follow from the table:
 
 - Use the descriptions in the context pack to understand who and what is referenced, then write composition, action and lighting around the reference without copying the description into plain text. The compiler expands the description itself.
 - Keep every existing reference unless the user explicitly asks to remove it. A bare entity reference carries the primary image slot; choosing `#desc` drops that slot while keeping the description text, so use `#desc` only when the prompt should describe the subject without binding its image.
-- `#image` keeps the image slot while dropping the expanded text, and is the form to use when the image must be the only source of a face; see [First frames and multi-reference composition](#first-frames-and-multi-reference-composition).
+- `#image` keeps the image slot while dropping the expanded text. When writing fully or when the request is about faces, likeness or identity, use it when the image must be the only source of a face and keep the reference; see [First frames and multi-reference composition](#first-frames-and-multi-reference-composition).
 - Do not repeat a prompt reference as a structured `<inputs>` binding. Structured inputs are for roles that are not written inline, such as a first frame, control map or audio track.
 - Use only addresses present in the context pack or supplied by the user. Do not invent entity, variant, node, document or media IDs.
 - Style entities expand with `style:` and the model's style-reference preference. Keep style references instead of pasting style descriptions.
@@ -81,18 +81,18 @@ Applies when an image prompt combines two or more references (characters, locati
 - The reference image is the only source of a face. A bare character reference also expands its full appearance description, which competes with the image and averages the face away. For a character whose reference image shows the face, write `@{character#image}` (or `@{character/variant#image}`) and add in prose only the two to four anchors this frame needs: what tells people apart, and the current state the image does not show (wardrobe change, wet hair, a wound).
 - Apply this when writing fully, or when the user's request is about faces, likeness or identity. In a small Refine keep each reference in its current form. Changing the selector keeps the reference; never drop it.
 - One reference per person, and only the people and props visible in this frame. Pick the variant whose image matches the framing: a full-body sheet for full or wide shots, a front close-up for close shots. Respect the model's reference capacity.
-- Give each reference one role sentence saying what it supplies and what it does not, e.g. "<ref> provides only this woman's face, hair and build, not the camera, pose or light"; "<ref> provides only the room's layout, materials and fixed furniture, not the framing". Priority when they conflict: identity > space and action > optics and light > style (see [asset design](../workflow/references/methods/assetDesign.md#5-reference-responsibilities-and-priority), section 5).
+- Give each reference one role sentence saying what it supplies and what it does not, e.g. "`<ref>` provides only this woman's face, hair and build, not the camera, pose or light"; "`<ref>` provides only the room's layout, materials and fixed furniture, not the framing". Priority when they conflict: identity > space and action > optics and light > style (see [asset design](../workflow/references/methods/assetDesign.md#5-reference-responsibilities-and-priority), section 5).
 - Several people: bind each reference to one screen position, pose and one distinguishing anchor in the same sentence, e.g. "On the left, standing at the window: @{a#image}, grey wool coat. On the right, seated at the table: @{b#image}, red scarf." Mention references in the intended slot order. Faces swap between characters when positions are left implicit.
 
 **Space**
 
 - The location reference supplies the space, not the camera. State camera position, height and direction against the location's landmarks ("camera at the doorway, eye level, facing the window wall").
 - When the scene has a spatial map, restate the facts that apply to this frame: each person's position, facing, gaze and depth layer (foreground, midground, background), the landmarks in frame, and left/right placement that keeps the 180-degree line with adjacent shots (see [shot design](../workflow/references/methods/shotDesign.md#5-spatial-map-before-storyboard), section 5). Light direction follows the location's windows and practicals.
-- State how many people are in frame; extra figures from a location image or the model's priors appear otherwise.
+- State how many people are in frame; extra figures from a location image or the model's priors appear otherwise. For a crowd of more than 15 people, follow the crowd rule under Scale (see [shot design](../workflow/references/methods/shotDesign.md#8-scale), section 8).
 
 **Scale**
 
-- Follow the Scale bullet above; it is mandatory in this section's cases.
+- Follow the Scale bullet above.
 
 **First frame for video**
 
