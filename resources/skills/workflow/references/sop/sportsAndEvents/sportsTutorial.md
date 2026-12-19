@@ -1,136 +1,35 @@
 # Sports tutorial
 
-This is a correction task, not a demonstration task: viewers come to confirm "is what I'm doing wrong", and the core deliverable is a **same-camera comparison of correct and incorrect**. Test: find someone who has never done it, have them follow along once, and they can say which step they got stuck at and which joint; if they cannot, that step did not explain its conditions.
+A correction task, not a demonstration task: viewers come to confirm "is what I'm doing wrong", and the core deliverable is a **same-camera comparison of correct and incorrect**. Test: **find someone who has never done it, have them follow along once; they can say which step they got stuck at and which joint.** If they cannot, that step did not explain its conditions. Short version (single movement) runs 120 seconds, long version (a set) 180 seconds.
 
-## 1. Applicable / not applicable
+**Safety comes first, not on the last line.** The opening safety section (subtitles + voiceover together) names contraindicated groups (pregnancy, within 6 months after surgery, acute knee pain, uncontrolled hypertension) and stop signals (sharp pain, dizziness, joint clicking with pain, numbness), because viewers copy the movement and may injure themselves. Never diagnose, recommend medication, give rehabilitation prescriptions or promise results. A held end screen (at least 3 seconds) says stop training, ice for about 15 minutes, and see a doctor if it does not improve within 48 hours.
 
-- Applicable: one movement, one set of exercises, one correction session, equipment use, warm-up and cool-down, running form and force production; 120 seconds for a single movement, 180 seconds for a set.
-- Not applicable: event highlights → `eventHighlights.md`; explaining principles and mechanisms → `educationalVideos/scienceExplainer.md`; a structured course with lesson hours → `educationalVideos/courseVideo.md`; medical rehabilitation prescriptions, medication, and diagnosis → not part of this skill; refer to a professional.
-- **Safety goes at the very front, not on the last line**:
+## Applies / does not apply
 
-| Safety item | Must be written as | Where it appears |
-|---|---|---|
-| Contraindicated groups | Specific to people: pregnancy, within 6 months after surgery, acute knee pain, uncontrolled hypertension | Opening safety section, subtitles + voiceover |
-| Stop signals | Stop on sharp pain, dizziness, joint clicking with pain, or numbness | Opening safety section |
-| Pain management | Stop training, ice for 15 minutes, see a doctor if it does not improve within 48 hours | One screen at the end, held ≥ 3 seconds |
-| Medical boundary | Do not diagnose, recommend medication, give rehabilitation prescriptions, or promise results | Throughout the film |
+- Applies: one movement, one set of exercises, one correction session, equipment use, warm-up and cool-down, running form and force production.
+- Does not apply: event highlights → `eventHighlights.md`; explaining principles and mechanisms → `educationalVideos/scienceExplainer.md`; a structured course with lesson hours → `educationalVideos/courseVideo.md`; medical rehabilitation prescriptions, medication and diagnosis → not part of this skill, refer to a professional.
+## Must ask before starting
 
-## 2. Must-ask before starting
+1. Which movement are you teaching, and how do we know after learning it that it has been achieved? — if you cannot answer with a criterion, do not start.
+2. Who is learning: complete beginners, people with some experience, teenagers, middle-aged and older adults? — determines intensity, range and contraindications.
+3. Any injuries, surgery history, pregnancy or cardiovascular issues? — if yes, make only a conservative version and put "ask a doctor first" at the beginning.
+4. What space and equipment are available, and what can substitute for what is missing? — determines demonstrations and alternatives.
 
-One at a time.
+If there is no answer, use a 120-second single movement, a few breakdown steps, one error demonstration, front and side camera positions, an opening safety card and bodyweight only with no added load. If the creative direction cannot be drawn out, offer two versions to choose from. State that defaults can be overridden.
 
-1. Which movement are you teaching, and how do we know after learning it that it has been achieved?—if you cannot answer with a criterion, do not start.
-2. Who is learning: complete beginners, people with some experience, teenagers, middle-aged and older adults?—this determines intensity, range, and contraindications.
-3. Any injuries, surgery history, pregnancy, or cardiovascular issues?—if yes, make only a conservative version and put "ask a doctor first" at the beginning.
-4. What space and equipment are available, and what can substitute for what is missing?
+## What makes it work
 
-If they say "you decide", settle on: 120-second single movement, 3 breakdown steps, 1 error demonstration, front and side camera positions, an opening safety card, bodyweight only with no added load, and explain that it can be overridden.
+- Beats: **Safety and preparation → Standard movement first → Breakdown → Full sequence → Error comparison → Self-test and progression.** Safety opens with contraindicated groups, stop signals, space and equipment; Standard movement first shows what it looks like when done, plus one line on how many steps learn it; Breakdown gives each step as what to do → what it should look like → how to know it is right, one shot per step showing enter → execute → stop at the result; Full sequence does it once at original speed without cutting it up; Error comparison shows the error once then explains the fix, at the same camera position, shot size and distance as the correct shot; Self-test and progression says how to know it is correct and the order for adding load (daily duration first, then weekly days, then intensity).
+- Hard constraints: correction and correct shots use the same camera position, shot size and distance so joint positions can be compared directly; fixed front and side camera positions; full body in frame with joints not cropped so the viewer can see the joint angle; key movements at original speed and speed changes only on waiting or repetition passages with the multiplier marked so form can be judged. The safety section sits at the very front with subtitles and voiceover together, because a flashing safety title gets missed; pain management stays at least 3 seconds at the end so it can be read.
+- If teaching only one part of a workout (preparation, basic, cool-down), state at the start which part. Every step has a visible result and criterion. Keep cues recorded to the actual demonstration rhythm or sync them on site so the count matches the movement.
+- Pitfalls: following along produces a different result → write implicit conditions (angle, rhythm, breathing, starting position) as subtitle numbers; only the correct version shown → add the incorrect version at the same camera position; the demonstrator's form is too advanced for beginners → film an easier version (holding a wall, reduced range); vertical version crops off the feet → reframe vertical with the full body in frame.
 
-## 3. Specifications
+## AI-generation specifics and pitfalls
 
-| Item | Short version (single movement) | Long version (a set of movements) |
-|---|---|---|
-| Duration | 120 seconds | 180 seconds |
-| Camera positions | Fixed front + side; correction shot and correct shot at the same camera position, shot size, and distance | Same as left |
-| Single shot | One shot per step, within the shot "enter → execute → stop at the result" | Same as left |
-| Speed changes | Speed up only waiting and repetition passages, with the multiplier marked; key movements at original speed | Same as left |
-| Safety section | 0–6 seconds | 0–9 seconds |
+- Demonstration movements are always filmed with a real person; never use generation as a substitute, because a generated movement "looks right but is actually wrong" and can teach people to injure themselves. Generation only fills B-roll and illustration (such as a muscle-activation diagram, labeled "illustration").
+- Make no generated asset boards; fix camera positions before shooting so the full body and joints are in frame. Write prompts only for illustrations and B-roll, one delivery goal per sentence, so the generated cutaway stays a supplement.
+- Subtitles carry the movement instructions; angle, repetitions, duration and sets get their own screen. If the safety notice flashes by, put the whole passage in the safety section with subtitles and voiceover together because viewers cannot read a flashing title. Finish with the follow-along test because it proves the conditions are understandable.
 
-## 4. Structure
+## Assets and reference sheets
 
-| Section | Short version | Long version | Proportion | What this section must accomplish |
-|---|---|---|---|---|
-| Safety and preparation | 0–6 s | 0–9 s | 0–5% | Contraindicated groups, stop signals, space and equipment |
-| Standard movement first | 6–18 s | 9–27 s | 5–15% | See what it looks like when done, plus one line "how many steps to learn it" |
-| Breakdown | 18–66 s | 27–99 s | 15–55% | Short version 3 steps, 16 seconds each; long version 4 movements, 18 seconds each |
-| Full sequence | 66–84 s | 99–126 s | 55–70% | Do it once at original speed without cutting it up |
-| Error comparison | 84–108 s | 126–162 s | 70–90% | Short version 1 error, long version 2; show the error once, then explain how to fix it |
-| Self-test and progression | 108–120 s | 162–180 s | 90–100% | How to know it is correct; the order for adding load |
-
-Three items per step: what to do → what it should look like → how to know it is right. Example: "Push the hips back, knees track over the second toe → thighs approach parallel to the floor → from the side, knees point toward the second toe, heels stay down, lower back does not collapse."
-
-Two notes: when teaching only one part of a workout (preparation, basic, cool-down), state at the beginning which part; the progression order is to add daily duration first, then weekly days, and finally intensity.
-
-## 5. Asset list
-
-| Asset | Needed? | Notes |
-|---|---|---|
-| Demonstrator | Required | Live-action real person; the same person, the same outfit, the same shoes |
-| Space | Required | Floor material, color, and boundaries fixed |
-| Equipment | Required for key equipment | Model, weight, and color consistent |
-| Safety card | Required | Post-production template: contraindicated groups, stop signals, pain management |
-
-**Demonstration movements are always filmed with a real person; never use generation as a substitute**—a generated movement "looks right but is actually wrong" and can teach people to injure themselves. Generation only fills B-roll and illustration (such as a muscle-activation diagram, labeled "illustration").
-
-## 6. Methodology calls
-
-The following files are all under `references/methods/`.
-
-| Stage | Read | How this category uses it |
-|---|---|---|
-| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1, 2, 4, 8 | Do not write a script; write step cards: one line of action, one line of visible result, one line of criterion per step |
-| S2–S3 | — | Prepare correct and incorrect versions at the same camera position and location; do not make generated asset boards |
-| S4 | [Shot design](../../methods/shotDesign.md) 2, 6 | Fix camera positions before shooting; full body in frame, joints not cropped; write prompts only for illustrations and B-roll |
-| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | Film the hardest step first; once it is clear, add the easier steps |
-| S6 | [Sound](../../methods/sound.md) 9; [Script and narration](../../methods/scriptsAndNarration.md) 4, 6 | Subtitles carry movement instructions; angle, repetitions, duration, and sets get their own screen |
-
-Not used in this category: story and screenwriting, asset design, performance and action, segmentation and assembly.
-
-## 7. Production flow
-
-| Stage | What this category does | Output |
-|---|---|---|
-| S0 | Define criteria and a risk list (contraindications, stop signals) first; if you cannot, stop | Specifications + risk list |
-| S1 | Step cards | Step cards |
-| S2 | Inventory demonstrator, space, and equipment | Material table |
-| S3 | Safety card and subtitle templates | Templates |
-| S4 | Illustration shot prompts (may be empty) | Pick-up shot list |
-| S5 | Live action: film the hardest step first; correct and incorrect at the same camera position | Material |
-| S6 | Instruction subtitles, number screens, voiceover | Mixed version |
-| S7 | Section 8 checklist + follow-along test | Final film |
-
-## 8. Acceptance checklist
-
-- [ ] Duration and the six-section proportions follow the table
-- [ ] All four safety items are present, entirely within the opening safety section; pain management stays ≥ 3 seconds at the end
-- [ ] Every step has a visible result and a criterion
-- [ ] Enough error demonstrations, and each includes a fix
-- [ ] Correction shots and correct shots use the same camera position, shot size, and distance
-- [ ] Full body visible, joints not cropped
-- [ ] Key movements at original speed; speed-changed passages mark the multiplier
-- [ ] No generated substitute for demonstration movements
-- [ ] Follow-along test passes
-
-## 9. Common failures and fixes
-
-| Symptom | Cause | Fix |
-|---|---|---|
-| Following along produces a different result | Angle, rhythm, breathing, or starting position omitted | Write implicit conditions as subtitle numbers |
-| Only the correct version shown | Thinking an error demo is undignified | Add the incorrect version at the same camera position |
-| The movement looks right but is wrong | Generation substituted for demonstration | Switch to live-action filming |
-| Safety notice flashes by | Treated as an opening title | Put the whole passage in the safety section, with subtitles and voiceover together |
-| Vertical version crops off the feet | Framed for horizontal then cropped | Reframe for vertical with the full body in frame |
-| The demonstrator's form is too advanced for beginners | Only the professional version filmed | Add an easier version (holding a wall, reduced range) |
-| Counting and cues do not match the image rhythm | Cues added in post | Record cues to the actual demonstration rhythm, or record sync on site |
-
-## 10. Example
-
-The example only demonstrates usage; it is not a template, and project content is written according to the actual case.
-
-- Request: "Teach complete beginners to do bodyweight squats without hurting their knees."
-- Settled values: 120 seconds for a single movement; beginner adults; bodyweight with no load; front + side camera positions.
-- Criterion: "Knees always track toward the second toe, heels stay on the floor, back stays in a straight line, squat until the thighs are close to parallel to the floor." (Knees slightly past the toes is not an error by itself; knee valgus and lifting heels are.)
-
-Safety section (0–6 seconds) subtitles: do not do this during acute knee pain, within 6 months after surgery, or during pregnancy; stop on sharp pain or joint clicking with pain.
-
-Step cards (breakdown 18–66 seconds, 3 steps of 16 seconds each):
-
-| Step | What to do | What it should look like | How to know it is right |
-|---|---|---|---|
-| 1 | Feet shoulder-width apart, toes slightly turned out | Both toes point outward about 15° | Look down: knees and second toes point the same way |
-| 2 | Push the hips back as if sitting into a chair | Hips move back, upper body leans forward | From the side, the back is a straight line |
-| 3 | Squat until the thighs are near horizontal, then drive up through the heels | Return to standing | Heels never leave the floor |
-
-Error comparison (84–108 seconds): knee valgus—at the same camera position, do it wrong once, then right once, with the subtitle "knees follow the toes".
-
-The most common mistake: putting the safety notice at the end. Contraindicated groups and stop signals must be in the first 6 seconds, with subtitles and voiceover together.
+No generated asset boards are made; the assets are the real-person demonstrator (same person, outfit and shoes), the fixed space (floor material, color and boundaries), consistent equipment, the safety-card template and subtitle templates. Demonstration movements are real footage and never generated; generation only supplies B-roll and clearly labeled "illustration" diagrams, and the demonstrator, space and equipment stay consistent across shots.

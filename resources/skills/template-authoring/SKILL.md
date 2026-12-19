@@ -9,23 +9,9 @@ metadata:
 
 # Create template
 
-Save a pattern the user reuses as a template the Templates tab and the chat composer can load.
+Save a reusable pattern as a template the Templates tab and chat composer can load. Write it into the current project at `.agents/templates/<category>/<slug>.md` — project scope only, never `.openflow/templates` or the global `templates` directory. Use lowercase kebab-case letters, digits and hyphens; prefer a built-in category (`character`, `doc`, `framing`, `lighting`, `location`, `portrait`, `prop`, `sheet`, `style`, `voice`) or a new short one. Add the file with `apply_patch` (it creates missing folders); the template id is the path under the template root without extension (`character/profile.md` is `character/profile`).
 
-## Where templates live
-
-Write every template the user asks for into the current project at:
-
-`.agents/templates/<category>/<slug>.md`
-
-- Project scope only. Never write to `.openflow/templates` or to the global `templates` directory.
-- Use lowercase kebab-case for the category and the slug, with letters, digits and hyphens.
-- Prefer a built-in category when it fits: `character`, `doc`, `framing`, `lighting`, `location`, `portrait`, `prop`, `sheet`, `style`, `voice`. Use a new short category otherwise.
-- Add the file with `apply_patch`; it creates any missing folders.
-- The template id is the path under the template root without the extension: `character/profile.md` is `character/profile`.
-
-## Format
-
-Start the file with exactly this frontmatter:
+Start the file with frontmatter of this exact shape:
 
 ```
 ---
@@ -35,22 +21,6 @@ description: 'Wet neon street lighting preset.'
 ---
 ```
 
-- `name`: display name in the user's language. `displayName` is accepted as an alias.
-- `kind`: `drafting` or `fragment`. Any other value falls back to `drafting`.
-- `description`: one sentence for the template list.
-- Unknown keys are ignored. Keep the file under 128 KiB.
-- `drafting` is a full skeleton the user fills in: entity descriptions, scripts, storyboard tables. The Templates tab groups these under drafting templates.
-- `fragment` is prompt text composed into image or video prompts: framing, lighting, portrait and reference-sheet presets.
+`name` is the display name in the user's language (`displayName` alias), `kind` is `drafting` or `fragment` (any other value falls back to `drafting`), `description` is one sentence for the template list, unknown keys are ignored and files stay under 128 KiB. `drafting` is a full fill-in skeleton (entity descriptions, scripts, storyboard tables) grouped under drafting templates; `fragment` is prompt text composed into image or video prompts (framing, lighting, portrait, reference-sheet presets). Write the body in the user's language unless asked otherwise, using `{placeholder}` and `{a／b}` choices with the full-width slash as in built-in templates.
 
-Write the body in the user's language unless they ask otherwise. Use the built-in conventions:
-
-- `{placeholder}` for a value the user fills in.
-- `{a／b}` for an inline choice, with the full-width slash as in the built-in templates.
-
-## Process
-
-1. Ask when the request is vague: purpose, kind, output language and the fields the template should have. Do not guess.
-2. Look first. List `.agents/templates` (it may not exist yet) and read related built-in templates with `read_template` (`character/profile`, `portrait/front-closeup`, `doc/storyboard-table` and so on). Reuse their structure and avoid duplicates.
-3. Never overwrite an existing template without the user's confirmation.
-4. Write the file with `apply_patch`; no special tool is required.
-5. Report the saved path and how to use it: `@template:<category>/<slug>` in the composer, or the Templates tab in the Workspace left panel.
+Process: ask when purpose, kind, output language or fields are vague; do not guess. List `.agents/templates` (it may not exist yet) and read related built-in templates with `read_template` (`character/profile`, `portrait/front-closeup`, `doc/storyboard-table`, etc.), reusing structure without duplicates. Never overwrite an existing template without the user's confirmation. Write with `apply_patch`, then report the saved path and usage: `@template:<category>/<slug>` in the composer or the Templates tab in the Workspace left panel.
