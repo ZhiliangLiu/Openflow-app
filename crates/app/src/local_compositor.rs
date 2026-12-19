@@ -1,6 +1,4 @@
 use std::collections::HashMap;
-use std::fs::OpenOptions;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
@@ -22,6 +20,10 @@ use providers::{
 use serde_json::{Map, Value};
 use types::CancellationToken;
 use uuid::Uuid;
+use workspace::{
+    EntryType, PrivateTemporaryRoot, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot,
+    WriteMode,
+};
 
 use crate::adapters::media_provider_plugin::decode_base64;
 use crate::semantic_run::{PreparedSemanticGeneration, SemanticProviderRequest};
@@ -85,17 +87,20 @@ impl TitleCardError {
 
     fn into_provider(self) -> ProviderError {
         match self {
-            Self::CapabilityUnavailable => {
-                ProviderError::invalid_config("FFmpeg is required for local title cards")
-            }
+            Self::CapabilityUnavailable => ProviderError::invalid_config(
+                "FFmpeg is required for local title cards",
+            )
+            .with_detail_key("media.capability_unavailable"),
             Self::FontUnavailable => ProviderError::invalid_config(
                 "no title card font is available; set one in Settings -> FFmpeg",
-            ),
-            Self::DrawtextUnavailable => {
-                ProviderError::invalid_config("FFmpeg is missing the drawtext filter")
-            }
+            )
+            .with_detail_key("media.font_unavailable"),
+            Self::DrawtextUnavailable => ProviderError::invalid_config(
+                "FFmpeg is missing the drawtext filter",
+            )
+            .with_detail_key("media.drawtext_unavailable"),
             Self::InvalidInput(message) | Self::RenderFailed(message) => {
-                ProviderError::invalid_config(message)
+                ProviderError::invalid_config(message).with_detail_key("media.render_failed")
             }
         }
     }
@@ -105,9 +110,7 @@ impl From<MediaProbeError> for TitleCardError {
     fn from(error: MediaProbeError) -> Self {
         match error {
             MediaProbeError::Cancelled => Self::RenderFailed("render cancelled".to_owned()),
-            MediaProbeError::ToolUnavailable(tool) => {
-                Self::RenderFailed(format!("required media tool unavailable: {tool}"))
-            }
+            MediaProbeError::ToolUnavailable(_) => Self::CapabilityUnavailable,
             MediaProbeError::InvalidSpec(message) => Self::InvalidInput(message),
             MediaProbeError::IoFailure(_)
             | MediaProbeError::CommandFailed { .. }
@@ -313,32 +316,34 @@ fn current_font_platform() -> FontPlatform {
 
 fn fc_match_font_family(family: &str) -> Option<PathBuf> {
     let output = match Command::new("fc-match")
-        .args(["-f", "%{file}", family])
+        .args(["-f", "%{lang}\n%{file}", family])
         .output()
     {
         Ok(output) => output,
-        Err(error) => {
-            logging::debug!(
-                state = "degraded",
-                reason = %error,
-                "app.title_card_font_lookup_failed"
-            );
+        Err(_) => {
+            logging::debug!(state = "degraded", "app.title_card_font_lookup_failed");
             return None;
         }
     };
     if !output.status.success() {
-        logging::debug!(
-            state = "degraded",
-            "app.title_card_font_lookup_failed"
-        );
+        logging::debug!(state = "degraded", "app.title_card_font_lookup_failed");
         return None;
     }
-    let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    if text.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(text))
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut lines = text.lines();
+    let languages = lines.next().unwrap_or_default();
+    let file = lines.next().unwrap_or_default().trim();
+    if file.is_empty() {
+        return None;
     }
+    if family == "Noto Sans CJK SC"
+        && !languages
+            .split('|')
+            .any(|language| matches!(language, "zh-cn" | "zh-tw" | "zh-hk" | "zh-sg" | "zh-mo"))
+    {
+        return None;
+    }
+    Some(PathBuf::from(file))
 }
 
 fn macos_font_paths() -> Vec<PathBuf> {
@@ -483,10 +488,9 @@ fn ensure_drawtext_support(ffmpeg: &Path) -> Result<(), TitleCardError> {
     let renderer = FfmpegRenderer::new(ffmpeg.to_path_buf(), PathBuf::new());
     let supported = match renderer.supports_drawtext() {
         Ok(supported) => supported,
-        Err(error) => {
+        Err(_) => {
             logging::debug!(
                 state = "degraded",
-                reason = %error,
                 "app.title_card_drawtext_probe_failed"
             );
             return Err(TitleCardError::CapabilityUnavailable);
@@ -732,47 +736,14 @@ fn image_extension(mime_type: &str) -> &'static str {
     }
 }
 
-fn temporary_path(prefix: &str, extension: &str) -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "openflow-{prefix}-{}.{extension}",
-        Uuid::new_v4().simple()
-    ))
-}
-
-struct TemporaryFileGuard {
-    path: PathBuf,
-}
-
-impl TemporaryFileGuard {
-    fn new(path: PathBuf) -> Self {
-        Self { path }
-    }
-}
-
-fn remove_temporary_file(path: &Path) {
-    match std::fs::remove_file(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => {
-            logging::debug!(
-                state = "degraded",
-                reason = %error,
-                "app.title_card_temporary_cleanup_failed"
-            );
-        }
-    }
-}
-
-impl Drop for TemporaryFileGuard {
-    fn drop(&mut self) {
-        remove_temporary_file(&self.path);
-    }
+enum BackgroundImageInput {
+    File { path: PathBuf },
+    Bytes { bytes: Vec<u8>, mime_type: String },
 }
 
 struct PreparedBackgroundImage {
-    path: PathBuf,
+    input: BackgroundImageInput,
     fingerprint: String,
-    _guard: Option<TemporaryFileGuard>,
 }
 
 fn bytes_fingerprint(bytes: &[u8]) -> String {
@@ -788,46 +759,45 @@ fn file_fingerprint(path: &Path) -> Result<String, TitleCardError> {
         ));
     }
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"openflow-title-card-image-file");
+    hasher.update(b"openflow-title-card-image-file-v2");
+    let path_text = path.to_string_lossy();
+    hasher.update(&(path_text.len() as u64).to_le_bytes());
+    hasher.update(path_text.as_bytes());
     hasher.update(&metadata.len().to_le_bytes());
-    if let Ok(modified) = metadata.modified()
-        && let Ok(duration) = modified.duration_since(UNIX_EPOCH)
-    {
-        hasher.update(&duration.as_nanos().to_le_bytes());
-    }
-    let mut file = std::fs::File::open(path)
-        .map_err(|error| TitleCardError::InvalidInput(error.to_string()))?;
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| TitleCardError::InvalidInput(error.to_string()))?;
-        if read == 0 {
-            break;
+    match metadata.modified() {
+        Ok(modified) => match modified.duration_since(UNIX_EPOCH) {
+            Ok(duration) => {
+                hasher.update(&[1]);
+                hasher.update(&duration.as_nanos().to_le_bytes());
+            }
+            Err(_) => {
+                hasher.update(&[0]);
+            }
+        },
+        Err(_) => {
+            hasher.update(&[0]);
         }
-        hasher.update(&buffer[..read]);
     }
     Ok(hasher.finalize().to_hex().to_string())
 }
 
-fn write_temp_image(bytes: &[u8], mime_type: &str) -> Result<(PathBuf, TemporaryFileGuard), TitleCardError> {
+fn prepare_background_bytes(
+    bytes: Vec<u8>,
+    mime_type: &str,
+) -> Result<PreparedBackgroundImage, TitleCardError> {
     if bytes.is_empty() {
         return Err(TitleCardError::InvalidInput(
             "title card background image is empty".to_owned(),
         ));
     }
-    let path = temporary_path("title-card-image", image_extension(mime_type));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(|error| TitleCardError::RenderFailed(error.to_string()))?;
-    if let Err(error) = file.write_all(bytes) {
-        drop(file);
-        remove_temporary_file(&path);
-        return Err(TitleCardError::RenderFailed(error.to_string()));
-    }
-    Ok((path, TemporaryFileGuard::new(path.clone())))
+    let fingerprint = bytes_fingerprint(&bytes);
+    Ok(PreparedBackgroundImage {
+        fingerprint,
+        input: BackgroundImageInput::Bytes {
+            bytes,
+            mime_type: mime_type.to_owned(),
+        },
+    })
 }
 
 fn decode_background_image(
@@ -842,14 +812,10 @@ fn decode_background_image(
         ));
     }
     match &input.source {
-        MediaInputSource::Bytes(bytes) => {
-            let (path, guard) = write_temp_image(bytes, &input.mime_type)?;
-            Ok(Some(PreparedBackgroundImage {
-                path,
-                fingerprint: bytes_fingerprint(bytes),
-                _guard: Some(guard),
-            }))
-        }
+        MediaInputSource::Bytes(bytes) => Ok(Some(prepare_background_bytes(
+            bytes.clone(),
+            &input.mime_type,
+        )?)),
         MediaInputSource::Base64(encoded) => {
             let trimmed = encoded.trim();
             let payload = trimmed
@@ -861,12 +827,7 @@ fn decode_background_image(
                     "title card background image is not valid base64".to_owned(),
                 )
             })?;
-            let (path, guard) = write_temp_image(&bytes, &input.mime_type)?;
-            Ok(Some(PreparedBackgroundImage {
-                path,
-                fingerprint: bytes_fingerprint(&bytes),
-                _guard: Some(guard),
-            }))
+            Ok(Some(prepare_background_bytes(bytes, &input.mime_type)?))
         }
         MediaInputSource::Url(url) => {
             if url.scheme() != "file" {
@@ -881,15 +842,63 @@ fn decode_background_image(
             })?;
             let fingerprint = file_fingerprint(&path)?;
             Ok(Some(PreparedBackgroundImage {
-                path,
+                input: BackgroundImageInput::File { path },
                 fingerprint,
-                _guard: None,
             }))
         }
         _ => Err(TitleCardError::InvalidInput(
             "title card background image source is unsupported".to_owned(),
         )),
     }
+}
+
+async fn stage_background_image(
+    workspace: &Workspace,
+    directory: &Path,
+    input: &BackgroundImageInput,
+) -> Result<(PathBuf, Option<WorkspacePath>), TitleCardError> {
+    match input {
+        BackgroundImageInput::File { path } => Ok((path.clone(), None)),
+        BackgroundImageInput::Bytes { bytes, mime_type } => {
+            let name = format!(
+                ".title-card-image-{}.{}",
+                Uuid::new_v4().simple(),
+                image_extension(mime_type)
+            );
+            let relative = WorkspacePath::parse(&name).map_err(|_| {
+                TitleCardError::RenderFailed(
+                    "title card background image path is invalid".to_owned(),
+                )
+            })?;
+            workspace
+                .write(&relative, bytes, WriteMode::CreateNew)
+                .await
+                .map_err(|_| {
+                    TitleCardError::RenderFailed(
+                        "title card background image could not be staged".to_owned(),
+                    )
+                })?;
+            Ok((directory.join(&name), Some(relative)))
+        }
+    }
+}
+
+async fn stage_text_file(
+    workspace: &Workspace,
+    directory: &Path,
+    text: &str,
+) -> Result<(PathBuf, WorkspacePath), TitleCardError> {
+    let name = format!(".title-card-text-{}.txt", Uuid::new_v4().simple());
+    let relative = WorkspacePath::parse(&name).map_err(|_| {
+        TitleCardError::RenderFailed("title card text path is invalid".to_owned())
+    })?;
+    workspace
+        .write(&relative, text.as_bytes(), WriteMode::CreateNew)
+        .await
+        .map_err(|_| {
+            TitleCardError::RenderFailed("title card text could not be staged".to_owned())
+        })?;
+    Ok((directory.join(&name), relative))
 }
 
 fn preview_image_fingerprint(
@@ -899,32 +908,51 @@ fn preview_image_fingerprint(
 ) -> Option<String> {
     let background = background?;
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"openflow-title-card-preview-image-v1");
+    hasher.update(b"openflow-title-card-preview-image-v2");
     hash_text(&mut hasher, &background.fingerprint);
+    match &background.input {
+        BackgroundImageInput::File { path } => {
+            hasher.update(&[1]);
+            hash_text(&mut hasher, &path.to_string_lossy());
+        }
+        BackgroundImageInput::Bytes { .. } => {
+            hasher.update(&[0]);
+        }
+    }
     if let Some(digest) = source_digest {
         hasher.update(&[1]);
         hash_text(&mut hasher, digest);
     } else {
         hasher.update(&[0]);
     }
-    match source_path.map(|path| std::fs::metadata(path)) {
-        Some(Ok(metadata)) => {
-            hasher.update(&metadata.len().to_le_bytes());
-            match metadata
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            {
-                Some(duration) => {
+    match source_path {
+        Some(path) => {
+            hasher.update(&[1]);
+            hash_text(&mut hasher, &path.to_string_lossy());
+            match std::fs::metadata(path) {
+                Ok(metadata) => {
                     hasher.update(&[1]);
-                    hasher.update(&duration.as_nanos().to_le_bytes());
+                    hasher.update(&metadata.len().to_le_bytes());
+                    match metadata
+                        .modified()
+                        .ok()
+                        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                    {
+                        Some(duration) => {
+                            hasher.update(&[1]);
+                            hasher.update(&duration.as_nanos().to_le_bytes());
+                        }
+                        None => {
+                            hasher.update(&[0]);
+                        }
+                    }
                 }
-                None => {
+                Err(_) => {
                     hasher.update(&[0]);
                 }
             }
         }
-        Some(Err(_)) | None => {
+        None => {
             hasher.update(&[0]);
         }
     }
@@ -988,86 +1016,104 @@ fn title_card_preview_cache_key(
     hasher.finalize().to_hex().to_string()
 }
 
-fn remove_preview_temp(path: &Path) {
-    match std::fs::remove_file(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+async fn preview_cache_file(
+    workspace: &Workspace,
+    path: &WorkspacePath,
+) -> Result<bool, WorkspaceError> {
+    match workspace.stat(path).await {
+        Ok(Some(info)) => Ok(info.entry_type() == EntryType::File),
+        Ok(None) | Err(WorkspaceError::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+async fn discard_preview_file(workspace: &Workspace, relative: &WorkspacePath) {
+    match workspace.prepare_deletion(relative, false).await {
+        Ok(target) => match workspace.remove(target.confirmed_by_user()).await {
+            Ok(()) | Err(WorkspaceError::NotFound) => {}
+            Err(error) => {
+                logging::debug!(
+                    state = "degraded",
+                    "error.code" = %error.code(),
+                    "app.title_card_preview_cleanup_failed"
+                );
+            }
+        },
+        Err(WorkspaceError::NotFound) => {}
         Err(error) => {
             logging::debug!(
                 state = "degraded",
-                reason = %error,
+                "error.code" = %error.code(),
                 "app.title_card_preview_cleanup_failed"
             );
         }
     }
 }
 
-fn evict_title_card_previews(directory: &Path) {
-    let mut reader = match std::fs::read_dir(directory) {
-        Ok(reader) => reader,
+async fn evict_title_card_previews(workspace: &Workspace) {
+    let Ok(root) = WorkspacePath::parse("") else {
+        return;
+    };
+    let entries = match workspace.list(&root).await {
+        Ok(entries) => entries,
         Err(error) => {
             logging::debug!(
                 state = "degraded",
-                reason = %error,
+                "error.code" = %error.code(),
                 "app.title_card_preview_eviction_failed"
             );
             return;
         }
     };
-    let mut entries = Vec::new();
-    loop {
-        let entry = match reader.next() {
-            Some(Ok(entry)) => entry,
-            Some(Err(error)) => {
-                logging::debug!(
-                    state = "degraded",
-                    reason = %error,
-                    "app.title_card_preview_eviction_failed"
-                );
-                continue;
-            }
-            None => break,
-        };
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
+    let mut previews = Vec::new();
+    for entry in entries {
+        if entry.entry_type() != EntryType::File {
+            continue;
+        }
+        let name = entry.path().as_str().rsplit('/').next().unwrap_or_default();
         if !name.ends_with(".png") || name.starts_with('.') {
             continue;
         }
-        let metadata = match std::fs::metadata(entry.path()) {
-            Ok(metadata) => metadata,
+        let modified = match workspace.stat(entry.path()).await {
+            Ok(Some(info)) if info.entry_type() == EntryType::File => info
+                .modified()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0),
+            Ok(_) => continue,
             Err(error) => {
                 logging::debug!(
                     state = "degraded",
-                    reason = %error,
+                    "error.code" = %error.code(),
                     "app.title_card_preview_eviction_failed"
                 );
                 continue;
             }
         };
-        if !metadata.is_file() {
-            continue;
-        }
-        let modified = metadata
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map(|duration| duration.as_nanos())
-            .unwrap_or(0);
-        entries.push((entry.path(), modified));
+        previews.push((entry.path().clone(), modified));
     }
-    if entries.len() <= TITLE_CARD_PREVIEW_LIMIT {
+    if previews.len() <= TITLE_CARD_PREVIEW_LIMIT {
         return;
     }
-    entries.sort_by_key(|(_, modified)| *modified);
-    let remove_count = entries.len().saturating_sub(TITLE_CARD_PREVIEW_LIMIT);
-    for (path, _) in entries.into_iter().take(remove_count) {
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+    previews.sort_by_key(|(_, modified)| *modified);
+    let remove_count = previews.len().saturating_sub(TITLE_CARD_PREVIEW_LIMIT);
+    for (path, _) in previews.into_iter().take(remove_count) {
+        match workspace.prepare_deletion(&path, false).await {
+            Ok(target) => match workspace.remove(target.confirmed_by_user()).await {
+                Ok(()) | Err(WorkspaceError::NotFound) => {}
+                Err(error) => {
+                    logging::debug!(
+                        state = "degraded",
+                        "error.code" = %error.code(),
+                        "app.title_card_preview_eviction_failed"
+                    );
+                }
+            },
+            Err(WorkspaceError::NotFound) => {}
             Err(error) => {
                 logging::debug!(
                     state = "degraded",
-                    reason = %error,
+                    "error.code" = %error.code(),
                     "app.title_card_preview_eviction_failed"
                 );
             }
@@ -1090,15 +1136,72 @@ fn media_probe_error(error: MediaProbeError) -> AppError {
 pub(crate) struct LocalCompositorProvider {
     ffmpeg: Option<PathBuf>,
     font_setting: Option<String>,
+    data_directory: PathBuf,
 }
 
 impl LocalCompositorProvider {
-    pub(crate) fn new(settings: &Map<String, Value>) -> Self {
+    pub(crate) fn new(settings: &Map<String, Value>, data_directory: PathBuf) -> Self {
         Self {
             ffmpeg: crate::media_generation::resolve_ffmpeg(Some(settings)),
             font_setting: title_card_font_setting(settings),
+            data_directory,
         }
     }
+}
+
+async fn render_title_card_submission(
+    mut spec: TitleCardSpec,
+    background: Option<PreparedBackgroundImage>,
+    temporary_path: PathBuf,
+    ffmpeg: PathBuf,
+    cancel: CancellationToken,
+) -> Result<MediaSubmission, ProviderError> {
+    if cancel.is_cancelled() {
+        return Err(ProviderError::Cancelled);
+    }
+    let temporary_root = WorkspaceRoot::open(&temporary_path).await.map_err(|_| {
+        TitleCardError::RenderFailed("title card temporary directory is unavailable".to_owned())
+            .into_provider()
+    })?;
+    let workspace = Workspace::new(temporary_root);
+    if let Some(background) = background.as_ref() {
+        let (path, _cleanup) = stage_background_image(&workspace, &temporary_path, &background.input)
+            .await
+            .map_err(TitleCardError::into_provider)?;
+        spec.background_image = Some(path);
+    }
+    let draw_text = !spec.text.trim().is_empty() && spec.layout != TitleCardLayout::None;
+    if draw_text {
+        let (path, _cleanup) = stage_text_file(&workspace, &temporary_path, &spec.text)
+            .await
+            .map_err(TitleCardError::into_provider)?;
+        spec.text_file = Some(path);
+    }
+    let output_path = temporary_path.join("title-card.mp4");
+    let render_output = output_path.clone();
+    let rendered = tokio::task::spawn_blocking(move || {
+        let renderer = FfmpegRenderer::new(ffmpeg, PathBuf::new());
+        renderer.render_title_card(&spec, &render_output, &cancel)?;
+        std::fs::read(&render_output).map_err(|error| MediaProbeError::IoFailure(error.to_string()))
+    })
+    .await;
+    let bytes = match rendered {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(MediaProbeError::Cancelled)) => return Err(ProviderError::Cancelled),
+        Ok(Err(error)) => return Err(TitleCardError::from(error).into_provider()),
+        Err(_) => return Err(ProviderError::bad_response("title card render task failed")),
+    };
+    if bytes.is_empty() {
+        return Err(ProviderError::bad_response(
+            "title card render produced an empty file",
+        ));
+    }
+    Ok(MediaSubmission::Complete(vec![GeneratedMedia::new(
+        0,
+        MediaType::Video,
+        MediaSource::Bytes(bytes),
+        "video/mp4",
+    )]))
 }
 
 impl MediaProviderPlugin for LocalCompositorProvider {
@@ -1125,6 +1228,7 @@ impl MediaProviderPlugin for LocalCompositorProvider {
     ) -> BoxFuture<'_, Result<MediaSubmission, ProviderError>> {
         let ffmpeg = self.ffmpeg.clone();
         let font_setting = self.font_setting.clone();
+        let data_directory = self.data_directory.clone();
         Box::pin(async move {
             if context.cancel.is_cancelled() {
                 return Err(ProviderError::Cancelled);
@@ -1159,54 +1263,54 @@ impl MediaProviderPlugin for LocalCompositorProvider {
             }
             let ffmpeg = ffmpeg
                 .ok_or_else(|| TitleCardError::CapabilityUnavailable.into_provider())?;
-            let background = decode_background_image(video.first_frame.as_ref()).map_err(
-                TitleCardError::into_provider,
-            )?;
-            let background_path = background.as_ref().map(|image| image.path.clone());
+            let background = decode_background_image(video.first_frame.as_ref())
+                .map_err(TitleCardError::into_provider)?;
             let spec = title_card_spec_from_request(
                 &video,
-                background_path,
+                None,
                 font_setting.as_deref(),
                 &ffmpeg,
             )
             .map_err(TitleCardError::into_provider)?;
-            let output_path = temporary_path("title-card-video", "mp4");
-            let output_guard = TemporaryFileGuard::new(output_path.clone());
+            let data_root = WorkspaceRoot::open(&data_directory).await.map_err(|_| {
+                TitleCardError::RenderFailed(
+                    "title card data directory is unavailable".to_owned(),
+                )
+                .into_provider()
+            })?;
+            let temporary_root = PrivateTemporaryRoot::open(&data_root).await.map_err(|_| {
+                TitleCardError::RenderFailed(
+                    "title card temporary directory is unavailable".to_owned(),
+                )
+                .into_provider()
+            })?;
+            let temporary = temporary_root
+                .create_directory("title-card")
+                .await
+                .map_err(|_| {
+                    TitleCardError::RenderFailed(
+                        "title card temporary directory is unavailable".to_owned(),
+                    )
+                    .into_provider()
+                })?;
+            let temporary_path = temporary.path().to_path_buf();
             let cancel = context.cancel.clone();
-            let render_output = output_path.clone();
-            let rendered = tokio::task::spawn_blocking(move || {
-                let renderer = FfmpegRenderer::new(ffmpeg, PathBuf::new());
-                renderer.render_title_card(&spec, &render_output, &cancel)?;
-                let bytes = std::fs::read(&render_output)
-                    .map_err(|error| MediaProbeError::IoFailure(error.to_string()))?;
-                drop(output_guard);
-                drop(background);
-                Ok(bytes)
-            })
+            let result = render_title_card_submission(
+                spec,
+                background,
+                temporary_path,
+                ffmpeg,
+                cancel,
+            )
             .await;
-            let bytes = match rendered {
-                Ok(Ok(bytes)) => bytes,
-                Ok(Err(MediaProbeError::Cancelled)) => return Err(ProviderError::Cancelled),
-                Ok(Err(error)) => {
-                    return Err(TitleCardError::from(error).into_provider());
-                }
-                Err(_) => {
-                    return Err(ProviderError::bad_response(
-                        "title card render task failed",
-                    ));
-                }
-            };
-            if bytes.is_empty() {
-                return Err(ProviderError::bad_response(
-                    "title card render produced an empty file",
-                ));
+            if let Err(error) = temporary.remove().await {
+                logging::debug!(
+                    state = "degraded",
+                    "error.code" = %error.code(),
+                    "app.title_card_temporary_cleanup_failed"
+                );
             }
-            Ok(MediaSubmission::Complete(vec![GeneratedMedia::new(
-                0,
-                MediaType::Video,
-                MediaSource::Bytes(bytes),
-                "video/mp4",
-            )]))
+            result
         })
     }
 
@@ -1308,35 +1412,24 @@ impl AppHandle {
         {
             return Err(app_error("project_model.model_unavailable"));
         }
-        let settings = self
-            .settings()
-            .await
-            .ok()
-            .map(|settings| settings.values().clone())
-            .unwrap_or_default();
+        let settings = self.settings().await.map(|settings| settings.values().clone())?;
         let ffmpeg = crate::media_generation::resolve_ffmpeg(Some(&settings))
             .ok_or_else(|| TitleCardError::CapabilityUnavailable.into_app())?;
         let settings_font = title_card_font_setting(&settings);
         let background = decode_background_image(video.first_frame.as_ref())
             .map_err(TitleCardError::into_app)?;
-        let background_path = background.as_ref().map(|image| image.path.clone());
-        let spec = title_card_spec_from_request(
+        let mut spec = title_card_spec_from_request(
             &video,
-            background_path,
+            None,
             settings_font.as_deref(),
             &ffmpeg,
         )
         .map_err(TitleCardError::into_app)?;
         let clamp_time = clamped_preview_time(at_seconds, &spec);
         let first_source = prepared.render_inputs().media_sources().first();
-        let project_root = self
-            .current_project()
-            .ok()
-            .map(|(_, root)| root.path().to_path_buf());
-        let source_path = match (first_source, project_root.as_deref()) {
-            (Some(source), Some(root)) => Some(root.join(source.path().as_str())),
-            _ => None,
-        };
+        let (_, project_root) = self.current_project()?;
+        let project_root = project_root.path().to_path_buf();
+        let source_path = first_source.map(|source| project_root.join(source.path().as_str()));
         let image_fingerprint = preview_image_fingerprint(
             background.as_ref(),
             first_source.and_then(|source| source.digest()),
@@ -1347,62 +1440,116 @@ impl AppHandle {
             image_fingerprint.as_deref(),
             clamp_time,
         );
-        let directory = self
-            .playback_cache_directory()?
-            .join(TITLE_CARD_PREVIEW_DIRECTORY);
-        std::fs::create_dir_all(&directory).map_err(|_| app_error("media.render_failed"))?;
-        let directory =
-            std::fs::canonicalize(&directory).map_err(|_| app_error("media.render_failed"))?;
-        let cache_path = directory.join(format!("{cache_key}.png"));
-        if cache_path.is_file() {
-            evict_title_card_previews(&directory);
-            drop(background);
+        let playback_cache = self.playback_cache_directory()?;
+        let cache_root = WorkspaceRoot::open_or_create(&playback_cache)
+            .await
+            .map_err(|_| app_error("media.render_failed"))?;
+        let cache_workspace = Workspace::new(cache_root);
+        let preview_directory = WorkspacePath::parse(TITLE_CARD_PREVIEW_DIRECTORY)
+            .map_err(|_| app_error("media.render_failed"))?;
+        match cache_workspace.create_directory(&preview_directory).await {
+            Ok(()) | Err(WorkspaceError::AlreadyExists) => {}
+            Err(_) => return Err(app_error("media.render_failed")),
+        }
+        let preview_root = cache_workspace
+            .open_directory_root(&preview_directory)
+            .await
+            .map_err(|_| app_error("media.render_failed"))?;
+        let directory = preview_root.path().to_path_buf();
+        let preview_workspace = Workspace::new(preview_root);
+        let cache_name = format!("{cache_key}.png");
+        let cache_relative = WorkspacePath::parse(&cache_name)
+            .map_err(|_| app_error("media.render_failed"))?;
+        let cache_path = directory.join(&cache_name);
+        if cancel.is_cancelled() {
+            return Err(app_error("app.cancelled"));
+        }
+        if preview_cache_file(&preview_workspace, &cache_relative)
+            .await
+            .map_err(|_| app_error("media.render_failed"))?
+        {
+            evict_title_card_previews(&preview_workspace).await;
             return Ok(cache_path);
         }
-        let temp_path = directory.join(format!(
-            ".tmp-{}.png",
-            Uuid::new_v4().simple()
-        ));
+        let mut staged_paths = Vec::new();
+        if let Some(background) = background.as_ref() {
+            let (path, cleanup) = stage_background_image(
+                &preview_workspace,
+                &directory,
+                &background.input,
+            )
+            .await
+            .map_err(TitleCardError::into_app)?;
+            spec.background_image = Some(path);
+            if let Some(cleanup) = cleanup {
+                staged_paths.push(cleanup);
+            }
+        }
+        let draw_text = !spec.text.trim().is_empty() && spec.layout != TitleCardLayout::None;
+        if draw_text {
+            let (path, cleanup) =
+                stage_text_file(&preview_workspace, &directory, &spec.text)
+                    .await
+                    .map_err(TitleCardError::into_app)?;
+            spec.text_file = Some(path);
+            staged_paths.push(cleanup);
+        }
+        let temp_name = format!(".tmp-{}.png", Uuid::new_v4().simple());
+        let temp_relative = WorkspacePath::parse(&temp_name)
+            .map_err(|_| app_error("media.render_failed"))?;
+        let temp_path = directory.join(&temp_name);
         let render_spec = spec.clone();
         let render_ffmpeg = ffmpeg.clone();
         let render_cancel = cancel.clone();
         let render_path = temp_path.clone();
         let rendered = tokio::task::spawn_blocking(move || {
             let renderer = FfmpegRenderer::new(render_ffmpeg, PathBuf::new());
-            let result = renderer.render_title_card_frame(
+            renderer.render_title_card_frame(
                 &render_spec,
                 clamp_time,
                 &render_path,
                 &render_cancel,
-            );
-            drop(background);
-            result
+            )
         })
         .await;
+        for relative in &staged_paths {
+            discard_preview_file(&preview_workspace, relative).await;
+        }
         match rendered {
             Ok(Ok(_)) => {}
             Ok(Err(error)) => {
-                remove_preview_temp(&temp_path);
+                discard_preview_file(&preview_workspace, &temp_relative).await;
                 return Err(media_probe_error(error));
             }
             Err(_) => {
-                remove_preview_temp(&temp_path);
+                discard_preview_file(&preview_workspace, &temp_relative).await;
                 return Err(app_error("media.render_failed"));
             }
         }
-        if cache_path.is_file() {
-            remove_preview_temp(&temp_path);
-            return Ok(cache_path);
-        }
-        if std::fs::rename(&temp_path, &cache_path).is_err() {
-            remove_preview_temp(&temp_path);
-            if cache_path.is_file() {
-                return Ok(cache_path);
+        match preview_workspace
+            .rename(&temp_relative, &cache_relative)
+            .await
+        {
+            Ok(()) => {
+                evict_title_card_previews(&preview_workspace).await;
+                Ok(cache_path)
             }
-            return Err(app_error("media.render_failed"));
+            Err(WorkspaceError::AlreadyExists) => {
+                discard_preview_file(&preview_workspace, &temp_relative).await;
+                if preview_cache_file(&preview_workspace, &cache_relative)
+                    .await
+                    .map_err(|_| app_error("media.render_failed"))?
+                {
+                    Ok(cache_path)
+                } else {
+                    Err(app_error("media.render_failed"))
+                }
+            }
+            Err(_) => {
+                discard_preview_file(&preview_workspace, &temp_relative).await;
+                Err(app_error("media.render_failed"))
+            }
         }
-        evict_title_card_previews(&directory);
-        Ok(cache_path)
     }
 }
 
@@ -1450,10 +1597,37 @@ mod tests {
                 "font",
             ]
         );
-        for key in ["duration", "ratio", "resolution", "fps", "layout", "font_size", "text_color", "text_style", "background_color", "fit", "motion", "look", "fade_in", "fade_out", "text_fade"] {
-            assert!(schema.parameter(key).and_then(|parameter| parameter.default.as_ref()).is_some(), "{key} has a default");
+        for key in [
+            "duration",
+            "ratio",
+            "resolution",
+            "fps",
+            "layout",
+            "font_size",
+            "text_color",
+            "text_style",
+            "background_color",
+            "fit",
+            "motion",
+            "look",
+            "fade_in",
+            "fade_out",
+            "text_fade",
+        ] {
+            assert!(
+                schema
+                    .parameter(key)
+                    .and_then(|parameter| parameter.default.as_ref())
+                    .is_some(),
+                "{key} has a default"
+            );
         }
-        assert!(schema.parameter("font").and_then(|parameter| parameter.default.as_ref()).is_none());
+        assert!(
+            schema
+                .parameter("font")
+                .and_then(|parameter| parameter.default.as_ref())
+                .is_none()
+        );
         assert_eq!(
             schema
                 .parameter("ratio")
@@ -1468,12 +1642,89 @@ mod tests {
                 .and_then(Value::as_f64),
             Some(5.0)
         );
+        assert_eq!(
+            schema
+                .parameter("fade_in")
+                .and_then(|parameter| parameter.default.as_ref())
+                .and_then(Value::as_f64),
+            Some(0.5)
+        );
+        assert_eq!(
+            schema
+                .parameter("text_fade")
+                .and_then(|parameter| parameter.default.as_ref())
+                .and_then(Value::as_bool),
+            Some(true)
+        );
         let descriptor = title_card_descriptor();
         assert_eq!(descriptor.id, LOCAL_COMPOSITOR_PROVIDER_ID);
+        assert_eq!(descriptor.label, "Openflow Local");
         assert_eq!(descriptor.models.len(), 1);
         assert_eq!(descriptor.models[0].id, TITLE_CARD_MODEL_ID);
+        assert_eq!(descriptor.models[0].label, "Title card");
+        assert_eq!(descriptor.models[0].model_type, ProviderModelType::Video);
+        assert!(descriptor.supports_price);
         assert!(!descriptor.requires_secret);
         assert!(!descriptor.supports_balance);
+    }
+
+    #[test]
+    fn title_card_errors_carry_media_detail_keys_and_stay_local() {
+        let cases = [
+            (
+                TitleCardError::CapabilityUnavailable,
+                "media.capability_unavailable",
+                "media.capability_unavailable",
+            ),
+            (
+                TitleCardError::FontUnavailable,
+                "media.font_unavailable",
+                "media.font_unavailable",
+            ),
+            (
+                TitleCardError::DrawtextUnavailable,
+                "media.drawtext_unavailable",
+                "media.drawtext_unavailable",
+            ),
+            (
+                TitleCardError::RenderFailed("failed".to_owned()),
+                "media.render_failed",
+                "media.render_failed",
+            ),
+        ];
+        for (error, detail_key, app_code) in cases {
+            let provider = error.clone().into_provider();
+            assert_eq!(provider.detail_key(), Some(detail_key));
+            assert_eq!(provider.code(), "providers.invalid_config");
+            assert!(!provider.retryable());
+            assert!(provider.is_local());
+            assert_eq!(error.into_app().code().as_str(), app_code);
+        }
+        let tool = TitleCardError::from(MediaProbeError::ToolUnavailable("ffmpeg".to_owned()));
+        assert_eq!(tool.into_app().code().as_str(), "media.capability_unavailable");
+    }
+
+    #[tokio::test]
+    async fn local_title_card_price_is_zero_and_balance_is_unsupported() {
+        let provider = LocalCompositorProvider::new(&Map::new(), PathBuf::new());
+        let cancel = CancellationToken::new();
+        let price = provider
+            .price(
+                PriceRequest::new(LOCAL_COMPOSITOR_PROVIDER_ID, TITLE_CARD_MODEL_ID),
+                PluginContext::new(None, cancel.clone()),
+            )
+            .await
+            .expect("price")
+            .expect("price value");
+        assert_eq!(price.price, "0");
+        assert_eq!(price.total_amount, Some(0.0));
+        let balance = provider
+            .balance(PluginContext::new(None, cancel))
+            .await;
+        assert_eq!(
+            balance.err().map(|error| error.code()),
+            Some("providers.unsupported")
+        );
     }
 
     fn video_request(other: Map<String, Value>, prompt: &str) -> VideoRequest {
@@ -1544,7 +1795,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_cache_key_changes_with_text_params_image_and_time() {
+    fn preview_cache_key_changes_with_text_params_image_font_and_time() {
         let base = TitleCardSpec {
             duration_seconds: 5.0,
             width: 1920,
@@ -1566,36 +1817,129 @@ mod tests {
         let key = title_card_preview_cache_key(&base, Some("image-a"), 1.0);
         let mut changed = base.clone();
         changed.text = "changed".to_owned();
-        assert_ne!(key, title_card_preview_cache_key(&changed, Some("image-a"), 1.0));
+        assert_ne!(
+            key,
+            title_card_preview_cache_key(&changed, Some("image-a"), 1.0)
+        );
         let mut changed = base.clone();
         changed.motion = TitleCardMotion::PushIn;
-        assert_ne!(key, title_card_preview_cache_key(&changed, Some("image-a"), 1.0));
-        assert_ne!(key, title_card_preview_cache_key(&base, Some("image-b"), 1.0));
+        assert_ne!(
+            key,
+            title_card_preview_cache_key(&changed, Some("image-a"), 1.0)
+        );
+        let mut changed = base.clone();
+        changed.font_file = PathBuf::from("/tmp/other-font.ttf");
+        assert_ne!(
+            key,
+            title_card_preview_cache_key(&changed, Some("image-a"), 1.0)
+        );
+        assert_ne!(
+            key,
+            title_card_preview_cache_key(&base, Some("image-b"), 1.0)
+        );
         assert_ne!(key, title_card_preview_cache_key(&base, None, 1.0));
-        assert_ne!(key, title_card_preview_cache_key(&base, Some("image-a"), 1.5));
+        assert_ne!(
+            key,
+            title_card_preview_cache_key(&base, Some("image-a"), 1.5)
+        );
     }
 
     #[test]
-    fn preview_cache_eviction_keeps_at_most_fifty_png_files() {
+    fn preview_image_fingerprint_covers_background_path_size_and_mtime() {
         let directory = tempfile::tempdir().expect("tempdir");
+        let first = directory.path().join("first.png");
+        let second = directory.path().join("second.png");
+        std::fs::write(&first, b"same-bytes").expect("first image");
+        std::fs::write(&second, b"same-bytes").expect("second image");
+        let first_background = PreparedBackgroundImage {
+            input: BackgroundImageInput::File { path: first.clone() },
+            fingerprint: file_fingerprint(&first).expect("first fingerprint"),
+        };
+        let second_background = PreparedBackgroundImage {
+            input: BackgroundImageInput::File { path: second.clone() },
+            fingerprint: file_fingerprint(&second).expect("second fingerprint"),
+        };
+        assert_ne!(
+            preview_image_fingerprint(Some(&first_background), None, None),
+            preview_image_fingerprint(Some(&second_background), None, None)
+        );
+        let before =
+            preview_image_fingerprint(Some(&first_background), None, Some(&first));
+        std::fs::write(&first, b"same-bytes-with-a-different-size").expect("changed image");
+        let after =
+            preview_image_fingerprint(Some(&first_background), None, Some(&first));
+        assert_ne!(before, after);
+    }
+
+    #[tokio::test]
+    async fn preview_cache_lookup_reports_hit_and_miss() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let root = WorkspaceRoot::open(directory.path())
+            .await
+            .expect("workspace root");
+        let workspace = Workspace::new(root);
+        let path = WorkspacePath::parse("preview.png").expect("preview path");
+        assert!(
+            !preview_cache_file(&workspace, &path)
+                .await
+                .expect("cache miss")
+        );
+        workspace
+            .write(&path, b"png", WriteMode::CreateNew)
+            .await
+            .expect("write preview");
+        assert!(
+            preview_cache_file(&workspace, &path)
+                .await
+                .expect("cache hit")
+        );
+    }
+
+    #[tokio::test]
+    async fn preview_cache_eviction_keeps_at_most_fifty_png_files() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let root = WorkspaceRoot::open(directory.path())
+            .await
+            .expect("workspace root");
+        let workspace = Workspace::new(root);
         for index in 0..55 {
-            std::fs::write(directory.path().join(format!("{index}.png")), b"preview")
+            let path = WorkspacePath::parse(&format!("{index}.png")).expect("preview path");
+            workspace
+                .write(&path, b"preview", WriteMode::CreateNew)
+                .await
                 .expect("write preview");
         }
-        std::fs::write(directory.path().join("notes.txt"), b"ignore").expect("write note");
-        evict_title_card_previews(directory.path());
-        let count = std::fs::read_dir(directory.path())
-            .expect("read directory")
-            .filter_map(Result::ok)
+        let note = WorkspacePath::parse("notes.txt").expect("note path");
+        workspace
+            .write(&note, b"ignore", WriteMode::CreateNew)
+            .await
+            .expect("write note");
+        let hidden = WorkspacePath::parse(".tmp-hidden.png").expect("hidden path");
+        workspace
+            .write(&hidden, b"tmp", WriteMode::CreateNew)
+            .await
+            .expect("write hidden preview");
+        evict_title_card_previews(&workspace).await;
+        let root_path = WorkspacePath::parse("").expect("root path");
+        let entries = workspace.list(&root_path).await.expect("list previews");
+        let png_count = entries
+            .iter()
             .filter(|entry| {
-                entry
-                    .path()
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    == Some("png")
+                let name = entry.path().as_str();
+                name.ends_with(".png") && !name.starts_with('.')
             })
             .count();
-        assert_eq!(count, TITLE_CARD_PREVIEW_LIMIT);
+        assert_eq!(png_count, TITLE_CARD_PREVIEW_LIMIT);
+        assert!(
+            preview_cache_file(&workspace, &note)
+                .await
+                .expect("note lookup")
+        );
+        assert!(
+            preview_cache_file(&workspace, &hidden)
+                .await
+                .expect("hidden lookup")
+        );
     }
 
     #[test]
@@ -1678,6 +2022,19 @@ mod tests {
         );
         assert_eq!(linux_default, Some(PathBuf::from("/fc-match.ttf")));
 
+        let linux_fallback = resolve_font_with(
+            None,
+            None,
+            FontPlatform::Linux,
+            Some(&windows),
+            &|path| path == Path::new("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"),
+            &|_| None,
+        );
+        assert_eq!(
+            linux_fallback,
+            Some(PathBuf::from("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"))
+        );
+
         let mac_default = resolve_font_with(
             None,
             None,
@@ -1726,11 +2083,12 @@ mod app_tests {
         assert!(entry.is_ready());
         assert!(!entry.has_api_key());
         assert!(!entry.descriptor().requires_secret);
-        assert!(entry
-            .descriptor()
-            .models
-            .iter()
-            .any(|model| model.id == TITLE_CARD_MODEL_ID && model.model_type == ProviderModelType::Video));
+        assert_eq!(entry.descriptor().label, "Openflow Local");
+        assert!(entry.descriptor().models.iter().any(|model| {
+            model.id == TITLE_CARD_MODEL_ID
+                && model.label == "Title card"
+                && model.model_type == ProviderModelType::Video
+        }));
         let snapshot = handle.media_snapshot().await.expect("snapshot");
         let schema = snapshot
             .schema(LOCAL_COMPOSITOR_PROVIDER_ID, TITLE_CARD_MODEL_ID)

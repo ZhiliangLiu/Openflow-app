@@ -465,7 +465,10 @@ async fn build_media_snapshot(
         }
     }
     let local_provider: Arc<dyn providers::MediaProviderPlugin> = Arc::new(
-        crate::local_compositor::LocalCompositorProvider::new(settings),
+        crate::local_compositor::LocalCompositorProvider::new(
+            settings,
+            root.path().to_path_buf(),
+        ),
     );
     test_plugins.push(local_provider);
     for plugin in test_plugins {

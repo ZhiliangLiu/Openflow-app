@@ -6275,6 +6275,7 @@ fn compile_with_prompt(
     let model = source_params
         .and_then(|params| params.model())
         .unwrap_or_else(|| schema.model());
+    let title_card_literal = provider == "openflow-local" && model == "title-card";
     if provider != schema.provider() || model != schema.model() {
         diagnostics.push(
             Diagnostic::new(
@@ -6301,6 +6302,13 @@ fn compile_with_prompt(
             values.insert(name.to_owned(), value);
             inherited.insert(name.to_owned());
         }
+    }
+    if title_card_literal
+        && !values.contains_key("ratio")
+        && let Some(aspect_ratio) = values.get("aspect-ratio").cloned()
+    {
+        values.insert("ratio".to_owned(), aspect_ratio);
+        inherited.insert("ratio".to_owned());
     }
     let mode = values
         .get("mode")
@@ -6433,7 +6441,6 @@ fn compile_with_prompt(
         .map(str::to_owned)
         .or_else(|| row.details.prompt.clone())
         .unwrap_or_default();
-    let title_card_literal = provider == "openflow-local" && model == "title-card";
     let mut title_card_prompt: Option<String> = None;
     let prompt_input = if title_card_literal {
         let (literal, reference_span) = match prompt_override {
@@ -6912,12 +6919,12 @@ fn consumer_is_doc_glossary(consumer: &Consumer) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        CompileResult, ModelSchema, ParameterRule, ParameterValueType, PromptPart, compile,
-        parse_source, parse_source_in_scope, update_snapshot,
+        CompileResult, InputRole, ModelSchema, ParameterRule, ParameterValueType, PromptPart,
+        compile, parse_source, parse_source_in_scope, update_snapshot,
     };
     use crate::contracts::{
-        DiagnosticCode, FileDelta, MediaType, NodeKey, SemanticUpdate, SourceFile, SymbolId,
-        SymbolScope,
+        CreativeDefaults, DiagnosticCode, FileDelta, MediaType, NodeKey, SemanticUpdate,
+        SourceFile, SymbolId, SymbolScope,
     };
     use crate::{MediaFactEntry, MediaFactResult, MediaFacts};
     use std::sync::Arc;
@@ -6977,6 +6984,118 @@ mod tests {
                 && diagnostic.expected()
                     == Some("title card text cannot contain references; connect the image as first-frame")
         }));
+    }
+
+    fn title_card_compile_schema() -> ModelSchema {
+        ModelSchema::new("openflow-local", "title-card")
+            .with_role(InputRole::FirstFrame)
+            .with_capacity(1, 0, 0)
+            .with_parameter(
+                "ratio",
+                ParameterRule::new(ParameterValueType::Enum)
+                    .with_allowed_values(["16:9", "9:16", "1:1", "4:3", "21:9"])
+                    .with_default("16:9"),
+            )
+    }
+
+    fn title_card_snapshot(node: &str, defaults: CreativeDefaults) -> crate::SemanticSnapshot {
+        update_snapshot(
+            None,
+            SemanticUpdate::new()
+                .with_defaults(defaults)
+                .with_file(parse_source_in_scope(
+                    SourceFile::new(
+                        "canvases/main/nodes/card.xml".to_owned(),
+                        "r1".to_owned(),
+                        Arc::from(node.as_bytes()),
+                    ),
+                    None,
+                    SymbolScope::Global,
+                )),
+        )
+    }
+
+    #[test]
+    fn title_card_ratio_follows_creative_default_when_unset() {
+        let node = "<video-gen id=\"card\" name=\"Card\"><params provider=\"openflow-local\" model=\"title-card\" /><prompt /></video-gen>\n";
+        let schema = title_card_compile_schema();
+        let node_key = SymbolId::parse("card").expect("node id");
+        let defaults = CreativeDefaults::new("9:16", "1080p", 24, "en").expect("defaults");
+        let snapshot = title_card_snapshot(node, defaults);
+        let plan = match compile(&snapshot, &node_key, &schema, &MediaFacts::new()) {
+            CompileResult::Ready(plan) => plan,
+            other => panic!("expected ready plan: {other:?}"),
+        };
+        assert_eq!(plan.params().get("ratio"), Some("9:16"));
+
+        let explicit = "<video-gen id=\"card\" name=\"Card\"><params provider=\"openflow-local\" model=\"title-card\" ratio=\"1:1\" /><prompt /></video-gen>\n";
+        let defaults = CreativeDefaults::new("9:16", "1080p", 24, "en").expect("defaults");
+        let snapshot = title_card_snapshot(explicit, defaults);
+        let plan = match compile(&snapshot, &node_key, &schema, &MediaFacts::new()) {
+            CompileResult::Ready(plan) => plan,
+            other => panic!("expected ready plan: {other:?}"),
+        };
+        assert_eq!(plan.params().get("ratio"), Some("1:1"));
+
+        let defaults = CreativeDefaults::new("3:2", "1080p", 24, "en").expect("defaults");
+        let snapshot = title_card_snapshot(node, defaults);
+        let diagnostics = match compile(&snapshot, &node_key, &schema, &MediaFacts::new()) {
+            CompileResult::Invalid(diagnostics) => diagnostics,
+            other => panic!("expected invalid plan: {other:?}"),
+        };
+        assert!(diagnostics.iter().any(|diagnostic| {
+            diagnostic.code() == DiagnosticCode::INVALID_CREATIVE_DEFAULT
+                && diagnostic.field() == Some("ratio")
+        }));
+    }
+
+    #[test]
+    fn title_card_first_frame_input_binds_media_without_changing_literal_prompt() {
+        let entity = "<entity id=\"hero\" kind=\"character\" name=\"Hero\"><variant id=\"default\" name=\"Base\"><desc>Base</desc><media id=\"portrait\" src=\"media/imports/hero.png\" name=\"Portrait\" /></variant></entity>\n";
+        let node = "<video-gen id=\"card\" name=\"Card\"><params provider=\"openflow-local\" model=\"title-card\" /><inputs><ref role=\"first-frame\" target=\"hero/default\" /></inputs><prompt>二十年前</prompt></video-gen>\n";
+        let snapshot = update_snapshot(
+            None,
+            SemanticUpdate::new()
+                .with_file(parse_source(
+                    SourceFile::new(
+                        "entities/hero.xml".to_owned(),
+                        "r1".to_owned(),
+                        Arc::from(entity.as_bytes()),
+                    ),
+                    None,
+                ))
+                .with_file(parse_source_in_scope(
+                    SourceFile::new(
+                        "canvases/main/nodes/card.xml".to_owned(),
+                        "r1".to_owned(),
+                        Arc::from(node.as_bytes()),
+                    ),
+                    None,
+                    SymbolScope::Global,
+                ))
+                .with_media_facts(MediaFactResult::new(
+                    "media/imports/hero.png",
+                    "r1",
+                    MediaFactEntry::new().with_media_type(MediaType::Image),
+                )),
+        );
+        let schema = title_card_compile_schema();
+        let node_key = SymbolId::parse("card").expect("node id");
+        let plan = match compile(&snapshot, &node_key, &schema, &MediaFacts::new()) {
+            CompileResult::Ready(plan) => plan,
+            other => panic!("expected ready plan: {other:?}"),
+        };
+        assert_eq!(plan.slots().len(), 1);
+        assert_eq!(plan.slots()[0].role(), InputRole::FirstFrame);
+        let text = plan
+            .prompt()
+            .iter()
+            .filter_map(|part| match part {
+                PromptPart::Text(text) => Some(text.as_str()),
+                PromptPart::Language(_) | PromptPart::Slot(_) => None,
+            })
+            .collect::<String>();
+        assert_eq!(text, "二十年前");
     }
 
     #[test]
