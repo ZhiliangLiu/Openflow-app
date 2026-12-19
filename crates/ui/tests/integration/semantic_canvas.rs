@@ -147,6 +147,16 @@ fn click_popup_label(window: &mut gpui_kit::VisualTestContext, label: &str) {
     window.run_until_parked();
 }
 
+fn click_submenu_label(window: &mut gpui_kit::VisualTestContext, label: &str) {
+    let bounds = window.update(|window, cx| {
+        window.render_frame(cx);
+        let menu = window.within("submenu");
+        menu.find_by_label(label).bounds()
+    });
+    window.simulate_click(bounds.center(), gpui_kit::Modifiers::default());
+    window.run_until_parked();
+}
+
 fn wait_for_projection_cards(
     window: &mut gpui_kit::VisualTestContext,
     runtime: &tokio::runtime::Runtime,
@@ -1617,8 +1627,10 @@ fn choosing_the_cut_reference_wire_binds_the_previous_tail_frame_as_a_reference_
     window.update(|window, cx| window.drag(source_center, input_port, cx));
     window.run_until_parked();
     window.update(|window, cx| window.render_frame(cx));
+    let frame_group = ui::i18n::localize_key("canvas.semantic.video_wire.frame_group");
+    click_popup_label(window, &frame_group);
     let menu_label = ui::i18n::localize_key("canvas.semantic.video_wire.reference_from_last");
-    click_popup_label(window, &menu_label);
+    click_submenu_label(window, &menu_label);
     window.run_until_parked();
     let node_path = WorkspacePath::parse("canvases/main/nodes/shot2.xml").expect("node path");
     let mut node_text = String::new();

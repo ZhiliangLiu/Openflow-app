@@ -1890,16 +1890,15 @@ fn reference_image_input_binds_the_previous_tail_frame_and_reports_missing_capac
         "media:outputs/shot_a-1.mp4#last"
     );
     let no_image_slots = video_schema().with_capacity(0, 1, 0);
-    match compile(&snapshot, &symbol("shot_b"), &no_image_slots, &facts) {
-        CompileResult::Invalid(diagnostics) => assert!(diagnostics.iter().any(|diagnostic| {
+    let result = compile(&snapshot, &symbol("shot_b"), &no_image_slots, &facts);
+    let text = plan_text(&result);
+    assert!(
+        matches!(result, CompileResult::Invalid(diagnostics) if diagnostics.iter().any(|diagnostic| {
             diagnostic.code() == DiagnosticCode::REQUIRED_SLOT_UNAVAILABLE
                 && diagnostic.field() == Some("slot")
         })),
-        other => panic!(
-            "missing reference-image capacity must report diagnostics: {}",
-            plan_text(&other)
-        ),
-    }
+        "missing reference-image capacity must report diagnostics: {text}"
+    );
 }
 
 #[test]

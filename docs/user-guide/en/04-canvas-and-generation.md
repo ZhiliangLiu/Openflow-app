@@ -120,10 +120,10 @@ Global entities referenced by a generation node are not stored as cards; their p
 
 ### Video-to-Video Wire Connection
 
-When you wire an upstream video card into a downstream `<video-gen>` node's input port, the role picker opens grouped video-frame options. Pick `Reference image` for a cut or angle change where the opening frame may be regenerated; pick `First frame` only for a seamless continuation from the same camera position.
+When you wire an upstream video card into a downstream `<video-gen>` node's input port, the role picker opens grouped video-frame options. By default, pick `Reference image` for a cut or angle change where the opening frame may be regenerated; pick `First frame` only for a seamless continuation from the same camera position.
 
 - **Frame / Media link**:
-  - `Reference image ← Previous last frame (#last) · For cuts` — binds `role="reference-image" target="<upstream>#last"`; use the previous clip's tail frame as an ordinary reference image when cutting to a new shot or angle that allows slight drift.
+  - `Reference image ← Previous last frame (#last) · For cuts` — binds `role="reference-image" target="<upstream>#last"`; by default, use the previous clip's tail frame as an ordinary reference image when cutting to a new shot or angle that allows slight drift.
   - `First frame ← Previous last frame (#last) · Seamless continuation` — binds `role="first-frame" target="<upstream>#last"` and locks frame 0 for a seamless one-take from the same camera position.
   - `First frame ← Previous first frame (#first)` — binds `role="first-frame" target="<upstream>#first"`.
   - `First frame ← Specific time/frame…` — binds `role="first-frame" target="<upstream>#last"` and opens the Inspector Inputs panel focused on that binding's frame selector so you can switch to a time or frame.
