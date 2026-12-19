@@ -434,10 +434,6 @@ impl AppState {
             .unwrap_or(app::SymbolScope::Global)
     }
 
-    pub(crate) fn node_scope(&self, symbol: &app::SymbolId) -> app::SymbolScope {
-        self.node_key(symbol).scope().clone()
-    }
-
     pub fn open_agent_session(&mut self, file: app::SessionFile, cx: &mut gpui_kit::Context<Self>) {
         self.pending_agent_session = Some(file);
         cx.emit(AppStateEvent::SessionOpenRequested);
@@ -676,6 +672,27 @@ impl AppState {
     }
 
     fn prune_generation_tasks(&mut self, keep_missing: bool) {
+        let missing = self
+            .active_generation_tasks
+            .values()
+            .filter(|task_id| {
+                !self
+                    .tasks
+                    .iter()
+                    .any(|snapshot| snapshot.id() == *task_id)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut restored = false;
+        for task_id in missing {
+            if let Some(snapshot) = self.handle.task(&task_id) {
+                self.tasks.push(snapshot);
+                restored = true;
+            }
+        }
+        if restored {
+            prune_finished_tasks(&mut self.tasks);
+        }
         let tasks = &self.tasks;
         prune_active_generation_tasks(&mut self.active_generation_tasks, keep_missing, |task_id| {
             tasks

@@ -1440,6 +1440,7 @@ fn inspector_generation_runs_with_elapsed_and_shows_result_without_reselection(
     window.update(|window, cx| {
         window.activate_window();
         canvas.update(cx, |canvas, cx| {
+            canvas.set_zoom(2.0, cx);
             canvas.focus_node_on_layout(&NodeId::parse("clip").expect("node id"), cx);
         });
         inspector.update(cx, |inspector, cx| inspector.select("clip", window, cx));

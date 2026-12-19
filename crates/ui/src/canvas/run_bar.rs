@@ -569,9 +569,25 @@ impl RunBar {
         if targets.is_empty() {
             return;
         }
+        let keys = self
+            .quote
+            .as_ref()
+            .map(|quote| {
+                quote
+                    .entries()
+                    .iter()
+                    .map(|entry| (entry.node_id().clone(), entry.node().clone()))
+                    .collect::<BTreeMap<_, _>>()
+            })
+            .unwrap_or_default();
+        let app_state = self.app_state.clone();
         self.targets = targets
             .into_iter()
-            .map(|node| self.app_state.read(cx).node_key(&node))
+            .map(|node| {
+                keys.get(&node)
+                    .cloned()
+                    .unwrap_or_else(|| app_state.read(cx).node_key(&node))
+            })
             .collect();
         self.plan(cx);
     }

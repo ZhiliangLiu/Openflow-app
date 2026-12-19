@@ -1138,11 +1138,13 @@ impl SemanticInspector {
         let app_state = self.app_state.clone();
         let prefs = self.prefs.clone();
         let bar_node = node.clone();
+        let bar_scope = row.scope().clone();
         let bar = cx.new(|cx| {
             PromptHelpBar::new(
                 app_state,
                 prefs,
                 bar_node,
+                bar_scope,
                 node_name,
                 live_prompt,
                 canvas,

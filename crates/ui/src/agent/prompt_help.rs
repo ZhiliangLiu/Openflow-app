@@ -646,6 +646,7 @@ pub(crate) struct PromptHelpBar {
     app_state: Entity<AppState>,
     prefs: Option<Entity<UiPreferences>>,
     node: SymbolId,
+    scope: app::SymbolScope,
     node_name: String,
     session: Option<app::SessionHandle>,
     session_file: Option<app::SessionFile>,
@@ -702,6 +703,7 @@ impl PromptHelpBar {
         app_state: Entity<AppState>,
         prefs: Option<Entity<UiPreferences>>,
         node: SymbolId,
+        scope: app::SymbolScope,
         node_name: String,
         live_prompt: String,
         canvas: Option<Arc<app::CanvasDocument>>,
@@ -768,6 +770,7 @@ impl PromptHelpBar {
             app_state,
             prefs,
             node,
+            scope,
             node_name,
             session: None,
             session_file: None,
@@ -1692,7 +1695,7 @@ impl PromptHelpBar {
         };
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
         let sources = reference_addresses(input.read(cx).source_text());
-        let scope = self.mention_scope(cx);
+        let scope = self.mention_scope();
         let canvas = self.canvas_for_scope(&scope);
         let catalog = snapshot
             .as_ref()
@@ -1707,8 +1710,8 @@ impl PromptHelpBar {
         });
     }
 
-    fn mention_scope(&self, cx: &App) -> app::SymbolScope {
-        self.app_state.read(cx).node_scope(&self.node)
+    fn mention_scope(&self) -> app::SymbolScope {
+        self.scope.clone()
     }
 
     fn canvas_for_scope(&self, scope: &app::SymbolScope) -> Option<&app::CanvasDocument> {
@@ -1737,7 +1740,7 @@ impl PromptHelpBar {
         }
         let snapshot = self.app_state.read(cx).semantic_snapshot()?;
         let recency = crate::design::recent_mentions(snapshot.project_id());
-        let scope = self.mention_scope(cx);
+        let scope = self.mention_scope();
         let result = completion_with_recency_in_scope(
             snapshot.core(),
             &scope,
@@ -1768,7 +1771,7 @@ impl PromptHelpBar {
     }
 
     fn refresh_mention(&mut self, cx: &mut Context<Self>) {
-        let mention_scope = self.mention_scope(cx);
+        let mention_scope = self.mention_scope();
         let documents_allowed = self
             .app_state
             .read(cx)
@@ -2076,7 +2079,7 @@ impl PromptHelpBar {
             && let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned()
             && let Some(reopened) = reopen_closed_chip_for_refinement_in_scope(
                 snapshot.core(),
-                &self.mention_scope(cx),
+                &self.mention_scope(),
                 caret.text(),
                 caret.offset(),
                 marker,
@@ -3621,6 +3624,7 @@ mod tests {
                 project.state.clone(),
                 None,
                 node,
+                app::SymbolScope::Global,
                 "Hero".to_owned(),
                 "paint a doorway".to_owned(),
                 None,
