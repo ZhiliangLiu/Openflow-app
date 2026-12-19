@@ -33,6 +33,7 @@ const THINKING_TICK: Duration = Duration::from_secs(1);
 const DEFAULT_ESTIMATE_WIDTH_PX: f32 = 640.0;
 const DEFAULT_LINE_HEIGHT_PX: f32 = 21.0;
 const DEFAULT_ROW_PADDING_PX: f32 = 20.0;
+pub(crate) const TRANSCRIPT_USER_BUBBLE_WIDTH_RATIO: f32 = 0.85;
 pub(crate) const LIVE_ENTRY_ID: &str = "live";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,7 +154,7 @@ impl TranscriptRow {
             Self::UserMessage { view, .. } => {
                 BlockMetrics::estimate_markdown(
                     &view.content,
-                    DEFAULT_ESTIMATE_WIDTH_PX,
+                    DEFAULT_ESTIMATE_WIDTH_PX * TRANSCRIPT_USER_BUBBLE_WIDTH_RATIO,
                     DEFAULT_LINE_HEIGHT_PX,
                     DEFAULT_ROW_PADDING_PX + 24.0,
                     false,
@@ -191,10 +192,15 @@ impl TranscriptRow {
                 .height_px
             }
             Self::ThinkingCard { .. }
-            | Self::ToolCall { .. }
             | Self::BrowserTurn { .. }
             | Self::SubAgent { .. }
             | Self::StatusNotice { .. } => BlockMetrics::fixed(36.0).height_px,
+            Self::ToolCall { row, .. } => BlockMetrics::fixed(if row.presentation.error.is_some() {
+                54.0
+            } else {
+                36.0
+            })
+            .height_px,
             Self::PromptProposal { expanded, .. } => {
                 BlockMetrics::fixed(if *expanded { 280.0 } else { 120.0 }).height_px
             }
@@ -1023,23 +1029,27 @@ impl TranscriptModel {
             .map(|snapshot| snapshot.core());
         let mut changed = Vec::new();
         for (index, row) in self.rows.iter_mut().enumerate() {
-            if let TranscriptRow::AssistantChunk {
-                display,
-                text_view,
-                source,
-                sealed,
-                ..
-            } = row
-                && *sealed
-            {
-                let resolved = readable_references_markdown(source.as_ref(), core);
-                if resolved.as_str() != display.as_ref() {
-                    *display = Arc::<str>::from(resolved.as_str());
-                    if let Some(view) = text_view.as_ref() {
-                        view.update(cx, |state, cx| state.set_text(&resolved, cx));
+            match row {
+                TranscriptRow::AssistantChunk {
+                    display,
+                    text_view,
+                    source,
+                    sealed,
+                    ..
+                } if *sealed => {
+                    let resolved = readable_references_markdown(source.as_ref(), core);
+                    if resolved.as_str() != display.as_ref() {
+                        *display = Arc::<str>::from(resolved.as_str());
+                        if let Some(view) = text_view.as_ref() {
+                            view.update(cx, |state, cx| state.set_text(&resolved, cx));
+                        }
+                        changed.push(index);
                     }
+                }
+                TranscriptRow::UserMessage { .. } | TranscriptRow::AssistantReferences { .. } => {
                     changed.push(index);
                 }
+                _ => {}
             }
         }
         if self.active_has_references
@@ -1136,7 +1146,21 @@ impl TranscriptModel {
         diagnostics: Vec<app::SemanticAgentDiagnostic>,
         cx: &mut Context<Self>,
     ) {
-        self.reply_diagnostics.insert(message_id, diagnostics);
+        self.reply_diagnostics.insert(message_id.clone(), diagnostics);
+        let index = self.rows.iter().position(|row| {
+            matches!(
+                row,
+                TranscriptRow::AssistantReferences {
+                    message_id: row_id,
+                    ..
+                } if row_id == &message_id
+            )
+        });
+        if let Some(index) = index {
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.remeasure_items(index..index + 1, cx);
+            });
+        }
         cx.notify();
     }
 
@@ -1469,7 +1493,7 @@ impl TranscriptModel {
                 chunk_ix: 0,
                 content: PreparedContent::Tool(app::ToolCallView {
                     id: "snapshot-tool-1".to_owned(),
-                    name: "read_file".to_owned(),
+                    name: "read".to_owned(),
                     arguments: serde_json::json!({
                         "path": "entities/linxiao.xml"
                     }),
@@ -2950,6 +2974,70 @@ mod tests {
         });
     }
 
+    #[gpui_kit::test]
+    fn expanded_tool_stays_open_and_updates_details_when_call_finishes(
+        cx: &mut TestAppContext,
+    ) {
+        let model = cx
+            .update(|cx| cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx)));
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                model.push_stream_event(
+                    AgentEvent::Tool {
+                        block_id: "call-1".to_owned(),
+                        call: app::ToolCallView {
+                            id: "call-1".to_owned(),
+                            name: "read".to_owned(),
+                            arguments: serde_json::json!({"path": "entities/linxiao.xml"}),
+                            status: app::ToolStatus::Running,
+                            result: None,
+                            question: None,
+                        },
+                    },
+                    cx,
+                );
+                model.toggle_tool("call-1", cx);
+                assert!(model.tool_expanded("call-1"));
+                assert!(model.rows().iter().any(|row| matches!(
+                    row,
+                    TranscriptRow::ToolCall { row, .. }
+                        if row.call.status == app::ToolStatus::Running
+                            && row.presentation.target.as_deref()
+                                == Some("entities/linxiao.xml")
+                )));
+                assert!(model.rows().iter().any(|row| matches!(
+                    row,
+                    TranscriptRow::ToolDetailChunk { .. }
+                )));
+                model.push_stream_event(
+                    AgentEvent::Tool {
+                        block_id: "call-1".to_owned(),
+                        call: app::ToolCallView {
+                            id: "call-1".to_owned(),
+                            name: "read".to_owned(),
+                            arguments: serde_json::json!({"path": "entities/linxiao.xml"}),
+                            status: app::ToolStatus::Success,
+                            result: Some("{\"ok\":true}".to_owned()),
+                            question: None,
+                        },
+                    },
+                    cx,
+                );
+                assert!(model.tool_expanded("call-1"));
+                assert!(model.rows().iter().any(|row| matches!(
+                    row,
+                    TranscriptRow::ToolCall { row, .. }
+                        if row.call.status == app::ToolStatus::Success && !row.full
+                )));
+                assert!(model.rows().iter().any(|row| matches!(
+                    row,
+                    TranscriptRow::ToolDetailChunk { content, .. } if content.contains("ok")
+                )));
+                assert_eq!(model.rows().len(), model.scroller.read(cx).item_count());
+            });
+        });
+    }
+
     #[test]
     fn done_after_deltas_does_not_repeat_the_full_text() {
         let mut stream = TextStream::default();
@@ -3213,6 +3301,13 @@ mod tests {
                 }) if content.ends_with("end"))
                 );
                 model.finish_thinking(cx);
+                assert!(model.rows.iter().any(|row| matches!(
+                    row,
+                    TranscriptRow::ThinkingCard {
+                        expanded: true,
+                        ..
+                    }
+                )));
                 assert_eq!(model.rows.len(), model.scroller.read(cx).item_count());
                 model.toggle_thinking(&entry_id, cx);
                 assert_eq!(model.scroller.read(cx).item_count(), 1);

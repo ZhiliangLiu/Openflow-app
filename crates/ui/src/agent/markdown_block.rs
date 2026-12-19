@@ -529,10 +529,85 @@ pub fn parse_inline_spans(input: &str) -> Vec<InlineSpan> {
 }
 
 fn flush_plain(plain: &mut String, spans: &mut Vec<InlineSpan>) {
-    if !plain.is_empty() {
-        let taken = std::mem::take(plain);
-        spans.push(InlineSpan::plain(taken));
+    if plain.is_empty() {
+        return;
     }
+    let taken = std::mem::take(plain);
+    let mut plain_start = 0usize;
+    let mut literal_start: Option<usize> = None;
+    for (index, character) in taken.char_indices() {
+        let literal_character = character.is_ascii()
+            && !character.is_ascii_whitespace()
+            && !character.is_ascii_control();
+        if literal_character {
+            if literal_start.is_none() {
+                literal_start = Some(index);
+            }
+            continue;
+        }
+        if let Some(start) = literal_start.take() {
+            let candidate = &taken[start..index];
+            if looks_like_long_literal(candidate) {
+                if start > plain_start {
+                    spans.push(InlineSpan::plain(taken[plain_start..start].to_owned()));
+                }
+                spans.push(InlineSpan {
+                    text: SharedString::from(candidate.to_owned()),
+                    bold: false,
+                    italic: false,
+                    code: true,
+                    strikethrough: false,
+                    link_url: None,
+                });
+                plain_start = index;
+            }
+        }
+    }
+    if let Some(start) = literal_start {
+        let candidate = &taken[start..];
+        if looks_like_long_literal(candidate) {
+            if start > plain_start {
+                spans.push(InlineSpan::plain(taken[plain_start..start].to_owned()));
+            }
+            spans.push(InlineSpan {
+                text: SharedString::from(candidate.to_owned()),
+                bold: false,
+                italic: false,
+                code: true,
+                strikethrough: false,
+                link_url: None,
+            });
+            plain_start = taken.len();
+        }
+    }
+    if plain_start < taken.len() {
+        spans.push(InlineSpan::plain(taken[plain_start..].to_owned()));
+    }
+}
+
+fn looks_like_long_literal(text: &str) -> bool {
+    if text.len() < 28 {
+        return false;
+    }
+    let has_alphanumeric = text.bytes().any(|byte| byte.is_ascii_alphanumeric());
+    let has_separator = text.bytes().any(|byte| {
+        matches!(
+            byte,
+            b'/' | b'\\'
+                | b'.'
+                | b'_'
+                | b':'
+                | b'?'
+                | b'#'
+                | b'='
+                | b'&'
+                | b'%'
+                | b'@'
+                | b'~'
+                | b'-'
+        )
+    });
+    has_alphanumeric && (has_separator || text.len() >= 40)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1921,6 +1996,71 @@ fn styled_text_for_spans(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MarkdownFlow {
+    Paragraph,
+    Label,
+    List,
+    Heading,
+    Code,
+    Other,
+}
+
+fn markdown_flow(block: &MarkdownBlock) -> MarkdownFlow {
+    match block {
+        MarkdownBlock::Paragraph { spans }
+            if spans.len() == 1
+                && spans[0].bold
+                && !spans[0].text.trim().is_empty()
+                && !spans[0].text.contains('\n') =>
+        {
+            MarkdownFlow::Label
+        }
+        MarkdownBlock::Paragraph { .. } | MarkdownBlock::Blockquote { .. } => {
+            MarkdownFlow::Paragraph
+        }
+        MarkdownBlock::Heading { .. } => MarkdownFlow::Heading,
+        MarkdownBlock::BulletItem { .. } | MarkdownBlock::OrderedItem { .. } => {
+            MarkdownFlow::List
+        }
+        MarkdownBlock::CodeBlock { .. } => MarkdownFlow::Code,
+        MarkdownBlock::HorizontalRule | MarkdownBlock::Table { .. } => MarkdownFlow::Other,
+    }
+}
+
+fn markdown_flow_gap(theme: &AppTheme, previous: MarkdownFlow, current: MarkdownFlow) -> Pixels {
+    let space = &theme.style.space;
+    match (previous, current) {
+        (MarkdownFlow::List, MarkdownFlow::List) => space.field_detail_gap,
+        (MarkdownFlow::Label, _) | (MarkdownFlow::Heading, _) => space.field_detail_gap,
+        (_, MarkdownFlow::Label) | (_, MarkdownFlow::Heading) => space.field_gap,
+        (MarkdownFlow::List, _) => space.field_gap,
+        _ => space.control_gap,
+    }
+}
+
+fn markdown_block_spacing(
+    previous: &mut Option<MarkdownFlow>,
+    block: &MarkdownBlock,
+    theme: &AppTheme,
+) -> Pixels {
+    let current = markdown_flow(block);
+    let spacing = previous.map_or(Pixels::ZERO, |previous| {
+        markdown_flow_gap(theme, previous, current)
+    });
+    *previous = Some(current);
+    spacing
+}
+
+fn markdown_block_slot(spacing: Pixels, child: impl IntoElement) -> AnyElement {
+    div()
+        .w_full()
+        .min_w_0()
+        .pt(spacing)
+        .child(child)
+        .into_any_element()
+}
+
 pub fn render_markdown_block(
     id: ElementId,
     source: &Arc<str>,
@@ -1960,9 +2100,11 @@ pub fn render_markdown_block_with_selection(
     let code_font_size = scaled(code_metrics.size, cx);
     let code_line_height = scaled(code_metrics.line_height, cx);
 
-    let mut container = v_flex().id(id).w_full().min_w_0().gap(gap);
+    let mut container = v_flex().id(id).w_full().min_w_0();
+    let mut previous_flow: Option<MarkdownFlow> = None;
     for (block_index, block) in blocks.iter().enumerate() {
         let sub_id = ElementId::Name(SharedString::from(format!("{parent_key}-md-{block_index}")));
+        let top_gap = markdown_block_spacing(&mut previous_flow, block, theme);
         match block {
             MarkdownBlock::Heading { level, spans } => {
                 let role = match level {
@@ -1970,24 +2112,31 @@ pub fn render_markdown_block_with_selection(
                     3 => TypographyRole::PanelTitle,
                     _ => TypographyRole::Body,
                 };
-                container = container.child(div().w_full().min_w_0().child(styled_text_for_spans(
-                    sub_id, spans, role, base_color, true, selection, cx,
-                )));
+                container = container.child(markdown_block_slot(
+                    top_gap,
+                    div().w_full().min_w_0().child(styled_text_for_spans(
+                        sub_id, spans, role, base_color, true, selection, cx,
+                    )),
+                ));
             }
             MarkdownBlock::Paragraph { spans } => {
-                container = container.child(div().w_full().min_w_0().child(styled_text_for_spans(
-                    sub_id,
-                    spans,
-                    TypographyRole::Body,
-                    base_color,
-                    false,
-                    selection,
-                    cx,
-                )));
+                container = container.child(markdown_block_slot(
+                    top_gap,
+                    div().w_full().min_w_0().child(styled_text_for_spans(
+                        sub_id,
+                        spans,
+                        TypographyRole::Body,
+                        base_color,
+                        false,
+                        selection,
+                        cx,
+                    )),
+                ));
             }
             MarkdownBlock::BulletItem { indent, spans } => {
                 let indent_px = panel_padding * f32::from(*indent);
-                container = container.child(
+                container = container.child(markdown_block_slot(
+                    top_gap,
                     h_flex()
                         .w_full()
                         .min_w_0()
@@ -2008,7 +2157,7 @@ pub fn render_markdown_block_with_selection(
                             selection,
                             cx,
                         ))),
-                );
+                ));
             }
             MarkdownBlock::OrderedItem {
                 indent,
@@ -2016,7 +2165,8 @@ pub fn render_markdown_block_with_selection(
                 spans,
             } => {
                 let indent_px = panel_padding * f32::from(*indent);
-                container = container.child(
+                container = container.child(markdown_block_slot(
+                    top_gap,
                     h_flex()
                         .w_full()
                         .min_w_0()
@@ -2037,10 +2187,11 @@ pub fn render_markdown_block_with_selection(
                             selection,
                             cx,
                         ))),
-                );
+                ));
             }
             MarkdownBlock::Blockquote { spans } => {
-                container = container.child(
+                container = container.child(markdown_block_slot(
+                    top_gap,
                     div()
                         .w_full()
                         .min_w_0()
@@ -2056,16 +2207,17 @@ pub fn render_markdown_block_with_selection(
                             selection,
                             cx,
                         )),
-                );
+                ));
             }
             MarkdownBlock::HorizontalRule => {
-                container = container.child(
+                container = container.child(markdown_block_slot(
+                    top_gap,
                     div()
                         .w_full()
                         .border_t_1()
                         .border_color(border_subtle)
                         .my(gap / 2.0),
-                );
+                ));
             }
             MarkdownBlock::CodeBlock { lang, code } => {
                 let copy_payload = code.clone();
@@ -2091,7 +2243,8 @@ pub fn render_markdown_block_with_selection(
                     Some(selection) => code_element.with_selection(selection),
                     None => code_element,
                 };
-                container = container.child(
+                container = container.child(markdown_block_slot(
+                    top_gap,
                     v_flex()
                         .w_full()
                         .min_w_0()
@@ -2132,7 +2285,7 @@ pub fn render_markdown_block_with_selection(
                                 ),
                         )
                         .child(div().w_full().min_w_0().child(code_element)),
-                );
+                ));
             }
             MarkdownBlock::Table {
                 headers,
@@ -2172,7 +2325,7 @@ pub fn render_markdown_block_with_selection(
                     }
                     table_box = table_box.child(row);
                 }
-                container = container.child(table_box);
+                container = container.child(markdown_block_slot(top_gap, table_box));
             }
         }
     }
