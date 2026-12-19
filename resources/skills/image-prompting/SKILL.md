@@ -13,8 +13,10 @@ metadata:
 
 Write or minimally edit the prompt of one generation node. The node kind, provider, model, prompt style, parameters, input slots, references and current prompt are in the prompt-help context pack. Image nodes are the primary target; video, audio and text nodes follow the same editing contract with their own model schema.
 
-- In a prompt-help or prompt-only session, call `propose_prompt` once per turn with the complete proposed prompt and a one-sentence summary. The tool validates the prompt and returns a proposal to the user; never write files, call file/shell/canvas tools, generate images, or auto-adopt results.
-- The user decides. Only the user's Accept writes the node prompt; only the user adopts a generated result; the model only proposes.
+- In a prompt-help session, call `propose_prompt` once per turn with the complete proposed prompt and a one-sentence summary. The tool validates the prompt and returns a proposal to the user.
+- In ordinary chat, when the user asks only for prompt text, provide the prompt text in the conversation without calling `propose_prompt` (available only in prompt-help) or mutating anything; explicit node-editing requests outside prompt-help keep their own flow.
+- In prompt-help and prompt-only work, use read-only context and visual lookup when needed; never write files, call file/shell/canvas mutation tools, generate images, or auto-adopt results.
+- In prompt-help, the user decides. Only the user's Accept writes the node prompt; only the user adopts a generated result; the model only proposes.
 - Write the prompt in the project content language, or in the node's `language` parameter when one is set. Keep `@{...}` addresses unchanged and keep reference text in the prompt's language.
 - When the user asks a question outside a prompt-help session, answer in the conversation instead of proposing a file change.
 - When reference images are attached or named, inspect the actual picture. Reuse an image already visible and unambiguous (in prompt-help, match attached images by `image_id`); otherwise use read-only `view_reference` with unbraced semantic addresses — including when a reference or input has no attached image (`image_id` missing or `lookup="view_reference"`) — to inspect the actual selected variant, media or frame. Viewing does not bind slots, start generation, or authorize retries. Never claim visual inspection from names, descriptions, metadata, filenames or an unviewed candidate; re-inspect only if the image changed, is missing/was removed, or is ambiguous. Request a missing picture only after checking available selectors/variants. For reference quality/conflicts and binding choices, load `reference-analysis` and `reference-binding`.
@@ -123,7 +125,7 @@ The editing intent is in the turn block of the context pack.
 - **Change scene**: replace the environment while keeping the subject, references and any locked creative parameters; adjust lighting and spatial details to fit the new scene.
 - **Templates**: when the context includes template bodies, adapt their structure and phrasing to this node, model, aspect ratio and language. Fill `{placeholder}` slots and `{a／b}` inline choices with concrete values and real references from context; never leave placeholders or paste template boilerplate unfilled.
 - **Style guidance**: keep project style entities and style references in place; reflect their guidance through reference expansion and compatible wording.
-- **Validation**: if `propose_prompt` returns diagnostics, fix every listed diagnostic and call `propose_prompt` again in the same turn with the complete repaired prompt. Do not return only prose or a partial diff.
+- **Validation**: in prompt-help, if `propose_prompt` returns diagnostics, fix every listed diagnostic and call `propose_prompt` again in the same turn with the complete repaired prompt. Do not return only prose or a partial diff.
 
 ## Pitfalls checklist
 
@@ -143,5 +145,5 @@ The editing intent is in the turn block of the context pack.
 - Letting a location reference's viewpoint set the camera instead of stating camera position against its landmarks.
 - Claiming to have inspected an image without viewing the actual selected picture, re-reading an already visible unambiguous image, or treating viewing as binding/generation/adoption; requesting a missing picture before reusing a visible correctly mapped one.
 - Copying sheet labels, grids, neutral backdrop or studio light into the described scene.
-- Using a first-frame model's inability to bind references to claim a later entrance is impossible; auto-generating, auto-adopting, or writing unrelated files in prompt-help/prompt-only work.
-- Ending a turn without a valid `propose_prompt` call, or stopping after diagnostics without repairing and calling it again.
+- Using a first-frame model's inability to bind references to claim a later entrance is impossible; auto-generating, auto-adopting, or mutating files or nodes in prompt-help/prompt-only work.
+- Ending a prompt-help turn without a valid `propose_prompt` call, or stopping after diagnostics without repairing and calling it again.
