@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
 use rust_sugiyama::configure::{Config, CrossingMinimization, RankingType};
@@ -692,11 +692,1211 @@ fn build_hub_component(
     }))
 }
 
+fn has_video_role(input: &LayoutInput) -> bool {
+    input.roots.iter().any(|root| {
+        node_of(input, root.as_str()).is_some_and(|node| {
+            input
+                .hints
+                .get(root)
+                .map_or(node.fallback_role, NodeLayoutHint::role)
+                == SemanticNodeRole::GenerationVideo
+        })
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpineSlot {
+    Video,
+    ExclusiveLeft(usize),
+    Shared,
+    DownstreamRight(usize),
+    Flow,
+    Unconnected,
+}
+
+struct SpineData {
+    widths: Vec<f64>,
+    heights: Vec<f64>,
+    roles: Vec<SemanticNodeRole>,
+    sort_keys: Vec<String>,
+    world: Vec<Point>,
+    lifted: HashMap<(usize, usize), LiftedEdge>,
+    port_ranks: Vec<u8>,
+}
+
+struct SpineRowLayout {
+    left_columns: Vec<Vec<usize>>,
+    left_column_widths: Vec<f64>,
+    left_column_lefts: Vec<f64>,
+    right_columns: Vec<Vec<usize>>,
+    right_column_lefts: Vec<f64>,
+    band_height: f64,
+}
+
+struct VideoBlock {
+    videos: Vec<usize>,
+    mean_y: f64,
+    sort_key: String,
+    min_root: usize,
+}
+
+fn image_like_role(role: SemanticNodeRole) -> bool {
+    match role {
+        SemanticNodeRole::GenerationImage | SemanticNodeRole::Media => true,
+        SemanticNodeRole::Character
+        | SemanticNodeRole::Location
+        | SemanticNodeRole::Prop
+        | SemanticNodeRole::Style
+        | SemanticNodeRole::Voice
+        | SemanticNodeRole::EntityOther
+        | SemanticNodeRole::Document
+        | SemanticNodeRole::Previz
+        | SemanticNodeRole::GenerationText
+        | SemanticNodeRole::GenerationVideo
+        | SemanticNodeRole::GenerationAudio
+        | SemanticNodeRole::Note
+        | SemanticNodeRole::Other => false,
+    }
+}
+
+fn shared_role_rank(role: SemanticNodeRole) -> u8 {
+    match role {
+        SemanticNodeRole::Character => 0,
+        SemanticNodeRole::Location => 1,
+        SemanticNodeRole::Prop => 2,
+        SemanticNodeRole::Style => 3,
+        SemanticNodeRole::Voice => 4,
+        SemanticNodeRole::EntityOther => 5,
+        SemanticNodeRole::GenerationImage => 6,
+        SemanticNodeRole::Media => 7,
+        SemanticNodeRole::Document => 8,
+        SemanticNodeRole::GenerationText => 9,
+        SemanticNodeRole::Note => 10,
+        SemanticNodeRole::Previz => 11,
+        SemanticNodeRole::Other => 12,
+        SemanticNodeRole::GenerationVideo => 13,
+        SemanticNodeRole::GenerationAudio => 14,
+    }
+}
+
+fn lift_spine_edges(
+    input: &LayoutInput,
+    roots_by_name: &HashMap<String, usize>,
+) -> HashMap<(usize, usize), LiftedEdge> {
+    let mut lifted: HashMap<(usize, usize), LiftedEdge> = HashMap::new();
+    for edge in &input.edges {
+        let Some(source) = lift_to_root(roots_by_name, &edge.source) else {
+            continue;
+        };
+        let Some(target) = lift_to_root(roots_by_name, &edge.target) else {
+            continue;
+        };
+        if source == target {
+            continue;
+        }
+        let entry = lifted.entry((source, target)).or_insert(LiftedEdge {
+            source,
+            target,
+            structural: 0,
+            prompt: 0,
+            sequence: 0,
+        });
+        match edge.purpose {
+            ProjectionPurpose::StructuralInput => entry.structural += 1,
+            ProjectionPurpose::Prompt => entry.prompt += 1,
+            ProjectionPurpose::Sequence => entry.sequence += 1,
+        }
+    }
+    lifted
+}
+
+fn build_spine_data(input: &LayoutInput) -> Result<SpineData, CanvasError> {
+    let count = input.roots.len();
+    let mut widths = Vec::with_capacity(count);
+    let mut heights = Vec::with_capacity(count);
+    let mut roles = Vec::with_capacity(count);
+    let mut sort_keys = Vec::with_capacity(count);
+    let mut world = Vec::with_capacity(count);
+    let mut roots_by_name = HashMap::with_capacity(count);
+    for (index, root) in input.roots.iter().enumerate() {
+        roots_by_name.insert(root.as_str().to_owned(), index);
+        let node = node_of(input, root.as_str()).ok_or(CanvasError::InvalidCommand)?;
+        let size = input
+            .measured
+            .get(root)
+            .ok_or(CanvasError::MissingDimensions)?;
+        widths.push(size.width());
+        heights.push(size.height());
+        roles.push(
+            input
+                .hints
+                .get(root)
+                .map_or(node.fallback_role, NodeLayoutHint::role),
+        );
+        sort_keys.push(
+            input
+                .hints
+                .get(root)
+                .map_or_else(String::new, |hint| hint.sort_key().to_owned()),
+        );
+        world.push(node.position.ok_or(CanvasError::InvalidCommand)?);
+    }
+    let lifted = lift_spine_edges(input, &roots_by_name);
+    let mut port_ranks = vec![2u8; count];
+    for edge in lifted.values() {
+        let rank = if edge.structural > 0 {
+            0
+        } else if edge.prompt > 0 {
+            1
+        } else {
+            2
+        };
+        if let Some(slot) = port_ranks.get_mut(edge.source) {
+            *slot = (*slot).min(rank);
+        }
+    }
+    Ok(SpineData {
+        widths,
+        heights,
+        roles,
+        sort_keys,
+        world,
+        lifted,
+        port_ranks,
+    })
+}
+
+fn build_forward_adjacency(data: &SpineData, dependencies_only: bool) -> Vec<Vec<usize>> {
+    let count = data.widths.len();
+    let mut keys: Vec<(usize, usize)> = data.lifted.keys().copied().collect();
+    keys.sort_unstable();
+    let mut adjacency = vec![Vec::new(); count];
+    for (source, target) in keys {
+        let Some(edge) = data.lifted.get(&(source, target)) else {
+            continue;
+        };
+        if !dependencies_only || edge.structural > 0 || edge.prompt > 0 {
+            if let Some(list) = adjacency.get_mut(source) {
+                list.push(target);
+            }
+        }
+    }
+    for list in &mut adjacency {
+        list.sort_unstable();
+        list.dedup();
+    }
+    adjacency
+}
+
+fn reverse_adjacency(forward: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut reverse = vec![Vec::new(); forward.len()];
+    for (source, targets) in forward.iter().enumerate() {
+        for &target in targets {
+            if let Some(list) = reverse.get_mut(target) {
+                list.push(source);
+            }
+        }
+    }
+    for list in &mut reverse {
+        list.sort_unstable();
+        list.dedup();
+    }
+    reverse
+}
+
+fn compare_video_order(left: usize, right: usize, data: &SpineData) -> Ordering {
+    data.world[left]
+        .y()
+        .total_cmp(&data.world[right].y())
+        .then_with(|| data.sort_keys[left].cmp(&data.sort_keys[right]))
+        .then_with(|| left.cmp(&right))
+}
+
+fn topological_video_order(
+    members: &[usize],
+    order_adjacency: &[Vec<usize>],
+    data: &SpineData,
+) -> Result<Vec<usize>, CanvasError> {
+    let member_set: HashSet<usize> = members.iter().copied().collect();
+    let mut indegree: HashMap<usize, usize> =
+        members.iter().map(|node| (*node, 0usize)).collect();
+    for &source in members {
+        if let Some(targets) = order_adjacency.get(source) {
+            for &target in targets {
+                if member_set.contains(&target) {
+                    if let Some(value) = indegree.get_mut(&target) {
+                        *value += 1;
+                    }
+                }
+            }
+        }
+    }
+    let mut done = HashSet::new();
+    let mut ordered = Vec::with_capacity(members.len());
+    while ordered.len() < members.len() {
+        let candidate = members
+            .iter()
+            .copied()
+            .filter(|node| !done.contains(node) && indegree.get(node).copied().unwrap_or(0) == 0)
+            .min_by(|left, right| compare_video_order(*left, *right, data));
+        let chosen = match candidate {
+            Some(node) => node,
+            None => members
+                .iter()
+                .copied()
+                .filter(|node| !done.contains(node))
+                .min_by(|left, right| compare_video_order(*left, *right, data))
+                .ok_or(CanvasError::InvalidCommand)?,
+        };
+        done.insert(chosen);
+        ordered.push(chosen);
+        if let Some(targets) = order_adjacency.get(chosen) {
+            for &target in targets {
+                if member_set.contains(&target) && !done.contains(&target) {
+                    if let Some(value) = indegree.get_mut(&target) {
+                        *value = value.saturating_sub(1);
+                    }
+                }
+            }
+        }
+    }
+    Ok(ordered)
+}
+
+fn order_spine_videos(
+    data: &SpineData,
+    any_forward: &[Vec<usize>],
+) -> Result<(Vec<usize>, Vec<usize>), CanvasError> {
+    let count = data.widths.len();
+    let is_video: Vec<bool> = data
+        .roles
+        .iter()
+        .map(|role| *role == SemanticNodeRole::GenerationVideo)
+        .collect();
+    let mut order_adjacency = vec![Vec::new(); count];
+    for source in 0..count {
+        if !is_video[source] {
+            continue;
+        }
+        let mut visited = HashSet::new();
+        let mut stack = Vec::new();
+        for &neighbor in &any_forward[source] {
+            if is_video[neighbor] {
+                if neighbor != source {
+                    order_adjacency[source].push(neighbor);
+                }
+            } else if image_like_role(data.roles[neighbor]) && visited.insert(neighbor) {
+                stack.push(neighbor);
+            }
+        }
+        while let Some(node) = stack.pop() {
+            for &neighbor in &any_forward[node] {
+                if is_video[neighbor] {
+                    if neighbor != source {
+                        order_adjacency[source].push(neighbor);
+                    }
+                } else if image_like_role(data.roles[neighbor]) && visited.insert(neighbor) {
+                    stack.push(neighbor);
+                }
+            }
+        }
+        order_adjacency[source].sort_unstable();
+        order_adjacency[source].dedup();
+    }
+    let mut undirected = vec![Vec::new(); count];
+    for source in 0..count {
+        if !is_video[source] {
+            continue;
+        }
+        for &target in &order_adjacency[source] {
+            if is_video[target] && target != source {
+                undirected[source].push(target);
+                undirected[target].push(source);
+            }
+        }
+    }
+    for list in &mut undirected {
+        list.sort_unstable();
+        list.dedup();
+    }
+    let mut visited = vec![false; count];
+    let mut blocks = Vec::new();
+    for start in 0..count {
+        if !is_video[start] || visited[start] {
+            continue;
+        }
+        let mut members = Vec::new();
+        let mut stack = vec![start];
+        visited[start] = true;
+        while let Some(node) = stack.pop() {
+            members.push(node);
+            for &neighbor in &undirected[node] {
+                if !visited[neighbor] {
+                    visited[neighbor] = true;
+                    stack.push(neighbor);
+                }
+            }
+        }
+        members.sort_unstable();
+        let ordered = topological_video_order(&members, &order_adjacency, data)?;
+        let mean_y = if members.is_empty() {
+            0.0
+        } else {
+            members
+                .iter()
+                .map(|node| data.world[*node].y())
+                .sum::<f64>()
+                / members.len() as f64
+        };
+        let sort_key = members
+            .iter()
+            .map(|node| data.sort_keys[*node].clone())
+            .min()
+            .unwrap_or_default();
+        let min_root = members.iter().copied().min().unwrap_or(start);
+        blocks.push(VideoBlock {
+            videos: ordered,
+            mean_y,
+            sort_key,
+            min_root,
+        });
+    }
+    blocks.sort_by(|left, right| {
+        left.mean_y
+            .total_cmp(&right.mean_y)
+            .then_with(|| left.sort_key.cmp(&right.sort_key))
+            .then_with(|| left.min_root.cmp(&right.min_root))
+    });
+    let mut videos = Vec::new();
+    let mut block_of_row = Vec::new();
+    for (block_index, block) in blocks.into_iter().enumerate() {
+        for video in block.videos {
+            videos.push(video);
+            block_of_row.push(block_index);
+        }
+    }
+    Ok((videos, block_of_row))
+}
+
+fn compute_video_memberships(
+    data: &SpineData,
+    spine_videos: &[usize],
+    dep_forward: &[Vec<usize>],
+) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+    let count = data.widths.len();
+    let mut row_of_video: Vec<Option<usize>> = vec![None; count];
+    let mut is_video = vec![false; count];
+    for (row, &video) in spine_videos.iter().enumerate() {
+        if let Some(slot) = row_of_video.get_mut(video) {
+            *slot = Some(row);
+        }
+        if let Some(slot) = is_video.get_mut(video) {
+            *slot = true;
+        }
+    }
+    let mut up_videos = vec![Vec::new(); count];
+    for start in 0..count {
+        if is_video[start] {
+            continue;
+        }
+        let mut visited = HashSet::new();
+        let mut stack = Vec::new();
+        for &neighbor in &dep_forward[start] {
+            if is_video[neighbor] {
+                if let Some(Some(row)) = row_of_video.get(neighbor).copied() {
+                    up_videos[start].push(row);
+                }
+            } else if visited.insert(neighbor) {
+                stack.push(neighbor);
+            }
+        }
+        while let Some(node) = stack.pop() {
+            for &neighbor in &dep_forward[node] {
+                if is_video[neighbor] {
+                    if let Some(Some(row)) = row_of_video.get(neighbor).copied() {
+                        up_videos[start].push(row);
+                    }
+                } else if visited.insert(neighbor) {
+                    stack.push(neighbor);
+                }
+            }
+        }
+        up_videos[start].sort_unstable();
+        up_videos[start].dedup();
+    }
+    let mut down_videos = vec![Vec::new(); count];
+    for (row, &video) in spine_videos.iter().enumerate() {
+        let mut visited = HashSet::new();
+        let mut stack = Vec::new();
+        for &neighbor in &dep_forward[video] {
+            if is_video[neighbor] {
+                continue;
+            }
+            if visited.insert(neighbor) {
+                down_videos[neighbor].push(row);
+                stack.push(neighbor);
+            }
+        }
+        while let Some(node) = stack.pop() {
+            for &neighbor in &dep_forward[node] {
+                if is_video[neighbor] {
+                    continue;
+                }
+                if visited.insert(neighbor) {
+                    down_videos[neighbor].push(row);
+                    stack.push(neighbor);
+                }
+            }
+        }
+    }
+    for list in &mut down_videos {
+        list.sort_unstable();
+        list.dedup();
+    }
+    (up_videos, down_videos)
+}
+
+fn dependency_depths(
+    start: usize,
+    members: &BTreeSet<usize>,
+    neighbors: &[Vec<usize>],
+) -> BTreeMap<usize, usize> {
+    let mut depths: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut visited = HashSet::new();
+    let mut queue = VecDeque::new();
+    queue.push_back((start, 0usize));
+    visited.insert(start);
+    while let Some((current, depth)) = queue.pop_front() {
+        if let Some(list) = neighbors.get(current) {
+            for &neighbor in list {
+                if !members.contains(&neighbor) || visited.contains(&neighbor) {
+                    continue;
+                }
+                visited.insert(neighbor);
+                depths.insert(neighbor, depth + 1);
+                queue.push_back((neighbor, depth + 1));
+            }
+        }
+    }
+    for &member in members {
+        depths.entry(member).or_insert(1usize);
+    }
+    depths
+}
+
+fn column_stack_height(data: &SpineData, column: &[usize], node_gap: f64) -> f64 {
+    let mut total = 0.0;
+    for (index, &node) in column.iter().enumerate() {
+        if index > 0 {
+            total += node_gap;
+        }
+        total += data.heights[node];
+    }
+    total
+}
+
+fn build_spine_row(
+    data: &SpineData,
+    video: usize,
+    row: usize,
+    slots: &[SpineSlot],
+    dep_forward: &[Vec<usize>],
+    dep_reverse: &[Vec<usize>],
+    node_gap: f64,
+    rank_gap: f64,
+) -> Result<SpineRowLayout, CanvasError> {
+    let count = data.widths.len();
+    let left_members: BTreeSet<usize> = (0..count)
+        .filter(|node| slots[*node] == SpineSlot::ExclusiveLeft(row))
+        .collect();
+    let depths = dependency_depths(video, &left_members, dep_reverse);
+    let max_depth = depths.values().copied().max().unwrap_or(0);
+    let mut left_columns = vec![Vec::new(); max_depth];
+    for (node, depth) in depths {
+        if let Some(column) = left_columns.get_mut(depth.saturating_sub(1)) {
+            column.push(node);
+        }
+    }
+    for column in &mut left_columns {
+        column.sort_by(|left, right| {
+            data.port_ranks[*left]
+                .cmp(&data.port_ranks[*right])
+                .then_with(|| data.sort_keys[*left].cmp(&data.sort_keys[*right]))
+                .then_with(|| left.cmp(right))
+        });
+    }
+    let left_column_widths: Vec<f64> = left_columns
+        .iter()
+        .map(|column| {
+            column
+                .iter()
+                .map(|node| data.widths[*node])
+                .fold(0.0_f64, f64::max)
+        })
+        .collect();
+    let mut left_column_lefts = Vec::with_capacity(left_column_widths.len());
+    let mut right_edge = -rank_gap;
+    for width in &left_column_widths {
+        let left = right_edge - width;
+        left_column_lefts.push(left);
+        right_edge = left - rank_gap;
+    }
+    let right_members: BTreeSet<usize> = (0..count)
+        .filter(|node| slots[*node] == SpineSlot::DownstreamRight(row))
+        .collect();
+    let right_depths = dependency_depths(video, &right_members, dep_forward);
+    let right_max_depth = right_depths.values().copied().max().unwrap_or(0);
+    let mut right_columns = vec![Vec::new(); right_max_depth];
+    for (node, depth) in right_depths {
+        if let Some(column) = right_columns.get_mut(depth.saturating_sub(1)) {
+            column.push(node);
+        }
+    }
+    for column in &mut right_columns {
+        column.sort_by(|left, right| {
+            data.sort_keys[*left]
+                .cmp(&data.sort_keys[*right])
+                .then_with(|| left.cmp(right))
+        });
+    }
+    let right_column_widths: Vec<f64> = right_columns
+        .iter()
+        .map(|column| {
+            column
+                .iter()
+                .map(|node| data.widths[*node])
+                .fold(0.0_f64, f64::max)
+        })
+        .collect();
+    let mut right_column_lefts = Vec::with_capacity(right_column_widths.len());
+    let mut left_edge = data.widths[video] + rank_gap;
+    for width in &right_column_widths {
+        right_column_lefts.push(left_edge);
+        left_edge += width + rank_gap;
+    }
+    let mut band_height = data.heights[video];
+    for column in left_columns.iter().chain(right_columns.iter()) {
+        band_height = band_height.max(column_stack_height(data, column, node_gap));
+    }
+    Ok(SpineRowLayout {
+        left_columns,
+        left_column_widths,
+        left_column_lefts,
+        right_columns,
+        right_column_lefts,
+        band_height,
+    })
+}
+
+fn median_f64(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let middle = sorted.len() / 2;
+    if sorted.len() % 2 == 0 {
+        (sorted[middle - 1] + sorted[middle]) / 2.0
+    } else {
+        sorted[middle]
+    }
+}
+
+fn compact_column_tops(
+    nodes: &[usize],
+    heights: &[f64],
+    desired_tops: &[f64],
+    gap: f64,
+) -> Vec<f64> {
+    let count = nodes.len();
+    if count == 0 {
+        return Vec::new();
+    }
+    let mut offsets = Vec::with_capacity(count);
+    let mut cumulative = 0.0;
+    for (index, &node) in nodes.iter().enumerate() {
+        offsets.push(cumulative);
+        cumulative += heights[node];
+        if index + 1 < count {
+            cumulative += gap;
+        }
+    }
+    let mut blocks: Vec<(f64, usize)> = Vec::new();
+    for index in 0..count {
+        let transformed = desired_tops.get(index).copied().unwrap_or(0.0)
+            - offsets.get(index).copied().unwrap_or(0.0);
+        blocks.push((transformed, 1));
+        while blocks.len() >= 2 {
+            let last_index = blocks.len() - 1;
+            let previous_index = last_index - 1;
+            let (previous_sum, previous_count) = match blocks.get(previous_index) {
+                Some(block) => *block,
+                None => break,
+            };
+            let (last_sum, last_count) = match blocks.get(last_index) {
+                Some(block) => *block,
+                None => break,
+            };
+            if previous_sum / previous_count as f64 <= last_sum / last_count as f64 {
+                break;
+            }
+            blocks.pop();
+            if let Some(previous) = blocks.get_mut(previous_index) {
+                *previous = (previous_sum + last_sum, previous_count + last_count);
+            }
+        }
+    }
+    let mut isotonic = Vec::with_capacity(count);
+    for (sum, block_count) in blocks {
+        let mean = sum / block_count as f64;
+        for _ in 0..block_count {
+            isotonic.push(mean);
+        }
+    }
+    let mut result = Vec::with_capacity(count);
+    for (index, offset) in offsets.iter().enumerate() {
+        let value = isotonic.get(index).copied().unwrap_or(0.0) + *offset;
+        result.push(value);
+    }
+    result
+}
+
+fn place_shared_lane(
+    data: &SpineData,
+    shared_nodes: Vec<usize>,
+    up_videos: &[Vec<usize>],
+    row_centers: &[f64],
+    lane_right: f64,
+    spine_height: f64,
+    node_gap: f64,
+    layout: &mut HashMap<usize, (f64, f64)>,
+) {
+    if shared_nodes.is_empty() {
+        return;
+    }
+    let mut entries: Vec<(usize, u8, f64, f64)> = shared_nodes
+        .into_iter()
+        .map(|node| {
+            let users = &up_videos[node];
+            let row_values: Vec<f64> = users.iter().map(|row| *row as f64).collect();
+            let center_values: Vec<f64> = users
+                .iter()
+                .map(|row| row_centers.get(*row).copied().unwrap_or(0.0))
+                .collect();
+            let row_median = median_f64(&row_values);
+            let center_median = median_f64(&center_values);
+            (
+                node,
+                shared_role_rank(data.roles[node]),
+                row_median,
+                center_median,
+            )
+        })
+        .collect();
+    entries.sort_by(|left, right| {
+        left.1
+            .cmp(&right.1)
+            .then_with(|| left.2.total_cmp(&right.2))
+            .then_with(|| left.3.total_cmp(&right.3))
+            .then_with(|| data.sort_keys[left.0].cmp(&data.sort_keys[right.0]))
+            .then_with(|| left.0.cmp(&right.0))
+    });
+    let desired_centers: HashMap<usize, f64> = entries
+        .iter()
+        .map(|entry| (entry.0, entry.3))
+        .collect();
+    let total_weight: f64 = entries
+        .iter()
+        .map(|entry| data.heights[entry.0] + node_gap)
+        .sum();
+    let max_lane_height = (spine_height * 1.25).max(1.0);
+    let columns = ((total_weight / max_lane_height).ceil() as usize).clamp(1, entries.len());
+    let target_weight = total_weight / columns as f64;
+    let mut chunks: Vec<Vec<usize>> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    let mut current_weight = 0.0;
+    for (index, entry) in entries.iter().enumerate() {
+        let remaining_nodes = entries.len() - index;
+        if !current.is_empty()
+            && chunks.len() + 1 < columns
+            && current_weight >= target_weight
+            && remaining_nodes >= columns - chunks.len() - 1
+        {
+            chunks.push(std::mem::take(&mut current));
+            current_weight = 0.0;
+        }
+        current.push(entry.0);
+        current_weight += data.heights[entry.0] + node_gap;
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    let mut tops_per_chunk: Vec<Vec<f64>> = Vec::with_capacity(chunks.len());
+    let mut widths_per_chunk: Vec<f64> = Vec::with_capacity(chunks.len());
+    for chunk in &chunks {
+        let desired_tops: Vec<f64> = chunk
+            .iter()
+            .map(|node| {
+                desired_centers.get(node).copied().unwrap_or(0.0) - data.heights[*node] / 2.0
+            })
+            .collect();
+        let tops = compact_column_tops(chunk, &data.heights, &desired_tops, node_gap);
+        let width = chunk
+            .iter()
+            .map(|node| data.widths[*node])
+            .fold(0.0_f64, f64::max);
+        tops_per_chunk.push(tops);
+        widths_per_chunk.push(width);
+    }
+    let mut chunk_lefts = vec![0.0; chunks.len()];
+    let mut cursor_right = lane_right;
+    for index in (0..chunks.len()).rev() {
+        let width = widths_per_chunk[index];
+        let left = cursor_right - width;
+        chunk_lefts[index] = left;
+        cursor_right = left - node_gap;
+    }
+    for (chunk_index, chunk) in chunks.iter().enumerate() {
+        let column_left = chunk_lefts[chunk_index];
+        let column_width = widths_per_chunk[chunk_index];
+        let Some(tops) = tops_per_chunk.get(chunk_index) else {
+            continue;
+        };
+        for (position, &node) in chunk.iter().enumerate() {
+            let y = tops.get(position).copied().unwrap_or(0.0);
+            let x = column_left + column_width - data.widths[node];
+            layout.insert(node, (x, y));
+        }
+    }
+}
+
+fn layout_bounds(
+    layout: &HashMap<usize, (f64, f64)>,
+    widths: &[f64],
+    heights: &[f64],
+) -> (f64, f64, f64, f64) {
+    let mut left = f64::INFINITY;
+    let mut top = f64::INFINITY;
+    let mut right = f64::NEG_INFINITY;
+    let mut bottom = f64::NEG_INFINITY;
+    for (&node, &(x, y)) in layout {
+        let width = widths.get(node).copied().unwrap_or(0.0);
+        let height = heights.get(node).copied().unwrap_or(0.0);
+        left = left.min(x);
+        top = top.min(y);
+        right = right.max(x + width);
+        bottom = bottom.max(y + height);
+    }
+    if !left.is_finite() || !top.is_finite() || !right.is_finite() || !bottom.is_finite() {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    (left, top, right, bottom)
+}
+
+fn layout_flow_components(
+    data: &SpineData,
+    flow_roots: &[usize],
+    node_gap: f64,
+    rank_gap: f64,
+) -> Result<Vec<SmartComponent>, CanvasError> {
+    if flow_roots.is_empty() {
+        return Ok(Vec::new());
+    }
+    let flow_set: HashSet<usize> = flow_roots.iter().copied().collect();
+    let count = data.widths.len();
+    let mut undirected = vec![Vec::new(); count];
+    let mut keys: Vec<(usize, usize)> = data.lifted.keys().copied().collect();
+    keys.sort_unstable();
+    for (source, target) in keys {
+        if flow_set.contains(&source) && flow_set.contains(&target) && source != target {
+            if let Some(list) = undirected.get_mut(source) {
+                list.push(target);
+            }
+            if let Some(list) = undirected.get_mut(target) {
+                list.push(source);
+            }
+        }
+    }
+    for list in &mut undirected {
+        list.sort_unstable();
+        list.dedup();
+    }
+    let mut visited = HashSet::new();
+    let mut components = Vec::new();
+    for &start in flow_roots {
+        if !visited.insert(start) {
+            continue;
+        }
+        let mut members = Vec::new();
+        let mut stack = vec![start];
+        while let Some(node) = stack.pop() {
+            members.push(node);
+            for &neighbor in &undirected[node] {
+                if flow_set.contains(&neighbor) && visited.insert(neighbor) {
+                    stack.push(neighbor);
+                }
+            }
+        }
+        members.sort_unstable();
+        if members.len() == 1 {
+            let root = members[0];
+            components.push(SmartComponent {
+                nodes: vec![(root, 0.0, 0.0)],
+                width: data.widths[root],
+                height: data.heights[root],
+                node_count: 1,
+                min_root: root,
+            });
+            continue;
+        }
+        let mut vertex_of = HashMap::with_capacity(members.len());
+        let mut vertices = Vec::with_capacity(members.len());
+        for (local, &root) in members.iter().enumerate() {
+            vertex_of.insert(root, local as u32);
+            vertices.push((local as u32, (data.heights[root], data.widths[root])));
+        }
+        let mut edges = Vec::new();
+        for &(source, target) in data.lifted.keys() {
+            if let (Some(&source_vertex), Some(&target_vertex)) =
+                (vertex_of.get(&source), vertex_of.get(&target))
+            {
+                if source_vertex != target_vertex {
+                    edges.push((source_vertex, target_vertex));
+                }
+            }
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        let config = Config {
+            minimum_length: 1,
+            vertex_spacing: rank_gap,
+            dummy_vertices: true,
+            dummy_size: 1.0,
+            ranking_type: RankingType::MinimizeEdgeLength,
+            c_minimization: CrossingMinimization::Barycenter,
+            transpose: false,
+        };
+        let layouts = from_vertices_and_edges(&vertices, &edges, &config);
+        let mut added = false;
+        for (layout, _, _) in layouts {
+            if let Some(component) = build_flow_component(
+                &members,
+                &data.widths,
+                &data.heights,
+                &data.roles,
+                &data.sort_keys,
+                &data.lifted,
+                &layout,
+                node_gap,
+                rank_gap,
+            )? {
+                components.push(component);
+                added = true;
+            }
+        }
+        if !added {
+            let root = members[0];
+            components.push(SmartComponent {
+                nodes: vec![(root, 0.0, 0.0)],
+                width: data.widths[root],
+                height: data.heights[root],
+                node_count: 1,
+                min_root: root,
+            });
+        }
+    }
+    Ok(components)
+}
+
+fn place_unconnected_nodes(
+    data: &SpineData,
+    unconnected: Vec<usize>,
+    origin_x: f64,
+    top: f64,
+    width_limit: f64,
+    node_gap: f64,
+    layout: &mut HashMap<usize, (f64, f64)>,
+) {
+    if unconnected.is_empty() {
+        return;
+    }
+    let mut ordered = unconnected;
+    ordered.sort_by(|left, right| {
+        data.roles[*left]
+            .cmp(&data.roles[*right])
+            .then_with(|| data.sort_keys[*left].cmp(&data.sort_keys[*right]))
+            .then_with(|| left.cmp(right))
+    });
+    let group_gap = node_gap * 0.5;
+    let mut cursor_x = origin_x;
+    let mut row_y = top;
+    let mut row_height = 0.0_f64;
+    let mut row_has_nodes = false;
+    let mut current_role: Option<SemanticNodeRole> = None;
+    for node in ordered {
+        let role = data.roles[node];
+        let new_group = current_role.is_some_and(|current| current != role);
+        let gap = if new_group {
+            node_gap + group_gap
+        } else {
+            node_gap
+        };
+        if row_has_nodes && cursor_x + gap + data.widths[node] > origin_x + width_limit {
+            row_y += row_height + node_gap;
+            cursor_x = origin_x;
+            row_height = 0.0;
+            row_has_nodes = false;
+        }
+        let x = if row_has_nodes {
+            cursor_x + gap
+        } else {
+            origin_x
+        };
+        layout.insert(node, (x, row_y));
+        row_height = row_height.max(data.heights[node]);
+        cursor_x = x + data.widths[node];
+        row_has_nodes = true;
+        current_role = Some(role);
+    }
+}
+
+fn compute_shot_spine(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
+    let data = build_spine_data(input)?;
+    let count = data.widths.len();
+    let mut sorted_heights = data.heights.clone();
+    sorted_heights.sort_by(f64::total_cmp);
+    let node_gap = (sorted_heights[count / 2] / 4.0).clamp(96.0, 160.0);
+    let mut sorted_widths = data.widths.clone();
+    sorted_widths.sort_by(f64::total_cmp);
+    let rank_gap = (sorted_widths[count / 2] / 2.0).clamp(160.0, 320.0);
+    let component_gap = node_gap.max(rank_gap) * 1.5;
+    let any_forward = build_forward_adjacency(&data, false);
+    let dep_forward = build_forward_adjacency(&data, true);
+    let dep_reverse = reverse_adjacency(&dep_forward);
+    let (spine_videos, block_of_row) = order_spine_videos(&data, &any_forward)?;
+    let (up_videos, down_videos) =
+        compute_video_memberships(&data, &spine_videos, &dep_forward);
+    let mut connected = vec![false; count];
+    for &(source, target) in data.lifted.keys() {
+        if let Some(slot) = connected.get_mut(source) {
+            *slot = true;
+        }
+        if let Some(slot) = connected.get_mut(target) {
+            *slot = true;
+        }
+    }
+    let mut slots = vec![SpineSlot::Unconnected; count];
+    for node in 0..count {
+        if data.roles[node] == SemanticNodeRole::GenerationVideo {
+            slots[node] = SpineSlot::Video;
+            continue;
+        }
+        if let Some(users) = up_videos.get(node) {
+            if users.len() >= 2 {
+                slots[node] = SpineSlot::Shared;
+                continue;
+            }
+            if users.len() == 1 {
+                slots[node] = SpineSlot::ExclusiveLeft(users[0]);
+                continue;
+            }
+        }
+        if let Some(consumers) = down_videos.get(node) {
+            if let Some(&row) = consumers.first() {
+                slots[node] = SpineSlot::DownstreamRight(row);
+                continue;
+            }
+        }
+        if connected.get(node).copied().unwrap_or(false) {
+            slots[node] = SpineSlot::Flow;
+        }
+    }
+    let mut rows = Vec::with_capacity(spine_videos.len());
+    for (row, &video) in spine_videos.iter().enumerate() {
+        rows.push(build_spine_row(
+            &data,
+            video,
+            row,
+            &slots,
+            &dep_forward,
+            &dep_reverse,
+            node_gap,
+            rank_gap,
+        )?);
+    }
+    let mut row_tops = vec![0.0; rows.len()];
+    let mut row_centers = vec![0.0; rows.len()];
+    let mut row_cursor = 0.0;
+    for row in 0..rows.len() {
+        if row > 0 {
+            let gap = if block_of_row.get(row) != block_of_row.get(row - 1) {
+                component_gap
+            } else {
+                node_gap
+            };
+            row_cursor += gap;
+        }
+        row_tops[row] = row_cursor;
+        row_centers[row] = row_cursor + rows[row].band_height / 2.0;
+        row_cursor += rows[row].band_height;
+    }
+    let spine_height = row_cursor;
+    let mut layout: HashMap<usize, (f64, f64)> = HashMap::with_capacity(count);
+    let mut leftmost_exclusive = 0.0_f64;
+    for (row, &video) in spine_videos.iter().enumerate() {
+        let row_layout = &rows[row];
+        let top = row_tops[row];
+        let band = row_layout.band_height;
+        let video_y = top + (band - data.heights[video]) / 2.0;
+        layout.insert(video, (0.0, video_y));
+        for (column_index, column) in row_layout.left_columns.iter().enumerate() {
+            let stack_height = column_stack_height(&data, column, node_gap);
+            let mut cursor_y = top + (band - stack_height) / 2.0;
+            let column_left = row_layout
+                .left_column_lefts
+                .get(column_index)
+                .copied()
+                .unwrap_or(0.0);
+            let column_width = row_layout
+                .left_column_widths
+                .get(column_index)
+                .copied()
+                .unwrap_or(0.0);
+            for &node in column {
+                let x = column_left + column_width - data.widths[node];
+                layout.insert(node, (x, cursor_y));
+                cursor_y += data.heights[node] + node_gap;
+            }
+            if let Some(&left) = row_layout.left_column_lefts.last() {
+                leftmost_exclusive = leftmost_exclusive.min(left);
+            }
+        }
+        for (column_index, column) in row_layout.right_columns.iter().enumerate() {
+            let stack_height = column_stack_height(&data, column, node_gap);
+            let mut cursor_y = top + (band - stack_height) / 2.0;
+            let column_left = row_layout
+                .right_column_lefts
+                .get(column_index)
+                .copied()
+                .unwrap_or(0.0);
+            for &node in column {
+                layout.insert(node, (column_left, cursor_y));
+                cursor_y += data.heights[node] + node_gap;
+            }
+        }
+    }
+    let shared_nodes: Vec<usize> = (0..count)
+        .filter(|node| slots[*node] == SpineSlot::Shared)
+        .collect();
+    let lane_right = leftmost_exclusive - rank_gap;
+    place_shared_lane(
+        &data,
+        shared_nodes,
+        &up_videos,
+        &row_centers,
+        lane_right,
+        spine_height,
+        node_gap,
+        &mut layout,
+    );
+    let bounds = layout_bounds(&layout, &data.widths, &data.heights);
+    let flow_roots: Vec<usize> = (0..count)
+        .filter(|node| slots[*node] == SpineSlot::Flow)
+        .collect();
+    let mut flow_bottom = bounds.3;
+    let mut flow_components = layout_flow_components(&data, &flow_roots, node_gap, rank_gap)?;
+    if !flow_components.is_empty() {
+        flow_components.sort_by(|left, right| {
+            right
+                .node_count
+                .cmp(&left.node_count)
+                .then(left.min_root.cmp(&right.min_root))
+        });
+        let start_x = bounds.0;
+        let widest = flow_components
+            .iter()
+            .map(|component| component.width)
+            .fold(0.0_f64, f64::max);
+        let width_limit = (bounds.2 - bounds.0).max(widest).max(1.0);
+        let mut cursor_x = start_x;
+        let mut cursor_y = bounds.3 + component_gap;
+        let mut row_height = 0.0_f64;
+        for component in &flow_components {
+            if cursor_x > start_x && cursor_x + component.width > start_x + width_limit {
+                cursor_x = start_x;
+                cursor_y += row_height + component_gap;
+                row_height = 0.0;
+            }
+            for (root, local_x, local_y) in &component.nodes {
+                layout.insert(*root, (cursor_x + local_x, cursor_y + local_y));
+            }
+            cursor_x += component.width + component_gap;
+            row_height = row_height.max(component.height);
+        }
+        flow_bottom = cursor_y + row_height;
+    }
+    let unconnected: Vec<usize> = (0..count)
+        .filter(|node| slots[*node] == SpineSlot::Unconnected)
+        .collect();
+    if !unconnected.is_empty() {
+        let top = flow_bottom + component_gap;
+        let max_width = unconnected
+            .iter()
+            .map(|node| data.widths[*node])
+            .fold(0.0_f64, f64::max);
+        let width_limit = (bounds.2 - bounds.0).max(max_width).max(1.0);
+        place_unconnected_nodes(
+            &data,
+            unconnected,
+            bounds.0,
+            top,
+            width_limit,
+            node_gap,
+            &mut layout,
+        );
+    }
+    let mut anchor_x = f64::INFINITY;
+    let mut anchor_y = f64::INFINITY;
+    let mut local_video_x = f64::INFINITY;
+    let mut local_video_y = f64::INFINITY;
+    for &video in &spine_videos {
+        anchor_x = anchor_x.min(data.world[video].x());
+        anchor_y = anchor_y.min(data.world[video].y());
+        if let Some(&(x, y)) = layout.get(&video) {
+            local_video_x = local_video_x.min(x);
+            local_video_y = local_video_y.min(y);
+        }
+    }
+    if !anchor_x.is_finite()
+        || !anchor_y.is_finite()
+        || !local_video_x.is_finite()
+        || !local_video_y.is_finite()
+    {
+        return Err(CanvasError::InvalidCommand);
+    }
+    let offset_x = anchor_x - local_video_x;
+    let offset_y = anchor_y - local_video_y;
+    let mut positions = Vec::with_capacity(count);
+    for (index, root) in input.roots.iter().enumerate() {
+        let (local_x, local_y) = layout
+            .get(&index)
+            .copied()
+            .ok_or(CanvasError::InvalidCommand)?;
+        let world_x = snap_coordinate(offset_x + local_x, input.snap_grid);
+        let world_y = snap_coordinate(offset_y + local_y, input.snap_grid);
+        positions.push((root.clone(), Point::new(world_x, world_y)?));
+    }
+    Ok(Arrangement { positions })
+}
+
 fn compute_smart(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
     if input.roots.is_empty()
         || (input.roots.len() < 2 && !matches!(&input.scope, ArrangeScope::All))
     {
         return Ok(Arrangement::default());
+    }
+    if has_video_role(input) {
+        return compute_shot_spine(input);
     }
     let mut widths = Vec::with_capacity(input.roots.len());
     let mut heights = Vec::with_capacity(input.roots.len());
