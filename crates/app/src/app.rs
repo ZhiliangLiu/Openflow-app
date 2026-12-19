@@ -56,7 +56,8 @@ pub use project_transaction::{
 };
 pub use project_trash::{
     MediaTrashCandidate, MediaTrashRequest, TrashEntry, TrashId, TrashMoveReport, TrashPage,
-    TrashPurgeApproval, TrashQuery, TrashReason, TrashReport,
+    TrashPurgeApproval, TrashQuery, TrashReason, TrashReport, TrashRestoreOutcome,
+    TrashRestoreReport,
 };
 pub use runtime::AppHandle;
 pub use semantic::{
