@@ -8,6 +8,7 @@ pub mod creative_workflow;
 mod credentials;
 mod directories;
 mod documents;
+mod local_compositor;
 mod media_generation;
 mod operations;
 mod perf;
@@ -284,6 +285,11 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "app.temporary_session_directory_cleanup_failed",
     "app.text_model_choices_skipped_a_duplicate_provider",
     "app.text_model_choices_skipped_an_invalid_provider",
+    "app.title_card_drawtext_probe_failed",
+    "app.title_card_font_lookup_failed",
+    "app.title_card_preview_cleanup_failed",
+    "app.title_card_preview_eviction_failed",
+    "app.title_card_temporary_cleanup_failed",
     "app.trash_expiry_failed_on_close",
     "app.undo_step_exceeds_the_memory_budget",
     "app.web_connector_tools_unavailable",

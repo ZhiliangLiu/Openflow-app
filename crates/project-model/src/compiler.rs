@@ -6433,40 +6433,106 @@ fn compile_with_prompt(
         .map(str::to_owned)
         .or_else(|| row.details.prompt.clone())
         .unwrap_or_default();
-    let prompt_input = match prompt_override {
-        Some(prompt) => {
-            let mut usages = Vec::new();
-            let mut budget = MAX_REFERENCE_COUNT;
-            collect_references(
-                prompt,
-                &[0..prompt.len()],
-                UsageOrigin::Prompt,
-                &revision,
-                &mut budget,
-                &mut usages,
-                &mut diagnostics,
-            );
-            PromptInput {
-                text: prompt.to_owned(),
-                literal_ranges: if prompt.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![0..prompt.len()]
-                },
-                usages,
-                decode_xml: false,
+    let title_card_literal = provider == "openflow-local" && model == "title-card";
+    let mut title_card_prompt: Option<String> = None;
+    let prompt_input = if title_card_literal {
+        let (literal, reference_span) = match prompt_override {
+            Some(prompt) => (
+                prompt.to_owned(),
+                syntax::scan_references(prompt, &[0..prompt.len()])
+                    .next()
+                    .map(|reference| reference.span()),
+            ),
+            None => {
+                let raw_text = snapshot.text(&path).unwrap_or_default();
+                let mut literal_fragments = Vec::new();
+                let mut cursor = row
+                    .details
+                    .prompt_ranges
+                    .first()
+                    .map(|range| range.start)
+                    .unwrap_or(0);
+                if let Some(last) = row.details.prompt_ranges.last() {
+                    push_literal_prompt_ranges(
+                        raw_text,
+                        &row.details.prompt_ranges,
+                        &mut cursor,
+                        last.end,
+                        true,
+                        &mut literal_fragments,
+                    );
+                }
+                let mut literal = String::new();
+                for fragment in literal_fragments {
+                    if let CompiledFragment::Text(text) = fragment {
+                        literal.push_str(&text);
+                    }
+                }
+                (
+                    literal,
+                    syntax::scan_references(raw_text, &row.details.prompt_ranges)
+                        .next()
+                        .map(|reference| reference.span()),
+                )
             }
+        };
+        if let Some(span) = reference_span {
+            diagnostics.push(
+                Diagnostic::new(
+                    DiagnosticCode::INVALID_PARAMETER,
+                    Severity::Error,
+                    span,
+                    revision.clone(),
+                )
+                .with_field("prompt")
+                .with_expected(
+                    "title card text cannot contain references; connect the image as first-frame",
+                ),
+            );
         }
-        None => PromptInput {
-            text: snapshot.text(&path).unwrap_or_default().to_owned(),
-            literal_ranges: row.details.prompt_ranges.clone(),
-            usages: raw_usages
-                .iter()
-                .filter(|usage| usage.origin == UsageOrigin::Prompt)
-                .cloned()
-                .collect(),
-            decode_xml: true,
-        },
+        title_card_prompt = Some(literal);
+        PromptInput {
+            text: String::new(),
+            literal_ranges: Vec::new(),
+            usages: Vec::new(),
+            decode_xml: false,
+        }
+    } else {
+        match prompt_override {
+            Some(prompt) => {
+                let mut usages = Vec::new();
+                let mut budget = MAX_REFERENCE_COUNT;
+                collect_references(
+                    prompt,
+                    &[0..prompt.len()],
+                    UsageOrigin::Prompt,
+                    &revision,
+                    &mut budget,
+                    &mut usages,
+                    &mut diagnostics,
+                );
+                PromptInput {
+                    text: prompt.to_owned(),
+                    literal_ranges: if prompt.is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![0..prompt.len()]
+                    },
+                    usages,
+                    decode_xml: false,
+                }
+            }
+            None => PromptInput {
+                text: snapshot.text(&path).unwrap_or_default().to_owned(),
+                literal_ranges: row.details.prompt_ranges.clone(),
+                usages: raw_usages
+                    .iter()
+                    .filter(|usage| usage.origin == UsageOrigin::Prompt)
+                    .cloned()
+                    .collect(),
+                decode_xml: true,
+            },
+        }
     };
     if prompt_text.chars().count() > MAX_PROMPT_CHARACTERS {
         diagnostics.push(
@@ -6568,6 +6634,11 @@ fn compile_with_prompt(
             true,
             &mut fragments,
         );
+    }
+    if let Some(literal) = title_card_prompt
+        && !literal.is_empty()
+    {
+        fragments.push(CompiledFragment::Text(literal));
     }
     let mut prompt_usages = prompt_input.usages.clone();
     prompt_usages.sort_by_key(|usage| usage.range.start);
@@ -6739,7 +6810,10 @@ fn compile_with_prompt(
     }
     let language_name = schema.language_parameter().unwrap_or("language");
     let language_required = schema.parameter(language_name).is_none();
-    if language_required && let Some(language) = values.get("language").cloned() {
+    if !title_card_literal
+        && language_required
+        && let Some(language) = values.get("language").cloned()
+    {
         fragments.push(CompiledFragment::Language(language));
     }
     let (mut slots, group_indexes) = assign_slots(
@@ -6837,13 +6911,73 @@ fn consumer_is_doc_glossary(consumer: &Consumer) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ParameterRule, ParameterValueType, parse_source, parse_source_in_scope, update_snapshot};
+    use super::{
+        CompileResult, ModelSchema, ParameterRule, ParameterValueType, PromptPart, compile,
+        parse_source, parse_source_in_scope, update_snapshot,
+    };
     use crate::contracts::{
         DiagnosticCode, FileDelta, MediaType, NodeKey, SemanticUpdate, SourceFile, SymbolId,
         SymbolScope,
     };
-    use crate::{MediaFactEntry, MediaFactResult};
+    use crate::{MediaFactEntry, MediaFactResult, MediaFacts};
     use std::sync::Arc;
+
+    #[test]
+    fn title_card_prompt_stays_literal_and_rejects_references() {
+        let literal = "<video-gen id=\"card\" name=\"Card\"><params provider=\"openflow-local\" model=\"title-card\" /><prompt>二十年前 &amp; 之后</prompt></video-gen>\n";
+        let snapshot = update_snapshot(
+            None,
+            SemanticUpdate::new().with_file(parse_source_in_scope(
+                SourceFile::new(
+                    "canvases/main/nodes/card.xml".to_owned(),
+                    "r1".to_owned(),
+                    Arc::from(literal.as_bytes()),
+                ),
+                None,
+                SymbolScope::Global,
+            )),
+        );
+        let node = SymbolId::parse("card").expect("node id");
+        let schema = ModelSchema::new("openflow-local", "title-card");
+        let plan = match compile(&snapshot, &node, &schema, &MediaFacts::new()) {
+            CompileResult::Ready(plan) => plan,
+            other => panic!("expected ready plan: {other:?}"),
+        };
+        assert_eq!(plan.prompt().len(), 1);
+        let text = plan
+            .prompt()
+            .iter()
+            .filter_map(|part| match part {
+                PromptPart::Text(text) => Some(text.as_str()),
+                PromptPart::Language(_) | PromptPart::Slot(_) => None,
+            })
+            .collect::<String>();
+        assert_eq!(text, "二十年前 & 之后");
+
+        let referenced = "<video-gen id=\"card\" name=\"Card\"><params provider=\"openflow-local\" model=\"title-card\" /><prompt>@{hero}</prompt></video-gen>\n";
+        let snapshot = update_snapshot(
+            None,
+            SemanticUpdate::new().with_file(parse_source_in_scope(
+                SourceFile::new(
+                    "canvases/main/nodes/card.xml".to_owned(),
+                    "r1".to_owned(),
+                    Arc::from(referenced.as_bytes()),
+                ),
+                None,
+                SymbolScope::Global,
+            )),
+        );
+        let diagnostics = match compile(&snapshot, &node, &schema, &MediaFacts::new()) {
+            CompileResult::Invalid(diagnostics) => diagnostics,
+            other => panic!("expected invalid plan: {other:?}"),
+        };
+        assert!(diagnostics.iter().any(|diagnostic| {
+            diagnostic.code() == DiagnosticCode::INVALID_PARAMETER
+                && diagnostic.field() == Some("prompt")
+                && diagnostic.expected()
+                    == Some("title card text cannot contain references; connect the image as first-frame")
+        }));
+    }
 
     #[test]
     fn bom_entity_duplicate_id_preserves_single_same_file_related_location() -> Result<(), String> {

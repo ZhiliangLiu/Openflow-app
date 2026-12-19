@@ -464,6 +464,10 @@ async fn build_media_snapshot(
             test_plugins.push(Arc::clone(provider));
         }
     }
+    let local_provider: Arc<dyn providers::MediaProviderPlugin> = Arc::new(
+        crate::local_compositor::LocalCompositorProvider::new(settings),
+    );
+    test_plugins.push(local_provider);
     for plugin in test_plugins {
         let provider_id = plugin.descriptor().id;
         if registry
@@ -3044,7 +3048,7 @@ async fn load_reference_bytes(
     }
 }
 
-fn decode_base64(encoded: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_base64(encoded: &str) -> Option<Vec<u8>> {
     let mut output = Vec::with_capacity(encoded.len() * 3 / 4);
     let mut buffer = 0u32;
     let mut bits = 0u32;
