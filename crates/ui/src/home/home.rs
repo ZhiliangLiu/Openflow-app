@@ -2684,7 +2684,7 @@ impl HomeView {
                     }
                     match action {
                         Some(ActivityAction::Retry(task_id)) => {
-                            row = row.reserve_trailing_actions().trailing_actions(
+                            row = row.trailing_actions(
                                 action_button_sized(
                                     SharedString::from(format!("home-activity-retry-{task_id}")),
                                     true,
@@ -2701,7 +2701,7 @@ impl HomeView {
                             );
                         }
                         Some(ActivityAction::Open(target)) => {
-                            row = row.reserve_trailing_actions().trailing_actions(
+                            row = row.trailing_actions(
                                 action_button_sized(
                                     SharedString::from(format!("home-activity-open-{id}")),
                                     true,
@@ -2732,7 +2732,7 @@ impl HomeView {
                             };
                             let check_id = task_id.clone();
                             let dismiss_id = task_id.clone();
-                            row = row.reserve_trailing_actions().trailing_actions(
+                            row = row.trailing_actions(
                                 h_flex()
                                     .items_center()
                                     .gap(style.space.control_gap)
