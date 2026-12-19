@@ -17,10 +17,11 @@ Write or minimally edit the prompt of one generation node. The node kind, provid
 - The user decides. Only the user's Accept writes the node prompt; the model only proposes.
 - Write the prompt in the project content language, or in the node's `language` parameter when one is set. Keep `@{...}` addresses unchanged and keep reference text in the prompt's language.
 - When the user asks a question outside a prompt-help session, answer in the conversation instead of proposing a file change.
+- When reference images are attached or named, inspect the actual pictures (attached context images, or `view_reference` when available); viewing is read-only and does not bind slots or start generation. Never claim visual inspection from names, descriptions or metadata. For reference quality/conflicts and binding choices, the `reference-analysis` and `reference-binding` skills cover the wider workflow.
 
 ## Openflow reference rules
 
-Keep the neutral `@{...}` DSL in the source prompt. The compiler translates references into model-native markers; never hand-write native tokens or paste resolved reference descriptions as plain text. References resolve in the node's canvas scope: same-canvas nodes and Global Library entities; text generation nodes may also reference documents and sections. Never reference a node in another canvas. Image, video, and audio prompts never reference documents or document sections. To reuse a result elsewhere, save it into an entity variant and reference the entity (see `protocol/mentions`).
+Complete address, selector and scope grammar is owned by `protocol/mentions`; structured `<inputs>` roles and node XML are owned by `protocol/gen-node`. Keep the neutral `@{...}` DSL in the source prompt. The compiler translates references into model-native markers; never hand-write native tokens or paste resolved reference descriptions as plain text. References resolve in the node's canvas scope: same-canvas nodes and Global Library entities; text generation nodes may also reference documents and sections. Never reference a node in another canvas. Image, video, and audio prompts never reference documents or document sections. To reuse a result elsewhere, save it into an entity variant and reference the entity.
 
 | Form | Prompt text | Media binding |
 |---|---|---|
@@ -39,9 +40,9 @@ Keep the neutral `@{...}` DSL in the source prompt. The compiler translates refe
 Rules that follow from the table:
 
 - Use the descriptions in the context pack to understand who and what is referenced, then write composition, action and lighting around the reference without copying the description into plain text. The compiler expands the description itself.
-- Keep every existing reference unless the user explicitly asks to remove it. A bare entity reference carries the primary image slot; choosing `#desc` drops that slot while keeping the description text, so use `#desc` only when the prompt should describe the subject without binding its image.
-- `#image` keeps the image slot while dropping the expanded text. When writing fully or when the request is about faces, likeness or identity, use it when the image must be the only source of a face and keep the reference; see [First frames and multi-reference composition](#first-frames-and-multi-reference-composition).
-- Do not repeat a prompt reference as a structured `<inputs>` binding. Structured inputs are for roles that are not written inline, such as a first frame, control map or audio track.
+- Keep every existing reference unless the user explicitly asks to remove it. A bare entity reference carries the primary image slot; choosing `#desc` drops that slot while keeping the description text, so use `#desc` only when the prompt should describe the subject without binding its image. When the address names a variant, keep that variant address; its state takes precedence over `default`.
+- `#image` keeps the image slot while dropping the expanded text. When writing fully or when the request is about faces, likeness or identity, use it when the image must be the only source of a face and keep the reference.
+- Do not repeat a prompt reference as a structured `<inputs>` binding. Structured inputs are for roles that are not written inline, such as a first frame, control map or audio track; their `target` is an unbraced address without `@{...}`. The `reference-binding` skill explains form and role choices.
 - Use only addresses present in the context pack or supplied by the user. Do not invent entity, variant, node, document or media IDs.
 - Style entities expand with `style:` and the model's style-reference preference. Keep style references instead of pasting style descriptions.
 - Slot order is deterministic: structured inputs come first, then inline references in first-appearance order in the prompt. When the model has a native marker order, the compiler renders and numbers the markers; write the prompt so first mention order matches the intended reference order.
@@ -59,7 +60,7 @@ Inspect the node's provider, model, family, prompt style, slot syntax, supported
 
 ## Composition and camera vocabulary
 
-Write concrete, observable details and keep them consistent:
+Write concrete, observable details. Craft decisions belong to the standalone skills (`visual-style`, `character-design`, `environment-design`, `prop-design`, `spatial-composition`, `cinematography`, `lighting-and-color`, `character-blocking`, `first-frame-composition`); use this list for prompt wording:
 
 - **Shot size and framing**: extreme wide, wide, establishing, full, medium, medium close-up, close-up, extreme close-up, insert; subject placement, rule of thirds, centered symmetry, foreground/midground/background layers, negative space, headroom and look room.
 - **Camera angle and height**: eye-level, low angle, high angle, overhead, bird's-eye, dutch tilt, over-the-shoulder, point of view.
@@ -67,28 +68,28 @@ Write concrete, observable details and keep them consistent:
 - **Action and pose**: concrete pose, gesture, gaze and expression; for video or sequences, time-ordered action beats from opening to closing state.
 - **Lighting and color**: key, fill and rim light direction; soft or hard light; time of day; practical sources; color temperature; palette, contrast and saturation.
 - **Material and medium**: surfaces, textures, weather, rendering or photographic medium, film grain, painterly or illustrative treatment when it fits the style.
-- **Spatial consistency**: keep left/right placement, light direction, prop positions, costume and geography consistent across references, variants and input frames; see [First frames and multi-reference composition](#first-frames-and-multi-reference-composition) for multi-reference placement.
-- **Scale**: when the prompt combines a person with a location or prop reference, state shot size, the person's share of the frame height, and a same-depth comparison against a fixed-size object in centimeters plus a body landmark, because reference images never carry size; see [shot design](../workflow/references/methods/shotDesign.md#8-scale) for the rules and real-size table. Before writing scale, use the attached reference images and follow the "Read the references first" steps in [shot design](../workflow/references/methods/shotDesign.md#8-scale). Add this wording when writing fully, adding detail, or when the user's request is about composition or scale; a small Refine must still not rewrite unrelated text.
+- **Spatial consistency**: keep left/right placement, light direction, prop positions, costume and geography consistent across references, variants and input frames; keep anatomical sides, frame sides and world landmarks distinct.
+- **Scale**: when the prompt combines a person with a location or prop reference, state shot size, the person's share of the frame height, and a same-depth comparison against a fixed-size object in centimeters plus a body landmark, because reference images never carry size. Read the actual reference images first (attached context or `view_reference`) and follow the `workflow` reference `references/methods/shotDesign.md#8-scale` for the scale rules and real-size table. Add this wording when writing fully, adding detail, or when the user's request is about composition or scale; a small Refine must still not rewrite unrelated text.
 
-Prefer positive, concrete wording. Replace negations with the desired state ("clear sky" instead of "no clouds") unless the model has a negative prompt. Avoid contradictory lighting, geometry or scale, and keep continuity with the referenced variant and default variant descriptions, the first or last input frame, and the style entities.
+Prefer positive, concrete wording. Replace negations with the desired state ("clear sky" instead of "no clouds") unless the model has a negative prompt. Avoid contradictory lighting, geometry or scale, and keep continuity with the referenced variant and default variant descriptions, the first or last input frame, and the style entities. Ignore sheet annotations, grids, labels and studio backdrops rather than describing them.
 
 ## First frames and multi-reference composition
 
-Applies when an image prompt combines two or more references (characters, location, props), or when the image feeds a video node's `first-frame` role.
+Applies when an image prompt combines two or more references (characters, location, props), or when the image feeds a video node's `first-frame` role. The `first-frame-composition` skill covers assembling, inspecting and reconciling the opening still; the rules here govern prompt wording.
 
 **Identity**
 
 - The reference image is the only source of a face. A bare character reference also expands its full appearance description, which competes with the image and averages the face away. For a character whose reference image shows the face, write `@{character#image}` (or `@{character/variant#image}`) and add in prose only the two to four anchors this frame needs: what tells people apart, and the current state the image does not show (wardrobe change, wet hair, a wound).
 - Apply this when writing fully, or when the user's request is about faces, likeness or identity. In a small Refine keep each reference in its current form. Changing the selector keeps the reference; never drop it.
-- One reference per person, and only the people and props visible in this frame. Pick the variant whose image matches the framing: a full-body sheet for full or wide shots, a front close-up for close shots. Respect the model's reference capacity.
-- Give each reference one role sentence saying what it supplies and what it does not, e.g. "`<ref>` provides only this woman's face, hair and build, not the camera, pose or light"; "`<ref>` provides only the room's layout, materials and fixed furniture, not the framing". Priority when they conflict: identity > space and action > optics and light > style (see [asset design](../workflow/references/methods/assetDesign.md#5-reference-responsibilities-and-priority), section 5).
+- One reference per person, and only the people and props visible in this frame. Pick the variant whose image matches the framing and state: a full-body sheet for full or wide shots, a front close-up for close shots. Respect the model's reference capacity.
+- Give each reference one role sentence saying what it supplies and what it does not, e.g. "`@{alice/winter#image}` provides only this woman's face, hair and winter coat, not the camera, pose or light"; "`@{media:imports/cafe-ref.png}` provides only the room's layout, materials and fixed furniture, not the framing". Priority when they conflict: identity > space and action > optics and light > style.
 - Several people: bind each reference to one screen position, pose and one distinguishing anchor in the same sentence, e.g. "On the left, standing at the window: @{a#image}, grey wool coat. On the right, seated at the table: @{b#image}, red scarf." Mention references in the intended slot order. Faces swap between characters when positions are left implicit.
 
 **Space**
 
 - The location reference supplies the space, not the camera. State camera position, height and direction against the location's landmarks ("camera at the doorway, eye level, facing the window wall").
-- When the scene has a spatial map, restate the facts that apply to this frame: each person's position, facing, gaze and depth layer (foreground, midground, background), the landmarks in frame, and left/right placement that keeps the 180-degree line with adjacent shots (see [shot design](../workflow/references/methods/shotDesign.md#5-spatial-map-before-storyboard), section 5). Light direction follows the location's windows and practicals.
-- State how many people are in frame; extra figures from a location image or the model's priors appear otherwise. For a crowd of more than 15 people, follow the crowd rule under Scale (see [shot design](../workflow/references/methods/shotDesign.md#8-scale), section 8).
+- When the scene has a spatial map, restate the facts that apply to this frame: each person's position, facing, gaze and depth layer (foreground, midground, background), the landmarks in frame, and left/right placement that keeps the 180-degree line with adjacent shots. Light direction follows the location's windows and practicals.
+- State how many people are in frame; extra figures from a location image or the model's priors appear otherwise. For a crowd of more than 15 people, follow the crowd rule under Scale in the `workflow` reference `references/methods/shotDesign.md#8-scale`.
 
 **Scale**
 
@@ -97,8 +98,18 @@ Applies when an image prompt combines two or more references (characters, locati
 **First frame for video**
 
 - Put every person and prop the clip opens with into the first frame, in their opening pose and state: models such as MiniMax H3, Seedance and Gemini Omni do not accept reference images together with a first frame, so anyone missing from the first frame cannot be added by the video node.
-- Describe the opening pose, not the action that follows. Faces the clip must keep recognizable should be visible, unobstructed and not tiny; the video model takes identity from the faces it can see in frame 0.
-- Checking the generated frame and repairing a wrong face are covered in shot design section 8 "First frames" (see [shot design](../workflow/references/methods/shotDesign.md#8-scale)).
+- Describe the opening pose, not the action that follows. Faces the clip must keep recognizable should be visible, unobstructed and not tiny; the video model takes identity from the faces it can see in frame 0. Leave room in the frame for the next movement.
+- Inspecting the generated frame with `view_reference`, reconciling its start pose and repairing a wrong face are covered by the `first-frame-composition` skill and the `visual-review` skill.
+
+## Example
+
+Fictional `episode01`; identifiers are illustrative. Source prompt (semantic references only, no native markers):
+
+```text
+Medium two-shot at the cafe table. On frame left, @{alice/winter#image} faces frame right, right hand on the cup handle, thumb on top; on frame right, @{bob#image} faces frame left, left palm flat under the cup base. @{media:imports/cafe-ref.png} supplies only the room layout and counter, not the camera; camera at the aisle end, eye level. Overcast window light from frame left lights the frame-left sides of both faces and the cup.
+```
+
+A minimal edit for "make it rainy" changes only the touched spans and preserves every reference, the blocking, the camera and the light direction: add "rain streaks on the window glass and wet reflections on the sill" without rewriting the whole prompt or dropping `@{...}`.
 
 ## Editing contract
 
@@ -120,6 +131,7 @@ The editing intent is in the turn block of the context pack.
 - Putting a document or section reference in an image, video, or audio prompt instead of writing the needed content into the prompt.
 - Deleting or dropping existing references, or adding references with invented IDs.
 - Adding `#desc` when the primary image slot must stay bound, or duplicating a prompt reference in `<inputs>`.
+- Using a default variant where the context references a variant state.
 - Hand-writing model-native markers or placeholders (`Image 1`, `<image1>`, `<Picture 1>`, `{{ref 1}}`, `<<<image_N>>>`).
 - Using parameters, negative prompts or input roles the node's model schema does not support.
 - Mixing languages or ignoring the node `language` parameter or project content language.
@@ -130,4 +142,6 @@ The editing intent is in the turn block of the context pack.
 - Binding a character with a bare reference (full description expanded) in a multi-reference frame, so the description competes with the image and the face drifts.
 - Several people without position-bound references, so faces swap between characters.
 - Letting a location reference's viewpoint set the camera instead of stating camera position against its landmarks.
+- Claiming to have inspected an image without viewing it, or treating viewing as binding a slot.
+- Copying sheet labels, grids, neutral backdrop or studio light into the described scene.
 - Ending a turn without a valid `propose_prompt` call, or stopping after diagnostics without repairing and calling it again.
