@@ -45,7 +45,7 @@ Prefer confirmed layouts and old images that are good enough. Multiple views alw
 ## 3. Character reference sheet
 
 ```text
-{style reference}Character reference sheet, the same character as {name, identity or species, age or growth stage}.
+{style reference}Character reference sheet, the same character as {identity or species, age or growth stage, build}.
 Appearance anchors: {outline, build, head features, skin or fur, color scheme, clothing and necessary identifying objects}.
 Arranged horizontally in one frame: head close-up, front full body, right-side 90° full body, back full body.
 Identity and state consistent across views, full-body scale consistent, {applicable body structure} fully preserved, no cropping, no overlap.
@@ -56,7 +56,7 @@ Preserve confirmed clothing, emblems and any necessary text or patterns; no stor
 
 | No. | Slot | Content |
 |---|---|---|
-| 1 | Style + identity | Style reference (`@{<style-id>}` or variant); name, identity or species, age or growth stage |
+| 1 | Style + identity | Style reference (`@{<style-id>}` or variant); identity or species, age or growth stage, build (no character name) |
 | 2 | Appearance anchors | Outline, build, head features, skin or fur, color scheme, clothing, necessary identifying objects |
 | 3 | Layout | Four views arranged horizontally |
 | 4 | Consistency | Consistent identity and state, consistent full-body scale, complete body structure, no cropping or overlap |

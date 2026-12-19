@@ -27,11 +27,11 @@ Complete address, selector and scope grammar is owned by `protocol/mentions`; st
 
 | Form | Prompt text | Media binding |
 |---|---|---|
-| `@{entity}` or `@{entity/default}` | Entity display name followed by its description | Binds the default variant's primary image or video frame in image and video generation; style entities use `style:` and prefer the style-reference slot |
-| `@{entity/variant}` | Variant breadcrumb followed by the variant description | Binds the referenced variant's primary media |
+| `@{entity}` or `@{entity/default}` | Image/video Character: native slot marker + description, no name; other entities: display name followed by description | Binds the default variant's primary image or video frame in image and video generation; style entities use `style:` and prefer the style-reference slot |
+| `@{entity/variant}` | Character: slot marker + variant description, no name; other entities: variant name followed by description | Binds the referenced variant's primary media |
 | `@{entity#desc}`, `@{entity/variant#desc}` | Exact description only | Binds no image slot |
 | `@{entity#image}`, `@{entity/variant#image}` | Neutral slot marker only, no name or description | Binds the primary image (a video's first frame) |
-| `@{entity#name}`, `@{entity#summary}` | Exact name or summary | Binds no media |
+| `@{entity#name}`, `@{entity#summary}` | Exact name or summary; a character's `#name` in image/video prompts is for quoted dialogue only | Binds no media |
 | `@{node}` on an upstream image, video or audio generation node | Display name | Binds the adopted output as the matching slot (image, video, audio or voice) when the model accepts it |
 | `@{text-node}` or `@{text-node#output}` | Expands the adopted text output | Binds no media |
 | `@{node#name}` | Exact display name only | Binds no media |
@@ -42,6 +42,7 @@ Complete address, selector and scope grammar is owned by `protocol/mentions`; st
 Rules that follow from the table:
 
 - Use the descriptions in the context pack to understand who and what is referenced, then write composition, action and lighting around the reference without copying the description into plain text. The compiler expands the description itself.
+- In image and video prompts a bare character reference compiles to the model's native slot marker followed by the visual description with no name; `#name` on a character is for text prompts and quoted spoken dialogue only, and warns outside quotes. For a character's first appearance, write `@{id#image}` (or bare `@{id}`) plus one fixed visual anchor phrase for hair, outfit and build, reuse that phrase verbatim across shots, and afterwards refer to the character by pronoun or visual role (`她`, `红衣女子`), never by name. Names appear only inside quoted spoken lines; nicknames with literal meaning or diminutives (`小X`) never appear outside dialogue.
 - Keep every existing reference unless the user explicitly asks to remove it. A bare entity reference carries the primary image slot; choosing `#desc` drops that slot while keeping the description text, so use `#desc` only when the prompt should describe the subject without binding its image. When the address names a variant, keep that variant address; its state takes precedence over `default`.
 - `#image` keeps the image slot while dropping the expanded text. When writing fully or when the request is about faces, likeness or identity, use it when the image must be the only source of a face and keep the reference; see [First frames and multi-reference composition](#first-frames-and-multi-reference-composition).
 - Do not repeat a prompt reference as a structured `<inputs>` binding. Structured inputs are for roles that are not written inline, such as a first frame, control map or audio track; their `target` is an unbraced address without `@{...}`. The `reference-binding` skill explains form and role choices.
@@ -141,6 +142,7 @@ The editing intent is in the turn block of the context pack.
 - Rewriting the whole prompt when the request is a small refine, or keeping stale wording when the intent is `write_fully`.
 - Combining a person with a location or prop reference without shot size, frame share and a same-depth size comparison, or reporting measurements read from an uncalibrated still as exact facts.
 - Binding a character with a bare reference (full description expanded) in a multi-reference frame, so the description competes with the image and the face drifts.
+- Using `@{character#name}` or writing a character name in plain prose outside quoted dialogue in an image/video prompt; use `@{id#image}` plus a fixed visual anchor phrase and pronouns or visual roles instead, keeping names only inside quoted spoken lines.
 - Several people without position-bound references, so faces swap between characters.
 - Letting a location reference's viewpoint set the camera instead of stating camera position against its landmarks.
 - Claiming to have inspected an image without viewing the actual selected picture, re-reading an already visible unambiguous image, or treating viewing as binding/generation/adoption; requesting a missing picture before reusing a visible correctly mapped one.

@@ -103,6 +103,7 @@ Missing or non-increasing timestamps will cut it into a slideshow. Express dista
 - One `<Subject N>` can reference images, videos and audio at the same time.
 - In fixed sentences write the bare names `Image 1` / `Video 1`; in other positions write `<Picture N>` / `<Video N>`.
 - A character `<Subject N>` preserves identity and body proportions, but its size in frame comes from `detailed_description`, not from the reference's framing; a location subject keeps its real dimensions. Write the scale items from [shot design section 8](../shotDesign.md#8-scale) inside each `[Shot N]` of `detailed_description` (or `integrated_multimodal_description` for three keys), next to the shot size and camera position.
+- Identify a character `<Subject N>` and its body references by a stable visual role or appearance description, never by the character name; character names appear only inside quoted spoken dialogue (`<d>...</d>`). On first appearance pair the character with one fixed visual anchor phrase for hair, outfit and build, reuse it verbatim across shots, and afterwards refer by pronoun or visual role. In XML source a bare character reference compiles to the model marker plus visual description without the name; `#name` is for text prompts and quoted dialogue only.
 
 ## 6. Dialogue and lip sync
 
@@ -228,5 +229,5 @@ Check every item before handing off each prompt. Report the result in the reply,
 - [ ] Timestamps increase shot by shot and add up to this prompt's duration; because this prompt's duration is an integer number of seconds, it falls within the single-request range
 - [ ] All lines are inside `<d>` and word-for-word identical to the script; at most one line per shot inside `<d>`; shots without dialogue state that the lips are closed
 - [ ] Every line has enough time window to be spoken: characters ÷ seconds of the time window ≤ 5; calculate it sentence by sentence and write it into the self-check; if it exceeds the limit, split the shot or lengthen it
-- [ ] `<Subject N>` and `<Picture N>` are numbered consecutively from 1, with definitions consistent with the body; references that do not yet have an image are written as "to be added: {asset name}" and are not treated as already bound
+- [ ] `<Subject N>` and `<Picture N>` are numbered consecutively from 1, with definitions consistent with the body; references that do not yet have an image are written as "to be added: {visual role or object}" and are not treated as already bound
 - [ ] Every shot that shows a person together with a location or prop reference states shot size, the person's share of frame height and a same-depth size comparison with a fixed object (shotDesign scale rules)

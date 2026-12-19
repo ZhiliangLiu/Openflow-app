@@ -41,13 +41,15 @@ Inside a generation node XML file under `canvases/<canvas>/nodes/<id>.xml`, writ
 
 The compiler translates source `@{...}` references automatically: Seedance `{{ref N}}`, MiniMax H3 `<Picture N>` / `<Video N>` / `<Audio N>`, Qwen Image 2.1 `<imageN>`, Kling `<<<image_N>>>`, Google Nano Banana `Image N`, and clean semantic text for Google Gemini Omni / Veo. **The worked prompts below are compiled model-facing examples, not XML source.** Do not copy their native markers or compiled prose back into XML source. Preview Compilation in the Inspector shows the exact translated prompt.
 
+In video prompts a bare character reference `@{character}` or `@{character/variant}` compiles to the model's native marker followed by the visual description with no character name; `#name` is for text prompts and quoted spoken dialogue only, and warns outside quotes. On a character's first appearance write `@{id#image}` (or bare `@{id}`) plus one fixed visual anchor phrase for hair, outfit and build, reuse that phrase verbatim across shots, and afterwards refer to the character by pronoun or visual role (`她`, `红衣女子`), never by name. Names appear only inside quoted spoken lines; nicknames with literal meaning or diminutives (`小X`) never appear outside dialogue.
+
 Image, video, and audio generation prompts never reference documents or document sections; write the needed script or storyboard content directly into the prompt. Document references belong in text generation nodes only. For sentence-level wording, constants, and positive phrasing use the workflow method `promptWriting` (`workflow` reference `references/methods/promptWriting.md`). For previous-clip handover and continuity, use the `shot-continuity` or `video-analysis` skill when that dimension is in scope; for reviewing generated frames against intended facts use the `visual-review` skill. These are direct conditional pointers, not prerequisites for using this skill.
 
 For an uninterrupted same-camera continuation of any duration — including a short clip continued into another short clip — read [long-video-chaining](../long-video-chaining/SKILL.md) on demand for handover frames, FL2V vs R2V physics, and `sequence` vs `first-frame` wiring; it also covers continuous shots over 15s and multi-segment long takes. A cut, reverse angle, or intended time skip does not require same-camera handover wiring.
 
 ## Source example (XML, not compiled)
 
-Illustrative `shot07` source showing semantic references in `<prompt>`, an unbraced target in `<inputs>`, and name-only entity references that bind no media so the only structured input is `first-frame`. It is a syntax example; follow the active format's full block order for a real prompt.
+Illustrative `shot07` source showing semantic references in `<prompt>`, an unbraced target in `<inputs>`, and description-only entity references that bind no media so the only structured input is `first-frame`. It is a syntax example; follow the active format's full block order for a real prompt.
 
 ```xml
 <video-gen id="shot07" name="Cup handover">
@@ -55,7 +57,7 @@ Illustrative `shot07` source showing semantic references in `<prompt>`, an unbra
   <inputs>
     <ref role="first-frame" target="keyframe07" />
   </inputs>
-  <prompt>Fixed medium two-shot at a cafe table: @{alice/winter#name} is screen left with her right hand gripping the handle of one upright cup; @{bob#name} is screen right with his left palm flat under the base; both gaze at the cup; overcast daylight from frame left. 0.0–1.2 s Bob's left palm presses under the base while Alice's right fingers stay on the handle. 1.2–2.8 s Bob's left forearm takes a share of the weight with both hands still supporting the cup. 2.8–3.6 s Bob's left hand takes full weight as Alice's fingers open and clear the handle. 3.6–3.84 s Alice withdraws her right hand back toward herself on screen left; both keep looking at the cup; the camera stays fixed.</prompt>
+  <prompt>Fixed medium two-shot at a cafe table: screen left, @{alice/winter#desc}, right hand gripping the handle of one upright cup; screen right, @{bob#desc}, left palm flat under the base; both gaze at the cup; overcast daylight from frame left. 0.0–1.2 s his left palm presses under the base while her right fingers stay on the handle. 1.2–2.8 s his left forearm takes a share of the weight with both hands still supporting the cup. 2.8–3.6 s his left hand takes full weight as her fingers open and clear the handle. 3.6–3.84 s she withdraws her right hand back toward herself on screen left; both keep looking at the cup; the camera stays fixed.</prompt>
 </video-gen>
 ```
 
@@ -68,32 +70,32 @@ The same five-second shot — a woman reads a letter under a doorway awning in t
 ### Seedance (compiled prompt)
 
 ```text
-【Scene background】Rainy night; Xiao Zhou stands under the awning at the entrance of the apartment building, opening a letter. This clip must deliver: she finishes reading the letter and looks up off-screen.
+【Scene background】Rainy night; the woman in the dark gray coat stands under the awning at the entrance of the apartment building, opening a letter. This clip must deliver: she finishes reading the letter and looks up off-screen.
 
-【Active references】This segment has 2 references: {{ref 1}} Xiao Zhou, {{ref 2}} the apartment building entrance. Image and video references control only identity, geometry and appearance; they do not control composition, cropping, camera height or angle.
-{{ref 1}} — Xiao Zhou reference: provides only the face, hairstyle, build and dark gray coat; camera position and action come from the prompt.
+【Active references】This segment has 2 references: {{ref 1}} the woman in the dark gray coat, {{ref 2}} the apartment building entrance. Image and video references control only identity, geometry and appearance; they do not control composition, cropping, camera height or angle.
+{{ref 1}} — the woman in the dark gray coat reference: provides only the face, hairstyle, build and dark gray coat; camera position and action come from the prompt.
 {{ref 2}} — Apartment building entrance reference: provides only the awning, door frame, steps and streetlight positions; the camera angle is not inherited — the scene image provides only "this place", not the camera.
 
 【Shooting mode】1 shot. Starts at 0.0 s, total length 5 s.
 
-【Spatial geography】Foreground: the three steps at the lower edge of the frame. Midground: Xiao Zhou. Background: the closed apartment door and the wall. The door frame is on the left of the frame, and the awning presses down from the upper edge. Xiao Zhou stands inside the awning, slightly right of center, facing the left of the frame, with no blocking. The camera is outside the awning, slightly right, facing Xiao Zhou. The streetlight is behind her left shoulder, and her shadow falls beside her right foot. Xiao Zhou is about 163 cm tall; the lower edge of the awning is about 2.2 m high, roughly 60 cm above her head, and the door frame top is about 2.1 m.
+【Spatial geography】Foreground: the three steps at the lower edge of the frame. Midground: the woman. Background: the closed apartment door and the wall. The door frame is on the left of the frame, and the awning presses down from the upper edge. The woman stands inside the awning, slightly right of center, facing the left of the frame, with no blocking. The camera is outside the awning, slightly right, facing the woman. The streetlight is behind her left shoulder, and her shadow falls beside her right foot. She is about 163 cm tall; the lower edge of the awning is about 2.2 m high, roughly 60 cm above her head, and the door frame top is about 2.1 m.
 
-【Opening state】Shot 1: Xiao Zhou is slightly right of the center of the frame, body facing the left of the frame, both hands holding an opened letter, thumb pressing the envelope flap. All subjects are in position; no one else enters frame afterwards.
+【Opening state】Shot 1: The woman is slightly right of the center of the frame, body facing the left of the frame, both hands holding an opened letter, thumb pressing the envelope flap. All subjects are in position; no one else enters frame afterwards.
 
-【Optical lens】Lens lock: about 29° diagonal field of view, camera 2 meters from Xiao Zhou, chest-up, the door frame in the background slightly softened. Lens check: 29° held, no drift.
+【Optical lens】Lens lock: about 29° diagonal field of view, camera 2 meters from the woman, chest-up, the door frame in the background slightly softened. Lens check: 29° held, no drift.
 
 【Camera movement】Camera fixed.
 
 【Action timeline】
-Shot 1 — (0.0–5.0 s) Camera position and composition locked. 0.6 s Xiao Zhou pulls out the letter paper with her right hand; 1.8 s The letter is unfolded at chest height and her gaze scans from top to bottom; 3.4 s She reaches the end of the letter and her thumb stops; 4.2 s She looks up toward the off-screen front left of the frame, and raindrops fall from the edge of the awning.
+Shot 1 — (0.0–5.0 s) Camera position and composition locked. 0.6 s The woman pulls out the letter paper with her right hand; 1.8 s The letter is unfolded at chest height and her gaze scans from top to bottom; 3.4 s She reaches the end of the letter and her thumb stops; 4.2 s She looks up toward the off-screen front left of the frame, and raindrops fall from the edge of the awning.
 
-【Lighting】Key light: the sodium streetlight behind Xiao Zhou's left shoulder, about 2200K. Direction: rakes in from back left; the right side of her face is lit and the left side falls into shadow; the area under the awning is darkened. The camera is on the dark side. Background: the apartment door and wall are reduced to silhouettes. Exposure priority: expose for the bright side of the letter paper, allowing the edge of the paper to overexpose slightly. Allowed highlights: the edge of the letter paper, a line of reflection along the lower edge of the awning, and a point of light in Xiao Zhou's eye. Light-to-dark ratio about 3:1.
+【Lighting】Key light: the sodium streetlight behind the woman's left shoulder, about 2200K. Direction: rakes in from back left; the right side of her face is lit and the left side falls into shadow; the area under the awning is darkened. The camera is on the dark side. Background: the apartment door and wall are reduced to silhouettes. Exposure priority: expose for the bright side of the letter paper, allowing the edge of the paper to overexpose slightly. Allowed highlights: the edge of the letter paper, a line of reflection along the lower edge of the awning, and a point of light in the woman's eye. Light-to-dark ratio about 3:1.
 
 【Physics】The letter paper is thin; its edge trembles slightly as it is pulled out, and a crease runs down the middle when unfolded; raindrops strike the awning and raise fine splashes, while the shoulders of her coat stay dry. The paper dimples slightly under her fingers.
 
 【Audio】Room tone: the continuous mid-frequency of rain on the awning, low-frequency distant traffic. 0.6 s Letter paper friction; 3.4 s The soft sound of a thumb pressing the paper; 4.2 s The rain stays unchanged. Distance: the awning close, traffic far away. No music and no dialogue beyond on-location sync sound; keep the rain to the end.
 
-【Positive locks】Xiao Zhou always slightly right of the center of the frame · The door frame always on the left of the frame · The streetlight always behind Xiao Zhou's left shoulder · The camera always outside the awning, slightly right · There is only one letter · Xiao Zhou is the only person in the frame · The shoulders of her coat stay dry · Raindrops fall only from the edge of the awning · The letter paper stays white · The camera is fixed throughout · The look-up direction is always the front left of the frame · The light direction stays consistent.
+【Positive locks】The woman always slightly right of the center of the frame · The door frame always on the left of the frame · The streetlight always behind the woman's left shoulder · The camera always outside the awning, slightly right · There is only one letter · The woman is the only person in the frame · The shoulders of her coat stay dry · Raindrops fall only from the edge of the awning · The letter paper stays white · The camera is fixed throughout · The look-up direction is always the front left of the frame · The light direction stays consistent.
 
 Total duration about 5 s. Shot count 1. Cut count 0.
 ```
@@ -102,7 +104,7 @@ Total duration about 5 s. Shot count 1. Cut count 0.
 
 ```text
 subject_definitions:
-<Subject 1> Xiao Zhou, from <Picture 1>, preserve face shape, short black hair, body proportions and the dark gray coat; her size in frame follows detailed_description, not the reference framing.
+<Subject 1> The woman in the dark gray coat, from <Picture 1>, preserve face shape, short black hair, body proportions and the dark gray coat; her size in frame follows detailed_description, not the reference framing.
 <Subject 2> The apartment building entrance, from <Picture 2>, preserve the awning, door frame, three steps and streetlight positions; do not provide camera angle or composition.
 
 summary:
@@ -113,7 +115,7 @@ retention_analysis:
 <Subject 2>: weak_reference — only the positions of the awning, door frame, steps and streetlight are kept; camera height, angle and composition follow detailed_description.
 
 detailed_description:
-[Shot 1] Static Shot, fixed camera, eye level, about 29° diagonal field of view, camera 2 meters directly in front of Xiao Zhou and slightly outside the awning, chest-up medium close-up. Xiao Zhou is about 163 cm tall; the lower edge of the awning is about 2.2 m high, roughly 60 cm above her head, and the door frame top is about 2.1 m. Xiao Zhou stands inside the awning, slightly right of the center of the frame, torso facing the left of the frame, both hands holding an opened letter at chest height. The door frame is on the left of the frame, the edge of the awning crosses the upper edge of the frame, and the steps are at the lower edge; the streetlight is behind her left shoulder and lights the right side of her face from back left. Behind her is the closed apartment door, and rain falls from the edge of the awning. 0.6 s She pulls out the letter paper with her right hand; 1.8 s She unfolds the letter at chest height and her gaze scans from top to bottom; 3.4 s Her thumb stops at the lower edge of the paper; 4.2 s She looks up toward the off-screen front left of the frame. Her lips stay closed throughout, with no dialogue. The camera does not push in, pull out or pan for the whole shot, and the face and coat always match <Subject 1>.
+[Shot 1] Static Shot, fixed camera, eye level, about 29° diagonal field of view, camera 2 meters directly in front of the woman and slightly outside the awning, chest-up medium close-up. She is about 163 cm tall; the lower edge of the awning is about 2.2 m high, roughly 60 cm above her head, and the door frame top is about 2.1 m. The woman stands inside the awning, slightly right of the center of the frame, torso facing the left of the frame, both hands holding an opened letter at chest height. The door frame is on the left of the frame, the edge of the awning crosses the upper edge of the frame, and the steps are at the lower edge; the streetlight is behind her left shoulder and lights the right side of her face from back left. Behind her is the closed apartment door, and rain falls from the edge of the awning. 0.6 s She pulls out the letter paper with her right hand; 1.8 s She unfolds the letter at chest height and her gaze scans from top to bottom; 3.4 s Her thumb stops at the lower edge of the paper; 4.2 s She looks up toward the off-screen front left of the frame. Her lips stay closed throughout, with no dialogue. The camera does not push in, pull out or pan for the whole shot, and the face and coat always match <Subject 1>.
 
 overall_soundscape:
 The close, continuous mid-frequency of raindrops on the awning, the low frequency of distant traffic, letter paper friction at 0.6 s, and the soft press of a thumb on paper at 3.4 s. No dialogue and no other footsteps.

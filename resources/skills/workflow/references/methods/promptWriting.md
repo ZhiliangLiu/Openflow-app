@@ -12,6 +12,7 @@ Put only two kinds of material in a sentence. Adjectives and nested clauses get 
 - **Position and quantity** use checkable units: within 1 meter, left third of the frame, foreground / midground / background, hip height, eye height, 0:03, one step, two people, three visible people.
 - **One action per sentence**; with three actions in one sentence, each comes out half done.
 - **Turn psychology into visible behavior**: "she does not look at him, jaw tight", not "she is angry". When directing performance beats, expressions, gaze, or dialogue reactions, use the `performance-direction` skill for the action-to-body mapping and keep the prompt wording observable.
+- **Name characters only inside spoken dialogue.** In image and video prompts describe a character by the bound reference plus one fixed visual anchor phrase (hair, outfit, build), reuse that phrase verbatim across shots, then refer by pronoun or visual role (`她`, `红衣女子`); a bare character reference compiles without the name, and using a character's `#name` outside quoted dialogue warns. Nicknames with literal meaning or diminutives (`小X`) never appear outside dialogue.
 - **Each piece of information appears only once**; two facts cancel each other (the character both has their back to the door and faces the door), and the model can only choose one.
 - Do not add "cinematic, atmospheric, premium, blockbuster texture" — it only makes the image muddier. For texture, write specific light, material, and grain.
 
@@ -107,6 +108,7 @@ The quality ending is only one line and does not replace the description of came
 - [ ] The asset image prompt references the Library style entity (or its image-type variant) needed for its type ([asset image prompt structure](formatRules/assets.md)) and does not paste style text; the video prompt does not paste the style (except the one with no reference images at all, which references the style entity at the start)
 - [ ] Each constant appears only once and matches the source character for character
 - [ ] No context words (before, again, continue from the previous shot, same as above)
+- [ ] Character names appear only inside quoted dialogue; characters are identified by their reference and fixed visual anchor phrase, then pronouns or visual roles
 - [ ] The descriptive body has no negative main clauses; negatives use only one form
 - [ ] No mis-triggering words from section 6
 - [ ] Every reference appears in this shot, and only once; selectors and input roles follow `protocol/mentions` and reference-binding guidance where in scope
