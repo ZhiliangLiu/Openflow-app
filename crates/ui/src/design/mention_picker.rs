@@ -12,9 +12,9 @@ use gpui_kit::component::{Icon, Selectable as _, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, HighlightStyle, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce, Role, ScrollStrategy,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, TestSupportExt as _,
-    TextStyle, UniformListScrollHandle, Window, div, uniform_list,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels, RenderOnce, Role,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText,
+    TestSupportExt as _, TextStyle, UniformListScrollHandle, Window, div, uniform_list,
 };
 use project_model::{
     CompletionItem, CompletionQuery, EntityKind, ResolvedTarget, SearchForms, SearchMatcher,
@@ -2519,8 +2519,25 @@ impl RenderOnce for ReferenceChip {
             .when_some(preview, |element, preview| {
                 element.tooltip(move |window, cx| Tooltip::new(preview.clone()).build(window, cx))
             })
+            .when_some(interactive.clone(), |element, handler| {
+                element.on_click(move |event, window, cx| {
+                    if matches!(event, ClickEvent::Keyboard(_)) {
+                        return;
+                    }
+                    (handler.as_ref())(event, window, cx);
+                })
+            })
             .when_some(interactive, |element, handler| {
-                element.on_click(move |event, window, cx| (handler.as_ref())(event, window, cx))
+                element.on_key_down(move |event: &KeyDownEvent, window, cx| {
+                    if event.is_held
+                        || event.keystroke.modifiers.modified()
+                        || !matches!(event.keystroke.key.as_str(), "enter" | "space")
+                    {
+                        return;
+                    }
+                    (handler.as_ref())(&ClickEvent::default(), window, cx);
+                    cx.stop_propagation();
+                })
             })
             .child(chip)
     }
@@ -2921,7 +2938,259 @@ fn reference_detail(resolved: &ResolvedTarget) -> String {
         .to_owned()
 }
 
-type ReferenceClick = dyn Fn(&str, &SymbolScope, Option<&[SymbolId]>, &mut Window, &mut App);
+pub(crate) type ReferenceClick = dyn Fn(&str, &SymbolScope, Option<&[SymbolId]>, &mut Window, &mut App);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum InlineReferenceSegment {
+    Text(String),
+    Reference(String),
+}
+
+pub(crate) fn parse_inline_reference_segments(source: &str) -> Vec<InlineReferenceSegment> {
+    let code = code_ranges(source);
+    let range = 0..source.len();
+    let mut references = project_model::scan_references(source, std::slice::from_ref(&range))
+        .filter(|reference| {
+            reference.is_braced()
+                && reference_source_address(reference.text()).is_some()
+                && !inside_code(&code, &reference.span())
+        })
+        .collect::<Vec<_>>();
+    references.sort_by_key(|reference| reference.span().start);
+    let mut segments = Vec::new();
+    let mut cursor = 0usize;
+    for reference in references {
+        let span = reference.span();
+        if span.start < cursor || span.end > source.len() {
+            continue;
+        }
+        let Some(prefix) = source.get(cursor..span.start) else {
+            continue;
+        };
+        if !prefix.is_empty() {
+            segments.push(InlineReferenceSegment::Text(prefix.to_owned()));
+        }
+        segments.push(InlineReferenceSegment::Reference(reference.text().to_owned()));
+        cursor = span.end;
+    }
+    if let Some(rest) = source.get(cursor..)
+        && !rest.is_empty()
+    {
+        segments.push(InlineReferenceSegment::Text(rest.to_owned()));
+    }
+    if segments.is_empty() && !source.is_empty() {
+        segments.push(InlineReferenceSegment::Text(source.to_owned()));
+    }
+    segments
+}
+
+pub(crate) fn has_inline_reference(source: &str) -> bool {
+    let code = code_ranges(source);
+    let range = 0..source.len();
+    project_model::scan_references(source, std::slice::from_ref(&range)).any(|reference| {
+        reference.is_braced()
+            && reference_source_address(reference.text()).is_some()
+            && !inside_code(&code, &reference.span())
+    })
+}
+
+pub(crate) fn fence_marker(line: &str) -> Option<char> {
+    let marker = line.chars().next()?;
+    if !matches!(marker, '`' | '~') {
+        return None;
+    }
+    let run = line.chars().take_while(|ch| *ch == marker).count();
+    (run >= 3).then_some(marker)
+}
+
+fn inline_code_ranges(line: &str, base: usize, ranges: &mut Vec<Range<usize>>) {
+    let bytes = line.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'`' {
+            index += 1;
+            continue;
+        }
+        let open = index;
+        let mut run = 0;
+        while index + run < bytes.len() && bytes[index + run] == b'`' {
+            run += 1;
+        }
+        let mut search = index + run;
+        let mut close = None;
+        while search < bytes.len() {
+            if bytes[search] == b'`' {
+                let mut close_run = 0;
+                while search + close_run < bytes.len() && bytes[search + close_run] == b'`' {
+                    close_run += 1;
+                }
+                if close_run == run {
+                    close = Some(search + close_run);
+                    break;
+                }
+                search += close_run;
+            } else {
+                search += 1;
+            }
+        }
+        match close {
+            Some(end) => {
+                ranges.push(base + open..base + end);
+                index = end;
+            }
+            None => index += run,
+        }
+    }
+}
+
+fn code_ranges(source: &str) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut fence: Option<char> = None;
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        let start = offset;
+        let end = offset + line.len();
+        offset = end;
+        let trimmed = line.trim_start_matches(' ');
+        let indent = line.len() - trimmed.len();
+        if fence.is_some() {
+            if let Some(active) = fence
+                && fence_marker(trimmed) == Some(active)
+            {
+                fence = None;
+            }
+            ranges.push(start..end);
+            continue;
+        }
+        if indent >= 4 || line.starts_with('\t') {
+            ranges.push(start..end);
+            continue;
+        }
+        if let Some(marker) = fence_marker(trimmed) {
+            fence = Some(marker);
+            ranges.push(start..end);
+            continue;
+        }
+        inline_code_ranges(line, start, &mut ranges);
+    }
+    ranges
+}
+
+fn inside_code(ranges: &[Range<usize>], span: &Range<usize>) -> bool {
+    ranges
+        .iter()
+        .any(|range| range.start <= span.start && span.end <= range.end)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InlineReferenceChip {
+    address: String,
+    label: String,
+    accessibility_label: String,
+    preview: Option<String>,
+    category: ReferenceCategory,
+    invalid: bool,
+    warning: bool,
+    locate_scope: SymbolScope,
+    ambiguous: Option<Vec<SymbolId>>,
+}
+
+impl InlineReferenceChip {
+    pub(crate) fn resolve(
+        source: &str,
+        snapshot: Option<&project_model::SemanticSnapshot>,
+        scope: &SymbolScope,
+        canvas_candidates: Option<&[SymbolId]>,
+    ) -> Self {
+        let address = reference_source_address(source).unwrap_or(source);
+        let Some(snapshot) = snapshot else {
+            return Self {
+                address: address.to_owned(),
+                label: address.to_owned(),
+                accessibility_label: invalid_reference_label(address),
+                preview: None,
+                category: ReferenceCategory::Unknown,
+                invalid: false,
+                warning: false,
+                locate_scope: scope.clone(),
+                ambiguous: None,
+            };
+        };
+        let resolution =
+            resolve_reference_chip_internal(snapshot, scope, source, canvas_candidates);
+        let (invalid, warning, ambiguous) = match &resolution.state {
+            ReferenceChipState::Missing => (true, false, None),
+            ReferenceChipState::Ambiguous(canvases) => (false, true, Some(canvases.clone())),
+            ReferenceChipState::CurrentCanvas | ReferenceChipState::OtherCanvas(_) => {
+                (false, false, None)
+            }
+        };
+        Self {
+            address: address.to_owned(),
+            label: resolution.label,
+            accessibility_label: resolution.accessibility_label,
+            preview: resolution.preview,
+            category: resolution.category,
+            invalid,
+            warning,
+            locate_scope: resolution.locate_scope,
+            ambiguous,
+        }
+    }
+
+    pub(crate) fn address(&self) -> &str {
+        &self.address
+    }
+
+    pub(crate) fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub(crate) fn into_chip_element(
+        self,
+        id: ElementId,
+        on_click: Option<Rc<ReferenceClick>>,
+    ) -> AnyElement {
+        let Self {
+            address,
+            label,
+            accessibility_label,
+            preview,
+            category,
+            invalid,
+            warning,
+            locate_scope,
+            ambiguous,
+        } = self;
+        let chip = ReferenceChip::new(id, label, accessibility_label, category)
+            .invalid(invalid)
+            .warning(warning)
+            .when_some(preview, |chip, preview| chip.preview(preview));
+        match on_click {
+            Some(handler) => {
+                chip.on_click(move |_, window, cx| {
+                    (handler.as_ref())(
+                        &address,
+                        &locate_scope,
+                        ambiguous.as_deref(),
+                        window,
+                        cx,
+                    )
+                })
+                .into_any_element()
+            }
+            None => chip.into_any_element(),
+        }
+    }
+}
+
+pub(crate) fn resolve_inline_reference(
+    source: &str,
+    snapshot: &project_model::SemanticSnapshot,
+    scope: &SymbolScope,
+) -> InlineReferenceChip {
+    InlineReferenceChip::resolve(source, Some(snapshot), scope, None)
+}
 
 pub fn reference_chips(
     id_prefix: &str,
@@ -2947,43 +3216,10 @@ pub(crate) fn reference_chips_with_canvas_candidates(
     let mut occurrences: HashMap<&str, usize> = HashMap::new();
     let chips = sources.iter().enumerate().map(|(index, source)| {
         let address = reference_source_address(source).unwrap_or(source);
-        let resolved = snapshot.map(|snapshot| {
-            let cached = canvas_candidates
-                .and_then(|all| all.get(index))
-                .map(Vec::as_slice);
-            resolve_reference_chip_internal(snapshot, scope, source, cached)
-        });
-        let (label, category, accessibility, preview, invalid, warning, locate_scope, ambiguous) =
-            match resolved {
-                Some(resolution) => {
-                    let (invalid, warning, ambiguous) = match resolution.state {
-                        ReferenceChipState::Missing => (true, false, None),
-                        ReferenceChipState::Ambiguous(canvases) => (false, true, Some(canvases)),
-                        ReferenceChipState::CurrentCanvas
-                        | ReferenceChipState::OtherCanvas(_) => (false, false, None),
-                    };
-                    (
-                        resolution.label,
-                        resolution.category,
-                        resolution.accessibility_label,
-                        resolution.preview,
-                        invalid,
-                        warning,
-                        resolution.locate_scope,
-                        ambiguous,
-                    )
-                }
-                None => (
-                    address.to_owned(),
-                    ReferenceCategory::Unknown,
-                    invalid_reference_label(address),
-                    None,
-                    false,
-                    false,
-                    scope.clone(),
-                    None,
-                ),
-            };
+        let cached = canvas_candidates
+            .and_then(|all| all.get(index))
+            .map(Vec::as_slice);
+        let resolved = InlineReferenceChip::resolve(source, snapshot, scope, cached);
         let occurrence = occurrences.entry(address).or_default();
         *occurrence += 1;
         let identifier = if *occurrence == 1 {
@@ -2991,31 +3227,7 @@ pub(crate) fn reference_chips_with_canvas_candidates(
         } else {
             format!("{id_prefix}-{address}-{occurrence}")
         };
-        let chip = ReferenceChip::new(
-            ElementId::Name(identifier.into()),
-            label,
-            accessibility,
-            category,
-        )
-        .invalid(invalid)
-        .warning(warning)
-        .when_some(preview, |chip, preview| chip.preview(preview));
-        match on_click.clone() {
-            Some(handler) => {
-                let address = address.to_owned();
-                chip.on_click(move |_, window, cx| {
-                    (handler.as_ref())(
-                        &address,
-                        &locate_scope,
-                        ambiguous.as_deref(),
-                        window,
-                        cx,
-                    )
-                })
-                .into_any_element()
-            }
-            None => chip.into_any_element(),
-        }
+        resolved.into_chip_element(ElementId::Name(identifier.into()), on_click.clone())
     });
     Some(
         h_flex()
@@ -3048,10 +3260,12 @@ mod tests {
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{
-        MENTION_LIMIT, MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionPicker,
-        MentionState, ReferenceChip, ReferenceChipState, ReferenceSelectorMode, candidate_badge,
-        candidate_group_label, completion, diagnostic_key, diagnostic_message, format_diagnostic,
-        format_diagnostic_error, mention_hint_actions, reopen_closed_chip_for_refinement,
+        InlineReferenceChip, InlineReferenceSegment, MENTION_LIMIT, MentionAcceptance,
+        MentionCandidate, MentionCandidateKind, MentionPicker, MentionState, ReferenceChip,
+        ReferenceChipState, ReferenceSelectorMode, candidate_badge, candidate_group_label,
+        completion, diagnostic_key, diagnostic_message, format_diagnostic,
+        format_diagnostic_error, has_inline_reference, mention_hint_actions,
+        parse_inline_reference_segments, reopen_closed_chip_for_refinement,
         reopen_closed_chip_for_refinement_in_scope, reference_addresses, reference_at_offset,
         reference_catalog_for, reference_catalog_for_canvas, reference_chips,
         reference_display_name, reference_preview, resolve_reference_chip,
@@ -4710,6 +4924,61 @@ mod tests {
                 second.bounds()
             );
         });
+    }
+
+    #[test]
+    fn inline_reference_parser_resolves_states_and_leaves_code_and_partial_plain() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let snapshot = scoped_reference_snapshot();
+        let ep01 = scoped_canvas("ep01");
+        let resolved = InlineReferenceChip::resolve(
+            "@{ep01-shot02#at=95%}",
+            Some(&snapshot),
+            &ep01,
+            None,
+        );
+        assert!(!resolved.invalid);
+        assert!(!resolved.warning);
+        assert!(!resolved.label.is_empty());
+        let ambiguous =
+            InlineReferenceChip::resolve("@{shared-shot}", Some(&snapshot), &ep01, None);
+        assert!(ambiguous.warning);
+        assert!(!ambiguous.invalid);
+        assert!(
+            ambiguous
+                .preview
+                .as_deref()
+                .is_some_and(|preview| preview.contains("a, b"))
+        );
+        let missing =
+            InlineReferenceChip::resolve("@{missing-shot}", Some(&snapshot), &ep01, None);
+        assert!(missing.invalid);
+        assert!(!missing.warning);
+        assert!(
+            missing
+                .preview
+                .as_deref()
+                .is_some_and(|preview| preview.contains("missing-shot"))
+        );
+        let mixed = parse_inline_reference_segments("见 @{linxiao} 与 @{partial");
+        assert_eq!(
+            mixed,
+            vec![
+                InlineReferenceSegment::Text("见 ".to_owned()),
+                InlineReferenceSegment::Reference("@{linxiao}".to_owned()),
+                InlineReferenceSegment::Text(" 与 @{partial".to_owned()),
+            ]
+        );
+        assert!(has_inline_reference("见 @{linxiao}"));
+        assert!(!has_inline_reference("见 @{partial"));
+        let code = parse_inline_reference_segments(
+            "`@{linxiao}`\n\n```\n@{linxiao}\n```\n\n    @{linxiao}\n",
+        );
+        assert!(
+            code.iter()
+                .all(|segment| matches!(segment, InlineReferenceSegment::Text(_))),
+            "{code:?}"
+        );
     }
 
 }

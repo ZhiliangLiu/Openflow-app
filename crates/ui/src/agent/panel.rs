@@ -24,7 +24,8 @@ use crate::agent::cards;
 use crate::agent::composer::{Composer, ComposerEvent, PendingMention};
 use crate::agent::history_and_auto::HistoryView;
 use crate::agent::markdown_block::{
-    ChatSelectionEventLayer, ChatTextSelectionHandle, render_markdown_block,
+    ChatSelectionEventLayer, ChatTextSelectionHandle, MarkdownReferenceContext,
+    render_markdown_block, render_markdown_block_with_references,
     render_markdown_block_with_selection, selectable_alert, styled_plain_text,
 };
 use crate::agent::prompt_help::{
@@ -43,19 +44,18 @@ use crate::design::icons::{Concept, concept, status};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource};
 use crate::design::mention_picker::{
-    localized_list_separator, reference_display_name, reference_source_address,
-    resolved_reference_name_in_scope,
+    InlineReferenceChip, InlineReferenceSegment, ReferenceClick, has_inline_reference,
+    localized_list_separator, parse_inline_reference_segments, reference_display_name,
+    reference_source_address, resolve_inline_reference,
 };
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, ArtTone, FilterChip, IconButton, InputField, OptionCard, ReferenceAnchor,
-    ReferenceChip, ReferenceDetails, ReferenceDetailsEvent, Row, ScrollRegion, StageProgress,
-    StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, SwitchField,
-    TextareaField, action_button, action_button_sized, apply_reference_edit, diagnostic_message,
+    ReferenceDetails, ReferenceDetailsEvent, Row, ScrollRegion, StageProgress, StatusBadge,
+    StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, SwitchField, TextareaField,
+    action_button, action_button_sized, apply_reference_edit, diagnostic_message,
     option_media_size_for, reference_chips_with_canvas_candidates, typography,
 };
-use project_model::scan_references;
-use rich_text::ReferenceCategory;
 use crate::i18n::localize_error;
 use crate::layout::WindowClass;
 use crate::perf::WorkloadCounters;
@@ -355,17 +355,16 @@ fn question_option_label(option: &app::QuestionOption) -> String {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 enum QuestionTextPiece {
     Text(String),
-    InvalidReference(String),
+    Reference(InlineReferenceChip),
 }
 
-#[derive(Clone, Debug)]
 struct QuestionResolvedText {
     plain: String,
     pieces: Vec<QuestionTextPiece>,
-    has_invalid: bool,
+    has_chips: bool,
 }
 
 fn question_resolved_text(
@@ -373,65 +372,46 @@ fn question_resolved_text(
     snapshot: Option<&project_model::SemanticSnapshot>,
     scope: &app::SymbolScope,
 ) -> QuestionResolvedText {
-    let range = 0..source.len();
-    let mut references = scan_references(source, std::slice::from_ref(&range))
-        .filter(|reference| reference.is_braced())
-        .collect::<Vec<_>>();
-    if references.is_empty() {
-        return QuestionResolvedText {
-            plain: source.to_owned(),
-            pieces: vec![QuestionTextPiece::Text(source.to_owned())],
-            has_invalid: false,
-        };
-    }
-    references.sort_by_key(|reference| reference.span().start);
     let mut plain = String::with_capacity(source.len());
     let mut pieces = Vec::new();
     let mut current_text = String::new();
-    let mut cursor = 0usize;
-    for reference in references {
-        let span = reference.span();
-        if span.start < cursor {
-            continue;
-        }
-        let Some(address) = reference_source_address(reference.text()) else {
-            continue;
-        };
-        current_text.push_str(&source[cursor..span.start]);
-        plain.push_str(&source[cursor..span.start]);
-        cursor = span.end;
-        match snapshot.and_then(|snapshot| {
-            resolved_reference_name_in_scope(snapshot, scope, reference.text())
-        }) {
-            Some(name) => {
-                current_text.push_str(&name);
-                plain.push_str(&name);
+    for segment in parse_inline_reference_segments(source) {
+        match segment {
+            InlineReferenceSegment::Text(text) => {
+                plain.push_str(&text);
+                current_text.push_str(&text);
             }
-            None if snapshot.is_some() => {
-                if !current_text.is_empty() {
-                    pieces.push(QuestionTextPiece::Text(std::mem::take(&mut current_text)));
+            InlineReferenceSegment::Reference(reference) => {
+                let address = reference_source_address(&reference).unwrap_or(reference.as_str());
+                match snapshot {
+                    Some(snapshot) => {
+                        let chip = resolve_inline_reference(&reference, snapshot, scope);
+                        plain.push_str(chip.label());
+                        if !current_text.is_empty() {
+                            pieces.push(QuestionTextPiece::Text(std::mem::take(
+                                &mut current_text,
+                            )));
+                        }
+                        pieces.push(QuestionTextPiece::Reference(chip));
+                    }
+                    None => {
+                        plain.push_str(address);
+                        current_text.push_str(address);
+                    }
                 }
-                pieces.push(QuestionTextPiece::InvalidReference(address.to_owned()));
-                plain.push_str(address);
-            }
-            None => {
-                current_text.push_str(address);
-                plain.push_str(address);
             }
         }
     }
-    current_text.push_str(&source[cursor..]);
-    plain.push_str(&source[cursor..]);
     if !current_text.is_empty() {
         pieces.push(QuestionTextPiece::Text(current_text));
     }
-    let has_invalid = pieces
+    let has_chips = pieces
         .iter()
-        .any(|piece| matches!(piece, QuestionTextPiece::InvalidReference(_)));
+        .any(|piece| matches!(piece, QuestionTextPiece::Reference(_)));
     QuestionResolvedText {
         plain,
         pieces,
-        has_invalid,
+        has_chips,
     }
 }
 
@@ -470,29 +450,25 @@ fn question_reference_pieces_row(
                             .child(SharedString::from(text.clone())),
                     );
                 } else {
-                    row = row.child(styled_plain_text(
-                        ElementId::Name(format!("{id_prefix}-text-{index}").into()),
-                        SharedString::from(text.clone()),
-                        role,
-                        color,
-                        selection,
-                        cx,
-                    ));
+                    row = row.child(
+                        styled_plain_text(
+                            ElementId::Name(format!("{id_prefix}-text-{index}").into()),
+                            SharedString::from(text.clone()),
+                            role,
+                            color,
+                            selection,
+                            cx,
+                        )
+                        .fit_content(),
+                    );
                 }
             }
-            QuestionTextPiece::InvalidReference(address) => {
-                let accessible = SharedString::from(
-                    t!("doc.reference.invalid", address = address).into_owned(),
-                );
-                row = row.child(
-                    ReferenceChip::new(
-                        ElementId::Name(format!("{id_prefix}-invalid-{index}").into()),
-                        SharedString::from(address.clone()),
-                        accessible,
-                        ReferenceCategory::Unknown,
-                    )
-                    .invalid(true),
-                );
+            QuestionTextPiece::Reference(chip) => {
+                let identifier = format!("{id_prefix}-ref-{index}-{}", chip.address());
+                row = row.child(chip.clone().into_chip_element(
+                    ElementId::Name(identifier.into()),
+                    None,
+                ));
             }
         }
     }
@@ -514,7 +490,7 @@ fn render_question_reference_text(
     cx: &App,
 ) -> AnyElement {
     let resolved = question_resolved_text(source, snapshot, scope);
-    if !resolved.has_invalid {
+    if !resolved.has_chips {
         return styled_plain_text(
             id,
             SharedString::from(resolved.plain),
@@ -1540,6 +1516,9 @@ impl AgentPanel {
             }
         }
         let reference_scope = app_state.read(cx).active_canvas_scope();
+        transcript.update(cx, |model, _| {
+            model.set_reference_scope(reference_scope.clone());
+        });
         let mut panel = Self {
             app_state: app_state.clone(),
             transcript,
@@ -1849,6 +1828,9 @@ impl AgentPanel {
             }
             if panel.reference_scope != scope {
                 panel.reference_scope = scope.clone();
+                panel.transcript.update(cx, |model, _| {
+                    model.set_reference_scope(scope.clone());
+                });
                 panel
                     .composer
                     .update(cx, |composer, cx| composer.refresh_references(cx));
@@ -2880,9 +2862,9 @@ impl AgentPanel {
             "Check shot references across canvases."
         };
         let assistant_text = if zh {
-            "已核对 `@{ep01-shot02#at=95%}` 的画面构图与 `@{linxiao}` 的造型，并同步 `@{poster}` 的色调。`@{shared-shot}` 在多份分镜里都有记录，`@{missing-shot}` 暂未找到对应节点，`@{rainy-night-inn-keeper}` 的设定仍可继续引用。"
+            "已核对 @{ep01-shot02#at=95%} 的画面构图与 @{linxiao} 的造型，并同步 @{poster} 的色调。@{shared-shot} 在多份分镜里都有记录，@{missing-shot} 暂未找到对应节点，@{rainy-night-inn-keeper} 的设定仍可继续引用。"
         } else {
-            "I checked `@{ep01-shot02#at=95%}` against `@{linxiao}` and matched the palette of `@{poster}`. `@{shared-shot}` appears in several storyboards, `@{missing-shot}` could not be found, and `@{rainy-night-inn-keeper}` remains available for reference."
+            "I checked @{ep01-shot02#at=95%} against @{linxiao} and matched the palette of @{poster}. @{shared-shot} appears in several storyboards, @{missing-shot} could not be found, and @{rainy-night-inn-keeper} remains available for reference."
         };
         self.transcript.update(cx, |transcript, cx| {
             transcript.set_semantic_snapshot(semantic.clone(), cx);
@@ -6126,7 +6108,7 @@ impl AgentPanel {
             .focused(
                 keyboard_focused && active_option_field && focused_index == option_index,
             );
-            if label_resolved.has_invalid {
+            if label_resolved.has_chips {
                 let label_color = if effective_selected {
                     theme.colors.accent.text
                 } else {
@@ -6147,7 +6129,7 @@ impl AgentPanel {
                 ));
             }
             if let Some(description) = description_resolved {
-                if description.has_invalid {
+                if description.has_chips {
                     let prefix = format!(
                         "agent-question-option-desc-{id_text}-{}-{}",
                         field.field, option.value
@@ -7577,6 +7559,38 @@ struct RowRenderContext<'a> {
     streaming: bool,
 }
 
+fn reference_click_handler(panel: &WeakEntity<AgentPanel>) -> Rc<ReferenceClick> {
+    let panel = (*panel).clone();
+    Rc::new(move |source, target_scope, ambiguous, window, cx| {
+        if let Some(canvases) = ambiguous {
+            let names = canvases
+                .iter()
+                .map(app::SymbolId::as_str)
+                .collect::<Vec<_>>()
+                .join(localized_list_separator());
+            if let Some(first) = canvases.first() {
+                Toast::info(
+                    t!(
+                        "agent.transcript.reference_ambiguous_opened",
+                        canvas = first.as_str(),
+                        canvases = names
+                    )
+                    .into_owned(),
+                )
+                .push(window, cx);
+            }
+        }
+        if let Some(panel) = panel.upgrade() {
+            panel.update(cx, |_, cx| {
+                cx.emit(LocateReference::new(
+                    source.to_owned(),
+                    target_scope.clone(),
+                ));
+            });
+        }
+    })
+}
+
 fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> AnyElement {
     let RowRenderContext {
         app_state,
@@ -7675,8 +7689,19 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             sealed,
             ..
         } => {
-            let body = if *sealed {
-                render_markdown_block_with_selection(
+            let scope = app_state.read(cx).active_canvas_scope();
+            let cached_references = transcript.read(cx).inline_references_for_scope(&scope);
+            let reference_context = MarkdownReferenceContext::new(
+                snapshot,
+                &scope,
+                Some(reference_click_handler(panel)),
+            );
+            let reference_context = match cached_references {
+                Some(cached) => reference_context.with_inline_references(cached),
+                None => reference_context,
+            };
+            let body = if *sealed || (snapshot.is_some() && has_inline_reference(display.as_ref())) {
+                render_markdown_block_with_references(
                     ElementId::named_usize(
                         SharedString::from(format!("agent-md-{entry_id}")),
                         *chunk_ix,
@@ -7684,6 +7709,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                     display,
                     false,
                     Some(selection),
+                    Some(&reference_context),
                     cx,
                 )
             } else {
@@ -7696,7 +7722,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                                 .with_stream_fade_stagger(stream_stagger),
                         )
                         .into_any_element(),
-                    None => render_markdown_block_with_selection(
+                    None => render_markdown_block_with_references(
                         ElementId::named_usize(
                             SharedString::from(format!("agent-stream-md-{entry_id}")),
                             *chunk_ix,
@@ -7704,6 +7730,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                         display,
                         false,
                         Some(selection),
+                        Some(&reference_context),
                         cx,
                     ),
                 }
@@ -7743,41 +7770,13 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             let scope = app_state.read(cx).active_canvas_scope();
             let cached_canvases = model.reference_canvas_candidates(message_id);
             let diagnostics = model.reply_diagnostics(message_id);
-            let panel = (*panel).clone();
             let chips = reference_chips_with_canvas_candidates(
                 &format!("agent-reference-{message_id}"),
                 references,
                 snapshot,
                 &scope,
                 cached_canvases,
-                Some(Rc::new(move |source, target_scope, ambiguous, window, cx| {
-                    if let Some(canvases) = ambiguous {
-                        let names = canvases
-                            .iter()
-                            .map(app::SymbolId::as_str)
-                            .collect::<Vec<_>>()
-                            .join(localized_list_separator());
-                        if let Some(first) = canvases.first() {
-                            Toast::info(
-                                t!(
-                                    "agent.transcript.reference_ambiguous_opened",
-                                    canvas = first.as_str(),
-                                    canvases = names
-                                )
-                                .into_owned(),
-                            )
-                            .push(window, cx);
-                        }
-                    }
-                    if let Some(panel) = panel.upgrade() {
-                        panel.update(cx, |_, cx| {
-                            cx.emit(LocateReference::new(
-                                source.to_owned(),
-                                target_scope.clone(),
-                            ));
-                        });
-                    }
-                })),
+                Some(reference_click_handler(panel)),
             );
             let alerts = diagnostics.iter().enumerate().map(|(index, diagnostic)| {
                 let tone = match diagnostic.severity() {

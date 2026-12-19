@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
 use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -17,10 +17,15 @@ use gpui_kit::{
     StrikethroughStyle, Style, Styled as _, TextAlign, TextRun, UnderlineStyle, Window,
     WrappedLine, div, fill, font, point, px, size,
 };
+use project_model::{SemanticSnapshot, SymbolScope};
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::design::icons::{Concept, concept, status};
+use crate::design::mention_picker::{
+    InlineReferenceChip, InlineReferenceSegment, ReferenceClick, parse_inline_reference_segments,
+    resolve_inline_reference,
+};
 use crate::design::{ActionButton, IconButton, StatusTone, scaled, typography};
 
 const PARSED_MARKDOWN_CACHE_CAPACITY: usize = 512;
@@ -46,6 +51,52 @@ impl InlineSpan {
             strikethrough: false,
             link_url: None,
         }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct MarkdownReferenceContext<'a> {
+    snapshot: Option<&'a SemanticSnapshot>,
+    scope: &'a SymbolScope,
+    on_click: Option<Rc<ReferenceClick>>,
+    inline_references: Option<&'a HashMap<String, InlineReferenceChip>>,
+}
+
+impl<'a> MarkdownReferenceContext<'a> {
+    pub(crate) fn new(
+        snapshot: Option<&'a SemanticSnapshot>,
+        scope: &'a SymbolScope,
+        on_click: Option<Rc<ReferenceClick>>,
+    ) -> Self {
+        Self {
+            snapshot,
+            scope,
+            on_click,
+            inline_references: None,
+        }
+    }
+
+    pub(crate) fn with_inline_references(
+        mut self,
+        inline_references: &'a HashMap<String, InlineReferenceChip>,
+    ) -> Self {
+        self.inline_references = Some(inline_references);
+        self
+    }
+
+    fn chip(
+        &self,
+        source: &str,
+        snapshot: &SemanticSnapshot,
+        scope: &SymbolScope,
+    ) -> InlineReferenceChip {
+        if let Some(chip) = self
+            .inline_references
+            .and_then(|references| references.get(source))
+        {
+            return chip.clone();
+        }
+        resolve_inline_reference(source, snapshot, scope)
     }
 }
 
@@ -655,6 +706,8 @@ pub struct ChatTextSegment {
     lines: Arc<Vec<WrappedLine>>,
     line_height: Pixels,
     align: TextAlign,
+    inline: bool,
+    block: Option<SharedString>,
 }
 
 impl ChatTextSegment {
@@ -673,7 +726,36 @@ impl ChatTextSegment {
             lines,
             line_height,
             align,
+            inline: false,
+            block: None,
         }
+    }
+
+    pub fn inline_text(
+        key: impl Into<SharedString>,
+        text: impl Into<SharedString>,
+        bounds: Bounds<Pixels>,
+        line_height: Pixels,
+    ) -> Self {
+        Self {
+            key: key.into(),
+            bounds,
+            text: text.into(),
+            lines: Arc::new(Vec::new()),
+            line_height,
+            align: TextAlign::Left,
+            inline: true,
+            block: None,
+        }
+    }
+
+    pub fn in_block(mut self, block: impl Into<SharedString>) -> Self {
+        self.block = Some(block.into());
+        self
+    }
+
+    pub fn block_key(&self) -> Option<&SharedString> {
+        self.block.as_ref()
     }
 
     pub fn key(&self) -> &SharedString {
@@ -685,6 +767,9 @@ impl ChatTextSegment {
     }
 
     pub fn byte_offset_at(&self, position: Point<Pixels>) -> usize {
+        if self.inline {
+            return self.inline_byte_offset_at(position);
+        }
         if self.text.is_empty() || self.lines.is_empty() {
             return 0;
         }
@@ -733,7 +818,63 @@ impl ChatTextSegment {
         self.text.len()
     }
 
+    fn inline_byte_offset_at(&self, position: Point<Pixels>) -> usize {
+        if self.text.is_empty() {
+            return 0;
+        }
+        if position.x <= self.bounds.left() {
+            return 0;
+        }
+        if position.x >= self.bounds.right() {
+            return self.text.len();
+        }
+        let width = f32::from(self.bounds.size.width);
+        if width <= 0. {
+            return 0;
+        }
+        let total_chars = self.text.chars().count();
+        if total_chars == 0 {
+            return 0;
+        }
+        let ratio = (f32::from(position.x - self.bounds.left()) / width).clamp(0., 1.);
+        let target = ((ratio * total_chars as f32).round() as usize).min(total_chars);
+        self.text
+            .char_indices()
+            .nth(target)
+            .map(|(offset, _)| offset)
+            .unwrap_or(self.text.len())
+    }
+
     pub fn selection_rects(&self, range: Range<usize>) -> Vec<Bounds<Pixels>> {
+        if self.inline {
+            let total_chars = self.text.chars().count();
+            if total_chars == 0 || range.start >= range.end {
+                return Vec::new();
+            }
+            let start_chars = self
+                .text
+                .get(..range.start)
+                .map(|text| text.chars().count())
+                .unwrap_or(0)
+                .min(total_chars);
+            let end_chars = self
+                .text
+                .get(..range.end)
+                .map(|text| text.chars().count())
+                .unwrap_or(total_chars)
+                .min(total_chars);
+            if end_chars <= start_chars {
+                return Vec::new();
+            }
+            let width = self.bounds.size.width;
+            let start_x = self.bounds.left()
+                + width * (start_chars as f32 / total_chars as f32);
+            let end_x = self.bounds.left() + width * (end_chars as f32 / total_chars as f32);
+            return vec![Bounds::from_corners(
+                point(start_x, self.bounds.top()),
+                point(end_x, self.bounds.bottom()),
+            )];
+        }
         selection_rects_for_lines(
             self.bounds,
             self.lines.as_slice(),
@@ -1000,7 +1141,8 @@ impl ChatTextSelection {
         let Some(span) = self.ordered_span() else {
             return String::new();
         };
-        let mut parts = Vec::new();
+        let mut output = String::new();
+        let mut previous_block: Option<&SharedString> = None;
         for (index, segment) in self.segments.iter().enumerate() {
             if index < span.start_index || index > span.end_index {
                 continue;
@@ -1012,11 +1154,20 @@ impl ChatTextSelection {
             let Some(text) = segment_text.get(range) else {
                 continue;
             };
-            if !text.is_empty() {
-                parts.push(text);
+            if text.is_empty() {
+                continue;
             }
+            let same_block = matches!(
+                (previous_block, segment.block_key()),
+                (Some(previous), Some(current)) if previous == current
+            );
+            if !output.is_empty() && !same_block {
+                output.push('\n');
+            }
+            output.push_str(text);
+            previous_block = segment.block_key();
         }
-        parts.join("\n")
+        output
     }
 
     pub fn has_non_empty_selection(&self) -> bool {
@@ -1425,6 +1576,7 @@ pub struct CachedStyledText {
     fit_content: bool,
     selection: Option<ChatTextSelectionHandle>,
     segment_key: Option<SharedString>,
+    selection_block: Option<SharedString>,
 }
 
 impl CachedStyledText {
@@ -1447,6 +1599,7 @@ impl CachedStyledText {
             fit_content: false,
             selection: None,
             segment_key: None,
+            selection_block: None,
         }
     }
 
@@ -1458,6 +1611,17 @@ impl CachedStyledText {
     pub fn with_selection(mut self, selection: &ChatTextSelectionHandle) -> Self {
         self.segment_key = Some(SharedString::from(self.id.to_string()));
         self.selection = Some(selection.clone());
+        self
+    }
+
+    pub fn with_selection_in_block(
+        mut self,
+        selection: &ChatTextSelectionHandle,
+        block: impl Into<SharedString>,
+    ) -> Self {
+        self.segment_key = Some(SharedString::from(self.id.to_string()));
+        self.selection = Some(selection.clone());
+        self.selection_block = Some(block.into());
         self
     }
 
@@ -1601,14 +1765,18 @@ impl Element for CachedStyledText {
         let selection = self.selection.as_ref().cloned()?;
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let lines = request_layout.lines.borrow().clone();
-        selection.register_segment(ChatTextSegment::new(
+        let mut segment = ChatTextSegment::new(
             self.segment_key(),
             self.text.clone(),
             bounds,
             lines,
             request_layout.line_height,
             self.align,
-        ));
+        );
+        if let Some(block) = self.selection_block.as_ref() {
+            segment = segment.in_block(block.clone());
+        }
+        selection.register_segment(segment);
         Some(hitbox)
     }
 
@@ -1921,6 +2089,215 @@ fn styled_text_for_spans(
     }
 }
 
+enum InlineRenderPiece {
+    Spans(Vec<InlineSpan>),
+    Reference {
+        source: String,
+        chip: InlineReferenceChip,
+    },
+}
+
+fn spans_inline_pieces(
+    spans: &[InlineSpan],
+    snapshot: &SemanticSnapshot,
+    context: &MarkdownReferenceContext<'_>,
+) -> Vec<InlineRenderPiece> {
+    let mut pieces = Vec::new();
+    let mut pending: Vec<InlineSpan> = Vec::new();
+    for span in spans {
+        if span.code || span.link_url.is_some() {
+            pending.push(span.clone());
+            continue;
+        }
+        for segment in parse_inline_reference_segments(span.text.as_ref()) {
+            match segment {
+                InlineReferenceSegment::Text(text) => {
+                    if !text.is_empty() {
+                        let mut piece = span.clone();
+                        piece.text = SharedString::from(text);
+                        pending.push(piece);
+                    }
+                }
+                InlineReferenceSegment::Reference(source) => {
+                    if !pending.is_empty() {
+                        pieces.push(InlineRenderPiece::Spans(std::mem::take(&mut pending)));
+                    }
+                    let chip = context.chip(&source, snapshot, context.scope);
+                    pieces.push(InlineRenderPiece::Reference { source, chip });
+                }
+            }
+        }
+    }
+    if !pending.is_empty() {
+        pieces.push(InlineRenderPiece::Spans(pending));
+    }
+    pieces
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Plain span rendering keeps typography, colour, alignment, selection and context explicit."
+)]
+fn plain_spans_text(
+    id: ElementId,
+    spans: &[InlineSpan],
+    role: TypographyRole,
+    base_color: Hsla,
+    bold_override: bool,
+    align: TextAlign,
+    selection: Option<&ChatTextSelectionHandle>,
+    cx: &App,
+) -> CachedStyledText {
+    let mut text = styled_text_for_spans(
+        id,
+        spans,
+        role,
+        base_color,
+        bold_override,
+        selection,
+        cx,
+    );
+    text.align = align;
+    text
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Inline reference rendering keeps typography, colour, alignment, selection, references and context explicit."
+)]
+fn render_inline_spans(
+    id: ElementId,
+    spans: &[InlineSpan],
+    role: TypographyRole,
+    base_color: Hsla,
+    bold_override: bool,
+    align: TextAlign,
+    selection: Option<&ChatTextSelectionHandle>,
+    references: Option<&MarkdownReferenceContext<'_>>,
+    cx: &App,
+) -> AnyElement {
+    let Some(context) = references else {
+        return plain_spans_text(
+            id,
+            spans,
+            role,
+            base_color,
+            bold_override,
+            align,
+            selection,
+            cx,
+        )
+        .into_any_element();
+    };
+    let Some(snapshot) = context.snapshot else {
+        return plain_spans_text(
+            id,
+            spans,
+            role,
+            base_color,
+            bold_override,
+            align,
+            selection,
+            cx,
+        )
+        .into_any_element();
+    };
+    let pieces = spans_inline_pieces(spans, snapshot, context);
+    if !pieces
+        .iter()
+        .any(|piece| matches!(piece, InlineRenderPiece::Reference { .. }))
+    {
+        return plain_spans_text(
+            id,
+            spans,
+            role,
+            base_color,
+            bold_override,
+            align,
+            selection,
+            cx,
+        )
+        .into_any_element();
+    }
+    let theme = cx.global::<AppTheme>();
+    let gap = theme.style.space.control_gap;
+    let block_key = SharedString::from(id.to_string());
+    let metrics = theme
+        .style
+        .typography(role, theme.style.default_size);
+    let line_height = scaled(metrics.line_height, cx);
+    let mut row = h_flex()
+        .w_full()
+        .min_w_0()
+        .flex_wrap()
+        .items_center()
+        .gap(gap);
+    let mut occurrences: HashMap<String, usize> = HashMap::new();
+    let mut piece_index = 0usize;
+    for piece in pieces {
+        match piece {
+            InlineRenderPiece::Spans(text_spans) => {
+                let text_id = ElementId::Name(SharedString::from(format!(
+                    "{block_key}-text-{piece_index}"
+                )));
+                let mut text = styled_text_for_spans(
+                    text_id,
+                    &text_spans,
+                    role,
+                    base_color,
+                    bold_override,
+                    None,
+                    cx,
+                )
+                .fit_content();
+                text.align = align;
+                if let Some(selection) = selection {
+                    text = text.with_selection_in_block(selection, block_key.clone());
+                }
+                row = row.child(text);
+                piece_index += 1;
+            }
+            InlineRenderPiece::Reference { source, chip } => {
+                let address = chip.address().to_owned();
+                let occurrence = occurrences.entry(address.clone()).or_default();
+                *occurrence += 1;
+                let identifier = if *occurrence == 1 {
+                    format!("{block_key}-{address}")
+                } else {
+                    format!("{block_key}-{address}-{occurrence}")
+                };
+                let chip_id = ElementId::Name(SharedString::from(identifier.clone()));
+                let chip_selection_key =
+                    SharedString::from(format!("{identifier}-selection"));
+                let chip_source = SharedString::from(source);
+                let chip_block = block_key.clone();
+                let chip_element = chip.into_chip_element(chip_id, context.on_click.clone());
+                let chip_wrapper = div()
+                    .flex_shrink_0()
+                    .max_w_full()
+                    .min_w_0()
+                    .child(chip_element)
+                    .when_some(selection.cloned(), |wrapper, selection| {
+                        wrapper.on_prepaint(move |bounds, _window, _cx| {
+                            selection.register_segment(
+                                ChatTextSegment::inline_text(
+                                    chip_selection_key.clone(),
+                                    chip_source.clone(),
+                                    bounds,
+                                    line_height,
+                                )
+                                .in_block(chip_block.clone()),
+                            );
+                        })
+                    });
+                row = row.child(chip_wrapper);
+                piece_index += 1;
+            }
+        }
+    }
+    row.into_any_element()
+}
+
 pub fn render_markdown_block(
     id: ElementId,
     source: &Arc<str>,
@@ -1935,6 +2312,17 @@ pub fn render_markdown_block_with_selection(
     source: &Arc<str>,
     muted: bool,
     selection: Option<&ChatTextSelectionHandle>,
+    cx: &App,
+) -> AnyElement {
+    render_markdown_block_with_references(id, source, muted, selection, None, cx)
+}
+
+pub(crate) fn render_markdown_block_with_references(
+    id: ElementId,
+    source: &Arc<str>,
+    muted: bool,
+    selection: Option<&ChatTextSelectionHandle>,
+    references: Option<&MarkdownReferenceContext<'_>>,
     cx: &App,
 ) -> AnyElement {
     let blocks = parse_markdown_blocks_cached(source);
@@ -1970,18 +2358,28 @@ pub fn render_markdown_block_with_selection(
                     3 => TypographyRole::PanelTitle,
                     _ => TypographyRole::Body,
                 };
-                container = container.child(div().w_full().min_w_0().child(styled_text_for_spans(
-                    sub_id, spans, role, base_color, true, selection, cx,
+                container = container.child(div().w_full().min_w_0().child(render_inline_spans(
+                    sub_id,
+                    spans,
+                    role,
+                    base_color,
+                    true,
+                    TextAlign::Left,
+                    selection,
+                    references,
+                    cx,
                 )));
             }
             MarkdownBlock::Paragraph { spans } => {
-                container = container.child(div().w_full().min_w_0().child(styled_text_for_spans(
+                container = container.child(div().w_full().min_w_0().child(render_inline_spans(
                     sub_id,
                     spans,
                     TypographyRole::Body,
                     base_color,
                     false,
+                    TextAlign::Left,
                     selection,
+                    references,
                     cx,
                 )));
             }
@@ -1999,13 +2397,15 @@ pub fn render_markdown_block_with_selection(
                                 .text_color(text_muted)
                                 .child("•"),
                         )
-                        .child(div().flex_1().min_w_0().child(styled_text_for_spans(
+                        .child(div().flex_1().min_w_0().child(render_inline_spans(
                             sub_id,
                             spans,
                             TypographyRole::Body,
                             base_color,
                             false,
+                            TextAlign::Left,
                             selection,
+                            references,
                             cx,
                         ))),
                 );
@@ -2028,13 +2428,15 @@ pub fn render_markdown_block_with_selection(
                                 .text_color(text_muted)
                                 .child(format!("{number}.")),
                         )
-                        .child(div().flex_1().min_w_0().child(styled_text_for_spans(
+                        .child(div().flex_1().min_w_0().child(render_inline_spans(
                             sub_id,
                             spans,
                             TypographyRole::Body,
                             base_color,
                             false,
+                            TextAlign::Left,
                             selection,
+                            references,
                             cx,
                         ))),
                 );
@@ -2047,13 +2449,15 @@ pub fn render_markdown_block_with_selection(
                         .border_l_2()
                         .border_color(border_default)
                         .pl(padding_x)
-                        .child(styled_text_for_spans(
+                        .child(render_inline_spans(
                             sub_id,
                             spans,
                             TypographyRole::Body,
                             text_secondary,
                             false,
+                            TextAlign::Left,
                             selection,
+                            references,
                             cx,
                         )),
                 );
@@ -2164,10 +2568,18 @@ pub fn render_markdown_block_with_selection(
                         let cell_id = ElementId::Name(SharedString::from(format!(
                             "{parent_key}-md-cell-{block_index}-{row_index}-{column_index}"
                         )));
-                        let mut text = styled_text_for_spans(
-                            cell_id, spans, role, color, header, selection, cx,
+                        let align = alignments.get(column_index).copied().unwrap_or_default();
+                        let text = render_inline_spans(
+                            cell_id,
+                            spans,
+                            role,
+                            color,
+                            header,
+                            align,
+                            selection,
+                            references,
+                            cx,
                         );
-                        text.align = alignments.get(column_index).copied().unwrap_or_default();
                         row = row.child(div().flex_1().min_w_0().overflow_hidden().child(text));
                     }
                     table_box = table_box.child(row);
@@ -2184,12 +2596,63 @@ pub fn render_markdown_block_with_selection(
 mod tests {
     use std::sync::Arc;
 
-    use gpui_kit::{Bounds, TextAlign, point, px, size};
+    use gpui_kit::base::test_support::snapshots;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        Bounds, Context, ElementId, IntoElement, ParentElement as _, Render, Styled as _,
+        TestAppContext, TextAlign, Window, div, point, px, size,
+    };
+    use project_model::{
+        CreativeDefaults, SemanticSnapshot, SemanticUpdate, SourceFile, SymbolScope, parse_source,
+        update_snapshot,
+    };
+    use theme::{ThemePreference, ThemeRegistry};
 
     use super::{
-        ChatTextSegment, ChatTextSelection, MarkdownBlock, TextSelectionPoint, parse_inline_spans,
-        parse_markdown_blocks, parse_markdown_blocks_cached, word_range_in_text,
+        ChatTextSegment, ChatTextSelection, MarkdownBlock, MarkdownReferenceContext,
+        TextSelectionPoint, parse_inline_spans, parse_markdown_blocks, parse_markdown_blocks_cached,
+        render_markdown_block_with_references, word_range_in_text,
     };
+
+    fn install_test_theme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+    }
+
+    fn markdown_reference_snapshot() -> SemanticSnapshot {
+        let shared = r#"<image-gen id="shared-shot" name="共用镜头">
+  <params provider="studio" model="image-preview" />
+  <prompt>共用镜头</prompt>
+</image-gen>
+"#;
+        let linxiao = r#"<entity id="linxiao" kind="character" name="林霄">
+  <variant id="default" name="少年">
+    <desc>黑发微乱，穿青色布衣。</desc>
+  </variant>
+</entity>
+"#;
+        let mut update = SemanticUpdate::new().with_defaults(CreativeDefaults::default());
+        for (path, text) in [
+            ("entities/linxiao.xml", linxiao),
+            ("canvases/a/nodes/shared-shot.xml", shared),
+            ("canvases/b/nodes/shared-shot.xml", shared),
+        ] {
+            update = update.with_file(parse_source(
+                SourceFile::new(
+                    path.to_owned(),
+                    "rev-1".to_owned(),
+                    Arc::from(text.as_bytes()),
+                ),
+                None,
+            ));
+        }
+        update_snapshot(None, update)
+    }
 
     fn selection_segment(key: &str, text: &str) -> ChatTextSegment {
         ChatTextSegment::new(
@@ -2373,4 +2836,141 @@ mod tests {
             Some("https://example.com")
         );
     }
+    #[test]
+    fn inline_reference_selection_keeps_source_text_without_line_breaks() {
+        let mut selection = ChatTextSelection::default();
+        selection.begin_frame();
+        selection.register_segment(selection_segment("prefix", "已核对 ").in_block("paragraph"));
+        selection.register_segment(
+            ChatTextSegment::inline_text(
+                "chip",
+                "@{ep01-shot02#at=95%}",
+                Bounds::new(point(px(200.), px(0.)), size(px(120.), px(16.))),
+                px(16.),
+            )
+            .in_block("paragraph"),
+        );
+        selection.register_segment(selection_segment("suffix", " 的画面").in_block("paragraph"));
+        selection.set_selection(
+            TextSelectionPoint::new("prefix", 0),
+            TextSelectionPoint::new("suffix", " 的画面".len()),
+            false,
+        );
+        assert_eq!(
+            selection.selected_text(),
+            "已核对 @{ep01-shot02#at=95%} 的画面"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn inline_references_render_states_and_leave_code_literal(cx: &mut TestAppContext) {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        install_test_theme(cx);
+        let snapshot = markdown_reference_snapshot();
+        let source: Arc<str> = Arc::from(
+            "见 @{linxiao}、@{shared-shot} 与 @{missing-shot}。\n\n```\n@{linxiao}\n```\n\n`@{linxiao}`",
+        );
+        let (_, window) = cx.add_window_view(move |_, _| InlineReplyView {
+            source,
+            snapshot,
+            scope: SymbolScope::Global,
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+        });
+        let labels = window.update(|window, _| {
+            snapshots(window)
+                .into_iter()
+                .filter_map(|snapshot| snapshot.label().map(str::to_string))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            labels
+                .iter()
+                .filter(|label| label.as_str() == "Entity 林霄")
+                .count(),
+            1,
+            "{labels:?}"
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|label| label == "shared-shot · Found on several canvases: a, b"),
+            "{labels:?}"
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|label| label == "Invalid reference missing-shot"),
+            "{labels:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn inline_reference_partial_stream_stays_plain_until_closing_brace(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        install_test_theme(cx);
+        let snapshot = markdown_reference_snapshot();
+        let (view, window) = cx.add_window_view(move |_, _| InlineReplyView {
+            source: Arc::from("见 @{linx"),
+            snapshot,
+            scope: SymbolScope::Global,
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+        });
+        let labels = window.update(|window, _| {
+            snapshots(window)
+                .into_iter()
+                .filter_map(|snapshot| snapshot.label().map(str::to_string))
+                .collect::<Vec<_>>()
+        });
+        assert!(
+            !labels.iter().any(|label| label == "Entity 林霄"),
+            "{labels:?}"
+        );
+        window.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                view.source = Arc::from("见 @{linxiao}");
+                cx.notify();
+            });
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+        });
+        let labels = window.update(|window, _| {
+            snapshots(window)
+                .into_iter()
+                .filter_map(|snapshot| snapshot.label().map(str::to_string))
+                .collect::<Vec<_>>()
+        });
+        assert!(
+            labels.iter().any(|label| label == "Entity 林霄"),
+            "{labels:?}"
+        );
+    }
+
+    struct InlineReplyView {
+        source: Arc<str>,
+        snapshot: SemanticSnapshot,
+        scope: SymbolScope,
+    }
+
+    impl Render for InlineReplyView {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let context =
+                MarkdownReferenceContext::new(Some(&self.snapshot), &self.scope, None);
+            div().w(px(480.)).child(render_markdown_block_with_references(
+                ElementId::Name("inline-reply".into()),
+                &self.source,
+                false,
+                None,
+                Some(&context),
+                cx,
+            ))
+        }
+    }
+
 }

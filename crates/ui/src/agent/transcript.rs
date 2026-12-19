@@ -9,7 +9,7 @@ use app::{
 use gpui_kit::base::text::TextViewState;
 use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::*;
-use project_model::{SemanticSnapshot, SymbolId, SymbolScope, scan_references};
+use project_model::{SemanticSnapshot, SymbolId, SymbolScope};
 use rust_i18n::t;
 
 use crate::agent::markdown_block::parse_markdown_blocks_cached;
@@ -20,6 +20,7 @@ use crate::agent::virtual_index::{
     split_detail_chunks,
 };
 use crate::design::mention_picker::{
+    InlineReferenceChip, InlineReferenceSegment, parse_inline_reference_segments,
     reference_canvas_candidates, reference_source_address, resolved_reference_name_in_scope,
 };
 use crate::design::reference_addresses;
@@ -369,94 +370,6 @@ pub fn markdown_seal_offset(source: &str, max_bytes: usize) -> Option<usize> {
     None
 }
 
-fn fence_marker(line: &str) -> Option<char> {
-    let marker = line.chars().next()?;
-    if !matches!(marker, '`' | '~') {
-        return None;
-    }
-    let run = line.chars().take_while(|ch| *ch == marker).count();
-    (run >= 3).then_some(marker)
-}
-
-fn inline_code_ranges(line: &str, base: usize, ranges: &mut Vec<Range<usize>>) {
-    let bytes = line.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] != b'`' {
-            index += 1;
-            continue;
-        }
-        let open = index;
-        let mut run = 0;
-        while index + run < bytes.len() && bytes[index + run] == b'`' {
-            run += 1;
-        }
-        let mut search = index + run;
-        let mut close = None;
-        while search < bytes.len() {
-            if bytes[search] == b'`' {
-                let mut close_run = 0;
-                while search + close_run < bytes.len() && bytes[search + close_run] == b'`' {
-                    close_run += 1;
-                }
-                if close_run == run {
-                    close = Some(search + close_run);
-                    break;
-                }
-                search += close_run;
-            } else {
-                search += 1;
-            }
-        }
-        match close {
-            Some(end) => {
-                ranges.push(base + open..base + end);
-                index = end;
-            }
-            None => index += run,
-        }
-    }
-}
-
-fn code_ranges(source: &str) -> Vec<Range<usize>> {
-    let mut ranges = Vec::new();
-    let mut fence: Option<char> = None;
-    let mut offset = 0;
-    for line in source.split_inclusive('\n') {
-        let start = offset;
-        let end = offset + line.len();
-        offset = end;
-        let trimmed = line.trim_start_matches(' ');
-        let indent = line.len() - trimmed.len();
-        if fence.is_some() {
-            if let Some(active) = fence
-                && fence_marker(trimmed) == Some(active)
-            {
-                fence = None;
-            }
-            ranges.push(start..end);
-            continue;
-        }
-        if indent >= 4 || line.starts_with('\t') {
-            ranges.push(start..end);
-            continue;
-        }
-        if let Some(marker) = fence_marker(trimmed) {
-            fence = Some(marker);
-            ranges.push(start..end);
-            continue;
-        }
-        inline_code_ranges(line, start, &mut ranges);
-    }
-    ranges
-}
-
-fn inside_code(ranges: &[Range<usize>], span: &Range<usize>) -> bool {
-    ranges
-        .iter()
-        .any(|range| range.start <= span.start && span.end <= range.end)
-}
-
 fn escape_markdown(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for ch in text.chars() {
@@ -507,52 +420,49 @@ fn readable_references_in_scope(
     if snapshot.is_none() && !address_fallback {
         return source.to_owned();
     }
-    let code = code_ranges(source);
-    let range = 0..source.len();
-    let mut references = scan_references(source, std::slice::from_ref(&range))
-        .filter(|reference| reference.is_braced() && !inside_code(&code, &reference.span()))
-        .collect::<Vec<_>>();
-    if references.is_empty() {
+    let segments = parse_inline_reference_segments(source);
+    if !segments
+        .iter()
+        .any(|segment| matches!(segment, InlineReferenceSegment::Reference(_)))
+    {
         return source.to_owned();
     }
-    references.sort_by_key(|reference| reference.span().start);
     let mut output = String::with_capacity(source.len());
-    let mut cursor = 0;
-    for reference in references {
-        let span = reference.span();
-        if span.start < cursor {
-            continue;
-        }
-        let Some(address) = reference_source_address(reference.text()) else {
-            continue;
-        };
-        output.push_str(&source[cursor..span.start]);
-        if let Some(snapshot) = snapshot {
-            if let Some(name) = resolved_reference_name_in_scope(snapshot, scope, reference.text())
-            {
-                if markdown {
-                    output.push_str(&escape_markdown(&name));
+    for segment in segments {
+        match segment {
+            InlineReferenceSegment::Text(text) => output.push_str(&text),
+            InlineReferenceSegment::Reference(reference) => {
+                let Some(address) = reference_source_address(&reference) else {
+                    output.push_str(&reference);
+                    continue;
+                };
+                if let Some(snapshot) = snapshot {
+                    if let Some(name) =
+                        resolved_reference_name_in_scope(snapshot, scope, &reference)
+                    {
+                        if markdown {
+                            output.push_str(&escape_markdown(&name));
+                        } else {
+                            output.push_str(&name);
+                        }
+                    } else {
+                        let label = t!("doc.reference.invalid", address = address).into_owned();
+                        if markdown {
+                            output.push_str("**");
+                            output.push_str(&escape_markdown(&label));
+                            output.push_str("**");
+                        } else {
+                            output.push_str(&label);
+                        }
+                    }
+                } else if markdown {
+                    output.push_str(&escape_markdown(address));
                 } else {
-                    output.push_str(&name);
-                }
-            } else {
-                let label = t!("doc.reference.invalid", address = address).into_owned();
-                if markdown {
-                    output.push_str("**");
-                    output.push_str(&escape_markdown(&label));
-                    output.push_str("**");
-                } else {
-                    output.push_str(&label);
+                    output.push_str(address);
                 }
             }
-        } else if markdown {
-            output.push_str(&escape_markdown(address));
-        } else {
-            output.push_str(address);
         }
-        cursor = span.end;
     }
-    output.push_str(&source[cursor..]);
     output
 }
 
@@ -676,11 +586,7 @@ fn prepare_rows(messages: Vec<SessionMessage>) -> Vec<PreparedRow> {
     prepared
 }
 
-fn build_prepared_row(
-    row: PreparedRow,
-    snapshot: Option<&SemanticSnapshot>,
-    skills: &[app::SkillEntry],
-) -> TranscriptRow {
+fn build_prepared_row(row: PreparedRow, skills: &[app::SkillEntry]) -> TranscriptRow {
     match row.content {
         PreparedContent::User {
             view,
@@ -692,7 +598,7 @@ fn build_prepared_row(
             from_automation,
         },
         PreparedContent::Text(text) => {
-            let display = Arc::<str>::from(readable_references_markdown(&text, snapshot));
+            let display = Arc::<str>::from(text.as_str());
             TranscriptRow::AssistantChunk {
                 entry_id: row.entry_id,
                 chunk_ix: row.chunk_ix,
@@ -761,7 +667,6 @@ pub struct TranscriptModel {
     active_text_row: Option<usize>,
     text_entered: bool,
     active_text: String,
-    active_display: String,
     active_has_references: bool,
     text_stream: TextStream,
     pending_text: String,
@@ -777,6 +682,8 @@ pub struct TranscriptModel {
     thinking_ticker: u64,
     skills: Vec<app::SkillEntry>,
     semantic_snapshot: Option<Arc<app::SemanticSnapshot>>,
+    inline_reference_scope: SymbolScope,
+    inline_references: HashMap<String, InlineReferenceChip>,
     reference_canvases: HashMap<SharedString, Vec<Vec<SymbolId>>>,
     reply_diagnostics: HashMap<SharedString, Vec<app::SemanticAgentDiagnostic>>,
     prompt_proposal_busy: HashSet<String>,
@@ -817,7 +724,6 @@ impl TranscriptModel {
             active_text_row: None,
             text_entered: false,
             active_text: String::new(),
-            active_display: String::new(),
             active_has_references: false,
             text_stream: TextStream::default(),
             pending_text: String::new(),
@@ -833,6 +739,8 @@ impl TranscriptModel {
             thinking_ticker: 0,
             skills: Vec::new(),
             semantic_snapshot: None,
+            inline_reference_scope: SymbolScope::Global,
+            inline_references: HashMap::new(),
             reference_canvases: HashMap::new(),
             reply_diagnostics: HashMap::new(),
             prompt_proposal_busy: HashSet::new(),
@@ -1015,55 +923,73 @@ impl TranscriptModel {
         snapshot: Option<Arc<app::SemanticSnapshot>>,
         cx: &mut Context<Self>,
     ) {
+        let previous_version = self.semantic_snapshot_version();
         self.semantic_snapshot = snapshot;
-        let core = self
-            .semantic_snapshot
-            .as_deref()
-            .map(|snapshot| snapshot.core());
-        let mut changed = Vec::new();
-        for (index, row) in self.rows.iter_mut().enumerate() {
-            if let TranscriptRow::AssistantChunk {
-                display,
-                text_view,
-                source,
-                sealed,
-                ..
-            } = row
-                && *sealed
-            {
-                let resolved = readable_references_markdown(source.as_ref(), core);
-                if resolved.as_str() != display.as_ref() {
-                    *display = Arc::<str>::from(resolved.as_str());
-                    if let Some(view) = text_view.as_ref() {
-                        view.update(cx, |state, cx| state.set_text(&resolved, cx));
+        if previous_version != self.semantic_snapshot_version() {
+            let remeasured = self
+                .rows
+                .iter()
+                .enumerate()
+                .filter_map(|(index, row)| {
+                    matches!(row, TranscriptRow::AssistantChunk { sealed: true, .. })
+                        .then_some(index)
+                })
+                .collect::<Vec<_>>();
+            if !remeasured.is_empty() {
+                self.scroller.update(cx, |scroller, cx| {
+                    for index in remeasured {
+                        scroller.remeasure_items(index..index.saturating_add(1), cx);
                     }
-                    changed.push(index);
-                }
+                });
             }
         }
-        if self.active_has_references
-            && let Some(index) = self.active_text_row
-        {
-            let display = self.readable_active_text();
-            if display != self.active_display {
-                if let Some(TranscriptRow::AssistantChunk {
-                    text_view: Some(text_view),
-                    ..
-                }) = self.rows.get(index)
-                {
-                    text_view.update(cx, |state, cx| state.set_text(&display, cx));
-                }
-                self.active_display = display;
-                changed.push(index);
-            }
-        }
-        for index in changed {
-            self.scroller.update(cx, |scroller, cx| {
-                scroller.remeasure_items(index..index + 1, cx);
-            });
-        }
+        self.rebuild_inline_references();
         self.rebuild_reference_canvases();
         cx.notify();
+    }
+
+    pub fn set_reference_scope(&mut self, scope: SymbolScope) {
+        if self.inline_reference_scope == scope {
+            return;
+        }
+        self.inline_reference_scope = scope;
+        self.rebuild_inline_references();
+    }
+
+    pub(crate) fn inline_references_for_scope(
+        &self,
+        scope: &SymbolScope,
+    ) -> Option<&HashMap<String, InlineReferenceChip>> {
+        self.inline_reference_scope
+            .eq(scope)
+            .then_some(&self.inline_references)
+    }
+
+    fn rebuild_inline_references(&mut self) {
+        self.inline_references.clear();
+        let snapshot = self.semantic_snapshot.clone();
+        let Some(snapshot) = snapshot else {
+            return;
+        };
+        let core = snapshot.core();
+        let scope = self.inline_reference_scope.clone();
+        let mut sources = Vec::new();
+        for row in &self.rows {
+            let TranscriptRow::AssistantChunk { display, .. } = row else {
+                continue;
+            };
+            for segment in parse_inline_reference_segments(display.as_ref()) {
+                if let InlineReferenceSegment::Reference(source) = segment
+                    && !sources.contains(&source)
+                {
+                    sources.push(source);
+                }
+            }
+        }
+        for source in sources {
+            let chip = InlineReferenceChip::resolve(&source, Some(core), &scope, None);
+            self.inline_references.insert(source, chip);
+        }
     }
 
     fn rebuild_reference_canvases(&mut self) {
@@ -1683,7 +1609,6 @@ impl TranscriptModel {
         self.active_text_row = None;
         self.text_entered = false;
         self.active_text.clear();
-        self.active_display.clear();
         self.active_has_references = false;
         self.text_stream.reset();
         self.pending_text.clear();
@@ -1711,8 +1636,6 @@ impl TranscriptModel {
             return;
         }
         self.rows.clear();
-        let snapshot = self.semantic_snapshot.clone();
-        let snapshot_core = snapshot.as_deref().map(|snapshot| snapshot.core());
         let skills = &self.skills;
         let mut remaining = proposals;
         let mut built = prepared
@@ -1735,7 +1658,7 @@ impl TranscriptModel {
                         expanded: false,
                     });
                 }
-                Some(build_prepared_row(row, snapshot_core, skills))
+                Some(build_prepared_row(row, skills))
             })
             .collect::<Vec<_>>();
         for proposal in remaining {
@@ -1756,6 +1679,7 @@ impl TranscriptModel {
         }
         self.image_generation = self.image_generation.wrapping_add(1);
         self.rebuild_indices();
+        self.rebuild_inline_references();
         self.rebuild_reference_canvases();
         let count = self.rows.len();
         self.unread = 0;
@@ -1991,7 +1915,6 @@ impl TranscriptModel {
             self.active_text_block = None;
             self.text_entered = false;
             self.active_text.clear();
-            self.active_display.clear();
             self.active_has_references = false;
             self.text_stream.reset();
             self.pending_text.clear();
@@ -2222,15 +2145,6 @@ impl TranscriptModel {
         }
     }
 
-    fn readable_active_text(&self) -> String {
-        readable_references_markdown(
-            &self.active_text,
-            self.semantic_snapshot
-                .as_deref()
-                .map(|snapshot| snapshot.core()),
-        )
-    }
-
     fn append_active_text(&mut self, text: &str, cx: &mut Context<Self>) {
         if text.is_empty() {
             return;
@@ -2274,26 +2188,17 @@ impl TranscriptModel {
         let Some(index) = self.active_text_row else {
             return;
         };
-        if !self.active_has_references || self.semantic_snapshot.is_none() {
-            self.active_display.push_str(text);
-            if let Some(TranscriptRow::AssistantChunk {
-                text_view: Some(text_view),
-                ..
-            }) = self.rows.get(index)
-            {
-                text_view.update(cx, |state, cx| state.push_str(text, cx));
+        if let Some(TranscriptRow::AssistantChunk {
+            display,
+            text_view,
+            ..
+        }) = self.rows.get_mut(index)
+        {
+            if self.active_has_references {
+                *display = Arc::<str>::from(self.active_text.as_str());
             }
-        } else {
-            let display = self.readable_active_text();
-            if display != self.active_display {
-                if let Some(TranscriptRow::AssistantChunk {
-                    text_view: Some(text_view),
-                    ..
-                }) = self.rows.get(index)
-                {
-                    text_view.update(cx, |state, cx| state.set_text(&display, cx));
-                }
-                self.active_display = display;
+            if let Some(view) = text_view.as_ref() {
+                view.update(cx, |state, cx| state.push_str(text, cx));
             }
         }
         self.counters.transcript_row_remeasured();
@@ -2307,18 +2212,7 @@ impl TranscriptModel {
             return;
         };
         let raw = std::mem::take(&mut self.active_text);
-        let display = if !self.active_has_references || self.semantic_snapshot.is_none() {
-            raw.clone()
-        } else {
-            readable_references_markdown(
-                &raw,
-                self.semantic_snapshot
-                    .as_deref()
-                    .map(|snapshot| snapshot.core()),
-            )
-        };
-        let display_changed = display != self.active_display;
-        let display_arc = Arc::<str>::from(display.as_str());
+        let display_arc = Arc::<str>::from(raw.as_str());
         let source = SharedString::from(raw);
         if let Some(TranscriptRow::AssistantChunk {
             display: row_display,
@@ -2328,16 +2222,13 @@ impl TranscriptModel {
             ..
         }) = self.rows.get_mut(index)
         {
-            if display_changed && let Some(view) = text_view.as_ref() {
-                view.update(cx, |state, cx| state.set_text(&display, cx));
-            }
             *row_display = display_arc;
             *sealed = true;
             *row_source = source;
             *text_view = None;
         }
-        self.active_display.clear();
         self.active_has_references = false;
+        self.rebuild_inline_references();
         self.sync_viewport_window(cx);
         self.scroller.update(cx, |scroller, cx| {
             scroller.remeasure_items(index..index + 1, cx);
@@ -2817,7 +2708,6 @@ mod tests {
 
     #[gpui_kit::test]
     fn assistant_chunks_keep_the_raw_reference_payload_for_copy(cx: &mut TestAppContext) {
-        let snapshot = reference_snapshot();
         let raw = "见 @{linxiao} 与 `@{linxiao}`";
         cx.update(|cx| {
             let model = cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx));
@@ -2828,13 +2718,18 @@ mod tests {
                         chunk_ix: 0,
                         content: PreparedContent::Text(raw.to_owned()),
                     },
-                    Some(&snapshot),
                     &[],
                 );
                 match row {
-                    TranscriptRow::AssistantChunk { source, sealed, .. } => {
+                    TranscriptRow::AssistantChunk {
+                        source,
+                        display,
+                        sealed,
+                        ..
+                    } => {
                         assert!(sealed);
                         assert_eq!(source.as_ref(), raw);
+                        assert_eq!(display.as_ref(), raw);
                     }
                     _ => panic!("assistant chunk expected"),
                 }
@@ -3180,6 +3075,41 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn streaming_partial_mention_stays_plain_until_closing_brace(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let model = cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx));
+            model.update(cx, |model, cx| {
+                model.append_active_text("见 @{linx", cx);
+                let partial = model
+                    .rows()
+                    .last()
+                    .and_then(|row| match row {
+                        TranscriptRow::AssistantChunk { display, .. } => {
+                            Some(display.to_string())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                assert_eq!(partial, "见 @{linx");
+                assert!(!crate::design::mention_picker::has_inline_reference(&partial));
+                model.append_active_text("iao}", cx);
+                let complete = model
+                    .rows()
+                    .last()
+                    .and_then(|row| match row {
+                        TranscriptRow::AssistantChunk { display, .. } => {
+                            Some(display.to_string())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                assert_eq!(complete, "见 @{linxiao}");
+                assert!(crate::design::mention_picker::has_inline_reference(&complete));
+            });
+        });
+    }
+
+    #[gpui_kit::test]
     fn expanded_thinking_stays_live_across_preview_limit(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let model = cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx));
@@ -3503,7 +3433,7 @@ mod tests {
         };
         let durations = prepare_rows(vec![message])
             .into_iter()
-            .map(|row| match build_prepared_row(row, None, &[]) {
+            .map(|row| match build_prepared_row(row, &[]) {
                 TranscriptRow::ThinkingCard { duration, .. } => duration,
                 _ => panic!("thinking row should hydrate as a thinking card"),
             })
