@@ -19,14 +19,14 @@ Use when choosing references, selectors or input roles for a generation node, or
 
    | Need | Form | Contributes | Binding effect |
    |---|---|---|---|
-   | name + description + primary media | `@{alice}` or `@{alice/winter}` | both text and primary image/video | binds primary media |
+   | name + description + primary media | `@{alice}` or `@{alice/winter}` | image/video Character: slot marker + description, no name; text prompts and other entities: name + description | binds primary media |
    | description only | `@{alice#desc}` or `@{alice/winter#desc}` | exact description | binds no media |
    | media only | `@{alice#image}` or `@{alice/winter#image}` | neutral slot marker | binds primary image (or video first frame) |
    | explicit node output/frame | `@{shot07#first}`, `@{shot07#last}`, `@{shot07#f=0}`, `@{shot07#t=2.5s}`, `@{shot07#at=80%}` | neutral marker for that output/frame | binds explicit output/frame |
    | direct project media | `@{media:imports/cafe-ref.png}` | neutral file marker | binds that media path |
-   | name/summary only | `@{alice#name}`, `@{alice#summary}` | text only | binds no media |
+   | name/summary only | `@{alice#name}`, `@{alice#summary}` | text only; a character's `#name` in image/video prompts is for quoted dialogue only | binds no media |
 
-   Use percentages before timing is known, target-variant addresses when state matters, and `#image` when a photograph must be the sole face source. `#desc` drops the image slot; do not use it when the image must bind. Bare references are fine when both expanded text and primary media are wanted.
+   Use percentages before timing is known, target-variant addresses when state matters, and `#image` when a photograph must be the sole face source. `#desc` drops the image slot; do not use it when the image must bind. Bare references are fine when both expanded text and primary media are wanted. In image/video prompts a bare Character reference contributes marker + description without the name; on first appearance prefer `@{id#image}` (or bare `@{id}`) plus one fixed visual anchor phrase (hair, outfit, build) reused verbatim across shots, then refer by pronoun or visual role (`她`, `红衣女子`), never by name. Names only inside quoted spoken lines; nicknames with literal meaning or diminutives (`小X`) never appear outside dialogue.
 
 3. **Apply target variant precedence and scope.** Bind `@{alice/winter#image}` rather than `@{alice#image}` for winter state; do not bind default and variant for one attribute. Resolve in node canvas scope then Global Library; never reference another canvas's node (promote its output into an entity variant first). Image/video/audio prompts never reference documents or sections. Use only IDs/variants/nodes/media paths present in context, `semantic_query` results or the user's request; never invent them.
 
@@ -63,6 +63,7 @@ The structured target has no braces; inline references bind their media slots on
 - Treating viewing as binding or binding from metadata without inspecting the actual selected picture when it matters.
 - Braces inside a structured `target`, native source markers, repeated inline + `<inputs>` references, or silently dropped `#desc`/`#image` references.
 - Binding `default` over the target variant, using `#desc` when the image must bind, or omitting role sentences so background/pose/sheet light leaks.
+- Using a character's `#name` or plain name outside quoted dialogue in an image/video prompt; use `#image` or a bare reference plus a fixed visual anchor phrase and pronouns/visual roles.
 - Inventing IDs, cross-canvas node references, documents in media prompts, invalid roles/capacity, or assuming binding generates/adopts.
 
 ## Checks

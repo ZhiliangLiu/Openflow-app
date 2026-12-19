@@ -906,7 +906,8 @@ fn explicit_entity_media_suppresses_the_implicit_entity_image_slot() {
     );
     let plan = ready_plan(&snapshot, "frame", &image_schema(), &MediaFacts::new());
     let prompt = compiled_prompt_text(&plan);
-    assert!(prompt.contains("林霄: 黑发微乱，穿青色布衣。"), "{prompt}");
+    assert!(prompt.contains("黑发微乱，穿青色布衣。"), "{prompt}");
+    assert!(!prompt.contains("林霄"), "{prompt}");
     assert_eq!(plan.slots().len(), 1);
     assert_eq!(
         plan.slots()[0].source().identity(),
@@ -932,7 +933,8 @@ fn explicit_base_variant_media_suppresses_the_implicit_entity_image_slot() {
     );
     let plan = ready_plan(&snapshot, "frame", &image_schema(), &MediaFacts::new());
     let prompt = compiled_prompt_text(&plan);
-    assert!(prompt.contains("林霄"), "{prompt}");
+    assert!(prompt.contains("黑发微乱，穿青色布衣。"), "{prompt}");
+    assert!(!prompt.contains("林霄"), "{prompt}");
     assert_eq!(plan.slots().len(), 1);
     assert_eq!(
         plan.slots()[0].source().identity(),
@@ -1121,7 +1123,9 @@ fn compile_deduplicates_references_and_falls_back_on_capacity() {
         &MediaFacts::new(),
     );
     let text = plan_text(&plan);
-    assert!(text.contains("林霄: 黑发微乱，穿青色布衣。[slot 0] 与 林霄，还有 林霄。"));
+    assert!(text.contains(
+        "[slot 0]黑发微乱，穿青色布衣。 与 黑发微乱，穿青色布衣。，还有 黑发微乱，穿青色布衣。。"
+    ));
     let narrow = ModelSchema::new("studio", "image-preview")
         .with_capacity(0, 0, 0)
         .with_role(InputRole::ReferenceImage)
@@ -1150,6 +1154,429 @@ fn compile_deduplicates_references_and_falls_back_on_capacity() {
     );
     let text = plan_text(&plan);
     assert!(text.contains("no_variant_media"));
+}
+
+#[test]
+fn bare_character_image_and_video_prompts_compile_marker_and_description_without_name() {
+    let image_node = r#"<image-gen id="still" name="Still">
+  <params provider="studio" model="image-preview" />
+  <prompt>Rainy night: @{linxiao} opens the door.</prompt>
+</image-gen>
+"#;
+    let video_node = r#"<video-gen id="clip" name="Clip">
+  <params provider="studio" model="video-preview" duration="4" />
+  <prompt>Rainy night: @{linxiao} opens the door.</prompt>
+</video-gen>
+"#;
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("entities/linxiao.xml", entity_xml()))
+            .with_file(file_delta("canvases/main/nodes/still.xml", image_node))
+            .with_file(file_delta("canvases/main/nodes/clip.xml", video_node)),
+    );
+    for (node, schema) in [("still", image_schema()), ("clip", video_schema())] {
+        let plan = ready_plan(&snapshot, node, &schema, &MediaFacts::new());
+        assert_eq!(plan.slots().len(), 1);
+        assert_eq!(plan.slots()[0].role(), InputRole::ReferenceImage);
+        let parts = plan.prompt();
+        let marker = parts
+            .iter()
+            .position(|part| matches!(part, PromptPart::Slot(0)))
+            .expect("the slot marker is present");
+        let description = parts
+            .iter()
+            .position(|part| {
+                matches!(part, PromptPart::Text(text) if text == "黑发微乱，穿青色布衣。")
+            })
+            .expect("the visual description is present");
+        assert!(marker < description);
+        assert!(parts.iter().all(|part| !matches!(
+            part,
+            PromptPart::Text(text) if text.contains("林霄")
+        )));
+        assert!(plan.diagnostics().iter().all(|diagnostic| {
+            diagnostic.code() != DiagnosticCode::PROMPT_CHARACTER_NAME
+        }));
+    }
+}
+
+#[test]
+fn bare_character_without_description_contributes_only_the_marker() {
+    let entity = r#"<entity id="silent" kind="character" name="无名">
+  <variant id="default" name="默认">
+    <desc />
+    <media id="front" src="media/imports/silent.png" />
+  </variant>
+</entity>
+"#;
+    let node = r#"<image-gen id="still" name="Still">
+  <params provider="studio" model="image-preview" />
+  <prompt>@{silent}</prompt>
+</image-gen>
+"#;
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("entities/silent.xml", entity))
+            .with_file(file_delta("canvases/main/nodes/still.xml", node)),
+    );
+    let plan = ready_plan(&snapshot, "still", &image_schema(), &MediaFacts::new());
+    assert_eq!(plan.slots().len(), 1);
+    assert_eq!(compiled_prompt_text(&plan), "{slot:0}");
+    assert!(plan.diagnostics().iter().all(|diagnostic| {
+        diagnostic.code() != DiagnosticCode::PROMPT_CHARACTER_NAME
+    }));
+}
+
+#[test]
+fn bare_character_without_description_or_marker_falls_back_to_name_with_warning() {
+    let entity = r#"<entity id="silent" kind="character" name="无名">
+  <variant id="default" name="默认">
+    <desc />
+  </variant>
+</entity>
+"#;
+    let node = r#"<image-gen id="still" name="Still">
+  <params provider="studio" model="image-preview" />
+  <prompt>@{silent}</prompt>
+</image-gen>
+"#;
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("entities/silent.xml", entity))
+            .with_file(file_delta("canvases/main/nodes/still.xml", node)),
+    );
+    let plan = ready_plan(&snapshot, "still", &image_schema(), &MediaFacts::new());
+    assert!(plan.slots().is_empty());
+    assert_eq!(compiled_prompt_text(&plan), "无名");
+    let warning = plan
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code() == DiagnosticCode::PROMPT_CHARACTER_NAME)
+        .expect("the fallback name emits a warning");
+    assert_eq!(warning.severity(), Severity::Warning);
+    assert_eq!(warning.value(), Some("无名"));
+}
+
+#[test]
+fn bare_character_without_description_on_semantic_omit_model_falls_back_to_name_with_warning() {
+    let entity = r#"<entity id="silent" kind="character" name="无名">
+  <variant id="default" name="默认">
+    <desc />
+    <media id="front" src="media/imports/silent.png" />
+  </variant>
+</entity>
+"#;
+    let node = r#"<image-gen id="still" name="Still">
+  <params provider="studio" model="image-preview" />
+  <prompt>@{silent}</prompt>
+</image-gen>
+"#;
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("entities/silent.xml", entity))
+            .with_file(file_delta("canvases/main/nodes/still.xml", node)),
+    );
+    let schema = image_schema().with_prompt_markers(false, false, false);
+    let compile_prompt = |prompt: &str| match compile_prompt_for_preview(
+        &snapshot,
+        &symbol("still"),
+        &schema,
+        &MediaFacts::new(),
+        prompt,
+    ) {
+        CompileResult::Ready(plan) => plan,
+        other => panic!("expected a ready plan: {}", plan_text(&other)),
+    };
+    let warning_count = |plan: &CompilePlan| {
+        plan.diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.code() == DiagnosticCode::PROMPT_CHARACTER_NAME)
+            .count()
+    };
+    let plan = compile_prompt("@{silent}");
+    assert_eq!(plan.slots().len(), 1);
+    assert!(plan.prompt().iter().any(|part| {
+        matches!(part, PromptPart::Text(text) if text == "无名")
+    }));
+    assert_eq!(warning_count(&plan), 1);
+    let warning = plan
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code() == DiagnosticCode::PROMPT_CHARACTER_NAME)
+        .expect("the fallback name emits a warning");
+    assert_eq!(warning.severity(), Severity::Warning);
+    assert_eq!(warning.value(), Some("无名"));
+    let repeated = compile_prompt("@{silent} 与 @{silent}");
+    assert_eq!(repeated.slots().len(), 1);
+    assert_eq!(compiled_prompt_text(&repeated).matches("无名").count(), 2);
+    assert_eq!(warning_count(&repeated), 1);
+    let quoted = compile_prompt("她说：「@{silent}」");
+    assert!(quoted.prompt().iter().any(|part| {
+        matches!(part, PromptPart::Text(text) if text == "无名")
+    }));
+    assert_eq!(warning_count(&quoted), 0);
+}
+
+#[test]
+fn character_reference_on_model_without_inline_markers_keeps_description_only() {
+    let node = r#"<image-gen id="still" name="Still">
+  <params provider="studio" model="image-preview" />
+  <prompt>@{linxiao}</prompt>
+</image-gen>
+"#;
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("entities/linxiao.xml", entity_xml()))
+            .with_file(file_delta("canvases/main/nodes/still.xml", node)),
+    );
+    let schema = ModelSchema::new("studio", "image-preview");
+    let plan = ready_plan(&snapshot, "still", &schema, &MediaFacts::new());
+    assert!(plan.slots().is_empty());
+    assert_eq!(compiled_prompt_text(&plan), "黑发微乱，穿青色布衣。");
+    assert!(plan.diagnostics().iter().any(|diagnostic| {
+        diagnostic.code() == DiagnosticCode::IMPLICIT_SLOT_DROPPED
+    }));
+    assert!(plan.diagnostics().iter().all(|diagnostic| {
+        diagnostic.code() != DiagnosticCode::PROMPT_CHARACTER_NAME
+    }));
+}
+
+#[test]
+fn location_and_prop_bare_references_keep_name_and_description() {
+    let prop = r#"<entity id="lantern" kind="prop" name="纸灯">
+  <variant id="default" name="默认">
+    <desc>暖红光。</desc>
+    <media id="front" src="media/imports/lantern.png" />
+  </variant>
+</entity>
+"#;
+    let node = r#"<image-gen id="still" name="Still">
+  <params provider="studio" model="image-preview" />
+  <prompt>@{inn} 与 @{lantern}</prompt>
+</image-gen>
+"#;
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("entities/inn.xml", location_xml()))
+            .with_file(file_delta("entities/lantern.xml", prop))
+            .with_file(file_delta("canvases/main/nodes/still.xml", node)),
+    );
+    let plan = ready_plan(&snapshot, "still", &image_schema(), &MediaFacts::new());
+    assert_eq!(plan.slots().len(), 2);
+    assert_eq!(
+        compiled_prompt_text(&plan),
+        "客栈: 雨夜里透出暖黄灯光的木质客栈。{slot:0} 与 纸灯: 暖红光。{slot:1}"
+    );
+}
+
+#[test]
+fn text_prompt_bare_character_keeps_name() {
+    let node = r#"<text-gen id="writer" name="Writer">
+  <params provider="studio" model="script-preview" />
+  <prompt>@{linxiao}</prompt>
+</text-gen>
+"#;
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("entities/linxiao.xml", entity_xml()))
+            .with_file(file_delta("canvases/main/nodes/writer.xml", node)),
+    );
+    let plan = ready_plan(&snapshot, "writer", &text_schema(false), &MediaFacts::new());
+    assert!(plan.slots().is_empty());
+    assert_eq!(compiled_prompt_text(&plan), "林霄: 黑发微乱，穿青色布衣。");
+    assert!(plan.diagnostics().iter().all(|diagnostic| {
+        diagnostic.code() != DiagnosticCode::PROMPT_CHARACTER_NAME
+    }));
+}
+
+#[test]
+fn character_name_selector_warns_outside_dialogue_in_video_prompts() {
+    let node = r#"<video-gen id="clip" name="Clip">
+  <params provider="studio" model="video-preview" duration="4" />
+  <prompt>@{linxiao}</prompt>
+</video-gen>
+"#;
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("entities/linxiao.xml", entity_xml()))
+            .with_file(file_delta("canvases/main/nodes/clip.xml", node)),
+    );
+    let compile_prompt = |prompt: &str| match compile_prompt_for_preview(
+        &snapshot,
+        &symbol("clip"),
+        &video_schema(),
+        &MediaFacts::new(),
+        prompt,
+    ) {
+        CompileResult::Ready(plan) => plan,
+        other => panic!("expected a ready plan: {}", plan_text(&other)),
+    };
+    let plan = compile_prompt("@{linxiao#name} opens the door.");
+    let warnings = plan
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.code() == DiagnosticCode::PROMPT_CHARACTER_NAME)
+        .collect::<Vec<_>>();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].severity(), Severity::Warning);
+    assert_eq!(warnings[0].value(), Some("林霄"));
+    assert_eq!(warnings[0].range(), &(0..15));
+    let quoted = compile_prompt("她说：「@{linxiao#name}，走吧。」");
+    assert!(quoted.diagnostics().iter().all(|diagnostic| {
+        diagnostic.code() != DiagnosticCode::PROMPT_CHARACTER_NAME
+    }));
+}
+
+#[test]
+fn plain_text_character_name_warns_outside_dialogue_and_ignores_quotes_and_short_names() {
+    let short_entity = r#"<entity id="short_name" kind="character" name="甲">
+  <variant id="default" name="默认">
+    <desc>短名。</desc>
+  </variant>
+</entity>
+"#;
+    let english_entity = r#"<entity id="alice" kind="character" name="Alice">
+  <variant id="default" name="默认">
+    <desc>Blonde hair.</desc>
+  </variant>
+</entity>
+"#;
+    let node = r#"<video-gen id="clip" name="Clip">
+  <params provider="studio" model="video-preview" duration="4" />
+  <prompt>@{linxiao}</prompt>
+</video-gen>
+"#;
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("entities/linxiao.xml", entity_xml()))
+            .with_file(file_delta("entities/short_name.xml", short_entity))
+            .with_file(file_delta("entities/alice.xml", english_entity))
+            .with_file(file_delta("canvases/main/nodes/clip.xml", node)),
+    );
+    let compile_prompt = |prompt: &str| match compile_prompt_for_preview(
+        &snapshot,
+        &symbol("clip"),
+        &video_schema(),
+        &MediaFacts::new(),
+        prompt,
+    ) {
+        CompileResult::Ready(plan) => plan,
+        other => panic!("expected a ready plan: {}", plan_text(&other)),
+    };
+    let warning_count = |plan: &CompilePlan| {
+        plan.diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.code() == DiagnosticCode::PROMPT_CHARACTER_NAME)
+            .count()
+    };
+    let plain = compile_prompt("林霄推门。");
+    assert_eq!(warning_count(&plain), 1);
+    let plain_warning = plain
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code() == DiagnosticCode::PROMPT_CHARACTER_NAME)
+        .expect("the plain name emits a warning");
+    assert_eq!(plain_warning.severity(), Severity::Warning);
+    assert_eq!(plain_warning.value(), Some("林霄"));
+    assert_eq!(plain_warning.range(), &(0..6));
+    for prompt in [
+        "「林霄」推门。",
+        "“林霄”推门。",
+        "『林霄』推门。",
+        "\"林霄\"推门。",
+        "'林霄'推门。",
+    ] {
+        let plan = compile_prompt(prompt);
+        assert_eq!(warning_count(&plan), 0, "{prompt}");
+    }
+    let short = compile_prompt("甲推门。");
+    assert_eq!(warning_count(&short), 0);
+    let inside_word = compile_prompt("Malice walks in.");
+    assert_eq!(warning_count(&inside_word), 0);
+    let whole_word = compile_prompt("Alice walks in.");
+    assert_eq!(warning_count(&whole_word), 1);
+    let whole_word_warning = whole_word
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code() == DiagnosticCode::PROMPT_CHARACTER_NAME)
+        .expect("the whole name emits a warning");
+    assert_eq!(whole_word_warning.value(), Some("Alice"));
+    let repeated = compile_prompt("林霄推门。林霄回头。");
+    assert_eq!(warning_count(&repeated), 1);
+    let cjk_substring = compile_prompt("林霄儿推门。");
+    assert_eq!(warning_count(&cjk_substring), 1);
+    let cjk_substring_warning = cjk_substring
+        .diagnostics()
+        .iter()
+        .find(|diagnostic| diagnostic.code() == DiagnosticCode::PROMPT_CHARACTER_NAME)
+        .expect("the CJK name is matched inside a longer word");
+    assert_eq!(cjk_substring_warning.value(), Some("林霄"));
+}
+
+#[test]
+fn plain_name_warning_prefers_longer_character_names() {
+    let longer_cjk = r#"<entity id="linxiaoer" kind="character" name="林霄儿">
+  <variant id="default" name="默认">
+    <desc>少年。</desc>
+  </variant>
+</entity>
+"#;
+    let alice_smith = r#"<entity id="alice_smith" kind="character" name="Alice Smith">
+  <variant id="default" name="默认">
+    <desc>Blonde hair.</desc>
+  </variant>
+</entity>
+"#;
+    let alice = r#"<entity id="alice" kind="character" name="Alice">
+  <variant id="default" name="默认">
+    <desc>Blonde hair.</desc>
+  </variant>
+</entity>
+"#;
+    let node = r#"<video-gen id="clip" name="Clip">
+  <params provider="studio" model="video-preview" duration="4" />
+  <prompt>@{linxiao}</prompt>
+</video-gen>
+"#;
+    let snapshot = update_snapshot(
+        None,
+        SemanticUpdate::new()
+            .with_file(file_delta("entities/linxiao.xml", entity_xml()))
+            .with_file(file_delta("entities/linxiaoer.xml", longer_cjk))
+            .with_file(file_delta("entities/alice.xml", alice))
+            .with_file(file_delta("entities/alice_smith.xml", alice_smith))
+            .with_file(file_delta("canvases/main/nodes/clip.xml", node)),
+    );
+    let compile_prompt = |prompt: &str| match compile_prompt_for_preview(
+        &snapshot,
+        &symbol("clip"),
+        &video_schema(),
+        &MediaFacts::new(),
+        prompt,
+    ) {
+        CompileResult::Ready(plan) => plan,
+        other => panic!("expected a ready plan: {}", plan_text(&other)),
+    };
+    let warnings = |plan: &CompilePlan| -> Vec<String> {
+        plan.diagnostics()
+            .iter()
+            .filter(|diagnostic| diagnostic.code() == DiagnosticCode::PROMPT_CHARACTER_NAME)
+            .filter_map(|diagnostic| diagnostic.value().map(str::to_owned))
+            .collect()
+    };
+    let cjk = compile_prompt("林霄儿推门。");
+    assert_eq!(warnings(&cjk), vec!["林霄儿".to_owned()]);
+    let latin = compile_prompt("Alice Smith walks in.");
+    assert_eq!(warnings(&latin), vec!["Alice Smith".to_owned()]);
 }
 
 #[test]

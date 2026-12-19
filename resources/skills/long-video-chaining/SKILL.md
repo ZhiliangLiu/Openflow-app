@@ -47,7 +47,7 @@ For chapter titles, time/place stamps, photo push-ins, and freeze-frame captions
 ```xml
 <video-gen id="shot08" name="Post-cut embrace">
   <params provider="studio" model="video-preview" duration="4" />
-  <prompt>In the kitchen, Alice and Bob are still embracing: @{alice/default#image} supplies Alice's face, hair and wardrobe only; @{bob/default#image} supplies Bob's face, hair and wardrobe only; @{shot01#last} supplies only the opening pose, spacing and arm contacts. Alice's arms are around Bob's waist and Bob's arms are across Alice's shoulders. 0.0–1.2 s they hold the embrace; 1.2–2.4 s their arms loosen and withdraw; 2.4–4.0 s they step apart. Medium two-shot at eye level, fixed camera, overcast daylight from frame left.</prompt>
+  <prompt>In the kitchen, the two are still embracing: @{alice/default#image} supplies the woman's face, hair and wardrobe only; @{bob/default#image} supplies the man's face, hair and wardrobe only; @{shot01#last} supplies only the opening pose, spacing and arm contacts. Her arms are around his waist and his arms are across her shoulders. 0.0–1.2 s they hold the embrace; 1.2–2.4 s their arms loosen and withdraw; 2.4–4.0 s they step apart. Medium two-shot at eye level, fixed camera, overcast daylight from frame left.</prompt>
 </video-gen>
 ```
 
@@ -66,7 +66,7 @@ Use these minimal skeletons only as topology references; follow [protocol/gen-no
 - Do not blindly chain `#last`: tail frames often carry motion blur, blinking, occlusion, or identity drift. When the previous clip exists, inspect actual sampled frames with the `video-analysis` skill (adaptive `#at=` percentages, then closer samples around the motion boundary) and choose the sharpest, clearest face-visible frame (`shot01#t=...`, `shot01#f=...`, `shot01#at=...`, or a named marker `shot01/handover`). Request `#last` before judging the tail; use it only when the actual tail evidence is crisp, never claim it is blurred without requesting it, and remember that sparse samples do not prove smoothness.
 - If the chosen handover frame is earlier than the previous clip's final frame, either trim the outgoing clip at that handover point or state the intentional overlap so the next segment does not jump backward in time. Record which choice applies and note any uncertainty from unverified final frames.
 - When the character's face is visible in the handover frame and the node actually binds that frame as `first-frame` under a schema that supports it, `first-frame` alone is the strongest identity lock. Viewing the frame, linking `sequence`, or writing prose does not send it to generation. Keep `<inputs>` to `first-frame` only and spend `<prompt>` on continuing motion, camera, lighting and sound.
-- In an FL2V source prompt, use a text-only entity form such as `@{linxiao/default#name}` or prose instead of a bare `@{linxiao/default}`: a bare entity reference binds the primary image and can violate exclusive role groups or add a competing reference. Apply the same rule to the Topology B video prompt.
+- In an FL2V source prompt, use prose visual-role wording such as `the woman in the grey wool coat` (or a description-only `@{linxiao/default#desc}` when its description is the anchor you want) instead of a bare `@{linxiao/default}`: a bare entity reference binds the primary image and can violate exclusive role groups or add a competing reference. Keep character names only inside quoted spoken dialogue. Apply the same rule to the Topology B video prompt.
 
 ```xml
 <video-gen id="shot02" name="Shot 02 continuation">
@@ -74,7 +74,7 @@ Use these minimal skeletons only as topology references; follow [protocol/gen-no
   <inputs>
     <ref role="first-frame" target="shot01#t=4.2s" />
   </inputs>
-  <prompt>@{linxiao/default#name} lowers the letter to the cafe table with her right hand, then looks toward the window; medium shot at eye level, about 29° diagonal field of view, fixed camera, overcast daylight from frame left, rain on the window.</prompt>
+  <prompt>The woman in the grey wool coat lowers the letter to the cafe table with her right hand, then looks toward the window; medium shot at eye level, about 29° diagonal field of view, fixed camera, overcast daylight from frame left, rain on the window.</prompt>
 </video-gen>
 ```
 
@@ -97,7 +97,7 @@ Use the Inspector Inputs panel (or the canvas video wire picker) to switch `#las
   <inputs>
     <ref role="first-frame" target="shot02-anchor" />
   </inputs>
-  <prompt>@{linxiao/default#name} turns from the window toward the doorway; medium close-up at eye level, about 29° diagonal field of view, fixed camera, overcast daylight from frame left.</prompt>
+  <prompt>The woman in the grey wool coat turns from the window toward the doorway; medium close-up at eye level, about 29° diagonal field of view, fixed camera, overcast daylight from frame left.</prompt>
 </video-gen>
 ```
 
@@ -122,7 +122,7 @@ Use the Inspector Inputs panel (or the canvas video wire picker) to switch `#las
 Before handing off a long-video chain, verify each item and state its basis:
 
 - Handover frame sharpness and face visibility are verified from actual sampled frames or the inspected bridge image (not a blurred, near-black, or drifting tail); `#last` is requested before any blur claim and used only when the actual tail is crisp; sparse samples are not treated as proof of smooth motion.
-- Zero `first-frame` / `last-frame` + `reference-image` / `reference-video` / `audio-reference` conflicts on any node whose schema forbids mixing; the active role schema, limits, and quality tier were checked, and each example's prompt references do not add conflicting media bindings (`#name` is text-only while a frame role is bound).
+- Zero `first-frame` / `last-frame` + `reference-image` / `reference-video` / `audio-reference` conflicts on any node whose schema forbids mixing; the active role schema, limits, and quality tier were checked, and each example's prompt references do not add conflicting media bindings (prose visual-role wording and `#desc` are text-only while a frame role is bound).
 - An earlier handover frame than the outgoing clip's end is matched by trimming the outgoing clip at that point or by a stated intentional overlap, with no temporal jump.
 - Wiring is decoupled from action copy: changing frame/role/model does not require rewriting the performance or camera wording.
 - Every segment is a sealed file: lighting direction, lens/focal lock, geography and spatial constants are restated in each segment's `<prompt>` per `video-prompting`; no "same as above" or "continue from previous clip" text.

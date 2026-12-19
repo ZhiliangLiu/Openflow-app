@@ -27,11 +27,11 @@ Complete address, selector and scope grammar is owned by `protocol/mentions`; st
 
 | Form | Prompt text | Media binding |
 |---|---|---|
-| `@{entity}` or `@{entity/default}` | Entity display name followed by its description | Binds the default variant's primary image or video frame in image and video generation; style entities use `style:` and prefer the style-reference slot |
-| `@{entity/variant}` | Variant breadcrumb followed by the variant description | Binds the referenced variant's primary media |
+| `@{entity}` or `@{entity/default}` | Image/video Character: native slot marker + description, no name; other entities: display name followed by description | Binds the default variant's primary image or video frame in image and video generation; style entities use `style:` and prefer the style-reference slot |
+| `@{entity/variant}` | Character: slot marker + variant description, no name; other entities: variant name followed by description | Binds the referenced variant's primary media |
 | `@{entity#desc}`, `@{entity/variant#desc}` | Exact description only | Binds no image slot |
 | `@{entity#image}`, `@{entity/variant#image}` | Neutral slot marker only, no name or description | Binds the primary image (a video's first frame) |
-| `@{entity#name}`, `@{entity#summary}` | Exact name or summary | Binds no media |
+| `@{entity#name}`, `@{entity#summary}` | Exact name or summary; a character's `#name` in image/video prompts is for quoted dialogue only | Binds no media |
 | `@{node}` on an upstream image, video or audio generation node | Display name | Binds the adopted output as the matching slot (image, video, audio or voice) when the model accepts it |
 | `@{text-node}` or `@{text-node#output}` | Expands the adopted text output | Binds no media |
 | `@{node#name}` | Exact display name only | Binds no media |
@@ -42,6 +42,7 @@ Complete address, selector and scope grammar is owned by `protocol/mentions`; st
 Rules that follow from the table:
 
 - Use the descriptions in the context pack to understand who and what is referenced, then write composition, action and lighting around the reference without copying the description into plain text. The compiler expands the description itself.
+- In image and video prompts a bare character reference compiles to the model's native slot marker followed by the visual description with no name; `#name` on a character is for text prompts and quoted spoken dialogue only, and warns outside quotes. For a character's first appearance, write `@{id#image}` (or bare `@{id}`) plus one fixed visual anchor phrase for hair, outfit and build, reuse that phrase verbatim across shots, and afterwards refer to the character by pronoun or visual role (`她`, `红衣女子`), never by name. Names appear only inside quoted spoken lines; nicknames with literal meaning or diminutives (`小X`) never appear outside dialogue.
 - Keep every existing reference unless the user explicitly asks to remove it. A bare entity reference carries the primary image slot; choosing `#desc` drops that slot while keeping the description text, so use `#desc` only when the prompt should describe the subject without binding its image. When the address names a variant, keep that variant address; its state takes precedence over `default`.
 - `#image` keeps the image slot while dropping the expanded text. When writing fully or when the request is about faces, likeness or identity, use it when the image must be the only source of a face and keep the reference; see [First frames and multi-reference composition](#first-frames-and-multi-reference-composition).
 - Do not repeat a prompt reference as a structured `<inputs>` binding. Structured inputs are for roles that are not written inline, such as a first frame, control map or audio track; their `target` is an unbraced address without `@{...}`. The `reference-binding` skill explains form and role choices.
@@ -74,6 +75,21 @@ Write concrete, observable details. Craft decisions belong to the standalone ski
 - **Scale**: when the prompt combines a person with a location or prop reference, state shot size, the person's share of the frame height, and a same-depth comparison against a fixed-size object using a known or proposed size in centimeters when available plus a body landmark (or a relative body-landmark comparison when size is unknown), because reference images never carry size. Never report measurements, weights, kelvin values or ratios read from an uncalibrated still as observed facts; label proposed design targets as targets. Read the actual reference images first (reuse visible attached context or `view_reference`) and follow the workflow [shot design](../workflow/references/methods/shotDesign.md#8-scale) for the scale rules and real-size table. Add this wording when writing fully, adding detail, or when the user's request is about composition or scale; a small Refine must still not rewrite unrelated text.
 
 Prefer positive, concrete wording. Replace negations with the desired state ("clear sky" instead of "no clouds") unless the model has a negative prompt. Avoid contradictory lighting, geometry or scale, and keep continuity with the referenced variant and default variant descriptions, the first or last input frame, and the style entities. Ignore sheet annotations, grids, labels and studio backdrops rather than describing them.
+
+## Literal visual language
+
+Image and video prompts describe only what the camera can see — shape, proportion, colour, material, texture, light, pose and motion. Never use metaphors, similes, idioms, chengyu or literary epithets; a noun appears only when that object should actually be in the frame. Replace abstract quality words (`高级感`, `cinematic`, `beautiful`) with the concrete light, lens, material and framing choices they stand for. Quoted spoken dialogue is exempt. Text encoders read figurative words literally and let their associations leak into nearby subjects, so rewrite to visible geometry, colour and texture first:
+
+| Figurative phrase | Literal rewrite |
+| :--- | :--- |
+| 蜜桃一样的臀部 | 臀部圆润饱满、线条上翘 |
+| 杨柳腰 | 腰部纤细、腰臀比明显 |
+| 肤如凝脂 | 皮肤白皙细腻、有柔和光泽 |
+| 眼若秋水 | 眼睛明亮湿润、目光柔和 |
+| 樱桃小嘴 | 嘴唇小巧饱满、呈红润色 |
+| 虎背熊腰 | 肩背宽厚、躯干粗壮 |
+| eyes like stars | bright eyes with visible catchlights |
+| like a porcelain doll | smooth pale skin, round face, large eyes, small mouth |
 
 ## First frames and multi-reference composition
 
@@ -134,6 +150,7 @@ The editing intent is in the turn block of the context pack.
 - Deleting or dropping existing references, or adding references with invented IDs.
 - Dropping a reference when changing selectors, binding `default` instead of the referenced variant state, adding `#desc` when the primary image slot must stay bound, or duplicating a prompt reference in `<inputs>`.
 - Hand-writing model-native markers or placeholders (`Image 1`, `<image1>`, `<Picture 1>`, `{{ref 1}}`, `<<<image_N>>>`).
+- Using metaphors, similes, idioms, chengyu or literary epithets, naming an object that should not appear, or keeping abstract quality words instead of concrete visible light, lens, material or framing choices.
 - Using parameters, negative prompts or input roles the node's model schema does not support.
 - Mixing languages or ignoring the node `language` parameter or project content language.
 - Ignoring input slot images, their roles or mutual-exclusion rules.
@@ -141,6 +158,7 @@ The editing intent is in the turn block of the context pack.
 - Rewriting the whole prompt when the request is a small refine, or keeping stale wording when the intent is `write_fully`.
 - Combining a person with a location or prop reference without shot size, frame share and a same-depth size comparison, or reporting measurements read from an uncalibrated still as exact facts.
 - Binding a character with a bare reference (full description expanded) in a multi-reference frame, so the description competes with the image and the face drifts.
+- Using `@{character#name}` or writing a character name in plain prose outside quoted dialogue in an image/video prompt; use `@{id#image}` plus a fixed visual anchor phrase and pronouns or visual roles instead, keeping names only inside quoted spoken lines.
 - Several people without position-bound references, so faces swap between characters.
 - Letting a location reference's viewpoint set the camera instead of stating camera position against its landmarks.
 - Claiming to have inspected an image without viewing the actual selected picture, re-reading an already visible unambiguous image, or treating viewing as binding/generation/adoption; requesting a missing picture before reusing a visible correctly mapped one.

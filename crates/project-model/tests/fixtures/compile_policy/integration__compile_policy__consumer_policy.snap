@@ -3,12 +3,12 @@ source: crates/project-model/tests/compile_policy.rs
 expression: output
 ---
 character image
-  fragments=林霄: 黑发微乱，穿青色布衣。|slot:0
+  fragments=slot:0|黑发微乱，穿青色布衣。
   slots=reference-image:whole:media:imports/young.png
   parameters=
   diagnostics=
 character video
-  fragments=林霄: 黑发微乱，穿青色布衣。|slot:0
+  fragments=slot:0|黑发微乱，穿青色布衣。
   slots=reference-image:whole:media:imports/young.png
   parameters=
   diagnostics=

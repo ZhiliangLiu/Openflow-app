@@ -104,6 +104,9 @@ semantic_diagnostics.project_model.limit_exceeded:
 semantic_diagnostics.project_model.implicit_slot_dropped:
   en: 'An implicit input was dropped'
   zh-CN: '隐式输入已被丢弃'
+semantic_diagnostics.project_model.prompt.character_name:
+  en: 'The prompt uses the character name "%{value}" directly; image and video models do not recognize names and may read them literally. Use @{…#image} with a look description instead'
+  zh-CN: '提示词里直接写了角色名「%{value}」，图片/视频模型认不出名字，还可能按字面理解。改用 @{…#image} 加外貌描述'
 semantic_diagnostics.project_model.no_variant_media:
   en: 'The variant has no media'
   zh-CN: '该变体没有媒体'

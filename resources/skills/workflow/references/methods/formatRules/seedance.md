@@ -13,6 +13,7 @@ The default Seedance prompt body is written in Chinese. The examples in this doc
 | Body language | Chinese for the default Seedance format; an existing English template may keep English. This document shows English equivalents |
 | Block labels | Wrapped in 【】 and written in the project content language; the block names below are the English equivalents. Keep one label language throughout. If the project already has an English template, English labels may be kept, but one film uses only one kind |
 | Style | Not written. The visual style comes in through reference images (asset images are already produced to the style and fixed); only when this clip has no reference images at all, reference the Library style entity (`@{<style-id>}`) in the first block or add a `【Style】` block when model rules require literal placement, using the style entity description, not counted among the 13 blocks below |
+| Wording | Literal visual language only: what the camera can see (shape, proportion, colour, material, texture, light, pose, motion); no metaphors, similes, idioms, chengyu or literary epithets, and a noun appears only when that object belongs in frame. Replace abstract quality words (`高级感`, `cinematic`, `beautiful`) with concrete light, lens, material or framing choices; quoted dialogue is exempt. See the image-prompting literal visual language table |
 | Dialogue, lyrics, on-screen text | Keep the original language and text; do not translate |
 | Numbers, times, ratios | Write them as they are: `47°`, `0:00–0:03`, `2.39:1` |
 | Generation parameters | Resolution and model are set on the platform and do not go into the body |
@@ -58,12 +59,13 @@ Insert as the shot needs; if not needed, do not write:
 ## 4. Reference binding
 
 - Write `{{ref N}}` for every reference; images, videos and audio **share one numbering scheme**, numbered consecutively in binding order, and each number is used only once. Numbering starts from `{{ref 1}}` in every clip and does not reuse the numbers of the film-wide asset table.
-- Summary line: `This segment has {N} references: {{ref 1}} is {what}, {{ref 2}} is {what}.`
+- Summary line: `This segment has {N} references: {{ref 1}} is {visual role, object or place}, {{ref 2}} is {visual role, object or place}.`
 - Scope sentence (immediately after the summary line, written once): `Image and video references control only identity, geometry and appearance, not composition, cropping, camera height or angle.`
+- Identify a character reference by a stable visual role or appearance description (for example `the woman in the dark gray coat`), never by the character name; character names appear only inside quoted spoken dialogue. On first appearance pair the character reference with one fixed visual anchor phrase for hair, outfit and build, and reuse it verbatim across shots. In XML source a bare character reference compiles to the model marker plus visual description without the name; `#name` is for text prompts and quoted dialogue only.
 - Reference images do not carry size either; scale comes from 【Spatial geography】 and 【Optical lens】 ([scale rules](../shotDesign.md#8-scale)).
 - Per-image responsibility, one to three sentences, stating what it owns and does not own:
-  - Image: `{{ref N}} — {asset name} reference: provides only {face / building and material / object structure}; {camera position and action} come from the prompt.`
-  - Video: `{{ref N}} — {asset name} reference: provides only {action rhythm / camera movement}; everything else comes from the prompt.`
+  - Image: `{{ref N}} — {visual role or object} reference: provides only {face / building and material / object structure}; {camera position and action} come from the prompt.`
+  - Video: `{{ref N}} — {visual role or object} reference: provides only {action rhythm / camera movement}; everything else comes from the prompt.`
   - Audio: `{{ref N}} — {audio type}: provides only {timbre / beat}; the picture action syncs to it, not the other way round.`
 - For video and audio references, state the usage: `copy` (reproduce as is) or `reference` (take only the characteristics); in a Chinese prompt use the standard Chinese terms for these two modes.
 - Priority: identity > space and action > optics and light > style. A location reference does not override this shot's camera position, and a style reference does not override identity and light.
@@ -152,39 +154,39 @@ If the project already has its own block names and count (for example a template
 One clip from a vertical short drama: two shots, 10 seconds. The example demonstrates format only and is not a fixed template; square brackets are content to replace per project.
 
 ```text
-【Scene background】Late night at the base of the apartment block; Lao Chen hands an envelope to Xiao Zhou. This clip must deliver: Xiao Zhou finds there is not enough money in the envelope.
+【Scene background】Late night at the base of the apartment block; the man in the dark coat hands an envelope to the woman in the light coat. This clip must deliver: the woman finds there is not enough money in the envelope.
 
-【Active references】This segment has 3 references: {{ref 1}} Lao Chen, {{ref 2}} Xiao Zhou, {{ref 3}} the base of the apartment block. Image and video references control only identity, geometry and appearance, not composition, cropping, camera height or angle.
-{{ref 1}} — Lao Chen reference: provides only the face, hairstyle, build and clothing; camera position and action come from the prompt.
-{{ref 2}} — Xiao Zhou reference: provides only the face, hairstyle, build and clothing; camera position and action come from the prompt.
+【Active references】This segment has 3 references: {{ref 1}} the man in the dark coat, {{ref 2}} the woman in the light coat, {{ref 3}} the base of the apartment block. Image and video references control only identity, geometry and appearance, not composition, cropping, camera height or angle.
+{{ref 1}} — the man in the dark coat reference: provides only the face, hairstyle, build and clothing; camera position and action come from the prompt.
+{{ref 2}} — the woman in the light coat reference: provides only the face, hairstyle, build and clothing; camera position and action come from the prompt.
 {{ref 3}} — Base of the apartment block reference: provides only the positions of the building, ground and streetlight; the camera angle is not inherited — the scene image provides only "this place", not the camera.
 
 【Shooting mode】2 shots. Starts at 0.0 s, hard cut at 5.0 s, total length 10 s.
 
-【Spatial geography】Directions are relative to the frame. The apartment door is on the right side of the frame, with a streetlight beside it. Lao Chen stands under the streetlight with his back to the door; Xiao Zhou is directly opposite him, 1 meter away. The camera is on the south side of the line between them and stays on that side. The streetlight is behind Lao Chen's right shoulder, and the shadow falls toward the front left of the frame. The streetlight pole is about 4 m tall, more than twice Lao Chen's height; the apartment door top is about 30 cm above his head.
+【Spatial geography】Directions are relative to the frame. The apartment door is on the right side of the frame, with a streetlight beside it. The man stands under the streetlight with his back to the door; the woman is directly opposite him, 1 meter away. The camera is on the south side of the line between them and stays on that side. The streetlight is behind the man's right shoulder, and the shadow falls toward the front left of the frame. The streetlight pole is about 4 m tall, more than twice the man's height; the apartment door top is about 30 cm above his head.
 
-【Opening state】Shot 1: Lao Chen is in the right third of the frame, torso facing Xiao Zhou, right hand holding the envelope up at chest height; Xiao Zhou is in the left third, both hands in her coat pockets, eyes on the envelope. Shot 2: Xiao Zhou is slightly left of the center of the frame, both hands holding the opened envelope, looking down at the flap. All subjects are in position; no one else enters frame afterwards.
+【Opening state】Shot 1: The man is in the right third of the frame, torso facing the woman, right hand holding the envelope up at chest height; the woman is in the left third, both hands in her coat pockets, eyes on the envelope. Shot 2: the woman is slightly left of the center of the frame, both hands holding the opened envelope, looking down at the flap. All subjects are in position; no one else enters frame afterwards.
 
-【Optical lens】Shot 1: Lens lock: about 47° diagonal field of view, camera 4 meters from the two people, both in full body, natural human-eye perspective. Lens check: 47° held, no drift. Shot 2: Lens lock: about 29° diagonal field of view, camera 5 meters from Xiao Zhou, chest-up, the streetlight in the background softened. Lens check: 29° held, no drift.
+【Optical lens】Shot 1: Lens lock: about 47° diagonal field of view, camera 4 meters from the two people, both in full body, natural human-eye perspective. Lens check: 47° held, no drift. Shot 2: Lens lock: about 29° diagonal field of view, camera 5 meters from the woman, chest-up, the streetlight in the background softened. Lens check: 29° held, no drift.
 
 【Style】Color ratio for this clip: 60% warm orange sodium light, 30% deep blue night, 10% the white of the envelope.
 
 【Camera movement】Shot 1: camera stays in place, with a slight handheld tremor in the image. Shot 2: camera fixed.
 
 【Action timeline】
-Shot 1 — (0.0–5.0 s) Camera position and composition locked. 0.5 s Lao Chen extends the envelope forward; 1.5 s Xiao Zhou pulls her right hand out and takes it, fingertips pinching one corner of the envelope; 2.8 s Xiao Zhou uses her thumb to flick open the flap and looks inside; 3.6 s Lao Chen puts his hand back in his pocket and shifts his gaze to the apartment door; 4.5 s Xiao Zhou's hand stops.
-Hard cut at 5.0 s, on the frame where Xiao Zhou's hand has stopped and she has not yet looked up.
-Shot 2 — (5.0–10.0 s) Camera position and composition locked. 5.5 s Xiao Zhou's thumb counts along the edge of the banknotes; 6.0 s Xiao Zhou looks up toward Lao Chen off-screen right; 7.5 s She folds the envelope back and presses the crease with her fingers; 9.0 s Her gaze returns to the envelope.
+Shot 1 — (0.0–5.0 s) Camera position and composition locked. 0.5 s the man extends the envelope forward; 1.5 s the woman pulls her right hand out and takes it, fingertips pinching one corner of the envelope; 2.8 s the woman uses her thumb to flick open the flap and looks inside; 3.6 s the man puts his hand back in his pocket and shifts his gaze to the apartment door; 4.5 s the woman's hand stops.
+Hard cut at 5.0 s, on the frame where the woman's hand has stopped and she has not yet looked up.
+Shot 2 — (5.0–10.0 s) Camera position and composition locked. 5.5 s the woman's thumb counts along the edge of the banknotes; 6.0 s the woman looks up toward the man off-screen right; 7.5 s She folds the envelope back and presses the crease with her fingers; 9.0 s Her gaze returns to the envelope.
 
-【Dialogue】Xiao Zhou (6.2–7.2 s, slightly left of the center of the frame): "Is this all?" Lao Chen is off-screen, lips closed and silent.
+【Dialogue】The woman (6.2–7.2 s, slightly left of the center of the frame): "Is this all?" The man is off-screen, lips closed and silent.
 
-【Lighting】Key light: a sodium streetlight above and behind Lao Chen's right shoulder, about 2000K. Direction: rakes in from the upper right rear of the frame, shadows toward the front left. The camera is on the dark side. Lit and shadowed sides of the subjects: the right sides of both faces are lit, the left sides sink into shadow. Background: the apartment building wall is darkened to a silhouette. Exposure priority: expose for the bright area under the streetlight, allowing the shadowed side of the face to fall into deep shadow. Light-to-dark ratio about 4:1. Allowed highlights: the edge of the envelope, a point of light in Xiao Zhou's eye, and the metal edge of the electric scooter handlebar.
+【Lighting】Key light: a sodium streetlight above and behind the man's right shoulder, about 2000K. Direction: rakes in from the upper right rear of the frame, shadows toward the front left. The camera is on the dark side. Lit and shadowed sides of the subjects: the right sides of both faces are lit, the left sides sink into shadow. Background: the apartment building wall is darkened to a silhouette. Exposure priority: expose for the bright area under the streetlight, allowing the shadowed side of the face to fall into deep shadow. Light-to-dark ratio about 4:1. Allowed highlights: the edge of the envelope, a point of light in the woman's eye, and the metal edge of the electric scooter handlebar.
 
 【Physics】The envelope paper is soft; the pinched corner bends slightly and slowly springs back when released. The coat is dry heavy cotton; when she raises her arm, the cuff folds bunch at the elbow. When the thumb flicks the edge of the banknotes, they lift slightly and fall back.
 
 【Audio】Room tone: low-frequency traffic from the distant road, a faint hum from the streetlight current. 1.2 s Envelope paper friction; 2.9 s The soft sound of the flap being flicked open; 6.2 s Dialogue; 8.5 s A car horn in the distance. Distance: distant traffic, fabric at mid distance, breathing close to the body. Everything except the written dialogue is on-location sync sound; music added in post.
 
-【Positive locks】Lao Chen always on the right side of the frame, Xiao Zhou always on the left · Camera always on the south side of the line between them · Streetlight always above and behind Lao Chen's right shoulder · There is only one envelope · There are only two people in the frame · Lao Chen's lips stay closed while Xiao Zhou speaks · Both shots share the same night and the same light direction.
+【Positive locks】The man always on the right side of the frame, the woman always on the left · Camera always on the south side of the line between them · Streetlight always above and behind the man's right shoulder · There is only one envelope · There are only two people in the frame · The man's lips stay closed while the woman speaks · Both shots share the same night and the same light direction.
 
 Total duration about 10 s. Shot count 2. Cut count 1.
 ```
@@ -210,6 +212,6 @@ Shot 2 | Opening: the phone already rests on his left thigh | First beat 4.5 s: 
 - [ ] Check once by which side the camera is on: a person facing away from the camera has no visible face, so do not write light or expression on their face; people and animals present in the previous clip are either in frame here or their whereabouts are stated; the same object cannot be both "not touched" and pressed or pushed; one hand holds one thing at a time
 - [ ] 【Opening state】 has one paragraph per shot, and the number of paragraphs equals the number of shots in the action timeline
 - [ ] Only one person speaks in a shot; for a two-person conversation, split the shots, or write the dialogue cues in order and state that the silent person's lips are closed
-- [ ] Reference numbering in this clip runs consecutively from 1 with no gaps, and the numbering in the summary line, responsibility sentences and body agrees; a reference whose image does not exist yet is written in the summary line as "`{{ref N}}` to be supplied: {asset name}" and is not treated as already bound
+- [ ] Reference numbering in this clip runs consecutively from 1 with no gaps, and the numbering in the summary line, responsibility sentences and body agrees; a reference whose image does not exist yet is written in the summary line as "`{{ref N}}` to be supplied: {visual role or object}" and is not treated as already bound
 - [ ] The shot seconds add up to this clip's duration; the duration is a whole number of seconds and falls within the chosen model's per-generation range
 - [ ] Every shot in this clip that shows a person together with a location or prop reference states shot size, the person's share of frame height and a same-depth size comparison with a fixed object (shotDesign scale rules)

@@ -3226,6 +3226,23 @@ impl ParameterRule {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PromptMarkerPolicy {
+    image: bool,
+    video: bool,
+    audio: bool,
+}
+
+impl Default for PromptMarkerPolicy {
+    fn default() -> Self {
+        Self {
+            image: true,
+            video: true,
+            audio: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ModelSchema {
@@ -3243,6 +3260,7 @@ pub struct ModelSchema {
     pub(crate) voice_parameter: Option<String>,
     pub(crate) language_parameter: Option<String>,
     pub(crate) provider_schema_digest: Option<String>,
+    pub(crate) prompt_markers: PromptMarkerPolicy,
     schema_digest_cache: OnceLock<String>,
 }
 
@@ -3262,6 +3280,7 @@ impl PartialEq for ModelSchema {
             && self.voice_parameter == other.voice_parameter
             && self.language_parameter == other.language_parameter
             && self.provider_schema_digest == other.provider_schema_digest
+            && self.prompt_markers == other.prompt_markers
     }
 }
 
@@ -3284,6 +3303,7 @@ impl ModelSchema {
             voice_parameter: None,
             language_parameter: None,
             provider_schema_digest: None,
+            prompt_markers: PromptMarkerPolicy::default(),
             schema_digest_cache: OnceLock::new(),
         }
     }
@@ -3350,6 +3370,12 @@ impl ModelSchema {
 
     pub fn with_provider_schema_digest(mut self, digest: impl Into<String>) -> Self {
         self.provider_schema_digest = Some(digest.into());
+        self.schema_digest_cache = OnceLock::new();
+        self
+    }
+
+    pub fn with_prompt_markers(mut self, image: bool, video: bool, audio: bool) -> Self {
+        self.prompt_markers = PromptMarkerPolicy { image, video, audio };
         self.schema_digest_cache = OnceLock::new();
         self
     }
@@ -3458,6 +3484,12 @@ impl ModelSchema {
                 hasher.update(b"section:provider-schema");
                 update_hash(&mut hasher, digest);
             }
+            hasher.update(b"section:prompt-markers");
+            hasher.update(&[
+                self.prompt_markers.image as u8,
+                self.prompt_markers.video as u8,
+                self.prompt_markers.audio as u8,
+            ]);
             hasher.finalize().to_hex().to_string()
         })
         .as_str()
@@ -3505,6 +3537,15 @@ impl ModelSchema {
 
     pub fn vision(&self) -> bool {
         self.vision
+    }
+
+    pub fn prompt_markers(&self, media_type: MediaType) -> bool {
+        match media_type {
+            MediaType::Image => self.prompt_markers.image,
+            MediaType::Video => self.prompt_markers.video,
+            MediaType::Audio => self.prompt_markers.audio,
+            MediaType::Other => false,
+        }
     }
 
     pub fn accepts(&self, role: InputRole) -> bool {
@@ -4002,6 +4043,18 @@ impl ReferenceEffect {
         self.push_diagnostic_detail(code, severity, None, Some(expected));
     }
 
+    fn push_character_name_warning(&mut self, name: &str) {
+        self.diagnostics.push(
+            Diagnostic::new(
+                DiagnosticCode::PROMPT_CHARACTER_NAME,
+                Severity::Warning,
+                0..0,
+                String::new(),
+            )
+            .with_value(name.to_owned()),
+        );
+    }
+
     fn push_diagnostic_detail(
         &mut self,
         code: DiagnosticCode,
@@ -4490,6 +4543,50 @@ fn description_or_name(target: &ResolvedTarget) -> String {
     }
 }
 
+fn append_character_visual_text(
+    effect: &mut ReferenceEffect,
+    target: &ResolvedTarget,
+    marker_expected: bool,
+) {
+    let description = target.description().unwrap_or_default();
+    if !description.is_empty() {
+        effect.push_text(description.to_owned());
+    } else if !marker_expected {
+        effect.push_text(target.display_name().to_owned());
+        effect.push_character_name_warning(target.display_name());
+    }
+}
+
+fn character_visual_marker_expected(
+    target: &ResolvedTarget,
+    consumer: &Consumer,
+    model: &ModelSchema,
+    suppress_implicit_visual: bool,
+) -> bool {
+    if !implicit_media_allowed(consumer, model) {
+        return false;
+    }
+    let Some(media) = target.media() else {
+        return false;
+    };
+    if suppress_implicit_visual && !media.media_type().is_audio() {
+        return false;
+    }
+    if !model.prompt_markers(media.media_type()) {
+        return false;
+    }
+    let role = if media.media_type().is_audio() {
+        if matches!(consumer, Consumer::VideoPrompt) {
+            Some(InputRole::AudioReference)
+        } else {
+            None
+        }
+    } else {
+        Some(InputRole::ReferenceImage)
+    };
+    role.is_some_and(|role| model.accepts(role) && role_capacity(model, role))
+}
+
 fn entity_text(target: &ResolvedTarget) -> String {
     let name = target.display_name();
     let description = target.description().unwrap_or_default();
@@ -4886,8 +4983,16 @@ fn reference_effect_with_mode(
                 }
                 return effect;
             }
-            effect.push_text(entity_text(target));
+            let character_visual = selector.is_none()
+                && matches!(consumer, Consumer::ImagePrompt | Consumer::VideoPrompt)
+                && target.entity_kind() == Some(EntityKind::Character);
+            if !character_visual {
+                effect.push_text(entity_text(target));
+            }
             if !implicit_media_allowed(&consumer, model) {
+                if character_visual {
+                    append_character_visual_text(&mut effect, target, false);
+                }
                 return effect;
             }
             if suppress_implicit_visual
@@ -4896,8 +5001,18 @@ fn reference_effect_with_mode(
                     .media()
                     .is_some_and(|media| !media.media_type().is_audio())
             {
+                if character_visual {
+                    append_character_visual_text(&mut effect, target, false);
+                }
                 return effect;
             }
+            let marker_expected = character_visual
+                && character_visual_marker_expected(
+                    target,
+                    &consumer,
+                    model,
+                    suppress_implicit_visual,
+                );
             if let Some(media) = target.media() {
                 let use_style_slot = style
                     && model.style_slots() > 0
@@ -4950,6 +5065,9 @@ fn reference_effect_with_mode(
                     Severity::Info,
                     "media on the selected variant",
                 );
+            }
+            if character_visual {
+                append_character_visual_text(&mut effect, target, marker_expected);
             }
             effect
         }
@@ -6098,6 +6216,213 @@ fn out_of_bounds(range: Range<usize>, revision: &str, expected: &str) -> Diagnos
     .with_expected(expected.to_owned())
 }
 
+const MAX_CHARACTER_NAMES_CHECKED: usize = 64;
+
+fn quoted_prompt_ranges(text: &str, literal_ranges: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut quoted = Vec::new();
+    let mut open: Option<(char, usize)> = None;
+    for range in literal_ranges {
+        let Some(slice) = text.get(range.clone()) else {
+            continue;
+        };
+        let mut previous = None;
+        let mut characters = slice.char_indices().peekable();
+        while let Some((offset, character)) = characters.next() {
+            let next = characters.peek().map(|&(_, next)| next);
+            if let Some((closer, start)) = open {
+                let apostrophe = character == '\''
+                    && previous.is_some_and(|previous: char| previous.is_ascii_alphanumeric())
+                    && next.is_some_and(|next: char| next.is_ascii_alphanumeric());
+                if character == closer && !apostrophe {
+                    let end = range.start + offset;
+                    if start < end {
+                        quoted.push(start..end);
+                    }
+                    open = None;
+                }
+            } else {
+                let closer = match character {
+                    '“' => Some('”'),
+                    '「' => Some('」'),
+                    '『' => Some('』'),
+                    '"' => Some('"'),
+                    '\'' => {
+                        if previous.is_some_and(|previous: char| previous.is_ascii_alphanumeric()) {
+                            None
+                        } else {
+                            Some('\'')
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(closer) = closer {
+                    open = Some((closer, range.start + offset + character.len_utf8()));
+                }
+            }
+            previous = Some(character);
+        }
+    }
+    quoted
+}
+
+fn merge_ranges(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    ranges.retain(|range| range.start < range.end);
+    ranges.sort_by_key(|range| range.start);
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for range in ranges {
+        if let Some(last) = merged.last_mut()
+            && range.start <= last.end
+        {
+            last.end = last.end.max(range.end);
+        } else {
+            merged.push(range);
+        }
+    }
+    merged
+}
+
+fn range_overlaps(ranges: &[Range<usize>], start: usize, end: usize) -> bool {
+    let index = ranges.partition_point(|range| range.end <= start);
+    ranges
+        .get(index)
+        .is_some_and(|range| range.start < end)
+}
+
+fn range_inside_quotes(quoted: &[Range<usize>], range: &Range<usize>) -> bool {
+    quoted
+        .iter()
+        .any(|quoted_range| quoted_range.start <= range.start && range.end <= quoted_range.end)
+}
+
+fn is_ascii_word_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '_'
+}
+
+fn whole_name_boundary(text: &str, start: usize, end: usize, name: &str) -> bool {
+    let left_bounded = name.chars().next().is_none_or(|character| {
+        !is_ascii_word_character(character)
+            || !text
+                .get(..start)
+                .and_then(|prefix| prefix.chars().next_back())
+                .is_some_and(is_ascii_word_character)
+    });
+    let right_bounded = name.chars().next_back().is_none_or(|character| {
+        !is_ascii_word_character(character)
+            || !text
+                .get(end..)
+                .and_then(|suffix| suffix.chars().next())
+                .is_some_and(is_ascii_word_character)
+    });
+    left_bounded && right_bounded
+}
+
+fn character_display_names_in_scope(
+    snapshot: &SemanticSnapshot,
+    scope: &SymbolScope,
+) -> Vec<String> {
+    let mut roots = BTreeSet::new();
+    for row in snapshot.symbols() {
+        if row.category() == SymbolCategory::Entity && row.members().is_empty() {
+            roots.insert(row.root().clone());
+        }
+    }
+    let mut names = BTreeSet::new();
+    for root in roots {
+        let Ok(row) = resolve_root_row(snapshot, scope, &root) else {
+            continue;
+        };
+        if row.category() == SymbolCategory::Entity
+            && row.entity_kind() == Some(EntityKind::Character)
+        {
+            let name = row.display_name();
+            if name.chars().count() >= 2 {
+                names.insert(name.to_owned());
+            }
+        }
+    }
+    names
+        .into_iter()
+        .take(MAX_CHARACTER_NAMES_CHECKED)
+        .collect()
+}
+
+fn character_name_occurrences(
+    text: &str,
+    literal_ranges: &[Range<usize>],
+    blocked: &[Range<usize>],
+    name: &str,
+) -> Vec<Range<usize>> {
+    let mut occurrences = Vec::new();
+    for literal_range in literal_ranges {
+        let Some(slice) = text.get(literal_range.clone()) else {
+            continue;
+        };
+        for (offset, _) in slice.match_indices(name) {
+            let start = literal_range.start + offset;
+            let end = start + name.len();
+            if range_overlaps(blocked, start, end) {
+                continue;
+            }
+            if !whole_name_boundary(text, start, end, name) {
+                continue;
+            }
+            occurrences.push(start..end);
+        }
+    }
+    occurrences
+}
+
+fn plain_character_name_warnings(
+    text: &str,
+    literal_ranges: &[Range<usize>],
+    blocked: &[Range<usize>],
+    names: &[String],
+    revision: &str,
+) -> Vec<Diagnostic> {
+    let mut ordered: Vec<&String> = names.iter().collect();
+    ordered.sort_by_key(|name| std::cmp::Reverse(name.chars().count()));
+    let mut protected: Vec<Range<usize>> = Vec::new();
+    let mut selected: BTreeMap<String, Range<usize>> = BTreeMap::new();
+    let mut cursor = 0;
+    while cursor < ordered.len() {
+        let length = ordered[cursor].chars().count();
+        let mut end = cursor;
+        let mut group = Vec::new();
+        while end < ordered.len() && ordered[end].chars().count() == length {
+            let name = ordered[end].as_str();
+            let occurrences = character_name_occurrences(text, literal_ranges, blocked, name);
+            if let Some(range) = occurrences.iter().find(|range| {
+                !protected
+                    .iter()
+                    .any(|outer| outer.start <= range.start && range.end <= outer.end)
+            }) {
+                selected.insert(name.to_owned(), range.clone());
+            }
+            group.push(occurrences);
+            end += 1;
+        }
+        for occurrences in group {
+            protected.extend(occurrences);
+        }
+        cursor = end;
+    }
+    names
+        .iter()
+        .filter_map(|name| {
+            let range = selected.get(name)?.clone();
+            Some(
+                Diagnostic::new(
+                    DiagnosticCode::PROMPT_CHARACTER_NAME,
+                    Severity::Warning,
+                    range,
+                    revision.to_owned(),
+                )
+                .with_value(name.clone()),
+            )
+        })
+        .collect()
+}
+
 pub fn compile(
     snapshot: &SemanticSnapshot,
     node: &SymbolId,
@@ -6666,6 +6991,26 @@ fn compile_with_prompt(
     let prompt_ranges = prompt_input.literal_ranges.clone();
     let literal_text = prompt_input.text.as_str();
     let decode_xml = prompt_input.decode_xml;
+    let image_or_video = matches!(kind, GenerationKind::Image | GenerationKind::Video);
+    let prompt_quoted = if image_or_video {
+        quoted_prompt_ranges(literal_text, &prompt_ranges)
+    } else {
+        Vec::new()
+    };
+    if image_or_video && !prompt_ranges.is_empty() {
+        let mut blocked = prompt_quoted.clone();
+        blocked.extend(prompt_usages.iter().map(|usage| usage.range.clone()));
+        let blocked = merge_ranges(blocked);
+        let names = character_display_names_in_scope(snapshot, row.scope());
+        diagnostics.extend(plain_character_name_warnings(
+            literal_text,
+            &prompt_ranges,
+            &blocked,
+            &names,
+            &revision,
+        ));
+    }
+    let mut character_fallback_warned: BTreeSet<String> = BTreeSet::new();
     let mut literal_cursor = prompt_ranges.first().map(|range| range.start).unwrap_or(0);
     for (index, (usage, resolved)) in prompt_usages.iter().zip(prompt_resolved).enumerate() {
         if !prompt_ranges.is_empty() {
@@ -6705,31 +7050,19 @@ fn compile_with_prompt(
             }
         }
         let selector = usage.target.selector();
-        let dedupe_bare_text = selector.is_none()
-            && matches!(
-                resolved.category(),
-                SymbolCategory::Entity
-                    | SymbolCategory::Variant
-                    | SymbolCategory::Document
-                    | SymbolCategory::Section
-            );
-        if dedupe_bare_text && !seen.insert(resolved.address().to_owned()) {
-            fragments.push(CompiledFragment::Text(resolved.display_name().to_owned()));
-            continue;
-        }
-        if let Some(media) = resolved.media() {
-            validate_frame_media(
-                snapshot,
-                facts,
-                media,
-                &mut requests,
-                &mut diagnostics,
-                usage
-                    .segments
-                    .selector
-                    .clone()
-                    .unwrap_or_else(|| usage.range.clone()),
-                &revision,
+        if image_or_video
+            && resolved.entity_kind() == Some(EntityKind::Character)
+            && selector == Some(SelectorValue::Name)
+            && !range_inside_quotes(&prompt_quoted, &usage.range)
+        {
+            diagnostics.push(
+                Diagnostic::new(
+                    DiagnosticCode::PROMPT_CHARACTER_NAME,
+                    Severity::Warning,
+                    usage.range.clone(),
+                    revision.clone(),
+                )
+                .with_value(resolved.display_name().to_owned()),
             );
         }
         let suppress_implicit_visual = selector.is_none()
@@ -6752,6 +7085,62 @@ fn compile_with_prompt(
                 | SymbolCategory::TimeMarker
                 | SymbolCategory::Project => false,
             };
+        let dedupe_bare_text = selector.is_none()
+            && matches!(
+                resolved.category(),
+                SymbolCategory::Entity
+                    | SymbolCategory::Variant
+                    | SymbolCategory::Document
+                    | SymbolCategory::Section
+            );
+        if dedupe_bare_text && !seen.insert(resolved.address().to_owned()) {
+            if image_or_video && resolved.entity_kind() == Some(EntityKind::Character) {
+                if let Some(description) = resolved
+                    .description()
+                    .filter(|description| !description.is_empty())
+                {
+                    fragments.push(CompiledFragment::Text(description.to_owned()));
+                } else if !character_visual_marker_expected(
+                    &resolved,
+                    &consumer,
+                    schema,
+                    suppress_implicit_visual,
+                ) {
+                    fragments.push(CompiledFragment::Text(resolved.display_name().to_owned()));
+                    if !range_inside_quotes(&prompt_quoted, &usage.range)
+                        && character_fallback_warned.insert(resolved.address().to_owned())
+                    {
+                        diagnostics.push(
+                            Diagnostic::new(
+                                DiagnosticCode::PROMPT_CHARACTER_NAME,
+                                Severity::Warning,
+                                usage.range.clone(),
+                                revision.clone(),
+                            )
+                            .with_value(resolved.display_name().to_owned()),
+                        );
+                    }
+                }
+            } else {
+                fragments.push(CompiledFragment::Text(resolved.display_name().to_owned()));
+            }
+            continue;
+        }
+        if let Some(media) = resolved.media() {
+            validate_frame_media(
+                snapshot,
+                facts,
+                media,
+                &mut requests,
+                &mut diagnostics,
+                usage
+                    .segments
+                    .selector
+                    .clone()
+                    .unwrap_or_else(|| usage.range.clone()),
+                &revision,
+            );
+        }
         let effect = reference_effect_with_mode(
             &resolved,
             &usage.target,
@@ -6761,6 +7150,14 @@ fn compile_with_prompt(
             suppress_implicit_visual,
         );
         for diagnostic in &effect.diagnostics {
+            if diagnostic.code() == DiagnosticCode::PROMPT_CHARACTER_NAME {
+                if image_or_video && range_inside_quotes(&prompt_quoted, &usage.range) {
+                    continue;
+                }
+                if !character_fallback_warned.insert(resolved.address().to_owned()) {
+                    continue;
+                }
+            }
             diagnostics.push(diagnostic.clone().with_range(usage.range.clone()));
         }
         parameters.extend(effect.parameters.iter().cloned());

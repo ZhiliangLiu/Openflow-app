@@ -9,6 +9,7 @@ Prompt templates and slots for asset images (character sheets, scene images, pro
 | Style | Start the prompt with the semantic style reference — `@{<style-id>}`, or `@{<style-id>/<variant>}` for an image-type variant — that this image needs ([style selection](#style-selection-by-image-type)); the compiler expands the style entity's description and binds its style image when available. Never paste the style text or use a canvas style node. When a file holds several images, every image repeats its own semantic reference, and do not write "same as above" |
 | Placeholders | `{…}` is required; for lines marked "fill only when there is a real reference", delete the entire line when there is no reference |
 | References | Semantic `@{...}` references to Library entities, variants, or same-canvas nodes; never documents or document sections. Write only references that actually exist. Never hand-write model-native markers |
+| Wording | Literal visual language only: describe shape, proportion, colour, material, texture, light and surface; no metaphors, similes, idioms, chengyu or literary epithets, and a noun appears only when that object belongs in the frame. Replace abstract quality words with concrete light, lens or material choices. See the image-prompting literal visual language table |
 | Generation parameters | Model, ratio, and resolution are set on the platform; choose reference mode according to actual capability |
 | Text and annotations | Apart from actual text or patterns the story needs to keep, write no explanatory text, watermarks, or dimension annotations |
 | Numbers in the image | Write phone numbers, license plates, house numbers, building numbers, and tracking numbers according to the story, in the same form as the asset table and script |
@@ -45,7 +46,7 @@ Prefer confirmed layouts and old images that are good enough. Multiple views alw
 ## 3. Character reference sheet
 
 ```text
-{style reference}Character reference sheet, the same character as {name, identity or species, age or growth stage}.
+{style reference}Character reference sheet, the same character as {identity or species, age or growth stage, build}.
 Appearance anchors: {outline, build, head features, skin or fur, color scheme, clothing and necessary identifying objects}.
 Arranged horizontally in one frame: head close-up, front full body, right-side 90° full body, back full body.
 Identity and state consistent across views, full-body scale consistent, {applicable body structure} fully preserved, no cropping, no overlap.
@@ -56,7 +57,7 @@ Preserve confirmed clothing, emblems and any necessary text or patterns; no stor
 
 | No. | Slot | Content |
 |---|---|---|
-| 1 | Style + identity | Style reference (`@{<style-id>}` or variant); name, identity or species, age or growth stage |
+| 1 | Style + identity | Style reference (`@{<style-id>}` or variant); identity or species, age or growth stage, build (no character name) |
 | 2 | Appearance anchors | Outline, build, head features, skin or fur, color scheme, clothing, necessary identifying objects |
 | 3 | Layout | Four views arranged horizontally |
 | 4 | Consistency | Consistent identity and state, consistent full-body scale, complete body structure, no cropping or overlap |
