@@ -5,10 +5,10 @@ Deliver something one person can follow and reproduce. Criterion: turn off the n
 ## Applies / does not apply
 
 - Applies: software operations, handcrafts, repair, makeup, cooking, equipment use, movement essentials; content with a clear start and end where "whether it was done" can be verified.
-- Not applicable: explaining principles and mechanisms → `scienceExplainer.md`; systematic courses with class hours, chapters, and assignments → `courseVideo.md`; pure display of the finished product → `ecommerceAds/productVideo.md`; recording a process without teaching reproduction → `documentariesAndEvents/processDocumentary.md`; sports movement instruction → `sportsAndEvents/sportsTutorial.md`.
+- Does not apply: explaining principles and mechanisms → `scienceExplainer.md`; systematic courses with class hours, chapters, and assignments → `courseVideo.md`; pure display of the finished product → `../ecommerceAds/productVideo.md`; recording a process without teaching reproduction → `../documentariesAndEvents/processDocumentary.md`; sports movement instruction → `../sportsAndEvents/sportsTutorial.md`.
 - Premise: define the finished product first—what it looks like when done, and what to use to judge that it is done. If this is unclear, all following steps have no acceptance criteria.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. What can they make after learning it—change a faucet yourself, or brew a stable cup of pour-over? — the finished product defines step boundaries.
 2. What do they have on hand, and what are they missing? — decides whether to add a preparation list and alternatives.
@@ -29,10 +29,10 @@ Conservative defaults if unanswered: one verifiable finished product, overhead h
 ## AI-generation specifics and pitfalls
 
 - Software tutorials use real screen recording as the mainline and do not generate interfaces. Physical tutorials use live action as the mainline when available, with generation filling in schematics and hard-to-film angles.
-- Reference sheets cover the same pair of hands/cuffs, a work surface and overhead version, key tools, before/during/after material states, the finished product, and a wrong-way variant matching the correct composition; keep them consistent across the shoot because a changed hand, tool or surface breaks continuity. Light the work surface evenly so the operation area stays visible.
+- Keep the hands, work surface, tools, material states, product, and wrong-way variant consistent across the shoot because a changed hand, tool or surface breaks continuity. Light the work surface evenly so the operation area stays visible.
 - One camera per step, mostly fixed; for overhead shots fix the height and which side of the frame the hand enters from, and write the hand's starting position and leaving direction so the hand does not appear and disappear.
 - Pitfalls: viewers get stuck at step 3 because the author thought it was obvious—add the intermediate action, split the step, and add "how to know it is right"; work surface jumps because there is no sheet or base colour changes—make and fix it within one episode; all steps correct but result differs because temperature/force/model were omitted—put implicit conditions in subtitles; accident from no warning—give advance warning + wrong-way demonstration + recovery; tool changes to a different one because pickups grabbed another—fix model and colour in the sheet and use the same one; viewers buy the wrong accessory because no model/size was given—state model, size, and how to check them in the preparation list.
 
 ## Assets and reference sheets
 
-Required references are the hands/operator sheet (hands and forearms only is fine, same cuffs), the workbench/work-surface sheet with a separate overhead version, key tool sheets, material before/during/after variant sheets, the finished product, and a wrong-way demonstration variant matching the correct composition. Real footage is used for software screen recording (never generated interfaces) and for physical tutorials when the object is available; generated material fills only schematics and hard-to-film angles, never the software UI, the real tool, or a substitute for the verified finished result.
+Required references are the hands/operator sheet (hands and forearms only is fine, same cuffs), the workbench/work-surface sheet with a separate overhead version, key tool sheets, material before/during/after variant sheets, the finished product, and a wrong-way demonstration variant matching the correct composition. Real footage is used for software screen recording and for physical tutorials when the object is available; generated material fills only schematics and hard-to-film angles.

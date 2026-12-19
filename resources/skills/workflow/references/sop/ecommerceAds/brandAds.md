@@ -5,10 +5,10 @@ What is being sold is one line that can be repeated and one image that can be re
 ## Applies / does not apply
 
 - Applies: brand image films, TVCs and media versions, launch films, anniversary or annual theme films, and campaign series needing a unified visual language.
-- Does not apply: media assets judged on a single conversion → `feedAds.md`; explaining specifications and usage → `productVideo.md`; a real person persuading the camera to buy → `salesPitch.md`; company introduction and investment promotion → `promotionalVideos/companyPromo.md`.
+- Does not apply: media assets judged on a single conversion → `feedAds.md`; explaining specifications and usage → `productVideo.md`; a real person persuading the camera to buy → `salesPitch.md`; company introduction and investment promotion → `../promotionalVideos/companyPromo.md`.
 - Precondition: does the brand have a VI (logo usage, standard colours, typefaces, slogan rules)? If yes, follow the VI; if not, define one first and have the brand approve it. The VI is what lets memory points accumulate.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. Which one line should people remember? — one line only; more than one means none.
 2. Which one image should people remember—a person, an action, or a scene? — supplies a repeatable visual motif.
@@ -36,4 +36,4 @@ Conservative defaults if unanswered: a 30-second main film + 15-second short ver
 
 ## Assets and reference sheets
 
-Required references are the brand VI graphic standards (logo forms, standard colours, typefaces, slogan layout), a product sheet consistent with the real product, and a location/scene sheet for the brand world—reused across campaign films; a recurring character/mascot gets a sheet only for campaign films, and key props may need sheets. Real ownership stays with the brand assets, logo, end-card typography, and product identity; generated sections are limited to the brand world and dramatised scenes, while logo, end-card text, and bitmap branding are never generated, and the product's real colour and form are never altered.
+Required references are the brand VI graphic standards (logo forms, standard colours, typefaces, slogan layout), a product sheet consistent with the real product, and a location/scene sheet for the brand world—reused across campaign films; a recurring character/mascot gets a sheet only for campaign films, and key props may need sheets. The product's real colour and form are never altered.

@@ -1,11 +1,12 @@
 # Fan support
 
-Criterion: **one slogan, a few fan moments, one collective burst, and the emotion holds after watching.** You can make fan support without match footage through fan-made illustrations, stand footage, selfies, spoken memories, slogans and chants. Test: **are the protagonists the people in the stands and that slogan?** If yes, this file; if match rounds dominate, go to `eventHighlights.md`. Short version about 30 seconds; long version 90–180 seconds.
+Criterion: one slogan, a few fan moments, one collective burst, and the emotion holds after watching. You can make fan support without match footage through fan-made illustrations, stand footage, selfies, spoken memories, slogans and chants. Test: are the protagonists the people in the stands and that slogan? If yes, this file; if match rounds dominate, go to `eventHighlights.md`. Short version about 30 seconds; long version 90–180 seconds.
 
 ## Applies / does not apply
 
 - Applies: pre-match support, post-match thanks, player birthdays and farewells, stand culture, fan group recruitment, away-trip records.
 - Does not apply: event result recaps → `eventHighlights.md`; pre-match information previews → `eventPreview.md`.
+
 ## Must ask before starting
 
 1. Who is being supported: the team, a certain player, or the fan group itself? — determines the main visual and the form of address.
@@ -17,9 +18,10 @@ If there is no answer, use the 30-second short version with landing point "passi
 
 ## What makes it work
 
-- Beats: **Emotion first → Who we are → Memory points → Collective shot → One-line landing.** Emotion first sets the tone with one shot—stands, rain, a scarf, empty ground—with no title sequence; Who we are says which city, team and group, with one slogan or place name; Memory points give fan moments such as the hug after a goal, away trips, an old fan or a child; Collective shot raises chanting, drums and flags together as the emotional peak; One-line landing gives the slogan, a date or "see you at the next match", holds, no fade-out. The short, 120-second baseline and longer versions use the same beats with more or fewer memory points.
+- Beats: Emotion first → Who we are → Memory points → Collective shot → One-line landing. Emotion first sets the tone with one shot—stands, rain, a scarf, empty ground—with no title sequence; Who we are says which city, team and group, with one slogan or place name; Memory points give fan moments such as the hug after a goal, away trips, an old fan or a child; Collective shot raises chanting, drums and flags together as the emotional peak; One-line landing gives the slogan, a date or "see you at the next match", holds, no fade-out. The short, 120-second baseline and longer versions use the same beats with more or fewer memory points.
 - Hard constraints: one film chants only one slogan; the peak goes to the collective shot, with one beat of quiet before and after; do not attack the opponent or start fights; one emotional landing point.
 - Pitfalls: emotion pinned the whole time so nothing remains after watching → give the peak to the collective shot and leave quiet before and after; the chant is covered by the score → push the score down during the chant, keeping on-site audio as the main track; the player's face "looks almost right but not right" → delete it and use a back, silhouette or distant shot.
+- Shared writing, reference-sheet, shot, lighting, prompt and sound rules follow [script and voice-over](../../methods/scriptsAndNarration.md), [asset design](../../methods/assetDesign.md), [shot design](../../methods/shotDesign.md), [light and color](../../methods/lightingAndColor.md), [prompt writing](../../methods/promptWriting.md) and [sound](../../methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 
@@ -30,4 +32,4 @@ If there is no answer, use the 30-second short version with landing point "passi
 
 ## Assets and reference sheets
 
-No character sheets are made; the assets are the slogan caption card, date end card and subtitle template, plus stand and away-trip photos/video, fan selfies, logos and chant audio. Stand and away-trip material, fan selfies and fan voices are real footage; slogan lettering and group logo are composited in post and never generated; generation only supplies atmosphere shots and never real players' faces.
+The assets are the slogan caption card, date end card and subtitle template, plus stand and away-trip photos/video, fan selfies, logos and chant audio. Stand and away-trip material, fan selfies and fan voices are real footage.

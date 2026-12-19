@@ -5,10 +5,10 @@ Deliver one thing changing from state A to state B, with visible steps between�
 ## Applies / does not apply
 
 - Applies: a clear state A and state B with filmable in-between steps whose changes can be verified on screen; a 30–90 second fast version or a 3–8 minute full version.
-- Does not apply: telling one person's story → `personalDocumentary.md`; only selling points → `ecommerceAds/productVideo.md`; a pure concept with no filmable process → `educationalVideos/scienceExplainer.md`; people need to follow along → `educationalVideos/skillTutorial.md`; cooking → `foodAndLifestyle/cookingVideo.md`.
+- Does not apply: telling one person's story → `personalDocumentary.md`; only selling points → `../ecommerceAds/productVideo.md`; a pure concept with no filmable process → `../educationalVideos/scienceExplainer.md`; people need to follow along → `../educationalVideos/skillTutorial.md`; cooking → `../foodAndLifestyle/cookingVideo.md`.
 - Precondition: state A and state B each need a real-object photo. Do not start without the end-state photo—if the end is unclear, the steps have no criterion.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. What do the start and end look like? Give one photo or one sentence each. — defines the two states and the criterion for every step.
 2. How many steps are in between, and which is most likely to go wrong? — sets time allocation and the hard part that must stay.
@@ -29,9 +29,9 @@ Conservative defaults if unanswered: a 3–8 minute full version then a 60-secon
 ## AI-generation specifics and pitfalls
 
 - The real process is always live action; generation only fills angles that cannot be filmed—macro, cross-section, internal structure, principle animation—and each is marked "illustrative". A generated image cannot prove the real process happened, and accelerating a dangerous step hides the safety rule it should show.
-- Reference sheets cover the same object before and after, the workbench main view, recurring tools, the same pair of hands/gloves, and protective gear. Keep hands and tools consistent across the shoot because a changed pair reads as a different build; before and after are two states of one object, not two different objects.
+- Keep hands, tools, and surfaces consistent across the shoot because a changed pair reads as a different build; before and after are two states of one object, not two different objects.
 - Pitfalls: laying steps out flat with no focus (find the step likely to fail and compress the rest); fixed camera the whole time like CCTV (add handheld close-ups as insert cuts); mismatched comparison angles (lock the camera or pan across the same position); only ambience and no tool sound (record key sounds separately); no "so what" at the end (close on a use or the total time); speed-ups hiding key steps (keep key steps at normal speed and compress only waiting and repetition); time-lapse flickering from changing daylight (use fixed artificial light); finished object not looking like the start (shoot start and end at the same camera position and background).
 
 ## Assets and reference sheets
 
-Reference sheets are the before/after variant sheets of the same object, the workbench main view, recurring tools, the same pair of hands/gloves, and protective gear; the time-lapse setup is a fixed camera and fixed light. Real footage is the actual process—time-lapse and handheld close-ups—and generation is only for unfilmable macro, cross-section, internal-structure, or principle-illustration angles, marked illustrative; the real process and its safety steps are never generated.
+Reference sheets are the before/after variant sheets of the same object, the workbench main view, recurring tools, the same pair of hands/gloves, and protective gear; the time-lapse setup is a fixed camera and fixed light. Real footage is the actual process—time-lapse and handheld close-ups; the real process and its safety steps are never generated.

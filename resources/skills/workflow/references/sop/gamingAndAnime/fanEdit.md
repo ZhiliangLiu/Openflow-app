@@ -5,10 +5,10 @@ Use someone else's images to say your own thing. There is only one thesis, and t
 ## Applies / does not apply
 
 - Applies: re-editing existing works (game PVs, CG, gameplay, animation, film and TV, official material): beat-synced edits, thematic and character-focused mashups, plot reconstruction, stunts, AMVs; vertical 15–90 seconds, horizontal 1–3 minutes.
-- Not applicable: official material → `gamePromo.md`; your own gameplay → `gameplayEdit.md`; original characters as the main subject → `characterShort.md`; explaining a work clearly → `educationalVideos/filmCommentary.md`; pure re-uploads or full-length clips → do not make.
+- Does not apply: official material → `gamePromo.md`; your own gameplay → `gameplayEdit.md`; original characters as the main subject → `characterShort.md`; explaining a work clearly → `../educationalVideos/filmCommentary.md`; pure re-uploads or full-length clips → do not make.
 - The main line is editing; generation only fills transitions, illustrative parts, and personal expression.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. What is this film's thesis—a character, a relationship, or an emotion? — only one per film.
 2. What original or official footage do you have? — determines how densely you can cut and what can be quoted.
@@ -29,9 +29,9 @@ Conservative defaults if unanswered: vertical 60 seconds. State they can be over
 ## AI-generation specifics and pitfalls
 
 - No asset sheets are made; sort material into buckets by character and emotion, and keep a material library named by source, character, and emotion with source and duration recorded for each segment. Note the music tempo and section beats, plus accents/transition sounds.
-- When generated pick-up shots are used for transitions or illustration, align them with the original's colour tone and rhythm so they do not break the source look; write prompts only for these added transitions and illustrative shots, with a beat map against the tempo marking each segment's duration. Original quoted footage is used as-is.
+- When generated pick-up shots are used for transitions or illustration, align them with the original's colour tone and rhythm so they do not break the source look; write prompts only for these added transitions and illustrative shots, with a beat map against the tempo marking each segment's duration. Original quoted footage is used as-is; never pass a generated clip off as original footage.
 - Subtitle template keeps lines short and readable. Rough arrangement → beat sync → speed changes → transitions; replace weak shots directly instead of forcing them in. Music leads; sound effects punctuate the theme.
 
 ## Assets and reference sheets
 
-There are no reference sheets; the working references are the named material library (source/character/emotion with durations), the song's tempo and section beat notes, a short subtitle template, and optional accent sound effects. Real material is the existing game, animation, or film footage quoted as-is; generation is limited to added transitions, illustrative shots, and personal-expression pickups matched to the original's tone and rhythm—never a re-upload of the source work, never a generated clip passed off as original footage, and never a replacement for the thesis-driven edit.
+There are no reference sheets; the working references are the named material library (source/character/emotion with durations), the song's tempo and section beat notes, a short subtitle template, and optional accent sound effects.

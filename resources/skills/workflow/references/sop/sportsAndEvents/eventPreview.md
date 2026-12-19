@@ -1,11 +1,12 @@
 # Event preview
 
-Test: **muted, looking only at the text on the picture, can you say "who plays whom, on what date and at what time, where to watch"?** Missing any of the three makes it a useless film. A trailer hides the ending; an event preview hides what has not happened yet and may still change—tendencies, lineups, injuries, results—so it needs one extra step: what to give, what to hide, and how to label "this is a prediction". Short version about 30 seconds, long version about 60 seconds.
+Test: muted, looking only at the text on the picture, can you say "who plays whom, on what date and at what time, where to watch"? Missing any of the three makes it a useless film. A trailer hides the ending; an event preview hides what has not happened yet and may still change—tendencies, lineups, injuries, results—so it needs one extra step: what to give, what to hide, and how to label "this is a prediction". Short version about 30 seconds, long version about 60 seconds.
 
 ## Applies / does not apply
 
 - Applies: single-match previews 1–7 days before the match, series and league round previews, ticket sales and registration, weekly event previews.
-- Does not apply: post-match recaps → `eventHighlights.md`; fan-emotion-oriented → `fanSupport.md`; on-site opening films → `documentariesAndEvents/eventOpening.md`; film and series trailers → `musicAndMotion/trailer.md`.
+- Does not apply: post-match recaps → `eventHighlights.md`; fan-emotion-oriented → `fanSupport.md`; on-site opening films → `../documentariesAndEvents/eventOpening.md`; film and series trailers → `../musicAndMotion/trailer.md`.
+
 ## Must ask before starting
 
 1. Are the time, place and way to watch fixed? Could the date change? — if the date may change, first make only a "to be determined" version.
@@ -17,10 +18,11 @@ If there is no answer, use the 30-second short version, give only confirmed info
 
 ## What makes it work
 
-- Beats: **Lead-in → Matchup background → Highlights to watch → Schedule and bracket → One-question ending.** Lead-in gives one action or confrontation with one question and no station logo; Matchup background gives who plays whom, competition and stage; Highlights gives a few points to watch, each with clip evidence; Schedule and bracket gives time, place, how to watch and the advancement path, and must be replaceable; One-question ending throws out a concrete question and does not answer it.
-- **Schedules change every day**: make the matchup card, schedule graphic and end card replaceable layers so a date change swaps text instead of redoing everything. The matchup or time appears at frame 0, with no station logo animation; the end card holds long enough to read.
+- Beats: Lead-in → Matchup background → Highlights to watch → Schedule and bracket → One-question ending. Lead-in gives one action or confrontation with one question and no station logo; Matchup background gives who plays whom, competition and stage; Highlights gives a few points to watch, each with clip evidence; Schedule and bracket gives time, place, how to watch and the advancement path, and must be replaceable; One-question ending throws out a concrete question and does not answer it.
+- Schedules change every day: make the matchup card, schedule graphic and end card replaceable layers so a date change swaps text instead of redoing everything. The matchup or time appears at frame 0, with no station logo animation; the end card holds long enough to read.
 - Hard constraints: information in three layers—must know (time, matchup, entry), bonus (form, head-to-head, already-public injuries), do not want (data dumps, long quotes, unconfirmed rumors); only ask questions, do not conclude ("can this defense survive the playoffs" is fine, "they will definitely lose" is not); fast cuts for scoring streaks, and enough time to read the bracket and data comparisons; readable without sound.
 - Pitfalls: wrote the result in → change to a question; wrong date or kickoff time → verify through official channels; turned into highlights → delete shots that do not support the highlights; information outdated → put an updated date on the end card and keep the match layers replaceable; 30-second version stuffed with three highlights → keep fewer for 30 seconds; team names on the matchup card use abbreviations → use official full names, abbreviations only in the voice-over; schedule changed after publishing and nobody handled it → write an owner for every item in the information table and replace the layer on the day of change; injury rumors treated as highlights → do not say what is unconfirmed, leave the question to the match.
+- Shared writing, shot, prompt and sound rules follow [story and screenwriting](../../methods/storyDevelopment.md), [script and voice-over](../../methods/scriptsAndNarration.md), [shot design](../../methods/shotDesign.md), [prompt writing](../../methods/promptWriting.md) and [sound](../../methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 
@@ -30,4 +32,4 @@ If there is no answer, use the 30-second short version, give only confirmed info
 
 ## Assets and reference sheets
 
-The required references are the information list (verification date and owner for every changeable item), replaceable matchup-card, schedule-graphic and end-card layers, and available vector or self-made neutral team crests plus matching past footage. Match footage and player images are real; generation only fills atmosphere, transitions and data-bar backgrounds, never match pictures, players' faces, team crests or unconfirmed rumors.
+The required references are the information list (verification date and owner for every changeable item), replaceable matchup-card, schedule-graphic and end-card layers, and available vector or self-made neutral team crests plus matching past footage. Match footage and player images are real.

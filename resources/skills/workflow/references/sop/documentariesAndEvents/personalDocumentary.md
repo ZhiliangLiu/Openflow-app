@@ -5,10 +5,10 @@ Deliver one real person and one thing that really happened or is happening, buil
 ## Applies / does not apply
 
 - Applies: a real person's situation, actions, and cost when interviews + following + archival material can capture and verify them; a 3–5 minute social media version or an 8–15 minute full version.
-- Does not apply: fictional characters → `shortDrama/`; corporate image films → `promotionalVideos/companyPromo.md`; recording only changes to an object → `processDocumentary.md`; two people talking as the main subject → `educationalVideos/interviewPodcast.md`.
+- Does not apply: fictional characters → `../shortDrama/portraitDrama.md`; corporate image films → `../promotionalVideos/companyPromo.md`; recording only changes to an object → `processDocumentary.md`; two people talking as the main subject → `../educationalVideos/interviewPodcast.md`.
 - Precondition: can that event still be filmed? If yes, it is documentary; if not, it is oral history plus reconstruction. The two approaches are different.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. Who is this person, and why film them? Do not accept "they are inspiring"; ask for one concrete event. — decides the film's core.
 2. What are they stuck on right now—can't get it, can't keep it, or ran out of time? — decides what the "situation" section films.
@@ -28,7 +28,7 @@ Conservative defaults if unanswered: a 5-minute short version, two-camera interv
 
 ## AI-generation specifics and pitfalls
 
-- The person is real footage only and never generated—a generated face cannot stand for the real person—and gets no character sheet, because a sheet pushes the work toward acting. Real people do not enter the generation pool.
+- The person is real footage only and never generated—a generated face cannot stand for the real person—and gets no character sheet, because a sheet pushes the work toward acting.
 - Reconstruction is only for the past that cannot be filmed and is labelled "reconstruction" each time. Keep IDs, news footage, and chat logs as real material or omit them, because a generated document looks real and fabricates evidence; do not stage key facts. Reconstruction films only objects, hands, and back views—a generated face could be mistaken for a real person.
 - For reconstruction prompts write only space, opening state, viewpoint, action, light, and sound; the more detailed the character and performance, the more staged it looks, and lines like "must be real" produce no image. Location and key-object sheets are made only when reconstruction needs them, reusing the same location sheet across scenes.
 - Every number, title, and position has a source; the interviewee checks key facts. Dialect subtitles are reviewed by a native speaker. Timeline is ordered by the fact table's time, not by what looks good.
@@ -36,4 +36,4 @@ Conservative defaults if unanswered: a 5-minute short version, two-camera interv
 
 ## Assets and reference sheets
 
-Required references are a fact table (event, time, place, number, title, position, source) and a shooting/question list; location and key-object sheets are made only for reconstruction, and there is never a character sheet for the real person. Real footage is the main body—two-camera interview, following footage, third parties, archival material with source and shooting time recorded—and generated material is limited to labelled reconstruction of unfilmable past and occasional B-roll; the person, real faces, IDs, news footage, and chat logs are never generated.
+Required references are a fact table (event, time, place, number, title, position, source) and a shooting/question list; location and key-object sheets are made only for reconstruction, and there is never a character sheet for the real person. Real footage is the main body—two-camera interview, following footage, third parties, archival material with source and shooting time recorded—and generated material is limited to labelled reconstruction of unfilmable past and occasional B-roll.

@@ -5,10 +5,10 @@ Deliver the few moments in a day that cannot happen again: the scene is uncontro
 ## Applies / does not apply
 
 - Applies: a full-day wedding record, engagement and return-home visit, anniversary shorts, same-day highlight reels, a full version for elders, a warm-up coming-of-age album, a love-story retrospective.
-- Does not apply: wedding photos (not video); corporate events → `eventOpening.md`; a single person's story → `personalDocumentary.md`; a fictional wedding plot → `shortDrama/`.
+- Does not apply: wedding photos (not video); corporate events → `eventOpening.md`; a single person's story → `personalDocumentary.md`; a fictional wedding plot → `../shortDrama/portraitDrama.md`.
 - Criterion: did every moment in this film really happen? Add fictional plot and performance and it is no longer a documentary.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. What are the times of the day's schedule—makeup, groom arriving to collect the bride, ceremony, toasts, seeing guests off? — anchors the shoot and edit timeline.
 2. Do you want a same-day highlight reel? — if yes, material delivery and cutting must be planned backwards.
@@ -35,4 +35,4 @@ Conservative defaults if unanswered: two camera positions, a 3-minute highlight 
 
 ## Assets and reference sheets
 
-Required references are a schedule with times, places, and the person in charge, an identity and forms-of-address table checked by the couple, and a must-get shot list; location main views are made only if pickup inserts are generated. Real footage covers everything about the couple, families, guests, vows, and actual events, and no sheets are made for people; generated material is only labelled pickup inserts for moments not filmed—marriage certificates, registration books, ring engravings, guest lists, and real people's faces are never generated.
+Required references are a schedule with times, places, and the person in charge, an identity and forms-of-address table checked by the couple, and a must-get shot list; location main views are made only if pickup inserts are generated. Real footage covers everything about the couple, families, guests, vows, and actual events.

@@ -5,10 +5,10 @@ Deliver the one point at which a person is changed during a journey. It is not a
 ## Applies / does not apply
 
 - Applies: a personal or small-group record of one trip, from a weekend to a long journey—city wandering, hiking, road trips, visiting relatives; a 20–60 second social version or a 3–10 minute long version for family.
-- Does not apply: city and scenic-area promotion → `promotionalVideos/cityTourism.md`; a daily-running diary → `foodAndLifestyle/lifestyleVlog.md`; how to do one thing → `processDocumentary.md`; a pure montage of empty shots; commercial sales-style travel footage → `ecommerceAds/`.
+- Does not apply: city and scenic-area promotion → `../promotionalVideos/cityTourism.md`; a daily-running diary → `../foodAndLifestyle/lifestyleVlog.md`; how to do one thing → `processDocumentary.md`; a pure montage of empty shots; commercial sales-style travel footage → `../ecommerceAds/feedAds.md`.
 - The skeleton is the order of places; the landing point is the person.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. In this trip, which second do you remember? Ask for a concrete event, not "the scenery was beautiful". — determines the signature moment and opening.
 2. Was there a change—what were you worried about before leaving, and do you still think about it coming back? — supplies the landing point of the whole film.
@@ -34,4 +34,4 @@ Conservative default if unanswered: 45-second vertical, arranged by day, one ope
 
 ## Assets and reference sheets
 
-Required references are an itinerary and footage log recording location, date, and who is in frame for each clip, plus a graphic spec for location labels and the map; travel companions get no sheet and are shot live only. Real footage is the trip itself and companions; generation is limited to unreachable angles, map animation, transitions, and added empty shots that cannot be filmed—never generate people or events and pass them off as witnessed travel, and never use a map that invents a route.
+Required references are an itinerary and footage log recording location, date, and who is in frame for each clip, plus a graphic spec for location labels and the map; travel companions get no sheet and are shot live only. Real footage is the trip itself and companions.

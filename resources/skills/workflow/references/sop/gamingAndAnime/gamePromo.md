@@ -5,10 +5,10 @@ Do one thing only: make people want to play. Whether the material is real gamepl
 ## Applies / does not apply
 
 - Applies: concept trailers, gameplay trailers, launch trailers, update trailers, in-engine demos; the goal is to make people pre-register, add to a wishlist, download, update, or come back; 15–180 seconds.
-- Does not apply: the process of playing and highlights → `gameplayEdit.md`; only one character → `characterShort.md`; re-cutting existing footage → `fanEdit.md`; selling, lead capture, ad feeds → `ecommerceAds/`.
+- Does not apply: the process of playing and highlights → `gameplayEdit.md`; only one character → `characterShort.md`; re-cutting existing footage → `fanEdit.md`; selling, lead capture, ad feeds → `../ecommerceAds/feedAds.md`.
 - Criterion: after watching, do they know "how this game plays" and "what to do next"? If there is only atmosphere and no action, add the core gameplay and a call to action first. If the game has not a single segment that can be recorded, produce a concept piece first and mark it "not real gameplay".
 
-## Must-ask before starting
+## Must ask before starting
 
 1. Which kind of trailer is this—concept, gameplay demo, launch, update, or a short? — decides ratios, duration, and pacing.
 2. What should they do after watching—pre-register, add to wishlist, download, update, or just remember? — decides the last 5 seconds.
@@ -34,4 +34,4 @@ Conservative defaults if unanswered: a 60-second horizontal launch trailer. Stat
 
 ## Assets and reference sheets
 
-Required references are character sheets and scene master sheets only when filling in CG (aligned with the in-game model, one location per section), a prop sheet only when a close-up shows structure, and vector logo/title-card sources composited in post; real gameplay dominates as captured footage and needs no new sheets. Real material is real gameplay and real title/logo assets; generated material is limited to CG sections and atmosphere shots gameplay cannot capture—never the logo/title drawn by the model, never CG passed off as real gameplay, and never an unconfirmed date or UI left covering the action.
+Required references are character sheets and scene master sheets only when filling in CG (aligned with the in-game model, one location per section), a prop sheet only when a close-up shows structure, and vector logo/title-card sources composited in post; real gameplay dominates as captured footage and needs no new sheets.

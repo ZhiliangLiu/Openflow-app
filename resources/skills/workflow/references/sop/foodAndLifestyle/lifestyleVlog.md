@@ -5,10 +5,10 @@ Do not film "a day"; film one change within that day. The audience is not there 
 ## Applies / does not apply
 
 - Applies: a record of one day or a period of life, the daily life of one person or a family, with one clear turn (mood, relationship, decision, realisation); vertical 60–180 seconds, long version 3–8 minutes.
-- Does not apply: delivering clear information → `educationalVideos/skillTutorial.md`; selling an item → `productUnboxing.md`; the destination is the main subject → `documentariesAndEvents/travelDocumentary.md`; staged plot → `shortDrama/`.
+- Does not apply: delivering clear information → `../educationalVideos/skillTutorial.md`; selling an item → `productUnboxing.md`; the destination is the main subject → `../documentariesAndEvents/travelDocumentary.md`; staged plot → `../shortDrama/portraitDrama.md`.
 - Criterion: is there an event that "was not planned, happened, and changed them"? If not, it is only recorded material; do not edit it yet.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. During this period, which event changed your mood? — that is the turn; if you cannot find one, do not film.
 2. Can this event be filmed with you in it? — if only the environment can be filmed, make a mood piece, do not call it a vlog.
@@ -29,10 +29,10 @@ Conservative defaults if unanswered: vertical 60 seconds, only one turn. State t
 ## AI-generation specifics and pitfalls
 
 - Real events are always filmed; generation only fills B-roll and transitions, and generated shots are recorded separately. Generated material never replaces a real event or creates an event that did not happen, because a generated event would fake the change the film is built on.
-- Records are kept only for recurring people and places; the person stays consistent (same hairstyle, same pair of glasses), and home/frequently visited places stay recognisable, so viewers recognise their own life in the frame. Everyday props are only recurring ones that serve the scene (cup, bag, keys); the B-roll list covers familiar small details (window, shoes, kettle, streetlight, hand actions), not invented plot scenes.
+- The person stays consistent (same hairstyle, same pair of glasses), and home or frequently visited places stay recognisable, so viewers recognise their own life in the frame. Everyday props are only recurring ones that serve the scene (cup, bag, keys); the B-roll list covers familiar small details (window, shoes, kettle, streetlight, hand actions), not invented plot scenes.
 - Write only B-roll and transition prompts, matched to the day's live grade; no plot scene images are made. Music has two sections at most: light for everyday, space for the turn.
 - Pitfalls: laundry list with no selection—define the turn first and cut by "advances / does not advance"; fake re-shooting "how it should have happened"—add only B-roll, never events because it invents what happened; viewers leave in the first 3 seconds because it starts with waking up or a greeting—cut into something already being done; feels like an ad because it starts pitching a product midway—if you must pitch, go to `productUnboxing.md`; a long lyrical narration over the turn—delete it and keep one action and ambient sound.
 
 ## Assets and reference sheets
 
-There are no plot scene images; records cover only recurring people and places, with a B-roll list of familiar everyday details and optional recurring props. Real footage is every actual event and the person's day, with sync sound captured live; generated material is limited to labeled B-roll and transitions matched to the live footage's grade—never real events, never a re-staged moment, and never added story events.
+Records cover only recurring people and places, with a B-roll list of familiar everyday details and optional recurring props. Real footage is every actual event and the person's day, with sync sound captured live.

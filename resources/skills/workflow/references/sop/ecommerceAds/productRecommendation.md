@@ -5,10 +5,10 @@ Make people save it, search for it, or visit the store—not buy on the spot. Th
 ## Applies / does not apply
 
 - Applies: sharing content about skincare, home goods, outfits, storage and office gadgets, tools, and cleaning products.
-- Does not apply: the presenter persuading the camera point by point for an on-the-spot conversion → `salesPitch.md`; a pure product display with no presenter → `productVideo.md`; ad placements → `feedAds.md`; brand tone-setting → `brandAds.md`; an unboxing-centric piece → `foodAndLifestyle/productUnboxing.md`.
+- Does not apply: the presenter persuading the camera point by point for an on-the-spot conversion → `salesPitch.md`; a pure product display with no presenter → `productVideo.md`; ad placements → `feedAds.md`; brand tone-setting → `brandAds.md`; an unboxing-centric piece → `../foodAndLifestyle/productUnboxing.md`.
 - Criterion: does it sound like "a friend talking about something he has used", or like "a product page being read aloud"? If it sounds like a product page, go back and rewrite rather than trying to save it with transitions.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. Is this about a problem, a change, or the feel of using it? — choose one of the three; wanting all three means three videos.
 2. Who would use it and then feel "this is me"? — the more specific the audience, the more the first screen grabs them.
@@ -33,4 +33,4 @@ Conservative defaults if unanswered: 20 seconds, sharing feel, one change per vi
 
 ## Assets and reference sheets
 
-Required material is the real product image set with real packaging text, a real before/after comparison, and live-action supporting evidence; life scenes may be generated for atmosphere, and a recurring on-camera person needs one character reference (same face, nails, cuffs, skin tone) rather than a sheet per clip. Real material covers product appearance, packaging, comparison, and evidence; generated material is only atmosphere and life scenes—never evidence, readings, comparison shots, or altered product colour.
+Required material is the real product image set with real packaging text and a real before/after comparison; life scenes may be generated for atmosphere, and a recurring on-camera person needs one character reference (same face, nails, cuffs, skin tone) rather than a sheet per clip.

@@ -5,10 +5,10 @@ Deliver a structure that can actually be completed: chapter → lesson → knowl
 ## Applies / does not apply
 
 - Applies: systematic courses with lesson planning, MOOCs, corporate training, paid courses, and knowledge transfer needing assignments and quizzes; 5–15 minutes per lesson.
-- Not applicable: a single video explaining one principle → `scienceExplainer.md`; a single video teaching one operation → `skillTutorial.md`; recutting an already-finished livestream → `lectureClips.md`; admissions promotion → `promotionalVideos/`.
+- Does not apply: a single video explaining one principle → `scienceExplainer.md`; a single video teaching one operation → `skillTutorial.md`; recutting an already-finished livestream → `lectureClips.md`; admissions promotion → `../promotionalVideos/recruitmentPromo.md`.
 - Premise: first have one sentence of "what you can do after learning". Without it, chapters get arranged by the textbook table of contents and learners fall behind.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. What can they do after learning—independently make a balance sheet, or pass chapter 2 of an exam? — decides chapter order and the acceptance method.
 2. How long is one lesson, and how many lessons are there? — decides how many knowledge points fit per lesson.
@@ -35,4 +35,4 @@ Conservative defaults if unanswered: 8 minutes per lesson, instructor + slides, 
 
 ## Assets and reference sheets
 
-Required references are frozen slide templates (title position, page number, colour scheme, fonts, diagram language), chart/diagram specs with units, scale, and source on the image, opening/ending motion templates, subtitle style, and an instructor character sheet only for a digital instructor. Real footage covers a real instructor and screen recordings; generated material is limited to a digital instructor, live-action scenery, and illustrative images—slides, diagrams, formulas, and processes are motion graphics and never generated, and no generated image substitutes for the real instructor or real data.
+Required references are frozen slide templates (title position, page number, colour scheme, fonts, diagram language), chart/diagram specs with units, scale, and source on the image, opening/ending motion templates, subtitle style, and an instructor character sheet only for a digital instructor. Real footage covers a real instructor and screen recordings; generated material is limited to a digital instructor, live-action scenery, and illustrative images, never a substitute for the real instructor or real data.

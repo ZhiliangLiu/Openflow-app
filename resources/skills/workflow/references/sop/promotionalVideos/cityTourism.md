@@ -1,11 +1,12 @@
 # City tourism
 
-Get people to come: give a reason to come now, and explain how to get there and what to do on arrival. Test: **after watching, do they know "why go now, what to do there, and how to get there"?** Remembering only "the scenery is beautiful" is not a tourism film. Main film is roughly 2–4 minutes plus vertical cutdowns.
+Get people to come: give a reason to come now, and explain how to get there and what to do on arrival. Test: after watching, do they know "why go now, what to do there, and how to get there"? Remembering only "the scenery is beautiful" is not a tourism film. Main film is roughly 2–4 minutes plus vertical cutdowns.
 
 ## Applies / does not apply
 
 - Applies: image films, seasonal promotion films, festival films and route films for cities, districts, counties, scenic areas and tourism bureaus.
 - Does not apply: investment promotion or industrial parks → `companyPromo.md` (the audience is investors); a single scenic ticket or hotel product → `productPromo.md`; pure aerial scenery or timelapse compilations with no people and no information → viewers will not remember them; rewrite the script first.
+
 ## Must ask before starting
 
 1. Who is it for: the surrounding high-speed-rail circle, the whole country, inbound visitors or local residents? — decides transport information and language.
@@ -17,10 +18,11 @@ If there is no answer, use a 3-minute main film plus a few vertical cutdowns, th
 
 ## What makes it work
 
-- Three-minute beats: **Specific person → Why come now → Experience one: eat → Experience two: see → Experience three: do → City character → How to get here.** Open on a specific person, a line of dialect or one action, never an aerial; give an emotional reason rather than "long history"; each experience names a real place with time, price or booking detail; City character gives one street, night or rhythm that makes the place worth two days; close with transport, best season, discounts and one executable action.
+- Three-minute beats: Specific person → Why come now → Experience one: eat → Experience two: see → Experience three: do → City character → How to get here. Open on a specific person, a line of dialect or one action, never an aerial; give an emotional reason rather than "long history"; each experience names a real place with time, price or booking detail; City character gives one street, night or rhythm that makes the place worth two days; close with transport, best season, discounts and one executable action.
 - Cutdowns each keep one experience point + one action, with a specific person, food or craft in the vertical opening seconds so each clip travels alone. They grow out of the main film's locations, not new locations.
 - Hard constraints: a specific person appears within the first 5 seconds so the film does not open on scenery; every featured place is navigable on maps with names consistent with the subtitles so viewers can find it; there is one executable action (scan code, get coupon, reserve) so interest turns into a visit. No 30-second aerial opening: it delays the person and the reason to come; save an aerial for the middle as punctuation.
 - Pitfalls: piled-up slogans with no concrete proposition → one human sentence with one reason and one action; only scenery and no people → find stall owners, craftspeople and tourists because people make the place memorable; a 5-minute main film that includes everything → cut to 3 minutes and turn the rest into cutdowns; intangible heritage used as a backdrop → shoot the complete action process and the person's hands because the finished product alone loses the craft; price written as "affordable" → give a price range and the date checked because prices and hours change.
+- Shared writing, reference-sheet, lighting, shot and sound rules follow [script and voice-over](../../methods/scriptsAndNarration.md), [asset design](../../methods/assetDesign.md), [light and color](../../methods/lightingAndColor.md), [shot design](../../methods/shotDesign.md) and [sound](../../methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 
@@ -31,4 +33,4 @@ If there is no answer, use a 3-minute main film plus a few vertical cutdowns, th
 
 ## Assets and reference sheets
 
-Reference sheets are only for generated transition and atmosphere scenes; real landmarks, blocks, crafts, shops, owners, food, transport and event materials are live footage with verifiable names and information. Generation supplies atmosphere, transitions, illustrations and unfilmable empty shots, never a replacement for real attractions or crafts.
+Reference sheets are only for generated transition and atmosphere scenes; real landmarks, blocks, crafts, shops, owners, food, transport and event materials are live footage with verifiable names and information.

@@ -5,10 +5,10 @@ What is being sold is not specifications but "I trust this person": why I use it
 ## Applies / does not apply
 
 - Applies: influencer, shop owner, or ordinary person speaking to camera to sell; short-video shopping carts, private-domain recommendations; one main speaker + a small number of products.
-- Does not apply: pure product display without a real person → `productVideo.md`; ad material whose only goal is a 3-second interception → `feedAds.md`; brand tone setting → `brandAds.md`; knowledge output without selling → `educationalVideos/scienceExplainer.md`; cutting from a livestream replay → `livestreamClips.md`.
+- Does not apply: pure product display without a real person → `productVideo.md`; ad material whose only goal is a 3-second interception → `feedAds.md`; brand tone setting → `brandAds.md`; knowledge output without selling → `../educationalVideos/scienceExplainer.md`; cutting from a livestream replay → `livestreamClips.md`.
 - Premise: decide firmly whether the main speaker is a real person or a digital human. A digital human must make it clear in the first 3 seconds that this is the account's fixed persona, must not resemble a particular real person, and must not claim "I tested it myself" or "I have used it for three years".
 
-## Must-ask before starting
+## Must ask before starting
 
 1. Who is speaking—you on camera, the account's fixed host, or a digital human? — decides whether to make a character sheet and whether "tested myself" can be said.
 2. Who is it for—an occupation plus a specific state and pain detail? — the more specific the identity, the more gripping the first seconds.
@@ -35,4 +35,4 @@ Conservative defaults if unanswered: you on camera, a single identity label, one
 
 ## Assets and reference sheets
 
-Required references are a character sheet for the main speaker (live action for a real person; an original persona sheet for a digital human, reused with variant sheets for costume/persona changes) and a product sheet; life scenes keep real ambient light and need no sheet unless they recur. Real footage covers the speaker when a real person, the physical product's evidence, verification tools, and readings; generated material covers the digital-human presenter and illustrative life scenes—never fake "I tested it" evidence, generated readings, a real person's likeness, or a digital human resembling someone real.
+Required references are a character sheet for the main speaker (live action for a real person; an original persona sheet for a digital human, reused with variant sheets for costume/persona changes) and a product sheet; life scenes keep real ambient light and need no sheet unless they recur. Generated material covers the digital-human presenter and illustrative life scenes.
