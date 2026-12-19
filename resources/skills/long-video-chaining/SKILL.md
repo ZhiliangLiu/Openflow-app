@@ -40,6 +40,15 @@ The chaining behavior depends on how the model consumes the reference:
 
 **Anti-pattern**: feeding `shot01#last` as a plain `reference-image` while writing "this is your first frame" and expecting a zero-jump seamless one-take. That is R2V conditioning, not a first-frame lock; frame 0 is regenerated and may differ.
 
+**Optional reference-only example at a cut.** When a cut does not require exact frame matching and the active schema accepts enough image-reference slots, ordinary R2V references can carry the opening state without a first-frame lock. Inspect multiple previous frames, choose ONE clear handover frame as an ordinary reference for opening pose, spacing, and contact, and add canonical portraits only for identity and wardrobe. Bind these inline in `<prompt>` with no duplicate `<inputs>` entries and no `first-frame` / `last-frame` role; do not promise a seamless match, and verify the generated new opening when available. This is not a global default. In the example, `@{shot01#last}` is used only if that inspected tail frame is sharp and suitable; otherwise substitute another clear inspected handover frame, and the prompt opens still embracing then shows the scripted release by loosening, withdrawing the arms, and stepping apart.
+
+```xml
+<video-gen id="shot08" name="Post-cut embrace">
+  <params provider="studio" model="video-preview" duration="4" />
+  <prompt>At the kitchen cut, Alice and Bob are still embracing: @{alice/default#image} supplies Alice's face, hair and wardrobe only; @{bob/default#image} supplies Bob's face, hair and wardrobe only; @{shot01#last} supplies only the opening pose, spacing and arm contacts. Alice's arms are around Bob's waist and Bob's arms are across Alice's shoulders. 0.0–1.2 s they hold the embrace; 1.2–2.4 s their arms loosen and withdraw; 2.4–4.0 s they step apart. Medium two-shot at eye level, fixed camera, overcast daylight from frame left.</prompt>
+</video-gen>
+```
+
 **Quality and duration**:
 
 - For multi-segment chaining, prefer the higher-quality tier exposed by the active schema over a low-step variant, to reduce appearance drift between segments.
@@ -54,7 +63,7 @@ Use these minimal skeletons only as topology references; follow [protocol/gen-no
 
 - Do not blindly chain `#last`: tail frames often carry motion blur, blinking, occlusion, or identity drift. When the previous clip exists, inspect actual sampled frames with the `video-analysis` skill (adaptive `#at=` percentages, then closer samples around the motion boundary) and choose the sharpest, clearest face-visible frame (`shot01#t=...`, `shot01#f=...`, `shot01#at=...`, or a named marker `shot01/handover`). Request `#last` before judging the tail; use it only when the actual tail evidence is crisp, never claim it is blurred without requesting it, and remember that sparse samples do not prove smoothness.
 - If the chosen handover frame is earlier than the previous clip's final frame, either trim the outgoing clip at that handover point or state the intentional overlap so the next segment does not jump backward in time. Record which choice applies and note any uncertainty from unverified final frames.
-- When the character's face is visible in the handover frame, `first-frame` alone is the strongest identity lock. Keep `<inputs>` to `first-frame` only and spend `<prompt>` on continuing motion, camera, lighting and sound.
+- When the character's face is visible in the handover frame and the node actually binds that frame as `first-frame` under a schema that supports it, `first-frame` alone is the strongest identity lock. Viewing the frame, linking `sequence`, or writing prose does not send it to generation. Keep `<inputs>` to `first-frame` only and spend `<prompt>` on continuing motion, camera, lighting and sound.
 - In an FL2V source prompt, use a text-only entity form such as `@{linxiao/default#name}` or prose instead of a bare `@{linxiao/default}`: a bare entity reference binds the primary image and can violate exclusive role groups or add a competing reference. Apply the same rule to the Topology B video prompt.
 
 ```xml
