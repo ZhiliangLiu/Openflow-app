@@ -2647,6 +2647,11 @@ fn parse_request_input_question(index: usize, value: &Value) -> Result<QuestionF
     let multi_select =
         parse_optional_bool(object.get("multiSelect"), &format!("{path}.multiSelect"))?
             .unwrap_or(false);
+    if multi_select && kind != "choice" {
+        return Err(ToolError::InvalidArguments(format!(
+            "{path}.multiSelect: only allowed for choice questions"
+        )));
+    }
     let allow_custom =
         parse_optional_bool(object.get("allowCustom"), &format!("{path}.allowCustom"))?
             .unwrap_or(true);
@@ -2926,11 +2931,28 @@ fn build_request_input_result(
     json!({"status": "answered", "answers": answers}).to_string()
 }
 
+fn selected_label(field: &QuestionField, value: &str) -> String {
+    field
+        .options
+        .iter()
+        .find(|option| option.value == value)
+        .map_or_else(
+            || value.to_owned(),
+            |option| {
+                if option.label.is_empty() {
+                    option.value.clone()
+                } else {
+                    option.label.clone()
+                }
+            },
+        )
+}
+
 fn question_answer_value(
     field: &QuestionField,
     values: &serde_json::Map<String, Value>,
 ) -> Value {
-    let selected = match field.field_type.as_str() {
+    let selected_values = match field.field_type.as_str() {
         "radio" | "confirm" | "select" => values
             .get(&field.field)
             .and_then(Value::as_str)
@@ -2950,6 +2972,10 @@ fn question_answer_value(
             .unwrap_or_default(),
         _ => Vec::new(),
     };
+    let selected = selected_values
+        .iter()
+        .map(|selected| selected_label(field, selected))
+        .collect::<Vec<_>>();
     let text = if matches!(field.field_type.as_str(), "textarea" | "input") {
         values
             .get(&field.field)
@@ -3435,6 +3461,18 @@ mod tests {
                     "id": "q",
                     "header": "H",
                     "question": "Q?",
+                    "type": "text",
+                    "multiSelect": true
+                }
+            ]}),
+            "questions[0].multiSelect",
+        );
+        expect_invalid(
+            json!({"questions": [
+                {
+                    "id": "q",
+                    "header": "H",
+                    "question": "Q?",
                     "type": "choice",
                     "options": [{"label": "A", "recommended": "yes"}, {"label": "B"}]
                 }
@@ -3509,6 +3547,29 @@ mod tests {
         assert!(
             skipped_result.contains("Never treat an unanswered question or silence as agreement.")
         );
+    }
+
+    #[test]
+    fn request_input_result_uses_option_labels_and_nulls_absent_text() {
+        let mut choice = QuestionField::new("look", "Look", "radio");
+        choice.options = vec![
+            QuestionOption::new("rain", "Rain coat"),
+            QuestionOption::new("festival", "Festival robe"),
+        ];
+        choice.allow_custom = true;
+        let details = QuestionField::new("details", "Details", "textarea");
+        let values = values_from(json!({"look": "rain"}));
+        let result = build_request_input_result(Some("Intro"), &[choice, details], &values);
+        let value: Value = serde_json::from_str(&result).expect("result json");
+        let answers = value["answers"].as_array().expect("answers");
+        assert_eq!(answers[0]["selected"], json!(["Rain coat"]));
+        assert_eq!(answers[0]["text"], Value::Null);
+        assert_eq!(answers[0]["custom"], Value::Null);
+        assert_eq!(answers[0]["note"], Value::Null);
+        assert_eq!(answers[1]["selected"], json!([]));
+        assert_eq!(answers[1]["text"], Value::Null);
+        assert_eq!(answers[1]["custom"], Value::Null);
+        assert_eq!(answers[1]["note"], Value::Null);
     }
 
     #[test]

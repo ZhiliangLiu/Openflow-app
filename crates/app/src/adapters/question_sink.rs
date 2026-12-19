@@ -409,16 +409,21 @@ mod tests {
             QuestionOption::new("rain", "rain"),
         ];
         checkbox.required = true;
-        let validator = build_question_validator(vec![radio_field(true), checkbox]);
+        let mut confirm = QuestionField::new("go", "Go", "confirm");
+        confirm.options = vec![QuestionOption::new("yes", ""), QuestionOption::new("no", "")];
+        confirm.required = true;
+        let validator = build_question_validator(vec![radio_field(true), checkbox, confirm]);
         let error = validator(&answer(serde_json::json!({
             "look": "Unknown",
-            "tags": ["night"]
+            "tags": ["night"],
+            "go": "yes"
         })))
         .expect_err("invalid option rejected");
         assert_eq!(error.code().as_str(), "agent.question_invalid");
         let error = validator(&answer(serde_json::json!({
             "look": "Rain coat",
-            "tags": ["night", "unknown"]
+            "tags": ["night", "unknown"],
+            "go": "yes"
         })))
         .expect_err("invalid checkbox element rejected");
         assert_eq!(error.code().as_str(), "agent.question_invalid");
@@ -426,7 +431,10 @@ mod tests {
             validator(&answer(serde_json::json!({
                 "look": "Rain coat",
                 "look.note": "Keep it dry",
-                "tags": ["night", "rain"]
+                "tags": ["night", "rain"],
+                "tags.note": "Rain at night",
+                "go": "yes",
+                "go.note": "Confirmed"
             })))
             .is_ok()
         );
@@ -450,6 +458,9 @@ mod tests {
         let source = r#"<entity id="linxiao" kind="character" name="林霄">
   <variant id="default" name="少年">
     <media id="front" src="media/imports/young.png" name="正面照" />
+  </variant>
+  <variant id="elder" name="长者">
+    <media id="front" src="media/imports/elder.png" name="老年照" />
   </variant>
 </entity>
 "#;
@@ -478,5 +489,66 @@ mod tests {
         assert!(!fields[0].options[0].media_missing);
         assert_eq!(fields[0].options[1].media_path, None);
         assert!(fields[0].options[1].media_missing);
+    }
+
+    #[test]
+    fn question_media_resolves_default_variant_variant_and_generation_node() {
+        let base = entity_snapshot();
+        let node = r#"<image-gen id="shot01" name="Shot 01">
+  <params provider="studio" model="image-preview" />
+  <prompt>a shot</prompt>
+</image-gen>
+"#;
+        let output = r#"{"version":2,"node":"shot01","src":"media/outputs/shot01.png"}"#;
+        let snapshot = update_snapshot(
+            Some(&base),
+            SemanticUpdate::new()
+                .with_file(parse_source(
+                    SourceFile::new(
+                        "canvases/main/nodes/shot01.xml".to_owned(),
+                        "rev-1".to_owned(),
+                        Arc::from(node.as_bytes()),
+                    ),
+                    None,
+                ))
+                .with_file(parse_source(
+                    SourceFile::new(
+                        "canvases/main/results/shot01.json".to_owned(),
+                        "rev-1".to_owned(),
+                        Arc::from(output.as_bytes()),
+                    ),
+                    None,
+                )),
+        );
+        let mut field = radio_field(true);
+        field.options = vec![
+            QuestionOption::new("Bare", "Bare"),
+            QuestionOption::new("Default", "Default"),
+            QuestionOption::new("Elder", "Elder"),
+            QuestionOption::new("Shot", "Shot"),
+        ];
+        field.options[0].media = Some("@{linxiao}".to_owned());
+        field.options[1].media = Some("@{linxiao/default}".to_owned());
+        field.options[2].media = Some("@{linxiao/elder}".to_owned());
+        field.options[3].media = Some("@{shot01}".to_owned());
+        let mut fields = vec![field];
+        resolve_question_media(&mut fields, Some(&snapshot));
+        assert_eq!(
+            fields[0].options[0].media_path.as_deref(),
+            Some("media/imports/young.png")
+        );
+        assert_eq!(
+            fields[0].options[1].media_path.as_deref(),
+            Some("media/imports/young.png")
+        );
+        assert_eq!(
+            fields[0].options[2].media_path.as_deref(),
+            Some("media/imports/elder.png")
+        );
+        assert_eq!(
+            fields[0].options[3].media_path.as_deref(),
+            Some("media/outputs/shot01.png")
+        );
+        assert!(fields[0].options.iter().all(|option| !option.media_missing));
     }
 }
