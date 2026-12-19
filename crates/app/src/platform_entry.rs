@@ -4008,6 +4008,9 @@ pub(crate) async fn probe_reference_video_facts(
         return Err(app_error("media.capability_unavailable"));
     };
     let (_, facts) = probe_frame_facts(&backend, root, path, digest, cancel).await?;
+    if cancel.is_cancelled() {
+        return Err(app_error("app.cancelled"));
+    }
     Ok(facts)
 }
 
@@ -4037,7 +4040,11 @@ pub(crate) async fn extract_reference_video_frame(
         return Err(app_error("media.capability_unavailable"));
     };
     let absolute = absolute_path(root.path(), path);
-    extract_probed_frame_png(&backend, absolute, digest, location, cancel).await
+    let bytes = extract_probed_frame_png(&backend, absolute, digest, location, cancel).await?;
+    if cancel.is_cancelled() {
+        return Err(app_error("app.cancelled"));
+    }
+    Ok(bytes)
 }
 
 async fn extract_probed_frame_png(
@@ -4054,16 +4061,18 @@ async fn extract_probed_frame_png(
         PixelSize(MAX_FRAME_EXTRACTION_EDGE, MAX_FRAME_EXTRACTION_EDGE),
     )
     .map_err(playback_error)?;
-    let extracted = {
+    let encoded = {
         let backend = Arc::clone(backend);
         let cancel = cancel.clone();
-        tokio::task::spawn_blocking(move || backend.extract_frame(&extraction, &cancel))
-            .await
-            .map_err(join_error)?
-    }
-    .map_err(playback_error)?;
-    let (_, _, frame) = extracted.into_parts();
-    frame.encode_png().map_err(playback_error)
+        tokio::task::spawn_blocking(move || {
+            let extracted = backend.extract_frame(&extraction, &cancel)?;
+            let (_, _, frame) = extracted.into_parts();
+            frame.encode_png()
+        })
+        .await
+        .map_err(join_error)?
+    };
+    encoded.map_err(playback_error)
 }
 
 async fn verify_source_digest(
