@@ -23,8 +23,9 @@ use theme::{AppTheme, TypographyRole};
 
 use crate::design::icons::{Concept, concept, status};
 use crate::design::mention_picker::{
-    InlineReferenceChip, InlineReferenceSegment, ReferenceClick, parse_inline_reference_segments,
-    resolve_inline_reference,
+    InlineReferenceChip, InlineReferenceNeighbor, InlineReferenceSegment, ReferenceClick,
+    inline_reference_leading_margin, inline_reference_trailing_margin,
+    parse_inline_reference_segments, resolve_inline_reference,
 };
 use crate::design::{ActionButton, IconButton, StatusTone, scaled, typography};
 
@@ -2097,6 +2098,46 @@ enum InlineRenderPiece {
     },
 }
 
+fn spans_first_char(spans: &[InlineSpan]) -> Option<char> {
+    spans.iter().find_map(|span| span.text.chars().next())
+}
+
+fn spans_last_char(spans: &[InlineSpan]) -> Option<char> {
+    spans
+        .iter()
+        .rev()
+        .find_map(|span| span.text.chars().next_back())
+}
+
+fn spans_neighbor(spans: &[InlineSpan], from_end: bool) -> InlineReferenceNeighbor {
+    let character = if from_end {
+        spans_last_char(spans)
+    } else {
+        spans_first_char(spans)
+    };
+    character.map_or(InlineReferenceNeighbor::Boundary, InlineReferenceNeighbor::Text)
+}
+
+fn inline_piece_neighbors(
+    pieces: &[InlineRenderPiece],
+) -> Vec<(InlineReferenceNeighbor, InlineReferenceNeighbor)> {
+    (0..pieces.len())
+        .map(|index| {
+            let before = match index.checked_sub(1).and_then(|previous| pieces.get(previous)) {
+                None => InlineReferenceNeighbor::Boundary,
+                Some(InlineRenderPiece::Spans(spans)) => spans_neighbor(spans, true),
+                Some(InlineRenderPiece::Reference { .. }) => InlineReferenceNeighbor::Reference,
+            };
+            let after = match pieces.get(index + 1) {
+                None => InlineReferenceNeighbor::Boundary,
+                Some(InlineRenderPiece::Spans(spans)) => spans_neighbor(spans, false),
+                Some(InlineRenderPiece::Reference { .. }) => InlineReferenceNeighbor::Reference,
+            };
+            (before, after)
+        })
+        .collect()
+}
+
 fn spans_inline_pieces(
     spans: &[InlineSpan],
     snapshot: &SemanticSnapshot,
@@ -2220,21 +2261,20 @@ fn render_inline_spans(
         .into_any_element();
     }
     let theme = cx.global::<AppTheme>();
-    let gap = theme.style.space.control_gap;
     let block_key = SharedString::from(id.to_string());
     let metrics = theme
         .style
         .typography(role, theme.style.default_size);
     let line_height = scaled(metrics.line_height, cx);
+    let neighbors = inline_piece_neighbors(&pieces);
     let mut row = h_flex()
         .w_full()
         .min_w_0()
         .flex_wrap()
-        .items_center()
-        .gap(gap);
+        .items_center();
     let mut occurrences: HashMap<String, usize> = HashMap::new();
     let mut piece_index = 0usize;
-    for piece in pieces {
+    for (piece_position, piece) in pieces.into_iter().enumerate() {
         match piece {
             InlineRenderPiece::Spans(text_spans) => {
                 let text_id = ElementId::Name(SharedString::from(format!(
@@ -2271,11 +2311,19 @@ fn render_inline_spans(
                     SharedString::from(format!("{identifier}-selection"));
                 let chip_source = SharedString::from(source);
                 let chip_block = block_key.clone();
-                let chip_element = chip.into_chip_element(chip_id, context.on_click.clone());
+                let (before, after) = neighbors.get(piece_position).copied().unwrap_or((
+                    InlineReferenceNeighbor::Boundary,
+                    InlineReferenceNeighbor::Boundary,
+                ));
+                let leading_margin = inline_reference_leading_margin(before, cx);
+                let trailing_margin = inline_reference_trailing_margin(after, cx);
+                let chip_element = chip.into_chip_element(chip_id, context.on_click.clone(), true);
                 let chip_wrapper = div()
                     .flex_shrink_0()
                     .max_w_full()
                     .min_w_0()
+                    .ml(leading_margin)
+                    .mr(trailing_margin)
                     .child(chip_element)
                     .when_some(selection.cloned(), |wrapper, selection| {
                         wrapper.on_prepaint(move |bounds, _window, _cx| {

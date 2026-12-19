@@ -2369,6 +2369,7 @@ pub struct ReferenceChip {
     category: ReferenceCategory,
     invalid: bool,
     warning: bool,
+    inline: bool,
     on_click: Option<Rc<ChipClick>>,
 }
 
@@ -2389,6 +2390,7 @@ impl ReferenceChip {
             category,
             invalid: false,
             warning: false,
+            inline: false,
             on_click: None,
         }
     }
@@ -2405,6 +2407,11 @@ impl ReferenceChip {
 
     pub fn warning(mut self, warning: bool) -> Self {
         self.warning = warning;
+        self
+    }
+
+    pub fn inline(mut self) -> Self {
+        self.inline = true;
         self
     }
 
@@ -2468,36 +2475,67 @@ impl RenderOnce for ReferenceChip {
         };
         let accessibility_label = self.effective_accessibility_label();
         let preview = self.effective_preview();
+        let body_metrics = theme.style.typography(TypographyRole::Body, size);
+        let caption_metrics = theme.style.typography(TypographyRole::Caption, size);
+        let chip_gap = if self.inline {
+            theme.style.space.field_detail_gap
+        } else {
+            theme.style.space.control_gap
+        };
+        let icon_size = if self.inline {
+            Size::Size(super::scaled(body_metrics.size, cx))
+        } else {
+            Size::XSmall
+        };
+        let label = if self.inline {
+            typography(
+                div()
+                    .min_w(theme.style.space.control_height)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis_middle(),
+                TypographyRole::Body,
+                size,
+                cx,
+            )
+            .line_height(super::scaled(caption_metrics.line_height, cx))
+            .text_color(label_color)
+            .child(self.label)
+        } else {
+            typography(
+                div()
+                    .min_w(theme.style.space.control_height)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis_middle(),
+                TypographyRole::Caption,
+                size,
+                cx,
+            )
+            .text_color(label_color)
+            .child(self.label)
+        };
         let chip = Tag::new()
             .outline()
             .with_size(Size::Small)
             .min_w_0()
             .max_w_full()
+            .when(self.inline, |tag| {
+                tag.py(Pixels::ZERO)
+                    .px(theme.style.space.field_detail_gap)
+            })
             .child(
                 h_flex()
                     .items_center()
-                    .gap(theme.style.space.control_gap)
+                    .gap(chip_gap)
                     .min_w_0()
                     .child(
                         Icon::new(icon)
-                            .with_size(Size::XSmall)
+                            .with_size(icon_size)
                             .flex_shrink_0()
                             .when_some(icon_color, |icon, color| icon.text_color(color)),
                     )
-                    .child(
-                        typography(
-                            div()
-                                .min_w(theme.style.space.control_height)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis_middle(),
-                            TypographyRole::Caption,
-                            size,
-                            cx,
-                        )
-                        .text_color(label_color)
-                        .child(self.label),
-                    ),
+                    .child(label),
             );
         let interactive = self.on_click.clone();
         let clickable = interactive.is_some();
@@ -3082,6 +3120,79 @@ fn inside_code(ranges: &[Range<usize>], span: &Range<usize>) -> bool {
         .any(|range| range.start <= span.start && span.end <= range.end)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InlineReferenceNeighbor {
+    Boundary,
+    Reference,
+    Text(char),
+}
+
+fn inline_reference_punctuation_hugs(ch: char) -> bool {
+    ch.is_ascii_punctuation()
+        || matches!(
+            ch,
+            '，' | '。'
+                | '、'
+                | '；'
+                | '：'
+                | '！'
+                | '？'
+                | '）'
+                | '】'
+                | '》'
+                | '」'
+                | '』'
+                | '”'
+                | '’'
+                | '…'
+                | '—'
+                | '·'
+                | '～'
+        )
+}
+
+fn inline_reference_opening_hugs(ch: char) -> bool {
+    matches!(
+        ch,
+        '(' | '[' | '{' | '（' | '【' | '《' | '「' | '『' | '“' | '‘'
+    )
+}
+
+pub(crate) fn inline_reference_leading_margin(
+    neighbor: InlineReferenceNeighbor,
+    cx: &App,
+) -> Pixels {
+    let gap = cx.global::<AppTheme>().style.space.field_detail_gap;
+    match neighbor {
+        InlineReferenceNeighbor::Boundary => Pixels::ZERO,
+        InlineReferenceNeighbor::Reference => gap,
+        InlineReferenceNeighbor::Text(ch) => {
+            if ch.is_whitespace() || inline_reference_opening_hugs(ch) {
+                Pixels::ZERO
+            } else {
+                gap
+            }
+        }
+    }
+}
+
+pub(crate) fn inline_reference_trailing_margin(
+    neighbor: InlineReferenceNeighbor,
+    cx: &App,
+) -> Pixels {
+    let gap = cx.global::<AppTheme>().style.space.field_detail_gap;
+    match neighbor {
+        InlineReferenceNeighbor::Boundary | InlineReferenceNeighbor::Reference => Pixels::ZERO,
+        InlineReferenceNeighbor::Text(ch) => {
+            if ch.is_whitespace() || inline_reference_punctuation_hugs(ch) {
+                Pixels::ZERO
+            } else {
+                gap
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct InlineReferenceChip {
     address: String,
@@ -3150,6 +3261,7 @@ impl InlineReferenceChip {
         self,
         id: ElementId,
         on_click: Option<Rc<ReferenceClick>>,
+        inline: bool,
     ) -> AnyElement {
         let Self {
             address,
@@ -3165,6 +3277,7 @@ impl InlineReferenceChip {
         let chip = ReferenceChip::new(id, label, accessibility_label, category)
             .invalid(invalid)
             .warning(warning)
+            .when(inline, ReferenceChip::inline)
             .when_some(preview, |chip, preview| chip.preview(preview));
         match on_click {
             Some(handler) => {
@@ -3227,7 +3340,7 @@ pub(crate) fn reference_chips_with_canvas_candidates(
         } else {
             format!("{id_prefix}-{address}-{occurrence}")
         };
-        resolved.into_chip_element(ElementId::Name(identifier.into()), on_click.clone())
+        resolved.into_chip_element(ElementId::Name(identifier.into()), on_click.clone(), false)
     });
     Some(
         h_flex()
@@ -4922,6 +5035,80 @@ mod tests {
                 "chips should wrap onto a second line: {:?} vs {:?}",
                 bounds,
                 second.bounds()
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn inline_reference_chip_fits_paragraph_line_height_and_hugs_boundaries(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        install_theme(cx);
+        let body_line_height = cx.update(|cx| {
+            let theme = cx.global::<super::AppTheme>();
+            crate::design::scaled(
+                theme
+                    .style
+                    .typography(super::TypographyRole::Body, theme.style.default_size)
+                    .line_height,
+                cx,
+            )
+        });
+        let gap = cx.update(|cx| {
+            cx.global::<super::AppTheme>()
+                .style
+                .space
+                .field_detail_gap
+        });
+        let margins = cx.update(|cx| {
+            (
+                super::inline_reference_leading_margin(
+                    super::InlineReferenceNeighbor::Text(' '),
+                    cx,
+                ),
+                super::inline_reference_trailing_margin(
+                    super::InlineReferenceNeighbor::Text('.'),
+                    cx,
+                ),
+                super::inline_reference_leading_margin(
+                    super::InlineReferenceNeighbor::Text('a'),
+                    cx,
+                ),
+            )
+        });
+        assert_eq!(margins.0, Pixels::ZERO);
+        assert_eq!(margins.1, Pixels::ZERO);
+        assert_eq!(margins.2, gap);
+        struct InlineChipHost;
+        impl Render for InlineChipHost {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                div().w(px(320.)).child(
+                    div().flex().items_center().child(
+                        ReferenceChip::new(
+                            "inline-chip",
+                            "林霄",
+                            "Entity 林霄",
+                            ReferenceCategory::Entity,
+                        )
+                        .inline(),
+                    ),
+                )
+            }
+        }
+        let (_, window) = cx.add_window_view(|_, _| InlineChipHost);
+        window.update(|window, cx| window.render_frame(cx));
+        window.update(|window, _| {
+            let bounds = window.find("inline-chip").bounds();
+            assert!(
+                bounds.size.height <= body_line_height,
+                "inline chip height {:?} exceeds line height {:?}",
+                bounds.size.height,
+                body_line_height
             );
         });
     }

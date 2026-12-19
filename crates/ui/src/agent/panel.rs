@@ -44,7 +44,8 @@ use crate::design::icons::{Concept, concept, status};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource};
 use crate::design::mention_picker::{
-    InlineReferenceChip, InlineReferenceSegment, ReferenceClick, has_inline_reference,
+    InlineReferenceChip, InlineReferenceNeighbor, InlineReferenceSegment, ReferenceClick,
+    has_inline_reference, inline_reference_leading_margin, inline_reference_trailing_margin,
     localized_list_separator, parse_inline_reference_segments, reference_display_name,
     reference_source_address, resolve_inline_reference,
 };
@@ -361,6 +362,15 @@ enum QuestionTextPiece {
     Reference(InlineReferenceChip),
 }
 
+fn question_piece_character(text: &str, from_end: bool) -> InlineReferenceNeighbor {
+    let character = if from_end {
+        text.chars().next_back()
+    } else {
+        text.chars().next()
+    };
+    character.map_or(InlineReferenceNeighbor::Boundary, InlineReferenceNeighbor::Text)
+}
+
 struct QuestionResolvedText {
     plain: String,
     pieces: Vec<QuestionTextPiece>,
@@ -430,12 +440,10 @@ fn question_reference_pieces_row(
     selection: Option<&ChatTextSelectionHandle>,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.global::<AppTheme>();
     let mut row = h_flex()
         .min_w_0()
         .flex_wrap()
-        .items_center()
-        .gap(theme.style.space.control_gap);
+        .items_center();
     if fill_width {
         row = row.w_full();
     }
@@ -465,10 +473,33 @@ fn question_reference_pieces_row(
             }
             QuestionTextPiece::Reference(chip) => {
                 let identifier = format!("{id_prefix}-ref-{index}-{}", chip.address());
-                row = row.child(chip.clone().into_chip_element(
+                let before = match index
+                    .checked_sub(1)
+                    .and_then(|previous| resolved.pieces.get(previous))
+                {
+                    None => InlineReferenceNeighbor::Boundary,
+                    Some(QuestionTextPiece::Text(text)) => question_piece_character(text, true),
+                    Some(QuestionTextPiece::Reference(_)) => InlineReferenceNeighbor::Reference,
+                };
+                let after = match resolved.pieces.get(index + 1) {
+                    None => InlineReferenceNeighbor::Boundary,
+                    Some(QuestionTextPiece::Text(text)) => question_piece_character(text, false),
+                    Some(QuestionTextPiece::Reference(_)) => InlineReferenceNeighbor::Reference,
+                };
+                let chip_element = chip.clone().into_chip_element(
                     ElementId::Name(identifier.into()),
                     None,
-                ));
+                    true,
+                );
+                row = row.child(
+                    div()
+                        .flex_shrink_0()
+                        .max_w_full()
+                        .min_w_0()
+                        .ml(inline_reference_leading_margin(before, cx))
+                        .mr(inline_reference_trailing_margin(after, cx))
+                        .child(chip_element),
+                );
             }
         }
     }

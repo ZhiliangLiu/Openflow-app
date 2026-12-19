@@ -298,7 +298,7 @@ pub const CATALOG: &[StoryEntry] = &[
         category: StoryCategory::Inputs,
         origin: ComponentOrigin::Custom,
         module_path: "design::mention_picker::{MentionPicker, MentionState}",
-        summary: "Keyboard-navigable virtualized @-mention completion list with highlighted matches, pinyin tags, child drill buttons, breadcrumb navigation, step-back and a selected candidate preview.",
+        summary: "Keyboard-navigable virtualized @-mention completion list with highlighted matches, pinyin tags, child drill buttons, breadcrumb navigation, step-back, a selected candidate preview and default or compact inline ReferenceChips.",
         icon: Concept::Assistant,
     },
     StoryEntry {
@@ -782,6 +782,7 @@ struct PlaygroundProps {
     media_copy: bool,
     mention_compact: bool,
     mention_drill: bool,
+    reference_inline: bool,
     segment_full: bool,
     table_mono: bool,
     disclosure_border: bool,
@@ -912,6 +913,7 @@ impl Default for PlaygroundProps {
             media_copy: false,
             mention_compact: true,
             mention_drill: true,
+            reference_inline: true,
             segment_full: false,
             table_mono: true,
             disclosure_border: false,
@@ -1838,6 +1840,52 @@ impl ComponentGalleryView {
                                 .preview("Reference not found: missing"),
                             ),
                     )
+                    .when(p.reference_inline, |column| {
+                        let size = theme.style.default_size;
+                        let inline_gap = theme.style.space.field_detail_gap;
+                        column.child(
+                            h_flex()
+                                .flex_wrap()
+                                .items_center()
+                                .child(
+                                    typography(div(), TypographyRole::Body, size, cx)
+                                        .child(SharedString::from("Compare")),
+                                )
+                                .child(
+                                    div().flex_shrink_0().ml(inline_gap).mr(inline_gap).child(
+                                        ReferenceChip::new(
+                                            "demo-reference-chip-inline",
+                                            "林霄 · 少年",
+                                            "Entity 林霄 · 少年",
+                                            ReferenceCategory::Entity,
+                                        )
+                                        .inline()
+                                        .preview("主角，左眉尾有一道浅疤"),
+                                    ),
+                                )
+                                .child(
+                                    typography(div(), TypographyRole::Body, size, cx)
+                                        .child(SharedString::from("with")),
+                                )
+                                .child(
+                                    div().flex_shrink_0().ml(inline_gap).child(
+                                        ReferenceChip::new(
+                                            "demo-reference-chip-inline-warning",
+                                            "shared-shot",
+                                            "Found on several canvases: a, b",
+                                            ReferenceCategory::Unknown,
+                                        )
+                                        .inline()
+                                        .warning(true)
+                                        .preview("Found on several canvases: a, b"),
+                                    ),
+                                )
+                                .child(
+                                    typography(div(), TypographyRole::Body, size, cx)
+                                        .child(SharedString::from(".")),
+                                ),
+                        )
+                    })
                     .into_any_element()
             }
             StoryId::ReferenceDetails => {
@@ -3856,6 +3904,13 @@ impl ComponentGalleryView {
                     p.mention_drill,
                     cx,
                     |p, v| p.mention_drill = v,
+                ),
+                self.bool_control_row(
+                    "Inline chips",
+                    "prop-reference_inline",
+                    p.reference_inline,
+                    cx,
+                    |p, v| p.reference_inline = v,
                 ),
                 self.prop_row(
                     "Candidates",
