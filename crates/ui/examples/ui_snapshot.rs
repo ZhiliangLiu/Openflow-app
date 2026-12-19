@@ -83,6 +83,14 @@ const SEMANTIC_SAMPLE_GENERATION: &str = r#"<text-gen id="shot01" name="雨夜�
   <prompt>@{linxiao} 推开 @{inn} 的木门，雨丝斜落，灯笼反光。</prompt>
 </text-gen>
 "#;
+const SEMANTIC_SAMPLE_TITLE_CARD: &str = r##"<video-gen id="title_card" name="二十年前">
+  <params provider="openflow-local" model="title-card" duration="5" ratio="16:9" resolution="1080p" fps="24" layout="center" font_size="large" text_color="#F5E6C8" text_style="shadow" background_color="#000000" fit="cover" motion="push-in" look="sepia" fade_in="0.5" fade_out="0.5" text_fade="true" />
+  <inputs>
+    <ref role="first-frame" target="linxiao/default" />
+  </inputs>
+  <prompt>二十年前</prompt>
+</video-gen>
+"##;
 const SEMANTIC_SAMPLE_LOCATION: &str = r#"<entity id="inn" kind="location" name="客栈">
   <summary>雨夜客栈</summary>
   <variant id="default" name="夜景">
@@ -355,6 +363,7 @@ enum FixtureState {
     SemanticLibrary,
     SemanticInspector,
     SemanticInspectorGeneration,
+    SemanticTitleCardInspector,
     SemanticMediaInspector,
     SemanticSceneInspector,
     SemanticCanvas,
@@ -400,6 +409,7 @@ fn is_semantic_fixture(fixture: FixtureState) -> bool {
         FixtureState::SemanticLibrary
             | FixtureState::SemanticInspector
             | FixtureState::SemanticInspectorGeneration
+            | FixtureState::SemanticTitleCardInspector
             | FixtureState::SemanticMediaInspector
             | FixtureState::SemanticSceneInspector
             | FixtureState::SemanticCanvas
@@ -433,6 +443,7 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
         | FixtureState::SemanticLibrary
         | FixtureState::SemanticInspector
         | FixtureState::SemanticInspectorGeneration
+        | FixtureState::SemanticTitleCardInspector
         | FixtureState::SemanticMediaInspector
         | FixtureState::SemanticSceneInspector
         | FixtureState::SemanticCanvas
@@ -656,6 +667,13 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
         slug: "semantic-inspector-generation",
         aliases: &[],
         fixture: FixtureState::SemanticInspectorGeneration,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-title-card-inspector",
+        aliases: &[],
+        fixture: FixtureState::SemanticTitleCardInspector,
         window_height: None,
     },
     RouteSpec {
@@ -1303,6 +1321,13 @@ async fn prepare_semantic_sample(handle: &AppHandle, directory: &Path) -> Result
         .write_project_file(
             &WorkspacePath::parse("canvases/main/nodes/shot01.xml")?,
             SEMANTIC_SAMPLE_GENERATION,
+            None,
+        )
+        .await?;
+    handle
+        .write_project_file(
+            &WorkspacePath::parse("canvases/main/nodes/title_card.xml")?,
+            SEMANTIC_SAMPLE_TITLE_CARD,
             None,
         )
         .await?;
@@ -2270,6 +2295,11 @@ fn capture_route_inner(
                             workspace.snapshot_seed_scratch_generation(window, cx);
                         });
                     }
+                    FixtureState::SemanticTitleCardInspector => {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.open_inspector("title_card", window, cx);
+                        });
+                    }
                     FixtureState::SemanticMediaInspector => {
                         workspace.update(cx, |workspace, cx| {
                             workspace.open_inspector_target(
@@ -2334,6 +2364,27 @@ fn capture_route_inner(
             });
         })
         .map_err(|error| format!("failed to open semantic panel: {error}"))?;
+        if spec.fixture == FixtureState::SemanticTitleCardInspector {
+            for _ in 0..300 {
+                let ready = cx.update(|cx| {
+                    shell.read(cx).workspace().is_some_and(|workspace| {
+                        workspace
+                            .read(cx)
+                            .inspector_panel()
+                            .read(cx)
+                            .generation_schema()
+                            .is_some_and(|schema| {
+                                schema.provider() == "openflow-local"
+                                    && schema.model() == "title-card"
+                            })
+                    })
+                });
+                if ready {
+                    break;
+                }
+                settle(cx, Duration::from_millis(10));
+            }
+        }
         if spec.fixture == FixtureState::SemanticInspectorGeneration {
             cx.update_window(window_handle, |_, window, cx| {
                 window.dispatch_event(

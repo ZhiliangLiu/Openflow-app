@@ -112,6 +112,15 @@ const SHOT_B_XML: &str = r#"<video-gen id="shot_b" name="Shot B">
 </video-gen>
 "#;
 
+const SHOT_B_SEQUENCED_XML: &str = r#"<video-gen id="shot_b" name="Shot B">
+  <params provider="studio" model="video-preview" duration="4" />
+  <inputs>
+    <ref role="sequence" target="shot_a" />
+  </inputs>
+  <prompt>second shot</prompt>
+</video-gen>
+"#;
+
 const SHOT_C_XML: &str = r#"<video-gen id="shot_c" name="Shot C">
   <params provider="studio" model="video-preview" duration="4" />
   <prompt>missing video</prompt>
@@ -215,6 +224,169 @@ fn assemble_film_panel_orders_video_clips_and_lists_missing_shots(cx: &mut TestA
         assert!(window.try_find("assemble-film-clip-check-shot_a").is_some());
         assert!(window.try_find("assemble-film-clip-check-shot_b").is_some());
         assert!(window.try_find("assemble-film-missing-shot_c").is_some());
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn assemble_film_inserts_a_title_card_after_a_clip_and_focuses_its_text_field(
+    cx: &mut TestAppContext,
+) {
+    let _locale_guard = ui::i18n::scope_locale(ui::i18n::LocalePreference::En, None);
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write_file(
+        &handle,
+        &runtime,
+        "canvases/main/nodes/shot_b.xml",
+        SHOT_B_SEQUENCED_XML,
+    );
+    write_file(&handle, &runtime, "canvases/main/nodes/shot_a.xml", SHOT_A_XML);
+    write_file(&handle, &runtime, "canvases/main/nodes/shot_c.xml", SHOT_C_XML);
+    write_file(
+        &handle,
+        &runtime,
+        "canvases/main/results/shot_a.json",
+        r#"{"version":2,"node":"shot_a","src":"media/outputs/shot_a.mp4"}"#,
+    );
+    write_file(
+        &handle,
+        &runtime,
+        "canvases/main/results/shot_b.json",
+        r#"{"version":2,"node":"shot_b","src":"media/outputs/shot_b.mp4"}"#,
+    );
+    refresh(&handle, &runtime);
+    let canvas_path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
+    place_generation_card(&handle, &runtime, &canvas_path, "shot_a", 80.0);
+    place_generation_card(&handle, &runtime, &canvas_path, "shot_b", 360.0);
+    place_generation_card(&handle, &runtime, &canvas_path, "shot_c", 640.0);
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    runtime
+        .block_on(handle.update_local_project_state(move |local| {
+            local.set_last_canvas(Some(canvas_path.as_str()));
+            Ok(())
+        }))
+        .expect("local state saved");
+    let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+    let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), None, cx)));
+    let (shell, window) =
+        cx.add_window_view(|window, cx| WorkspaceShell::new(state, prefs, window, cx));
+    window.update(|window, cx| {
+        window.resize(size(px(1280.), px(800.)));
+        window.bounds_changed(cx);
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+    });
+    wait_until(&runtime, window, "workspace canvas", |window| {
+        window.update(|_, cx| shell.read(cx).has_semantic_canvas())
+    });
+    window.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.open_assemble_film_panel(window, cx);
+        });
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+    });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(window.try_find("assemble-film-clip-menu-shot_a").is_some());
+        assert!(window.try_find("assemble-film-insert-after-shot_a").is_some());
+        assert!(window.try_find("assemble-film-missing-render-shot_c").is_some());
+        window.click("assemble-film-insert-after-shot_a", cx);
+    });
+    let mut inserted_id = String::new();
+    wait_until(&runtime, window, "title card inserted", |window| {
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let Some(timeline) = shell.read(cx).assemble_film_state(cx).timeline.clone() else {
+                return false;
+            };
+            let Some(new_shot) = timeline
+                .missing_video
+                .iter()
+                .find(|shot| shot.node_id != "shot_c")
+            else {
+                return false;
+            };
+            inserted_id = new_shot.node_id.clone();
+            shell.read(cx).inspector_selection(cx).as_deref() == Some(inserted_id.as_str())
+                && shell
+                    .read(cx)
+                    .inspector_panel()
+                    .read(cx)
+                    .generation_prompt_focused(window, cx)
+        })
+    });
+    assert!(!inserted_id.is_empty());
+    let timeline = window.update(|_, cx| {
+        shell
+            .read(cx)
+            .assemble_film_state(cx)
+            .timeline
+            .clone()
+            .expect("film timeline")
+    });
+    assert_eq!(
+        timeline
+            .missing_video
+            .iter()
+            .map(|shot| shot.node_id.as_str())
+            .collect::<Vec<_>>(),
+        vec![inserted_id.as_str(), "shot_c"]
+    );
+    let node_path = WorkspacePath::parse(&format!("canvases/main/nodes/{inserted_id}.xml"))
+        .expect("node path");
+    let saved = runtime
+        .block_on(handle.read_project_file(&node_path))
+        .expect("title card node");
+    let saved = String::from_utf8(saved).expect("utf8");
+    assert!(saved.contains("provider=\"openflow-local\""), "{saved}");
+    assert!(saved.contains("model=\"title-card\""), "{saved}");
+    assert!(saved.contains("<ref role=\"sequence\" target=\"shot_a\" />"), "{saved}");
+    assert!(
+        saved.contains("<prompt />") || saved.contains("<prompt></prompt>"),
+        "{saved}"
+    );
+    let successor_path =
+        WorkspacePath::parse("canvases/main/nodes/shot_b.xml").expect("successor path");
+    let successor = runtime
+        .block_on(handle.read_project_file(&successor_path))
+        .expect("successor node");
+    let successor = String::from_utf8(successor).expect("utf8");
+    assert!(
+        successor.contains(&format!(
+            "<ref role=\"sequence\" target=\"{inserted_id}\" />"
+        )),
+        "{successor}"
+    );
+    assert!(
+        !successor.contains("target=\"shot_a\""),
+        "{successor}"
+    );
+    window.update(|_, cx| {
+        let panel = shell
+            .read(cx)
+            .semantic_canvas_panel()
+            .cloned()
+            .expect("canvas panel");
+        let projection = panel.read(cx).projection().clone();
+        let clip_x = projection
+            .cards()
+            .iter()
+            .find(|card| card.address() == Some("shot_a"))
+            .map(|card| card.position().x())
+            .expect("clip card");
+        let inserted_x = projection
+            .cards()
+            .iter()
+            .find(|card| card.address() == Some(inserted_id.as_str()))
+            .map(|card| card.position().x())
+            .expect("inserted card");
+        assert!(inserted_x > clip_x, "{inserted_x} should be right of {clip_x}");
     });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

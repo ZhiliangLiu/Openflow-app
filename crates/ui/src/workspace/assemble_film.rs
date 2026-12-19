@@ -1,6 +1,88 @@
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 use project_model::{FilmTimeline, SemanticSnapshot, SymbolId};
+
+pub fn order_shot_symbols(
+    mut symbols: Vec<SymbolId>,
+    edges: &[(SymbolId, SymbolId)],
+) -> Vec<SymbolId> {
+    let filtered = edges
+        .iter()
+        .filter(|(source, target)| {
+            source != target && symbols.contains(source) && symbols.contains(target)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if filtered.is_empty() {
+        return symbols;
+    }
+    let mut ordered = Vec::with_capacity(symbols.len());
+    let mut preferred = VecDeque::new();
+    while !symbols.is_empty() {
+        let ready = |symbol: &SymbolId, remaining: &[SymbolId]| {
+            !filtered
+                .iter()
+                .any(|(source, target)| target == symbol && remaining.contains(source))
+        };
+        let preferred_index = preferred.iter().find_map(|candidate| {
+            symbols
+                .iter()
+                .position(|symbol| symbol == candidate && ready(symbol, &symbols))
+        });
+        let index = preferred_index
+            .or_else(|| symbols.iter().position(|symbol| ready(symbol, &symbols)))
+            .unwrap_or(0);
+        let chosen = symbols.remove(index);
+        preferred.retain(|symbol| symbol != &chosen);
+        ordered.push(chosen.clone());
+        let mut successors = Vec::new();
+        for (source, target) in &filtered {
+            if source == &chosen
+                && symbols.contains(target)
+                && !preferred.contains(target)
+                && !successors.contains(target)
+            {
+                successors.push(target.clone());
+            }
+        }
+        successors.sort_by_key(|target| {
+            symbols
+                .iter()
+                .position(|symbol| symbol == target)
+                .unwrap_or(usize::MAX)
+        });
+        for successor in successors.into_iter().rev() {
+            preferred.push_front(successor);
+        }
+    }
+    ordered
+}
+
+pub fn title_card_placement(
+    clip_position: (f64, f64),
+    clip_size: (f64, f64),
+    existing: &[(f64, f64, f64, f64)],
+) -> (f64, f64) {
+    const NEW_CARD_WIDTH: f64 = 320.0;
+    const NEW_CARD_HEIGHT: f64 = 240.0;
+    const GAP: f64 = 160.0;
+    const STEP: f64 = 360.0;
+    let y = clip_position.1;
+    let mut x = clip_position.0 + clip_size.0 + GAP;
+    for _ in 0..64 {
+        let overlaps = existing.iter().any(|(other_x, other_y, width, height)| {
+            x < other_x + width
+                && x + NEW_CARD_WIDTH > *other_x
+                && y < other_y + height
+                && y + NEW_CARD_HEIGHT > *other_y
+        });
+        if !overlaps {
+            break;
+        }
+        x += STEP;
+    }
+    (x, y)
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct AssembleFilmState {
@@ -128,5 +210,30 @@ mod tests {
         let empty = state.selected_timeline().expect("selected timeline");
         assert!(empty.clips.is_empty());
         assert_eq!(empty.total_duration_ms, 0);
+    }
+
+    #[test]
+    fn order_shot_symbols_places_sequence_successor_right_after_its_clip() {
+        let symbols = ["shot_a", "shot_b", "shot_c"]
+            .into_iter()
+            .map(|id| SymbolId::parse(id).expect("symbol"))
+            .collect::<Vec<_>>();
+        let shot_a = SymbolId::parse("shot_a").expect("shot_a");
+        let card = SymbolId::parse("title_card").expect("title card");
+        let ordered = super::order_shot_symbols(vec![shot_a.clone(), symbols[1].clone(), symbols[2].clone(), card.clone()], &[(shot_a.clone(), card.clone())]);
+        assert_eq!(
+            ordered,
+            vec![shot_a, card, symbols[1].clone(), symbols[2].clone()]
+        );
+    }
+
+    #[test]
+    fn title_card_placement_avoids_existing_cards() {
+        let placed = super::title_card_placement(
+            (80.0, 80.0),
+            (320.0, 240.0),
+            &[(80.0, 80.0, 320.0, 240.0), (560.0, 80.0, 320.0, 240.0)],
+        );
+        assert_eq!(placed, (920.0, 80.0));
     }
 }

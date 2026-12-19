@@ -1,0 +1,205 @@
+_version: 2
+title_card.node_name:
+  en: 'Title card'
+  zh-CN: '静帧字幕卡'
+title_card.action.render:
+  en: 'Render'
+  zh-CN: '渲染'
+title_card.action.save:
+  en: 'Save recipe'
+  zh-CN: '保存配方'
+title_card.preview.loading:
+  en: 'Rendering preview…'
+  zh-CN: '正在渲染预览…'
+title_card.preview.updating:
+  en: 'Updating preview…'
+  zh-CN: '正在更新预览…'
+title_card.preview.retry:
+  en: 'Retry'
+  zh-CN: '重试'
+title_card.preview.open_settings:
+  en: 'Open Settings'
+  zh-CN: '打开设置'
+title_card.preview.error_title:
+  en: 'Preview unavailable'
+  zh-CN: '无法显示预览'
+title_card.preview.label:
+  en: 'Title card preview'
+  zh-CN: '字幕卡预览'
+title_card.preview.empty:
+  en: 'Preview appears here'
+  zh-CN: '预览会显示在这里'
+title_card.section.text:
+  en: 'Text'
+  zh-CN: '文字'
+title_card.section.picture:
+  en: 'Picture'
+  zh-CN: '画面'
+title_card.section.timing:
+  en: 'Timing'
+  zh-CN: '时间'
+title_card.section.output:
+  en: 'Output'
+  zh-CN: '输出'
+title_card.field.prompt:
+  en: 'Text on screen'
+  zh-CN: '屏幕文字'
+title_card.field.prompt_placeholder:
+  en: 'Twenty years earlier'
+  zh-CN: '二十年前'
+title_card.field.prompt_hint:
+  en: 'Shown exactly as written. Line breaks are kept.'
+  zh-CN: '按原文显示，保留换行。'
+title_card.field.layout:
+  en: 'Layout'
+  zh-CN: '文字位置'
+title_card.field.font_size:
+  en: 'Font size'
+  zh-CN: '字号'
+title_card.field.text_color:
+  en: 'Text color'
+  zh-CN: '文字颜色'
+title_card.field.text_style:
+  en: 'Text style'
+  zh-CN: '文字样式'
+title_card.field.text_fade:
+  en: 'Text fade'
+  zh-CN: '文字淡入'
+title_card.field.text_fade_hint:
+  en: 'Text fades in shortly after the clip starts.'
+  zh-CN: '文字在片段开始后短暂淡入。'
+title_card.field.font:
+  en: 'Font'
+  zh-CN: '字体'
+title_card.field.font_placeholder:
+  en: 'Auto'
+  zh-CN: '自动'
+title_card.field.background:
+  en: 'Background image'
+  zh-CN: '背景图片'
+title_card.field.background_empty:
+  en: 'No image — uses the background color.'
+  zh-CN: '未选择图片 — 使用背景色。'
+title_card.field.add_background:
+  en: 'Choose image'
+  zh-CN: '选择图片'
+title_card.field.fit:
+  en: 'Fit'
+  zh-CN: '适配'
+title_card.field.look:
+  en: 'Look'
+  zh-CN: '风格'
+title_card.field.background_color:
+  en: 'Background color'
+  zh-CN: '背景色'
+title_card.field.motion:
+  en: 'Motion'
+  zh-CN: '运动'
+title_card.field.duration:
+  en: 'Duration'
+  zh-CN: '时长'
+title_card.field.fade_in:
+  en: 'Fade in'
+  zh-CN: '淡入'
+title_card.field.fade_out:
+  en: 'Fade out'
+  zh-CN: '淡出'
+title_card.field.ratio:
+  en: 'Aspect ratio'
+  zh-CN: '画幅'
+title_card.field.resolution:
+  en: 'Resolution'
+  zh-CN: '分辨率'
+title_card.field.fps:
+  en: 'Frame rate'
+  zh-CN: '帧率'
+title_card.color.invalid:
+  en: 'Enter a hex color such as #RRGGBB.'
+  zh-CN: '请输入 #RRGGBB 格式的颜色值。'
+title_card.swatch.use:
+  en: 'Use %{color}'
+  zh-CN: '使用 %{color}'
+title_card.option.layout.center:
+  en: 'Center'
+  zh-CN: '居中'
+title_card.option.layout.lower_third:
+  en: 'Lower'
+  zh-CN: '下三分'
+title_card.option.layout.top_left:
+  en: 'Top left'
+  zh-CN: '左上'
+title_card.option.layout.bottom_left:
+  en: 'Bottom left'
+  zh-CN: '左下'
+title_card.option.layout.none:
+  en: 'None'
+  zh-CN: '无'
+title_card.option.motion.static:
+  en: 'Still'
+  zh-CN: '静止'
+title_card.option.motion.push_in:
+  en: 'Push in'
+  zh-CN: '推近'
+title_card.option.motion.pull_out:
+  en: 'Pull out'
+  zh-CN: '拉远'
+title_card.option.motion.pan_left:
+  en: 'Pan left'
+  zh-CN: '左移'
+title_card.option.motion.pan_right:
+  en: 'Pan right'
+  zh-CN: '右移'
+title_card.option.look.none:
+  en: 'Original'
+  zh-CN: '原图'
+title_card.option.look.dim:
+  en: 'Dim'
+  zh-CN: '压暗'
+title_card.option.look.mono:
+  en: 'Mono'
+  zh-CN: '黑白'
+title_card.option.look.sepia:
+  en: 'Sepia'
+  zh-CN: '复古'
+title_card.option.look.blur:
+  en: 'Blur'
+  zh-CN: '模糊'
+title_card.option.text_style.plain:
+  en: 'Plain'
+  zh-CN: '无'
+title_card.option.text_style.shadow:
+  en: 'Shadow'
+  zh-CN: '阴影'
+title_card.option.text_style.box:
+  en: 'Box'
+  zh-CN: '底框'
+title_card.option.font_size.small:
+  en: 'Small'
+  zh-CN: '小'
+title_card.option.font_size.medium:
+  en: 'Medium'
+  zh-CN: '中'
+title_card.option.font_size.large:
+  en: 'Large'
+  zh-CN: '大'
+title_card.option.font_size.xlarge:
+  en: 'Extra large'
+  zh-CN: '特大'
+title_card.option.fit.cover:
+  en: 'Cover'
+  zh-CN: '裁剪填满'
+title_card.option.fit.contain:
+  en: 'Contain'
+  zh-CN: '完整显示'
+title_card.option.resolution.4k:
+  en: '4K'
+  zh-CN: '4K'
+title_card.add_background_title:
+  en: 'Add background image'
+  zh-CN: '添加背景图片'
+title_card.local_badge:
+  en: 'Local'
+  zh-CN: '本地'
+title_card.unit.seconds:
+  en: 's'
+  zh-CN: 's'
