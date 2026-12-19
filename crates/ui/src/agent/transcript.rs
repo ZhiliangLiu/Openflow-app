@@ -1098,6 +1098,12 @@ impl TranscriptModel {
         self.semantic_snapshot.as_deref()
     }
 
+    pub fn semantic_snapshot_version(&self) -> Option<u64> {
+        self.semantic_snapshot
+            .as_deref()
+            .map(app::SemanticSnapshot::version)
+    }
+
     pub fn set_reply_diagnostics(
         &mut self,
         message_id: SharedString,

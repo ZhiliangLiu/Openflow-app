@@ -918,7 +918,7 @@ impl WorkspaceShell {
             self.pending_local_state.clear();
             self.assemble_film_generation = self.assemble_film_generation.wrapping_add(1);
             self.app_state
-                .update(cx, |state, _| state.set_active_canvas(None));
+                .update(cx, |state, cx| state.set_active_canvas(None, cx));
         }
         if self.local_state.is_none() {
             self.local_state = self.app_state.read(cx).local_project_state();
@@ -952,14 +952,14 @@ impl WorkspaceShell {
             self.local_state_saving = false;
             self.pending_local_state.clear();
             self.app_state
-                .update(cx, |state, _| state.set_active_canvas(None));
+                .update(cx, |state, cx| state.set_active_canvas(None, cx));
             self.sync_file_tree_tab(cx);
             self.sync_assemble_film_left_collapse(cx);
             return;
         }
         if let Some(path) = self.canvas_path.clone() {
             self.app_state
-                .update(cx, |state, _| state.set_active_canvas(Some(path)));
+                .update(cx, |state, cx| state.set_active_canvas(Some(path), cx));
         }
         if self.semantic_canvas.is_none()
             && self.loading_canvas.is_none()
@@ -1135,7 +1135,7 @@ impl WorkspaceShell {
         self.canvas_subscription = Some(subscription);
         self.canvas_path = Some(path.clone());
         self.app_state
-            .update(cx, |state, _| state.set_active_canvas(Some(path.clone())));
+            .update(cx, |state, cx| state.set_active_canvas(Some(path.clone()), cx));
         if persist_last_canvas {
             self.set_last_canvas(Some(path.as_str()), cx);
         } else {
@@ -2048,8 +2048,8 @@ impl WorkspaceShell {
                         "canvases/{}/canvas.json",
                         canvas.as_str()
                     )) {
-                        self.app_state.update(cx, |state, _| {
-                            state.set_active_canvas(Some(canvas_path.clone()));
+                        self.app_state.update(cx, |state, cx| {
+                            state.set_active_canvas(Some(canvas_path.clone()), cx);
                         });
                         if let Some(node) = node {
                             self.pending_canvas_focus = Some((canvas_path.clone(), node));

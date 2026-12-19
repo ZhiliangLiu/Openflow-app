@@ -558,6 +558,7 @@ pub struct AgentPanel {
     viewport: Entity<TranscriptViewportView>,
     composer: Entity<Composer>,
     reference_details: Entity<ReferenceDetails>,
+    reference_scope: app::SymbolScope,
     prefs: Entity<UiPreferences>,
     approvals: Vec<app::PendingApproval>,
     approval_answers: ApprovalAnswers,
@@ -652,12 +653,14 @@ impl AgentPanel {
                 logging::warn!(reason = ?error, "agent panel key binding rejected");
             }
         }
+        let reference_scope = app_state.read(cx).active_canvas_scope();
         let mut panel = Self {
             app_state: app_state.clone(),
             transcript,
             viewport,
             composer: composer.clone(),
             reference_details,
+            reference_scope,
             prefs,
             approvals,
             approval_answers: ApprovalAnswers::default(),
@@ -930,6 +933,42 @@ impl AgentPanel {
             cx.notify();
         });
         panel._subscriptions.push(activation_subscription);
+        let app_observation = cx.observe(&panel.app_state, |panel, _, cx| {
+            let (version, scope) = {
+                let state = panel.app_state.read(cx);
+                (
+                    state.semantic_snapshot_version(),
+                    state.active_canvas_scope(),
+                )
+            };
+            let mut changed = false;
+            let transcript_version = panel.transcript.read(cx).semantic_snapshot_version();
+            if transcript_version != version {
+                let semantic = panel.app_state.read(cx).semantic_snapshot().cloned();
+                panel.transcript.update(cx, |model, cx| {
+                    model.set_semantic_snapshot(semantic.clone(), cx);
+                });
+                panel.composer.update(cx, |composer, cx| {
+                    composer.set_semantic_snapshot(semantic, cx);
+                });
+                changed = true;
+            }
+            if panel.reference_scope != scope {
+                panel.reference_scope = scope.clone();
+                panel
+                    .composer
+                    .update(cx, |composer, cx| composer.refresh_references(cx));
+                panel
+                    .reference_details
+                    .update(cx, |details, cx| details.set_scope(scope, cx));
+                panel.viewport.update(cx, |_, cx| cx.notify());
+                changed = true;
+            }
+            if changed {
+                cx.notify();
+            }
+        });
+        panel._subscriptions.push(app_observation);
         let current_file = app_state
             .update(cx, |state, _| state.take_pending_agent_session())
             .or_else(|| migration_session_file(&app_state, cx));
@@ -2728,7 +2767,9 @@ impl AgentPanel {
         else {
             return;
         };
+        let scope = self.app_state.read(cx).active_canvas_scope();
         self.reference_details.update(cx, |details, cx| {
+            details.set_scope(scope, cx);
             details.open(source, ReferenceAnchor::tracking(anchor), window, cx);
         });
     }
@@ -2740,11 +2781,12 @@ impl AgentPanel {
         if editor.read(cx).is_composing() {
             return;
         }
+        let scope = self.app_state.read(cx).active_canvas_scope();
         let resolution = self
             .app_state
             .read(cx)
             .semantic_snapshot()
-            .map(|snapshot| snapshot.resolve_reference(&source));
+            .map(|snapshot| snapshot.resolve_reference_in_scope(&scope, &source));
         if resolution.as_ref().is_some_and(|result| result.is_ok()) {
             self.jump_from_details(source, window, cx);
             return;
@@ -8705,6 +8747,107 @@ mod tests {
         });
         pump(&runtime);
         window.run_until_parked();
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn assistant_reference_chips_refresh_when_snapshot_and_canvas_change(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        wait_for_current_session(&runtime, window, &panel);
+        let app_state = window.update(|_, cx| panel.read(cx).app_state.clone());
+        let initial_version = window.update(|_, cx| app_state.read(cx).semantic_snapshot_version());
+        window.update(|_, cx| {
+            let semantic = app_state.read(cx).semantic_snapshot().cloned();
+            let transcript = panel.read(cx).transcript.clone();
+            transcript.update(cx, |model, cx| {
+                model.set_semantic_snapshot(semantic, cx);
+                model.snapshot_show_references("Check the poster", "See @{poster}", cx);
+            });
+        });
+        let chip_id = ElementId::Name("agent-reference-snapshot-assistant-1-poster".into());
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find(chip_id.clone()).label(),
+                Some("Invalid reference poster")
+            );
+        });
+        let poster_path =
+            app::WorkspacePath::parse("canvases/scene01/nodes/poster.xml").expect("poster path");
+        runtime
+            .block_on(handle.write_project_file(
+                &poster_path,
+                r#"<image-gen id="poster" name="雨夜海报">
+  <params provider="studio" model="image-preview" />
+  <prompt>雨夜海报</prompt>
+</image-gen>
+"#,
+                None,
+            ))
+            .expect("poster written");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        wait_until(
+            &runtime,
+            window,
+            "the updated reference snapshot",
+            |window| {
+                window.update(|_, cx| {
+                    let version = app_state.read(cx).semantic_snapshot_version();
+                    let transcript = panel.read(cx).transcript.read(cx);
+                    version != initial_version
+                        && transcript.semantic_snapshot_version() == version
+                        && transcript
+                            .reference_canvas_candidates("snapshot-assistant-1")
+                            .is_some_and(|all| {
+                                all.first().is_some_and(|candidates| !candidates.is_empty())
+                            })
+                })
+            },
+        );
+        let cached = window.update(|_, cx| {
+            panel
+                .read(cx)
+                .transcript
+                .read(cx)
+                .reference_canvas_candidates("snapshot-assistant-1")
+                .and_then(|all| all.first())
+                .map(|candidates| {
+                    candidates
+                        .iter()
+                        .map(|id| id.as_str().to_owned())
+                        .collect::<Vec<_>>()
+                })
+        });
+        assert_eq!(cached, Some(vec!["scene01".to_owned()]));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find(chip_id.clone()).label(),
+                Some("scene01 / Generation 雨夜海报")
+            );
+        });
+        let canvas_path =
+            app::WorkspacePath::parse("canvases/scene01/canvas.json").expect("canvas path");
+        cx.update(|cx| {
+            app_state.update(cx, |state, cx| {
+                state.set_active_canvas(Some(canvas_path), cx);
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find(chip_id).label(), Some("Generation 雨夜海报"));
+        });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 }

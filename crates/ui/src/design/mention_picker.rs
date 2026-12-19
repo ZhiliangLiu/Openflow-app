@@ -2399,18 +2399,27 @@ impl ReferenceChip {
     }
 
     fn effective_accessibility_label(&self) -> SharedString {
-        if self.invalid && self.accessibility_label.is_empty() {
+        if !self.accessibility_label.is_empty() {
+            self.accessibility_label.clone()
+        } else if self.invalid {
             SharedString::from(invalid_reference_label(&self.label))
+        } else if self.warning {
+            self.label.clone()
         } else {
             self.accessibility_label.clone()
         }
     }
 
     fn effective_preview(&self) -> Option<SharedString> {
-        self.preview.clone().or_else(|| {
+        let preview = self.preview.clone().or_else(|| {
             self.invalid
                 .then(|| SharedString::from(invalid_reference_label(&self.label)))
-        })
+        })?;
+        if self.label.is_empty() || preview.contains(self.label.as_ref()) {
+            Some(preview)
+        } else {
+            Some(SharedString::from(format!("{} · {}", self.label, preview)))
+        }
     }
 
     pub fn on_click(
@@ -2795,9 +2804,10 @@ fn resolve_reference_chip_internal(
         return missing_reference_resolution(scope, address);
     };
     if let Ok(resolved) = resolve_in_scope(snapshot, scope, &target) {
+        let label = chip_label(&resolved);
         return ReferenceChipResolution {
-            label: chip_label(&resolved),
-            accessibility_label: accessibility_label(resolved.category(), resolved.display_path()),
+            accessibility_label: format!("{} {label}", category_name(resolved.category())),
+            label,
             preview: Some(reference_detail(&resolved)),
             category: reference_category(resolved.category()),
             state: ReferenceChipState::CurrentCanvas,
@@ -2826,8 +2836,8 @@ fn resolve_reference_chip_internal(
         return ReferenceChipResolution {
             label: format!("{canvas_name} / {base_label}"),
             accessibility_label: format!(
-                "{canvas_name} / {}",
-                accessibility_label(resolved.category(), resolved.display_path())
+                "{canvas_name} / {} {base_label}",
+                category_name(resolved.category())
             ),
             preview: Some(
                 t!(
@@ -2855,7 +2865,7 @@ fn resolve_reference_chip_internal(
     .into_owned();
     ReferenceChipResolution {
         label: address.to_owned(),
-        accessibility_label: preview.clone(),
+        accessibility_label: format!("{address} · {preview}"),
         preview: Some(preview),
         category: ReferenceCategory::Unknown,
         state: ReferenceChipState::Ambiguous(canvases.clone()),
@@ -4459,11 +4469,16 @@ mod tests {
         assert!(!current.label().starts_with("ep01 / "), "{}", current.label());
         assert_eq!(current.locate_scope(), &ep01);
         assert_eq!(current.category(), ReferenceCategory::Generation);
+        assert_eq!(
+            current.accessibility_label(),
+            format!("Generation {}", current.label())
+        );
 
         let global = resolve_reference_chip(&snapshot, &ep01, "@{linxiao}");
         assert_eq!(global.state(), &ReferenceChipState::CurrentCanvas);
         assert_eq!(global.label(), "林霄");
         assert_eq!(global.locate_scope(), &SymbolScope::Global);
+        assert_eq!(global.accessibility_label(), "Entity 林霄");
 
         let other = resolve_reference_chip(&snapshot, &ep01, "@{poster}");
         assert_eq!(
@@ -4471,6 +4486,10 @@ mod tests {
             &ReferenceChipState::OtherCanvas(SymbolId::parse("scene01").expect("canvas"))
         );
         assert_eq!(other.label(), "scene01 / 雨夜海报");
+        assert_eq!(
+            other.accessibility_label(),
+            "scene01 / Generation 雨夜海报"
+        );
         assert!(
             other.preview().is_some_and(|preview| preview.contains("scene01")),
             "{:?}",
@@ -4481,6 +4500,10 @@ mod tests {
             reference_preview(&snapshot, &ep01, "@{poster}")
                 .is_some_and(|preview| preview.contains("scene01"))
         );
+        let here = resolve_reference_chip(&snapshot, &scoped_canvas("scene01"), "@{poster}");
+        assert_eq!(here.state(), &ReferenceChipState::CurrentCanvas);
+        assert_eq!(here.label(), "雨夜海报");
+        assert_eq!(here.locate_scope(), &scoped_canvas("scene01"));
 
         let ambiguous = resolve_reference_chip(&snapshot, &ep01, "@{shared-shot}");
         assert_eq!(
@@ -4495,6 +4518,10 @@ mod tests {
             ambiguous.preview(),
             Some("Found on several canvases: a, b")
         );
+        assert_eq!(
+            ambiguous.accessibility_label(),
+            "shared-shot · Found on several canvases: a, b"
+        );
         assert_eq!(ambiguous.locate_scope(), &scoped_canvas("a"));
 
         let missing = resolve_reference_chip(&snapshot, &ep01, "@{missing-shot}");
@@ -4507,6 +4534,7 @@ mod tests {
             "{:?}",
             missing.preview()
         );
+        assert!(missing.accessibility_label().contains("missing-shot"));
         assert!(reference_preview(&snapshot, &ep01, "@{missing-shot}").is_none());
 
         let warning = ReferenceChip::new(
@@ -4515,9 +4543,32 @@ mod tests {
             "Found on several canvases: a, b",
             ReferenceCategory::Unknown,
         )
-        .warning(true);
+        .warning(true)
+        .preview("Found on several canvases: a, b");
         assert!(warning.warning);
         assert!(!warning.invalid);
+        assert_eq!(
+            warning.effective_preview().as_deref(),
+            Some("shared-shot · Found on several canvases: a, b")
+        );
+        let warning_fallback =
+            ReferenceChip::new("ambiguous-fallback", "shared-shot", "", ReferenceCategory::Unknown)
+                .warning(true);
+        assert_eq!(
+            warning_fallback.effective_accessibility_label(),
+            SharedString::from("shared-shot")
+        );
+        let long_tooltip = ReferenceChip::new(
+            "long-tooltip",
+            "rainy-night-inn-keeper",
+            "Entity rainy-night-inn-keeper",
+            ReferenceCategory::Entity,
+        )
+        .preview("雨夜客栈的旧日记录");
+        assert_eq!(
+            long_tooltip.effective_preview().as_deref(),
+            Some("rainy-night-inn-keeper · 雨夜客栈的旧日记录")
+        );
     }
 
     #[gpui_kit::test]
@@ -4639,7 +4690,15 @@ mod tests {
                 "long reference chip overflowed: {:?}",
                 bounds.size.width
             );
-            assert!(window.try_find("narrow-ep01-shot02#at=95%").is_some());
+            let second = window
+                .try_find("narrow-ep01-shot02#at=95%")
+                .expect("the selector chip stays rendered");
+            assert!(
+                second.bounds().origin.y > bounds.origin.y,
+                "chips should wrap onto a second line: {:?} vs {:?}",
+                bounds,
+                second.bounds()
+            );
         });
     }
 
