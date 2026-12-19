@@ -68,6 +68,7 @@ const COMPACT_PANEL_MAX_WIDTH: f32 = 1100.0;
 const PRIMARY_BUTTON_OFFSET_FROM_MAIN_CENTER: (f32, f32) = (-150.0, 58.0);
 
 const SAMPLE_PROJECT_DIRECTORY: &str = "openflow-semantic-sample";
+const ASSISTANT_REFERENCES_PROJECT_DIRECTORY: &str = "openflow-assistant-references";
 const SEMANTIC_SAMPLE_ENTITY: &str = r#"<entity id="linxiao" kind="character" name="林霄">
   <alias>Lin Xiao</alias>
   <summary>主角，左眉尾有一道浅疤</summary>
@@ -125,6 +126,28 @@ const SEMANTIC_CANVAS_DOCUMENT: &str = r#"{
     }
   ]
 }
+"#;
+const ASSISTANT_REFERENCES_LONG_ENTITY: &str = r#"<entity id="rainy-night-inn-keeper" kind="character" name="雨夜客栈老板娘年轻时的秘密手稿与旧照收藏档案">
+  <summary>雨夜客栈的旧日记录</summary>
+  <variant id="default" name="青年">
+    <desc>穿青色布衣，手持旧照。</desc>
+  </variant>
+</entity>
+"#;
+const ASSISTANT_REFERENCES_EP01_NODE: &str = r#"<video-gen id="ep01-shot02" name="镜头名">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>雨夜街头的镜头</prompt>
+</video-gen>
+"#;
+const ASSISTANT_REFERENCES_POSTER_NODE: &str = r#"<image-gen id="poster" name="雨夜海报">
+  <params provider="studio" model="image-preview" />
+  <prompt>雨夜海报</prompt>
+</image-gen>
+"#;
+const ASSISTANT_REFERENCES_SHARED_NODE: &str = r#"<image-gen id="shared-shot" name="共用镜头">
+  <params provider="studio" model="image-preview" />
+  <prompt>共用镜头</prompt>
+</image-gen>
 "#;
 const REFERENCE_PROJECT_DIRECTORY: &str = "openflow-reference";
 const REFERENCE_PROJECT_NAME: &str = "Reference Editor";
@@ -361,6 +384,7 @@ enum FixtureState {
     SemanticGeneration,
     AssistantPanel,
     AssistantHistory,
+    AssistantReferences,
     AssistantThinkingTools,
     AssistantApprovalQuestion,
     AssistantPatchApproval,
@@ -417,6 +441,7 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
     match fixture {
         FixtureState::AssistantPanel => Some(SnapshotFixture::AssistantPanel),
         FixtureState::AssistantHistory => Some(SnapshotFixture::AssistantHistory),
+        FixtureState::AssistantReferences => Some(SnapshotFixture::AssistantReferences),
         FixtureState::AssistantThinkingTools => Some(SnapshotFixture::AssistantThinkingTools),
         FixtureState::AssistantApprovalQuestion => Some(SnapshotFixture::AssistantApprovalQuestion),
         FixtureState::AssistantPatchApproval => Some(SnapshotFixture::AssistantPatchApproval),
@@ -725,6 +750,13 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
         slug: "assistant-history",
         aliases: &[],
         fixture: FixtureState::AssistantHistory,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "assistant-references",
+        aliases: &[],
+        fixture: FixtureState::AssistantReferences,
         window_height: None,
     },
     RouteSpec {
@@ -1400,6 +1432,59 @@ async fn prepare_semantic_canvas_sample(handle: &AppHandle) -> Result<(), AppErr
     Ok(())
 }
 
+async fn prepare_assistant_references_project(
+    handle: &AppHandle,
+    directory: &Path,
+) -> Result<(), AppError> {
+    prepare_semantic_sample(handle, directory).await?;
+    prepare_assistant_references_sample(handle).await
+}
+
+async fn prepare_assistant_references_sample(handle: &AppHandle) -> Result<(), AppError> {
+    for (id, name, layout) in [
+        (
+            "ep01",
+            "第一集",
+            r#"{"ep01-shot02":{"position":{"x":320,"y":160}}}"#,
+        ),
+        ("scene01", "海报画布", "{}"),
+        ("a", "分镜甲", "{}"),
+        ("b", "分镜乙", "{}"),
+    ] {
+        let path = WorkspacePath::parse(&format!("canvases/{id}/canvas.json"))?;
+        let document = format!(
+            r#"{{"openflowCanvas":true,"version":3,"id":"{id}","name":"{name}","layout":{layout},"nodes":[]}}"#
+        );
+        handle.write_project_file(&path, &document, None).await?;
+    }
+    for (path, text) in [
+        (
+            "canvases/ep01/nodes/ep01-shot02.xml",
+            ASSISTANT_REFERENCES_EP01_NODE,
+        ),
+        (
+            "canvases/ep01/results/ep01-shot02.json",
+            r#"{"version":2,"node":"ep01-shot02","src":"media/outputs/ep01-shot02.mp4"}"#,
+        ),
+        (
+            "canvases/scene01/nodes/poster.xml",
+            ASSISTANT_REFERENCES_POSTER_NODE,
+        ),
+        ("canvases/a/nodes/shared-shot.xml", ASSISTANT_REFERENCES_SHARED_NODE),
+        ("canvases/b/nodes/shared-shot.xml", ASSISTANT_REFERENCES_SHARED_NODE),
+        (
+            "entities/rainy-night-inn-keeper.xml",
+            ASSISTANT_REFERENCES_LONG_ENTITY,
+        ),
+    ] {
+        handle
+            .write_project_file(&WorkspacePath::parse(path)?, text, None)
+            .await?;
+    }
+    handle.refresh_semantic_snapshot().await?;
+    Ok(())
+}
+
 fn sample_media_descriptor() -> ProviderDescriptor {
     let mut descriptor = ProviderDescriptor::new("snapshot-media", "Snapshot Media", "1.0.0");
     descriptor.models = vec![
@@ -1887,6 +1972,7 @@ struct SnapshotProjects<'a> {
     runtime: &'a tokio::runtime::Runtime,
     sample_directory: &'a Path,
     reference_directory: &'a Path,
+    assistant_references_directory: &'a Path,
 }
 
 struct CaptureEnvironment<'a> {
@@ -1990,6 +2076,23 @@ fn ensure_reference_project(projects: &SnapshotProjects<'_>) -> Result<(), Strin
         .map_err(|error| format!("failed to prepare reference project: {error:?}"))
 }
 
+fn ensure_assistant_references_project(projects: &SnapshotProjects<'_>) -> Result<(), String> {
+    if projects
+        .assistant_references_directory
+        .join("openflow.toml")
+        .exists()
+    {
+        return Ok(());
+    }
+    projects
+        .runtime
+        .block_on(prepare_assistant_references_project(
+            projects.handle,
+            projects.assistant_references_directory,
+        ))
+        .map_err(|error| format!("failed to prepare assistant references project: {error:?}"))
+}
+
 fn reset_snapshot_panels(shell: &Entity<AppShell>, cx: &mut HeadlessAppContext) {
     cx.update(|cx| {
         let Some(workspace) = shell.read(cx).workspace().cloned() else {
@@ -2091,6 +2194,7 @@ fn capture_route(
     cx: &mut HeadlessAppContext,
 ) -> Result<(), String> {
     let reference = is_reference_fixture(spec.fixture);
+    let assistant_references = spec.fixture == FixtureState::AssistantReferences;
     let home_activity = spec.fixture == FixtureState::HomeActivity;
     let autosave = cx.update(|cx| environment.preferences.read(cx).autosave());
     if home_activity {
@@ -2107,6 +2211,15 @@ fn capture_route(
         switch_snapshot_project(
             environment.projects,
             environment.projects.reference_directory,
+            window_handle,
+            cx,
+        )?;
+    }
+    if assistant_references {
+        ensure_assistant_references_project(environment.projects)?;
+        switch_snapshot_project(
+            environment.projects,
+            environment.projects.assistant_references_directory,
             window_handle,
             cx,
         )?;
@@ -2145,6 +2258,37 @@ fn capture_route(
             }
             if let Err(forget_error) = forgotten {
                 eprintln!("failed to remove the reference project from the list: {forget_error}");
+            }
+            return result;
+        }
+        restored?;
+        forgotten?;
+    }
+    if assistant_references {
+        let restored = switch_snapshot_project(
+            environment.projects,
+            environment.projects.sample_directory,
+            window_handle,
+            cx,
+        );
+        let forgotten = environment
+            .projects
+            .runtime
+            .block_on(
+                environment
+                    .projects
+                    .handle
+                    .forget_project(environment.projects.assistant_references_directory),
+            )
+            .map_err(|error| format!("failed to forget assistant references project: {error:?}"));
+        if result.is_err() {
+            if let Err(restore_error) = restored {
+                eprintln!("failed to restore the sample project: {restore_error}");
+            }
+            if let Err(forget_error) = forgotten {
+                eprintln!(
+                    "failed to remove the assistant references project from the list: {forget_error}"
+                );
             }
             return result;
         }
@@ -2339,6 +2483,7 @@ fn capture_route_inner(
                     | FixtureState::ReferenceDocument
                     | FixtureState::AssistantPanel
                     | FixtureState::AssistantHistory
+                    | FixtureState::AssistantReferences
                     | FixtureState::AssistantThinkingTools
                     | FixtureState::AssistantApprovalQuestion
                     | FixtureState::AssistantPatchApproval
@@ -3461,10 +3606,10 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
                     | SnapshotOverlay::CanvasPluginNodeMenu
             )
         })
-        || options
-            .routes
-            .iter()
-            .any(|route| workspace_fixture(route.fixture).is_some());
+        || options.routes.iter().any(|route| {
+            workspace_fixture(route.fixture).is_some()
+                && route.fixture != FixtureState::AssistantReferences
+        });
     if semantic_canvas_fixture {
         runtime
             .block_on(prepare_semantic_canvas_sample(&handle))
@@ -3475,6 +3620,15 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
         format!(
             "failed to create reference project directory {}: {error}",
             reference_directory.display()
+        )
+    })?;
+    let assistant_references_directory = harness
+        .data_directory()
+        .join(ASSISTANT_REFERENCES_PROJECT_DIRECTORY);
+    std::fs::create_dir_all(&assistant_references_directory).map_err(|error| {
+        format!(
+            "failed to create assistant references project directory {}: {error}",
+            assistant_references_directory.display()
         )
     })?;
     runtime
@@ -3512,6 +3666,7 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             runtime: &runtime,
             sample_directory: &project_directory,
             reference_directory: &reference_directory,
+            assistant_references_directory: &assistant_references_directory,
         };
         open_snapshot_window(
             handle,

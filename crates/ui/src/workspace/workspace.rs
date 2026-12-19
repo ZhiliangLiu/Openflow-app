@@ -788,7 +788,9 @@ impl WorkspaceShell {
             &shell.agent,
             window,
             |this, _, event: &LocateReference, window, cx| {
-                if let Err(diagnostic) = this.jump_to_reference(event.source(), window, cx) {
+                if let Err(diagnostic) =
+                    this.jump_to_reference_in_scope(event.source(), event.scope(), window, cx)
+                {
                     logging::debug!(
                         code = %diagnostic.code().as_str(),
                         "reference jump skipped by the project index"
@@ -916,7 +918,7 @@ impl WorkspaceShell {
             self.pending_local_state.clear();
             self.assemble_film_generation = self.assemble_film_generation.wrapping_add(1);
             self.app_state
-                .update(cx, |state, _| state.set_active_canvas(None));
+                .update(cx, |state, cx| state.set_active_canvas(None, cx));
         }
         if self.local_state.is_none() {
             self.local_state = self.app_state.read(cx).local_project_state();
@@ -950,14 +952,14 @@ impl WorkspaceShell {
             self.local_state_saving = false;
             self.pending_local_state.clear();
             self.app_state
-                .update(cx, |state, _| state.set_active_canvas(None));
+                .update(cx, |state, cx| state.set_active_canvas(None, cx));
             self.sync_file_tree_tab(cx);
             self.sync_assemble_film_left_collapse(cx);
             return;
         }
         if let Some(path) = self.canvas_path.clone() {
             self.app_state
-                .update(cx, |state, _| state.set_active_canvas(Some(path)));
+                .update(cx, |state, cx| state.set_active_canvas(Some(path), cx));
         }
         if self.semantic_canvas.is_none()
             && self.loading_canvas.is_none()
@@ -1133,7 +1135,7 @@ impl WorkspaceShell {
         self.canvas_subscription = Some(subscription);
         self.canvas_path = Some(path.clone());
         self.app_state
-            .update(cx, |state, _| state.set_active_canvas(Some(path.clone())));
+            .update(cx, |state, cx| state.set_active_canvas(Some(path.clone()), cx));
         if persist_last_canvas {
             self.set_last_canvas(Some(path.as_str()), cx);
         } else {
@@ -1742,6 +1744,7 @@ impl WorkspaceShell {
             fixture,
             SnapshotFixture::AssistantPanel
                 | SnapshotFixture::AssistantHistory
+                | SnapshotFixture::AssistantReferences
                 | SnapshotFixture::AssistantThinkingTools
                 | SnapshotFixture::AssistantApprovalQuestion
                 | SnapshotFixture::AssistantPatchApproval
@@ -1786,6 +1789,20 @@ impl WorkspaceShell {
                 self.layout.right_collapsed = false;
                 self.agent
                     .update(cx, |agent, cx| agent.snapshot_show_history(cx));
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::AssistantReferences => {
+                self.layout.right_width = RIGHT_WIDTH_MIN;
+                self.layout.right_collapsed = false;
+                self.right_tab = WorkspaceRightTab::Assistant;
+                let canvas_path = app::WorkspacePath::parse("canvases/ep01/canvas.json")
+                    .map_err(|error| format!("invalid snapshot canvas path: {error:?}"))?;
+                self.open_target(WorkspaceTabTarget::Canvas(canvas_path), window, cx);
+                self.reset_columns(cx);
+                self.agent.update(cx, |agent, cx| {
+                    agent.snapshot_seed_references(window, cx)
+                });
                 cx.notify();
                 Ok(true)
             }
@@ -1942,6 +1959,12 @@ impl WorkspaceShell {
             | SnapshotFixture::AssistantStructuredQuestion => {
                 self.agent.read(cx).snapshot_conversation_ready(cx)
             }
+            SnapshotFixture::AssistantReferences => {
+                self.canvas_path
+                    .as_ref()
+                    .is_some_and(|path| path.as_str() == "canvases/ep01/canvas.json")
+                    && self.agent.read(cx).snapshot_conversation_ready(cx)
+            }
             SnapshotFixture::AssistantHistory => self.agent.read(cx).snapshot_history_ready(),
             SnapshotFixture::TemplatesPreview => self.template_preview.read(cx).snapshot_ready(),
             SnapshotFixture::WorkspaceSplitView => {
@@ -2005,39 +2028,64 @@ impl WorkspaceShell {
                 self.reveal_definition(&resolved, window, cx);
             }
             app::SymbolCategory::GenerationNode | app::SymbolCategory::TimeMarker => {
+                let current_canvas_scope = self
+                    .canvas_path
+                    .as_ref()
+                    .and_then(|path| crate::state::app_state::canvas_scope_for_path(path));
                 let canvas_matches = match resolved.scope() {
                     app::SymbolScope::Canvas(canvas) => {
-                        self.canvas_path
-                            .as_ref()
-                            .and_then(|path| crate::state::app_state::canvas_scope_for_path(path))
-                            .as_ref()
+                        current_canvas_scope.as_ref()
                             == Some(&app::SymbolScope::Canvas(canvas.clone()))
                     }
                     app::SymbolScope::Scratch(_) | app::SymbolScope::Global => true,
                     _ => true,
                 };
-                let revealed = if canvas_matches
-                    && matches!(self.mode, CenterMode::Canvas | CenterMode::Split)
-                    && let Some(symbol) = resolved.source_symbol()
-                    && let Some(canvas) = self.semantic_canvas.clone()
-                {
-                    canvas.update(cx, |panel, cx| panel.reveal_symbol(symbol, window, cx))
-                } else {
-                    false
-                };
-                if !revealed {
-                    if !canvas_matches
-                        && let app::SymbolScope::Canvas(canvas) = resolved.scope()
-                        && let Ok(canvas_path) = app::WorkspacePath::parse(&format!(
-                            "canvases/{}/canvas.json",
-                            canvas.as_str()
-                        ))
+                let node = resolved
+                    .source_symbol()
+                    .and_then(|symbol| app::NodeId::parse(symbol.as_str()).ok());
+                if canvas_matches && matches!(self.mode, CenterMode::Canvas | CenterMode::Split) {
+                    let revealed = if let Some(symbol) = resolved.source_symbol()
+                        && let Some(canvas) = self.semantic_canvas.clone()
                     {
-                        self.open_target(WorkspaceTabTarget::Canvas(canvas_path), window, cx);
+                        canvas.update(cx, |panel, cx| panel.reveal_symbol(symbol, window, cx))
+                    } else {
+                        false
+                    };
+                    if !revealed {
+                        self.reveal_definition(&resolved, window, cx);
+                    }
+                } else if let app::SymbolScope::Canvas(canvas) = resolved.scope() {
+                    if let Ok(canvas_path) = app::WorkspacePath::parse(&format!(
+                        "canvases/{}/canvas.json",
+                        canvas.as_str()
+                    )) {
+                        self.app_state.update(cx, |state, cx| {
+                            state.set_active_canvas(Some(canvas_path.clone()), cx);
+                        });
+                        if let Some(node) = node {
+                            self.pending_canvas_focus = Some((canvas_path.clone(), node));
+                        }
+                        self.open_target(
+                            WorkspaceTabTarget::Canvas(canvas_path),
+                            window,
+                            cx,
+                        );
                     } else {
                         self.reveal_definition(&resolved, window, cx);
                     }
+                } else if let Some(canvas_path) = self.canvas_path.clone() {
+                    if let Some(node) = node {
+                        self.pending_canvas_focus = Some((canvas_path.clone(), node));
+                    }
+                    self.open_target(WorkspaceTabTarget::Canvas(canvas_path), window, cx);
+                } else {
+                    self.reveal_definition(&resolved, window, cx);
                 }
+                let inspector_address = resolved
+                    .source_symbol()
+                    .map(|symbol| symbol.as_str().to_owned())
+                    .unwrap_or_else(|| resolved.address().to_owned());
+                self.open_inspector(inspector_address, window, cx);
             }
             app::SymbolCategory::Media => {
                 let canvas_can_locate = self
