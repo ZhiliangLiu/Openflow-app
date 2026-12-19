@@ -1998,10 +1998,29 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.snapshot_seed_approval(true, window, cx);
+    }
+
+    pub(crate) fn snapshot_seed_patch_approval(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.snapshot_seed_approval(false, window, cx);
+    }
+
+    fn snapshot_seed_approval(
+        &mut self,
+        include_command_and_question: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let zh = rust_i18n::locale().starts_with("zh");
         self.history_open = false;
         self.parent_file = None;
         self.questions.clear();
+        self.question_answers = QuestionAnswers::default();
+        self.question_drafts.clear();
         let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
         let default_label = semantic
             .as_ref()
@@ -2238,78 +2257,79 @@ impl AgentPanel {
                     "Update rainy night shot prompt and sync script text",
                 ),
             );
-        let command_approval = app::CommandApproval::new(
-            "snapshot-call-cmd",
-            vec![
-                "openflow-export".to_owned(),
-                "--check".to_owned(),
-                "nodes/shot.xml".to_owned(),
-            ],
-            "openflow-semantic-sample",
-        )
-        .with_reason(if zh {
-            "执行镜头导出完整性校验"
-        } else {
-            "Run shot export integrity check"
-        });
-        self.approvals = vec![
-            app::PendingApproval::for_snapshot(
-                app::ApprovalId::from_host("snapshot-approval-patch"),
-                app::ApprovalRequest::AgentPatch {
-                    approval: patch_approval,
-                },
-            ),
-            app::PendingApproval::for_snapshot(
+        let mut approvals = vec![app::PendingApproval::for_snapshot(
+            app::ApprovalId::from_host("snapshot-approval-patch"),
+            app::ApprovalRequest::AgentPatch {
+                approval: patch_approval,
+            },
+        )];
+        if include_command_and_question {
+            let command_approval = app::CommandApproval::new(
+                "snapshot-call-cmd",
+                vec![
+                    "openflow-export".to_owned(),
+                    "--check".to_owned(),
+                    "nodes/shot.xml".to_owned(),
+                ],
+                "openflow-semantic-sample",
+            )
+            .with_reason(if zh {
+                "执行镜头导出完整性校验"
+            } else {
+                "Run shot export integrity check"
+            });
+            approvals.push(app::PendingApproval::for_snapshot(
                 app::ApprovalId::from_host("snapshot-approval-cmd"),
                 app::ApprovalRequest::AgentCommand {
                     approval: command_approval,
                 },
-            ),
-        ];
-        let question_request = app::QuestionRequest::new(
-            app::RunId::new(),
-            app::SessionHandle::for_snapshot(),
-            if zh {
-                "雨夜分镜方案确认"
-            } else {
-                "Confirm rainy-night storyboard plan"
-            },
-            if zh {
-                "是否按当前方案生成三格分镜并写入 `nodes/shot.xml`？"
-            } else {
-                "Generate the three-panel storyboard and write it to `nodes/shot.xml` with the current plan?"
-            },
-        )
-        .with_fields(vec![
-            app::QuestionField {
-                field: "decision".to_owned(),
-                title: if zh {
-                    "方案决定".to_owned()
+            ));
+        }
+        self.approvals = approvals;
+        if include_command_and_question {
+            let question_request = app::QuestionRequest::new(
+                app::RunId::new(),
+                app::SessionHandle::for_snapshot(),
+                if zh {
+                    "雨夜分镜方案确认"
                 } else {
-                    "Decision".to_owned()
+                    "Confirm rainy-night storyboard plan"
                 },
-                field_type: "radio".to_owned(),
-                options: vec!["approve".to_owned(), "reject".to_owned()],
-                required: true,
-            },
-            app::QuestionField {
-                field: "feedback".to_owned(),
-                title: if zh {
-                    "补充说明（可选）".to_owned()
+                if zh {
+                    "是否按当前方案生成三格分镜并写入 `nodes/shot.xml`？"
                 } else {
-                    "Notes (optional)".to_owned()
+                    "Generate the three-panel storyboard and write it to `nodes/shot.xml` with the current plan?"
                 },
-                field_type: "textarea".to_owned(),
-                options: Vec::new(),
-                required: false,
-            },
-        ]);
-        self.questions = vec![app::PendingQuestion::for_snapshot(
-            app::QuestionId::from_host("snapshot-question-1"),
-            question_request,
-        )];
-        self.question_answers = QuestionAnswers::default();
-        self.question_drafts.clear();
+            )
+            .with_fields(vec![
+                app::QuestionField {
+                    field: "decision".to_owned(),
+                    title: if zh {
+                        "方案决定".to_owned()
+                    } else {
+                        "Decision".to_owned()
+                    },
+                    field_type: "radio".to_owned(),
+                    options: vec!["approve".to_owned(), "reject".to_owned()],
+                    required: true,
+                },
+                app::QuestionField {
+                    field: "feedback".to_owned(),
+                    title: if zh {
+                        "补充说明（可选）".to_owned()
+                    } else {
+                        "Notes (optional)".to_owned()
+                    },
+                    field_type: "textarea".to_owned(),
+                    options: Vec::new(),
+                    required: false,
+                },
+            ]);
+            self.questions = vec![app::PendingQuestion::for_snapshot(
+                app::QuestionId::from_host("snapshot-question-1"),
+                question_request,
+            )];
+        }
         self.composer.update(cx, |composer, cx| {
             composer.set_semantic_snapshot(semantic, cx);
             composer.set_value("", window, cx);

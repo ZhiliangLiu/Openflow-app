@@ -363,6 +363,7 @@ enum FixtureState {
     AssistantHistory,
     AssistantThinkingTools,
     AssistantApprovalQuestion,
+    AssistantPatchApproval,
     TemplatesPreview,
     WorkspaceSplitView,
     WorkspaceSearch,
@@ -417,6 +418,7 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
         FixtureState::AssistantHistory => Some(SnapshotFixture::AssistantHistory),
         FixtureState::AssistantThinkingTools => Some(SnapshotFixture::AssistantThinkingTools),
         FixtureState::AssistantApprovalQuestion => Some(SnapshotFixture::AssistantApprovalQuestion),
+        FixtureState::AssistantPatchApproval => Some(SnapshotFixture::AssistantPatchApproval),
         FixtureState::TemplatesPreview => Some(SnapshotFixture::TemplatesPreview),
         FixtureState::WorkspaceSplitView => Some(SnapshotFixture::WorkspaceSplitView),
         FixtureState::WorkspaceSearch => Some(SnapshotFixture::WorkspaceSearch),
@@ -733,6 +735,13 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
         slug: "assistant-approval-question",
         aliases: &[],
         fixture: FixtureState::AssistantApprovalQuestion,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "assistant-patch-approval",
+        aliases: &[],
+        fixture: FixtureState::AssistantPatchApproval,
         window_height: None,
     },
     RouteSpec {
@@ -2321,6 +2330,7 @@ fn capture_route_inner(
                     | FixtureState::AssistantHistory
                     | FixtureState::AssistantThinkingTools
                     | FixtureState::AssistantApprovalQuestion
+                    | FixtureState::AssistantPatchApproval
                     | FixtureState::TemplatesPreview
                     | FixtureState::WorkspaceSplitView
                     | FixtureState::WorkspaceSearch
