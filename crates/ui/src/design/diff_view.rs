@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::{Sizable, Size};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -137,10 +135,8 @@ impl RenderOnce for DiffView {
         }
         let gap = theme.style.space.field_detail_gap;
         let gutter = theme.style.space.control_height;
-        let mut column = v_flex().w_full().min_w_0();
-        for (index, line) in self.lines.into_iter().enumerate() {
-            let row_id =
-                ElementId::NamedChild(Arc::new(self.id.clone()), format!("line-{index}").into());
+        let mut column = v_flex().id(self.id.clone()).w_full().min_w_0();
+        for line in self.lines {
             match line.tone.row_style(theme) {
                 Some(style) => {
                     let line_number = line
@@ -149,7 +145,6 @@ impl RenderOnce for DiffView {
                         .unwrap_or_default();
                     column = column.child(
                         h_flex()
-                            .id(row_id)
                             .w_full()
                             .min_w_0()
                             .items_start()
@@ -172,7 +167,7 @@ impl RenderOnce for DiffView {
                             )
                             .child(
                                 typography(
-                                    div().flex_1().min_w_0(),
+                                    div().flex_1().min_w_0().whitespace_normal(),
                                     TypographyRole::Code,
                                     size,
                                     cx,
@@ -200,7 +195,6 @@ impl RenderOnce for DiffView {
                     };
                     column = column.child(
                         h_flex()
-                            .id(row_id)
                             .w_full()
                             .min_w_0()
                             .justify_center()

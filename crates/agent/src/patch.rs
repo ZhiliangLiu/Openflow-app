@@ -358,20 +358,7 @@ impl Patch {
             .files
             .iter()
             .map(|file| match file {
-                FilePatch::Add { path, lines } => {
-                    let mut view = PatchFileView::new(path.display().to_string(), lines.len(), 0);
-                    view.change = PatchFileChange::Added;
-                    view.diff = lines
-                        .iter()
-                        .map(|text| PatchDiffLine {
-                            kind: PatchDiffLineKind::Added,
-                            line: None,
-                            text: text.clone(),
-                            skipped: 0,
-                        })
-                        .collect();
-                    view
-                }
+                FilePatch::Add { path, lines } => added_view(path, lines),
                 FilePatch::Update { path, hunks } => {
                     let (additions, deletions) = hunk_counts(hunks);
                     let mut view =
@@ -2582,6 +2569,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn preparation_diff_gaps_span_file_without_trailing_newline() {
+        let old = (1..=12)
+            .map(|index| format!("line{index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let host = managed_host("a.txt", old.as_bytes());
+        let patch = parse(
+            "*** Begin Patch\n*** Update File: a.txt\n@@\n line4\n-line5\n+changed5\n line6\n*** End Patch",
+        )
+        .expect("parse");
+        let prepared = patch
+            .prepare(&host, execution_request(), types::CancellationToken::new())
+            .await
+            .expect("prepare")
+            .expect("managed");
+        let view = &prepared.views[0];
+        assert_eq!(view.additions, 1);
+        assert_eq!(view.deletions, 1);
+        assert_eq!(
+            view.diff
+                .iter()
+                .map(|line| (line.kind, line.line, line.text.as_str(), line.skipped))
+                .collect::<Vec<_>>(),
+            vec![
+                (PatchDiffLineKind::Gap, None, "", 1),
+                (PatchDiffLineKind::Context, Some(2), "line2", 0),
+                (PatchDiffLineKind::Context, Some(3), "line3", 0),
+                (PatchDiffLineKind::Context, Some(4), "line4", 0),
+                (PatchDiffLineKind::Removed, Some(5), "line5", 0),
+                (PatchDiffLineKind::Added, Some(5), "changed5", 0),
+                (PatchDiffLineKind::Context, Some(6), "line6", 0),
+                (PatchDiffLineKind::Context, Some(7), "line7", 0),
+                (PatchDiffLineKind::Context, Some(8), "line8", 0),
+                (PatchDiffLineKind::Gap, None, "", 4),
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn preparation_builds_added_diff_with_numbered_lines() {
         let host = managed_host("unused.txt", b"");
         let patch =
@@ -2695,7 +2721,7 @@ mod tests {
 
     #[tokio::test]
     async fn preparation_caps_diff_lines_and_clips_long_lines() {
-        let long = "x".repeat(MAX_DIFF_LINE_CHARS + 25);
+        let long = "界".repeat(MAX_DIFF_LINE_CHARS + 25);
         let host = managed_host("a.txt", b"old\n");
         let patch = parse(&format!(
             "*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n+{long}\n*** End Patch"

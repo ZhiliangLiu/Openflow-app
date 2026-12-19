@@ -16,10 +16,10 @@ design.overlay.close:
   zh-CN: '关闭面板'
 design.diff.gap:
   en: '⋯ %{count} unchanged lines'
-  zh-CN: '⋯ 未改动 %{count} 行'
+  zh-CN: '⋯ %{count} 行未改动'
 design.diff.gap_one:
   en: '⋯ 1 unchanged line'
-  zh-CN: '⋯ 未改动 1 行'
+  zh-CN: '⋯ 1 行未改动'
 design.diff.omitted:
   en: '%{count} more lines not shown'
   zh-CN: '还有 %{count} 行未显示'

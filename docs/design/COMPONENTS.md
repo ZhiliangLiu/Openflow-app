@@ -160,7 +160,7 @@ SegmentedControl::new("projects-view", self.view)
 | SimpleTable | Toggle `mono` on the Kind column. Only the font family changes. Body size and line height stay aligned across columns. |
 | CountBadge | Enable RollingNumber and change the count from one digit to the capped value. The badge follows the current label width. |
 | Disclosure | Toggle `bordered`. The borderless summary sits flush with its container. |
-| DiffView | Toggle `Omitted lines` and `Binary file` to compare the footer and binary captions; switch size to check the line-height and gutter scale. Long lines wrap under the text column. |
+| DiffView | Toggle `Omitted lines` and `Binary file` to compare the footer and binary captions; switch size to check the code line height against the fixed-width gutter. Long lines wrap under the text column. |
 | ChoiceCard | Select either style with previews visible or hidden. The unselected option uses a sunken surface and 1 px hairline; the selected option uses a 2 px accent stroke without shifting content. |
 | HeroHeader | Toggle the subtitle and compare both variants. The subtitle uses Body at the theme’s default size. |
 | NavSection | Toggle the Recent title and collapse the sidebar. Expanded titles align with the row icons. |

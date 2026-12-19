@@ -1253,8 +1253,6 @@ pub fn render_approval(
 }
 
 const APPROVAL_DIFF_PREVIEW_LINES: usize = 20;
-const APPROVAL_FILE_PATH_MAX_CHARS: usize = 32;
-const APPROVAL_MOVED_PATH_MAX_CHARS: usize = 20;
 
 #[derive(Clone, Copy)]
 struct PatchFileDisclosureState {
@@ -1262,7 +1260,11 @@ struct PatchFileDisclosureState {
     show_all: bool,
 }
 
-fn patch_change_badge(change: app::PatchFileChange) -> StatusBadge {
+fn patch_change_badge(
+    approval_id: &app::ApprovalId,
+    path: &str,
+    change: app::PatchFileChange,
+) -> StatusBadge {
     let (tone, label) = match change {
         app::PatchFileChange::Added => {
             (StatusTone::Success, t!("agent.tool.added").into_owned())
@@ -1277,11 +1279,15 @@ fn patch_change_badge(change: app::PatchFileChange) -> StatusBadge {
             (StatusTone::Neutral, t!("agent.tool.moved").into_owned())
         }
     };
-    StatusBadge::new(tone, label).variant(StatusBadgeVariant::Soft)
+    StatusBadge::new(tone, label)
+        .id(ElementId::Name(
+            format!("agent-approval-patch-badge-{approval_id}-{path}").into(),
+        ))
+        .variant(StatusBadgeVariant::Soft)
 }
 
-fn patch_file_path(file: &app::PatchFileView) -> (String, String) {
-    let full = match file.change {
+fn patch_full_path(file: &app::PatchFileView) -> String {
+    match file.change {
         app::PatchFileChange::Moved => match file.moved_from.as_deref() {
             Some(from) => format!("{from} → {}", file.path),
             None => file.path.clone(),
@@ -1289,42 +1295,64 @@ fn patch_file_path(file: &app::PatchFileView) -> (String, String) {
         app::PatchFileChange::Added
         | app::PatchFileChange::Updated
         | app::PatchFileChange::Deleted => file.path.clone(),
-    };
-    let display = match file.change {
-        app::PatchFileChange::Moved => match file.moved_from.as_deref() {
-            Some(from) => format!(
-                "{} → {}",
-                crate::format::middle_ellipsis(from, APPROVAL_MOVED_PATH_MAX_CHARS),
-                crate::format::middle_ellipsis(&file.path, APPROVAL_MOVED_PATH_MAX_CHARS)
-            ),
-            None => crate::format::middle_ellipsis(&file.path, APPROVAL_FILE_PATH_MAX_CHARS),
-        },
-        app::PatchFileChange::Added
-        | app::PatchFileChange::Updated
-        | app::PatchFileChange::Deleted => {
-            crate::format::middle_ellipsis(&file.path, APPROVAL_FILE_PATH_MAX_CHARS)
-        }
-    };
-    (display, full)
+    }
+}
+
+fn patch_path_label(path: &str, size: Size, cx: &App, fill: bool) -> impl IntoElement {
+    typography(div().min_w_0(), TypographyRole::Code, size, cx)
+        .when(fill, |label| label.w_full())
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis_middle()
+        .child(SharedString::from(path.to_owned()))
+}
+
+fn patch_content_line_count(file: &app::PatchFileView) -> usize {
+    file.diff
+        .iter()
+        .filter(|line| line.kind != app::PatchDiffLineKind::Gap)
+        .count()
 }
 
 fn approval_diff_lines(file: &app::PatchFileView, limit: Option<usize>) -> Vec<DiffLine> {
-    file.diff
-        .iter()
-        .take(limit.unwrap_or(usize::MAX))
-        .map(|line| match line.kind {
+    let mut remaining = limit.unwrap_or(usize::MAX);
+    let mut lines = Vec::new();
+    for line in &file.diff {
+        if remaining == 0 {
+            break;
+        }
+        match line.kind {
             app::PatchDiffLineKind::Context => {
-                DiffLine::new(DiffLineTone::Context, line.line, line.text.clone(), 0)
+                remaining = remaining.saturating_sub(1);
+                lines.push(DiffLine::new(
+                    DiffLineTone::Context,
+                    line.line,
+                    line.text.clone(),
+                    0,
+                ));
             }
             app::PatchDiffLineKind::Added => {
-                DiffLine::new(DiffLineTone::Added, line.line, line.text.clone(), 0)
+                remaining = remaining.saturating_sub(1);
+                lines.push(DiffLine::new(
+                    DiffLineTone::Added,
+                    line.line,
+                    line.text.clone(),
+                    0,
+                ));
             }
             app::PatchDiffLineKind::Removed => {
-                DiffLine::new(DiffLineTone::Removed, line.line, line.text.clone(), 0)
+                remaining = remaining.saturating_sub(1);
+                lines.push(DiffLine::new(
+                    DiffLineTone::Removed,
+                    line.line,
+                    line.text.clone(),
+                    0,
+                ));
             }
-            app::PatchDiffLineKind::Gap => DiffLine::gap(line.skipped),
-        })
-        .collect()
+            app::PatchDiffLineKind::Gap => lines.push(DiffLine::gap(line.skipped)),
+        }
+    }
+    lines
 }
 
 fn render_patch_file_row(
@@ -1337,13 +1365,36 @@ fn render_patch_file_row(
 ) -> AnyElement {
     let size = theme.style.default_size;
     let expandable = file.binary || !file.diff.is_empty();
-    let (display_path, full_path) = patch_file_path(file);
+    let full_path = patch_full_path(file);
+    let path_content = match file.change {
+        app::PatchFileChange::Moved => match file.moved_from.as_deref() {
+            Some(from) => h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(theme.style.space.field_detail_gap)
+                .child(patch_path_label(from, size, cx, false))
+                .child(
+                    typography(div().flex_shrink_0(), TypographyRole::Code, size, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(SharedString::from("→")),
+                )
+                .child(patch_path_label(&file.path, size, cx, false))
+                .into_any_element(),
+            None => patch_path_label(&file.path, size, cx, true).into_any_element(),
+        },
+        app::PatchFileChange::Added
+        | app::PatchFileChange::Updated
+        | app::PatchFileChange::Deleted => {
+            patch_path_label(&file.path, size, cx, true).into_any_element()
+        }
+    };
     let summary = h_flex()
         .w_full()
         .min_w_0()
         .items_center()
         .gap(theme.style.space.control_gap)
-        .child(patch_change_badge(file.change))
+        .child(patch_change_badge(approval_id, &file.path, file.change))
         .child(
             div()
                 .id(ElementId::Name(
@@ -1352,11 +1403,7 @@ fn render_patch_file_row(
                 .flex_1()
                 .min_w_0()
                 .tooltip(move |window, cx| Tooltip::new(full_path.clone()).build(window, cx))
-                .child(
-                    typography(div().w_full().min_w_0(), TypographyRole::Code, size, cx)
-                        .truncate()
-                        .child(SharedString::from(display_path)),
-                ),
+                .child(path_content),
         )
         .child(
             h_flex()
@@ -1395,7 +1442,7 @@ fn render_patch_file_row(
         (state.expanded, state.show_all)
     };
     let toggle_state = state.clone();
-    let total_lines = file.diff.len();
+    let total_lines = patch_content_line_count(file);
     let limited = !show_all && total_lines > APPROVAL_DIFF_PREVIEW_LINES;
     let diff_id = ElementId::NamedChild(
         Arc::new(ElementId::Name(file_key.clone().into())),
@@ -1621,9 +1668,9 @@ mod tests {
 
     use super::{
         APPROVAL_PATH_MAX_CHARS, COMMAND_OUTPUT_MAX_LINES, MESSAGE_IMAGE_MAX_HEIGHT,
-        MESSAGE_IMAGE_MAX_WIDTH, allow_all_sandboxed_available, attachment_asset_type,
-        fenced_markdown, fitted_frame, shortened_path, skill_summary, user_message_copy_payload,
-        visible_tail,
+        MESSAGE_IMAGE_MAX_WIDTH, allow_all_sandboxed_available, approval_diff_lines,
+        attachment_asset_type, fenced_markdown, fitted_frame, patch_content_line_count,
+        shortened_path, skill_summary, user_message_copy_payload, visible_tail,
     };
     use crate::agent::tool_details::{SkillRead, ToolPresentation};
 
@@ -1846,5 +1893,45 @@ mod tests {
         assert!(shortened.starts_with("/Users/"));
         assert!(shortened.ends_with("/canvas"));
         assert_eq!(shortened_path("/tmp/a"), "/tmp/a");
+    }
+
+    #[test]
+    fn patch_preview_limit_counts_content_lines_not_gap_rows() {
+        let mut file = app::PatchFileView::new("docs/script.md", 1, 1);
+        file.diff = vec![
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Context,
+                line: Some(1),
+                text: "one".to_owned(),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Gap,
+                line: None,
+                text: String::new(),
+                skipped: 5,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Added,
+                line: Some(2),
+                text: "two".to_owned(),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Gap,
+                line: None,
+                text: String::new(),
+                skipped: 6,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Removed,
+                line: Some(3),
+                text: "three".to_owned(),
+                skipped: 0,
+            },
+        ];
+        assert_eq!(patch_content_line_count(&file), 3);
+        assert_eq!(approval_diff_lines(&file, Some(2)).len(), 3);
+        assert_eq!(approval_diff_lines(&file, None).len(), 5);
     }
 }
