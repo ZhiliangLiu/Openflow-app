@@ -4,7 +4,7 @@ The light-and-color method shared by assets and shots: how many layers color has
 
 The art style text frozen in the Library style entity (`entities/<style-id>.xml`) governs "what this film looks like"; this document governs "how this shot's light and color land within the art style" and does not change the art style.
 
-This reference remains the workflow-owned SOP-facing full method; its numbered sections are kept stable for SOP calls. The standalone `lighting-and-color` skill carries the concise practical checklist, `visual-style` owns the style entity and its enduring treatment, `reference-analysis` owns inspecting actual reference pictures and assigning ownership, and `spatial-composition`/`character-blocking` own placements and staging that light must stay consistent with.
+For the concise practical checklist, load `lighting-and-color`; `visual-style` owns the style entity and its enduring treatment, `reference-analysis` owns inspecting actual reference pictures and assigning ownership, and `spatial-composition`/`character-blocking` own placements and staging that light must stay consistent with.
 
 ## 1. Separate three layers: base color, lit response, grading
 
@@ -102,7 +102,7 @@ Check adjacent segments against **adopted real results** for brightness, warm/co
 
 ## 8. When something goes wrong, locate the layer first
 
-- Base color changed incorrectly → return to asset design (the standalone `character-design`, `prop-design` or `environment-design` skill for the affected surface)
+- Base color changed incorrectly → return to asset design (`character-design`, `prop-design` or `environment-design` for the affected surface)
 - Direction wrong → check space and lit surfaces
 - Overall color cast wrong → adjust the style block (`visual-style`)
 
@@ -126,4 +126,4 @@ Do not redo all three layers the moment you find a problem.
 
 Numbers need an object, unit, and reference basis; "contrast 70" is undefined and cannot be reused across software. Color values must state whether they are a shadow cast, an asset base color, or a light color. Light-source color temperature, camera white balance, and the final warm/cool of the image are three concepts and cannot be derived from one another. When 2D flat art has no real lighting model, write "cooler / warmer" directly, and do not invent a color temperature for every color block.
 
-Parameters in a prompt are target descriptions; do not claim the output has met them based on that. Acceptance looks at the actual image: inspect adopted stills and frames with `view_reference`, and use the standalone `visual-review` skill to diagnose visual defects against the intended facts.
+Parameters in a prompt are target descriptions; do not claim the output has met them based on that. Do not report exact measurements, weights, kelvin values or ratios read from an uncalibrated still as observed facts; label known or proposed design targets as targets and use relative direction, softness and color when exact values are unknown. Acceptance looks at the actual image: inspect adopted stills and frames with `view_reference`, reuse visible correctly mapped images before requesting missing ones, and load `visual-review` to diagnose visual defects against the intended facts.

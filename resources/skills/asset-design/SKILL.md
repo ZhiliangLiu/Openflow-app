@@ -15,21 +15,12 @@ Use for creating or updating global Library entities under `entities/**/*.xml` a
 
 ## Route the work
 
-This skill handles entity inventory, Library storage, variants, assets-to-node wiring and sheet generation rules. For the design craft itself, read the matching skill by name with `read_skill`:
+For the design craft itself, load the matching skill by name with `read_skill`:
 
-| Task | Read |
-|---|---|
-| Inspect existing/attached reference pictures, assign roles, resolve conflicts | `reference-analysis` |
-| Choose entity/variant addresses, selectors, structured input roles | `reference-binding` |
-| Character identity, face vocabulary, proportions, wardrobe, state variants | `character-design` |
-| Location landmarks, spatial master, sub-areas, scene states | `environment-design` |
-| Prop dimensions, construction, grip/handling, persistent details | `prop-design` |
-| Project art direction and style entity ownership | `visual-style` |
-| Shot light, shadows, exposure, color consistency | `lighting-and-color` |
-| Multi-reference opening frame and first-frame approval | `first-frame-composition` |
-| Staging and actor interaction | `character-blocking` |
-| Full end-to-end production SOP | `workflow` (asset method: reference `references/methods/assetDesign.md`) |
-| Prompt wording or video model syntax | `image-prompting`, `video-prompting` |
+- `reference-analysis`, `reference-binding` — inspect actual/attached reference pictures, assign roles and resolve conflicts; choose addresses, selectors and structured input roles.
+- `character-design`, `environment-design`, `prop-design`, `visual-style` — character, location, prop and art-direction design craft.
+- `lighting-and-color` — shot light and color; `spatial-composition`, `cinematography`, `character-blocking`, `first-frame-composition` — frame layout, camera, staging and opening-frame work.
+- `image-prompting`, `video-prompting` — prompt wording and model syntax; `workflow` — full end-to-end production SOP (`references/methods/assetDesign.md` is the asset method).
 
 Reference and selector grammar is owned by `protocol/mentions`; structured input roles and node XML by `protocol/gen-node`. Do not restate or invent their syntax here.
 
@@ -51,23 +42,23 @@ Reference and selector grammar is owned by `protocol/mentions`; structured input
    - Location: 3/4 wide spatial establishing view with foreground, midground, and background; no characters in frame.
    - Prop: 2x2 sheet (front, right-side 90°, back, material detail close-up).
    - Keep story-specific text, numbers, license plates, and signs identical to the script; exclude watermarks or annotation labels.
-   - A character sheet delivers only identity/appearance, a location sheet only space, a prop sheet only the object; sheet backdrop, layout, neutral pose, studio light and annotations never carry into shots. Inspect existing reference images with `view_reference` before reusing or revising them; never claim inspection from names or metadata.
+   - A character sheet delivers only identity/appearance, a location sheet only space, a prop sheet only the object; sheet backdrop, layout, neutral pose, studio light and annotations never carry into shots. Inspect existing reference images with `view_reference` before reusing or revising them; reuse a visible correctly mapped image before asking for a missing one, and never claim inspection from names or metadata.
 5. Confirm compute-consuming image generation batches with the user before triggering generation.
 6. Linking reference-sheet generation nodes to entities:
    - Always read `protocol/gen-node` and `protocol/mentions` before authoring `<image-gen>` nodes.
    - Reuse the entity's description in `<prompt>` via `@{<entity>#desc}` (or `@{<entity>/<variant>#desc}` for non-default variants) instead of copying description text verbatim or using bare `@{<entity>}` (bare references also consume and bind the primary image).
    - For a non-default variant that should preserve the base identity of `default`, bind the default primary image in `<inputs>` using `<ref role="reference-image" target="<entity>/default#image" />` while keeping `@{<entity>/<variant>#desc}` in `<prompt>`. Structured targets use unbraced addresses.
    - Never create image generation nodes for `voice` entities; `voice` entities are audio-only.
-   - Ordinary node creation, execution, and adoption never write back to `entities/**/*.xml`. Only an explicit user-confirmed save action copies the chosen image into `media/imports/` and inserts `<media>` into the target variant (Save to entity or Save as new variant). To reuse a result elsewhere, save it into the entity variant and reference the entity.
+   - Ordinary node creation, execution, and adoption never write back to `entities/**/*.xml`. Adoption is the user's choice; never auto-adopt a candidate. Only an explicit user-confirmed save action copies the chosen image into `media/imports/` and inserts `<media>` into the target variant (Save to entity or Save as new variant). To reuse a result elsewhere, save it into the entity variant and reference the entity.
 
 ## Example
 
-Illustrative `episode01` entity and reference-sheet node (IDs and paths are placeholders):
+Illustrative `episode01` entity and reference-sheet node:
 
 ```xml
 <entity id="alice" kind="character" name="Alice">
   <variant id="default" name="Default">
-    <desc>Woman in her late 20s, oval face, straight dark brows, small mole under the left eye, black hair in a low bun, 168 cm, lean build. Cream blouse, dark trousers, brown ankle boots.</desc>
+    <desc>Woman in her late 20s, oval face, straight dark brows, small mole under the left eye, black hair in a low bun, lean build. Cream blouse, dark trousers, brown ankle boots.</desc>
     <media id="sheet" src="media/imports/alice-sheet.png" name="Character sheet" />
   </variant>
   <variant id="winter" name="Winter">
@@ -100,20 +91,14 @@ If the user attached one or more templates via `@template:` (present as `<templa
 
 ## Pitfalls
 
-- Creating Library entities for one-off extras, incidental decoration, pure voice characters or props that never recur.
-- Copying a node between canvases or letting ordinary adoption write back into `entities/**/*.xml`.
-- Authoring XML or selectors without reading `protocol/entity`, `protocol/gen-node` and `protocol/mentions`.
-- Rebuilding a variant from the master and losing its prior state; putting two states in one sheet.
-- Putting a room in a character sheet, a person in a location sheet, or hands/another scene in a prop sheet; copying sheet annotations or studio light into shots.
-- Using bare `@{entity}` for a description-only sheet prompt, or duplicating the structured reference image inline.
-- Generating image nodes for `voice` entities or generating batches without compute confirmation.
+- Creating entities for one-off extras, decorative props, pure voice characters or non-recurring objects; copying a node between canvases or letting adoption write back into `entities/**/*.xml`.
+- Authoring XML or selectors without reading `protocol/entity`, `protocol/gen-node` and `protocol/mentions`; rebuilding variants from the master and losing prior state; putting two states in one sheet.
+- Mixing sheet contents (room in character sheet, person in location sheet, hands/scene in prop sheet) or leaking annotations/studio light into shots; using bare `@{entity}` for a description-only prompt instead of `#desc`, duplicating structured refs inline, or generating for `voice` entities.
+- Auto-adopting results or generating batches without compute confirmation; requesting missing pictures before reusing visible correctly mapped ones.
 
 ## Checks
 
-- [ ] `semantic_query` was run and IDs, aliases and target canvas are unambiguous.
-- [ ] The correct protocols were read before writing XML.
-- [ ] Entity kind and default/variant state structure match the scope; descriptions are concise deltas.
-- [ ] User templates were followed, or the applicable default templates were loaded and filled.
-- [ ] Reference-sheet prompt references the entity correctly, with base identity bound through structured `<inputs>` when needed.
-- [ ] Sheet layout, exclusions, exact text/numbers and no-annotation rules are stated.
-- [ ] Compute was approved before generation and adoption did not silently modify entity files.
+- [ ] `semantic_query` was run; IDs, aliases and target canvas are unambiguous; required protocols were read.
+- [ ] Entity kind, default/variant state deltas and templates match scope; prompts use correct `#desc`/structured inputs without duplication.
+- [ ] Sheet layout, exclusions, exact text/numbers and no-annotation rules are stated; sheet artifacts stay out of shots.
+- [ ] Compute was approved before generation, adoption remained the user's choice, and entity files were not silently modified.

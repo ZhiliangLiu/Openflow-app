@@ -4,7 +4,7 @@ The ceiling on video consistency is set by assets, not by prompts. This document
 
 Assets cover only inherent color and surface: the inherent colors and textures of clothes, hair, walls and props; the lighting and grading within a shot do not belong to assets.
 
-This reference remains the workflow-owned SOP asset-design method, with its numbered sections stable. Focused design craft lives in the standalone skills: `character-design`, `environment-design`, `prop-design` and `visual-style` cover character, location, prop and art-direction design; `reference-analysis` and `reference-binding` cover inspecting actual reference pictures, assigning roles and choosing selectors; `lighting-and-color` covers shot light and color; `asset-design` covers Library entity/variant storage, templates and reference-sheet nodes. Use `read_skill` with those names when needed.
+For focused craft, load the matching standalone skill by name: `reference-analysis` and `reference-binding` for inspecting actual reference pictures, assigning roles and binding; `character-design`, `environment-design`, `prop-design` and `visual-style` for design; `lighting-and-color` for shot light and color; `asset-design` for Library entities, variants, templates and reference-sheet nodes. Load those only when that craft is in scope.
 
 When you do not need to read this document: existing assets are sufficient so you reuse them directly; a single shot with no references and no need for cross-shot consistency; pure text-to-video. This method does not require filling in character biographies or concept books, nor drawing viewpoints you will not use.
 
@@ -73,7 +73,7 @@ Usually improve the one item that most affects recognition first; there is no ne
 
 **Animals** adapt to the established body structure and natural posture; do not grow extra organs because of a template.
 
-For face-feature vocabulary, identity-versus-state wording, relative body scale and wardrobe construction, use the standalone `character-design` skill.
+For face-feature vocabulary, identity-versus-state wording, relative body scale and wardrobe construction, load `character-design`.
 
 ### Scenes
 
@@ -88,7 +88,7 @@ First have the **spatial master**, then talk about framing. The master fixes the
 
 Write relationships with anchors ("the entrance faces the counter, a long table under the side window, enough room between the table and the counter for two people to pass"), and use left/right without a reference point sparingly. Changing the framing must not turn the original long table into a more photogenic round table. **One image allows only one location**; when the location is too wide, declare "only this part appears in this segment".
 
-For landmark naming, sub-area inheritance, traversal, scene states and reframing geometry, use the standalone `environment-design` skill.
+For landmark naming, sub-area inheritance, traversal, scene states and reframing geometry, load `environment-design`.
 
 ### Props
 
@@ -100,7 +100,7 @@ For landmark naming, sub-area inheritance, traversal, scene states and reframing
 
 First check whether it has already appeared in a character's look or scene furnishings, and inherit the same design. Write passwords, inscriptions and seals only when the plot has given them; the content of an unknown letter must not be filled in as an answer by the art. The prominence of an object follows the reveal timing; do not expose evidence that should stay hidden ahead of time.
 
-For prop dimensions, construction derived from use, grip/hand geometry, localized wear and persistent details, use the standalone `prop-design` skill.
+For prop dimensions, construction derived from use, grip/hand geometry, localized wear and persistent details, load `prop-design`.
 
 ### Groups
 
@@ -135,7 +135,7 @@ Default layout: one horizontal sheet with a head close-up, a front full body, a 
 
 ### The sheet does not own the shot's light and grading
 
-The sheet delivers identity, structure, inherent material color and surface. The light type, color cast and depth of field on the sheet must not be inherited by shots — the product light of a prop sheet cannot be used as scene light. Light and grading are left to the specific shot; the standalone `lighting-and-color` skill covers the shot lighting method, and `visual-style` owns the enduring art direction.
+The sheet delivers identity, structure, inherent material color and surface. The light type, color cast and depth of field on the sheet must not be inherited by shots — the product light of a prop sheet cannot be used as scene light. Light and grading are left to the specific shot; load `lighting-and-color` for the shot lighting method and `visual-style` for the enduring art direction.
 
 ### Short image prompts, long video prompts
 
@@ -155,7 +155,7 @@ Priority is fixed: **identity > space and action > optics and light > style**. A
 
 **A reference image is the truth of identity; text only supplements the anchors this shot needs.** A long appearance description will compete with the reference image and end up averaging out, becoming less and less alike. Keep only one source for a face.
 
-Inspect actual reference pictures with `view_reference` before assigning responsibilities or diagnosing conflicts; viewing is read-only and separate from binding generation slots. The standalone `reference-analysis` skill covers observed facts versus unknowns, sheet annotations and conflict fixes, and `reference-binding` covers selector and structured-role choices; `protocol/mentions` and `protocol/gen-node` own the reference grammar and node input roles.
+Inspect actual reference pictures with `view_reference` before assigning responsibilities or diagnosing conflicts; reuse a visible correctly mapped image before requesting a missing one, and remember viewing is read-only and separate from binding generation slots. Load `reference-analysis` for observed facts versus unknowns, sheet annotations and conflict fixes, and `reference-binding` for selector and structured-role choices; `protocol/mentions` and `protocol/gen-node` own the reference grammar and node input roles.
 
 ## 6. Ten tests, adoption and acceptance
 
@@ -176,7 +176,7 @@ Tick the acceptance items one by one:
 
 Keep test records: action, shot size, location, pass count; the conclusion is one of three: **pass / revise wording / rebuild**.
 
-**Connecting asset generation nodes to entities**: entities live in the global Library (`entities/**/*.xml`) and are visible from every canvas. Follow `protocol/gen-node` and `protocol/mentions` for node and reference grammar. Author each reference-sheet `<image-gen>` node with `@{<entity>#desc}` (or `@{<entity>/<variant>#desc}`) in `<prompt>` instead of pasting raw description prose. When generating a non-default variant that must stay on-model with `default`, add `<ref role="reference-image" target="<entity>/default#image" />` in `<inputs>` (structured targets are unbraced semantic addresses). Never treat ordinary node adoption as writing to `entities/**/*.xml` — only an explicit save-to-entity step imports an independent copy into `media/imports/` and updates the variant's `<media>` list. To reuse a result in another canvas, promote it into the variant and reference the entity; do not copy the node.
+**Connecting asset generation nodes to entities**: entities live in the global Library (`entities/**/*.xml`) and are visible from every canvas. Follow `protocol/gen-node` and `protocol/mentions` for node and reference grammar. Author each reference-sheet `<image-gen>` node with `@{<entity>#desc}` (or `@{<entity>/<variant>#desc}`) in `<prompt>` instead of pasting raw description prose. When generating a non-default variant that must stay on-model with `default`, add `<ref role="reference-image" target="<entity>/default#image" />` in `<inputs>` (structured targets are unbraced semantic addresses). Never treat ordinary node adoption as writing to `entities/**/*.xml` — adoption is the user's choice, and only an explicit save-to-entity step imports an independent copy into `media/imports/` and updates the variant's `<media>` list. To reuse a result in another canvas, promote it into the variant and reference the entity; do not copy the node.
 
 **After adoption**: store adopted and candidates separately; video references only the asset's identity, space, structure and inherent color, and does not reproduce the sheet's background, light, grid or number of views; record the version and impact scope, so that when revising you know which segments must be redone along with it.
 
@@ -199,4 +199,4 @@ Change only one theme at a time. **The face is a no-touch zone**: do not reshape
 
 **Give a new state a new name; do not overwrite the old file.** Name according to the project `AGENTS.md` (default `character-state-version`); day, night and rain in the same space are each a separate asset.
 
-State-design wording lives in the standalone `character-design`, `environment-design` and `prop-design` skills; Library entity/variant storage, templates and sheet-node wiring live in `asset-design`.
+State-design wording lives in `character-design`, `environment-design` and `prop-design`; Library entity/variant storage, templates and reference-sheet nodes live in `asset-design`.
