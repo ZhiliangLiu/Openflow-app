@@ -14,7 +14,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Copy, Escape, Input, InputState, TextareaState};
 use gpui_kit::component::message_scroller::MessageScroller;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
+use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -5619,13 +5619,13 @@ impl AgentPanel {
                 card = card.media_missing(true);
             }
             let panel = cx.weak_entity();
-            let question_id = question_id.clone();
+            let click_question_id = question_id.clone();
             let field_clone = field.clone();
             let inputs_clone = inputs.clone();
             card = card.on_click(move |_, window, cx| {
                 if let Err(error) = panel.update(cx, |panel, cx| {
                     panel.activate_question_choice(
-                        &question_id,
+                        &click_question_id,
                         &field_clone,
                         QuestionChoice::Option(option_index),
                         inputs_clone.as_ref(),
@@ -5638,13 +5638,13 @@ impl AgentPanel {
                 }
             });
             let panel = cx.weak_entity();
-            let question_id = question_id.clone();
+            let hover_question_id = question_id.clone();
             let field_name = field.field.clone();
             card = card.on_hover_change(move |hovered, _, cx| {
                 if let Err(error) = panel.update(cx, |panel, cx| {
                     let changed = panel
                         .question_drafts
-                        .entry(question_id.clone())
+                        .entry(hover_question_id.clone())
                         .or_default()
                         .update_hovered(&field_name, option_index, hovered);
                     if changed {
@@ -5747,13 +5747,13 @@ impl AgentPanel {
                 );
             }
             let panel = cx.weak_entity();
-            let question_id = question_id.clone();
+            let click_question_id = question_id.clone();
             let field_clone = field.clone();
             let inputs_clone = inputs.clone();
             other = other.on_click(move |_, window, cx| {
                 if let Err(error) = panel.update(cx, |panel, cx| {
                     panel.activate_question_choice(
-                        &question_id,
+                        &click_question_id,
                         &field_clone,
                         QuestionChoice::Other,
                         inputs_clone.as_ref(),
@@ -5766,13 +5766,13 @@ impl AgentPanel {
                 }
             });
             let panel = cx.weak_entity();
-            let question_id = question_id.clone();
+            let hover_question_id = question_id.clone();
             let field_name = field.field.clone();
             other = other.on_hover_change(move |hovered, _, cx| {
                 if let Err(error) = panel.update(cx, |panel, cx| {
                     let changed = panel
                         .question_drafts
-                        .entry(question_id.clone())
+                        .entry(hover_question_id.clone())
                         .or_default()
                         .update_hovered(&field_name, other_index, hovered);
                     if changed {
@@ -6305,9 +6305,7 @@ impl AgentPanel {
                     .and_then(|index| request.fields.get(index))
                     .or_else(|| request.fields.get(draft.step));
                 if let Some(field) = target_field {
-                    let field_error = first_field
-                        .as_deref()
-                        .is_some_and(|field| field == field.field);
+                    let field_error = first_field.as_deref() == Some(field.field.as_str());
                     if field_error {
                         draft.focused_option = QuestionDraft::first_option_index(field);
                         if field_has_options(field) {
