@@ -47,6 +47,10 @@ Image, video, and audio generation prompts never reference documents or document
 
 For an uninterrupted same-camera continuation of any duration — including a short clip continued into another short clip — read [long-video-chaining](../long-video-chaining/SKILL.md) on demand for handover frames, FL2V vs R2V physics, and `sequence` vs `first-frame` wiring; it also covers continuous shots over 15s and multi-segment long takes. A cut, reverse angle, or intended time skip does not require same-camera handover wiring.
 
+## Literal visual language
+
+Describe only what the camera can see — shape, proportion, colour, material, texture, light, pose and motion. Never write metaphors, similes, idioms, chengyu or literary epithets; a noun appears only when that object should actually be in the frame; replace abstract quality words (`高级感`, `cinematic`, `beautiful`) with the concrete light, lens, material and framing they stand for. Quoted spoken dialogue is exempt. See the [image-prompting mapping table](../image-prompting/SKILL.md#literal-visual-language) for common figurative phrases and literal rewrites.
+
 ## Source example (XML, not compiled)
 
 Illustrative `shot07` source showing semantic references in `<prompt>`, an unbraced target in `<inputs>`, and description-only entity references that bind no media so the only structured input is `first-frame`. It is a syntax example; follow the active format's full block order for a real prompt.

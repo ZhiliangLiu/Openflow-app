@@ -6,6 +6,8 @@ Inside a generation node XML file under `canvases/<canvas>/nodes/<id>.xml`, alwa
 
 **For the H3 model prompt:** key names, shot markers, tags, vocabulary and fixed sentences are the model's fixed syntax and must be used in English as-is — do not translate them, change case, or coin new words. The narration inside key values follows the project content language; for a Chinese-language project, write it in Chinese.
 
+Write literal visual language only: describe what the camera can see — shape, proportion, colour, material, texture, light, pose and motion — never metaphors, similes, idioms, chengyu or literary epithets; a noun appears only when that object should actually be in the frame; replace abstract quality words (`高级感`, `cinematic`, `beautiful`) with the concrete light, lens, material and framing they stand for. Quoted spoken dialogue is exempt. See the image-prompting literal visual language table for common figurative phrases and literal rewrites.
+
 ## 1. When to choose H3
 
 The difference between the two formats is the structural carrier: H3 is "keys + one continuous timeline", Seedance is "blocks + layered positions". One film uses only one set.

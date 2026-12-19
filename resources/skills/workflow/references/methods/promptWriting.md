@@ -15,6 +15,7 @@ Put only two kinds of material in a sentence. Adjectives and nested clauses get 
 - **Name characters only inside spoken dialogue.** In image and video prompts describe a character by the bound reference plus one fixed visual anchor phrase (hair, outfit, build), reuse that phrase verbatim across shots, then refer by pronoun or visual role (`她`, `红衣女子`); a bare character reference compiles without the name, and using a character's `#name` outside quoted dialogue warns. Nicknames with literal meaning or diminutives (`小X`) never appear outside dialogue.
 - **Each piece of information appears only once**; two facts cancel each other (the character both has their back to the door and faces the door), and the model can only choose one.
 - Do not add "cinematic, atmospheric, premium, blockbuster texture" — it only makes the image muddier. For texture, write specific light, material, and grain.
+- **Literal visual language**: write only what the camera can see — shape, proportion, colour, material, texture, light, pose and motion. Never use metaphors, similes, idioms, chengyu or literary epithets; a noun appears only when that object should actually be in the frame; replace abstract quality words (`高级感`, `cinematic`, `beautiful`) with the concrete light, lens, material and framing they stand for. Quoted spoken dialogue is exempt. The [image-prompting mapping table](../../../image-prompting/SKILL.md#literal-visual-language) rewrites common figurative phrases.
 
 **Fill a thin sentence using five items**: concrete nouns, measurable quantities, micro-events, material behavior, sound-light timing; hit at least three in each block. Adding only modifiers makes the sentence longer without changing the information.
 
@@ -109,6 +110,7 @@ The quality ending is only one line and does not replace the description of came
 - [ ] Each constant appears only once and matches the source character for character
 - [ ] No context words (before, again, continue from the previous shot, same as above)
 - [ ] Character names appear only inside quoted dialogue; characters are identified by their reference and fixed visual anchor phrase, then pronouns or visual roles
+- [ ] No metaphors, similes, idioms, chengyu or literary epithets; every noun belongs in the frame; abstract quality words are replaced by visible light, material, lens or framing choices (quoted dialogue is exempt)
 - [ ] The descriptive body has no negative main clauses; negatives use only one form
 - [ ] No mis-triggering words from section 6
 - [ ] Every reference appears in this shot, and only once; selectors and input roles follow `protocol/mentions` and reference-binding guidance where in scope

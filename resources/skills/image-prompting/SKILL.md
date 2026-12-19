@@ -76,6 +76,21 @@ Write concrete, observable details. Craft decisions belong to the standalone ski
 
 Prefer positive, concrete wording. Replace negations with the desired state ("clear sky" instead of "no clouds") unless the model has a negative prompt. Avoid contradictory lighting, geometry or scale, and keep continuity with the referenced variant and default variant descriptions, the first or last input frame, and the style entities. Ignore sheet annotations, grids, labels and studio backdrops rather than describing them.
 
+## Literal visual language
+
+Image and video prompts describe only what the camera can see — shape, proportion, colour, material, texture, light, pose and motion. Never use metaphors, similes, idioms, chengyu or literary epithets; a noun appears only when that object should actually be in the frame. Replace abstract quality words (`高级感`, `cinematic`, `beautiful`) with the concrete light, lens, material and framing choices they stand for. Quoted spoken dialogue is exempt. Text encoders read figurative words literally and let their associations leak into nearby subjects, so rewrite to visible geometry, colour and texture first:
+
+| Figurative phrase | Literal rewrite |
+| :--- | :--- |
+| 蜜桃一样的臀部 | 臀部圆润饱满、线条上翘 |
+| 杨柳腰 | 腰部纤细、腰臀比明显 |
+| 肤如凝脂 | 皮肤白皙细腻、有柔和光泽 |
+| 眼若秋水 | 眼睛明亮湿润、目光柔和 |
+| 樱桃小嘴 | 嘴唇小巧饱满、呈红润色 |
+| 虎背熊腰 | 肩背宽厚、躯干粗壮 |
+| eyes like stars | bright eyes with visible catchlights |
+| like a porcelain doll | smooth pale skin, round face, large eyes, small mouth |
+
 ## First frames and multi-reference composition
 
 Applies when an image prompt combines two or more references (characters, location, props), or when the image feeds a video node's `first-frame` role. The `first-frame-composition` skill covers assembling, inspecting and reconciling the opening still; the rules here govern prompt wording.
@@ -135,6 +150,7 @@ The editing intent is in the turn block of the context pack.
 - Deleting or dropping existing references, or adding references with invented IDs.
 - Dropping a reference when changing selectors, binding `default` instead of the referenced variant state, adding `#desc` when the primary image slot must stay bound, or duplicating a prompt reference in `<inputs>`.
 - Hand-writing model-native markers or placeholders (`Image 1`, `<image1>`, `<Picture 1>`, `{{ref 1}}`, `<<<image_N>>>`).
+- Using metaphors, similes, idioms, chengyu or literary epithets, naming an object that should not appear, or keeping abstract quality words instead of concrete visible light, lens, material or framing choices.
 - Using parameters, negative prompts or input roles the node's model schema does not support.
 - Mixing languages or ignoring the node `language` parameter or project content language.
 - Ignoring input slot images, their roles or mutual-exclusion rules.
