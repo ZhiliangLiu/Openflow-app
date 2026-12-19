@@ -126,6 +126,7 @@ const SEMANTIC_CANVAS_DOCUMENT: &str = r#"{
   ]
 }
 "#;
+const SPINE_SAMPLE_DIRECTORY: &str = "openflow-spine-sample";
 const REFERENCE_PROJECT_DIRECTORY: &str = "openflow-reference";
 const REFERENCE_PROJECT_NAME: &str = "Reference Editor";
 const REFERENCE_DOCUMENT_FILE: &str = "docs/script.md";
@@ -358,6 +359,7 @@ enum FixtureState {
     SemanticMediaInspector,
     SemanticSceneInspector,
     SemanticCanvas,
+    CanvasArrangeSpine,
     SemanticGeneration,
     AssistantPanel,
     AssistantHistory,
@@ -405,12 +407,17 @@ fn is_semantic_fixture(fixture: FixtureState) -> bool {
             | FixtureState::SemanticMediaInspector
             | FixtureState::SemanticSceneInspector
             | FixtureState::SemanticCanvas
+            | FixtureState::CanvasArrangeSpine
             | FixtureState::SemanticGeneration
     )
 }
 
 fn is_reference_fixture(fixture: FixtureState) -> bool {
     fixture == FixtureState::ReferenceDocument
+}
+
+fn is_spine_fixture(fixture: FixtureState) -> bool {
+    fixture == FixtureState::CanvasArrangeSpine
 }
 
 fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
@@ -442,6 +449,7 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
         | FixtureState::SemanticMediaInspector
         | FixtureState::SemanticSceneInspector
         | FixtureState::SemanticCanvas
+        | FixtureState::CanvasArrangeSpine
         | FixtureState::SemanticGeneration
         | FixtureState::PluginsInstalled
         | FixtureState::MediaAddProvider => None,
@@ -683,6 +691,13 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
         slug: "semantic-canvas",
         aliases: &[],
         fixture: FixtureState::SemanticCanvas,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "canvas-arrange-spine",
+        aliases: &[],
+        fixture: FixtureState::CanvasArrangeSpine,
         window_height: None,
     },
     RouteSpec {
@@ -1400,6 +1415,184 @@ async fn prepare_semantic_canvas_sample(handle: &AppHandle) -> Result<(), AppErr
     Ok(())
 }
 
+async fn prepare_spine_sample(handle: &AppHandle, directory: &Path) -> Result<(), AppError> {
+    handle
+        .create_semantic_project(NewSemanticProject::new(
+            directory.to_path_buf(),
+            "Spine Sample",
+        ))
+        .await?;
+    for (id, kind, name) in [
+        ("hero", "character", "林霄"),
+        ("partner", "character", "苏晚"),
+        ("inn", "location", "客栈"),
+        ("ink", "style", "水墨"),
+    ] {
+        let entity = format!(
+            "<entity id=\"{id}\" kind=\"{kind}\" name=\"{name}\">\n  <summary>{name}</summary>\n  <variant id=\"default\" name=\"Default\">\n    <desc>{name}</desc>\n  </variant>\n</entity>\n"
+        );
+        handle
+            .write_project_file(
+                &WorkspacePath::parse(&format!("entities/{id}.xml"))?,
+                &entity,
+                None,
+            )
+            .await?;
+    }
+    for (file, id, title) in [
+        ("docs/episode.md", "episode", "Episode Script"),
+        ("docs/notes.md", "notes", "Scene Notes"),
+    ] {
+        let content = format!(
+            "---\nid: {id}\nkind: script\nname: {title}\n---\n\n## Opening {{#s01}}\n\n{title}\n"
+        );
+        handle
+            .write_project_file(&WorkspacePath::parse(file)?, &content, None)
+            .await?;
+    }
+    for index in 1..=8 {
+        let shot_id = format!("shot-{index:02}");
+        let mut inputs = String::new();
+        if index >= 2 {
+            inputs.push_str(&format!(
+                "    <ref role=\"sequence\" target=\"shot-{:02}\" />\n",
+                index - 1
+            ));
+            inputs.push_str(&format!(
+                "    <ref role=\"first-frame\" target=\"anchor-{:02}\" />\n",
+                index - 1
+            ));
+        }
+        match index {
+            2 => inputs.push_str("    <ref role=\"reference-image\" target=\"exclusive-1\" />\n"),
+            4 => inputs.push_str("    <ref role=\"reference-image\" target=\"exclusive-2\" />\n"),
+            6 => inputs.push_str("    <ref role=\"reference-image\" target=\"exclusive-3\" />\n"),
+            _ => {}
+        }
+        let xml = format!(
+            "<video-gen id=\"{shot_id}\" name=\"Shot {index:02}\">\n  <params provider=\"studio\" model=\"video-preview\" duration=\"5\" />\n  <inputs>\n{inputs}  </inputs>\n  <prompt>@{{hero}} and @{{partner}} in @{{inn}}, @{{ink}} style. Shot {index:02}.</prompt>\n</video-gen>\n"
+        );
+        handle
+            .write_project_file(
+                &WorkspacePath::parse(&format!("canvases/main/nodes/{shot_id}.xml"))?,
+                &xml,
+                None,
+            )
+            .await?;
+    }
+    for index in 1..=7 {
+        let anchor_id = format!("anchor-{index:02}");
+        let xml = format!(
+            "<image-gen id=\"{anchor_id}\" name=\"Bridge frame {index:02}\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <inputs>\n    <ref role=\"reference-image\" target=\"shot-{index:02}\" />\n  </inputs>\n  <prompt>Bridge frame from shot {index:02}.</prompt>\n</image-gen>\n"
+        );
+        handle
+            .write_project_file(
+                &WorkspacePath::parse(&format!("canvases/main/nodes/{anchor_id}.xml"))?,
+                &xml,
+                None,
+            )
+            .await?;
+    }
+    for index in 1..=3 {
+        let id = format!("exclusive-{index}");
+        let xml = format!(
+            "<image-gen id=\"{id}\" name=\"Exclusive reference {index}\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>Exclusive reference {index}.</prompt>\n</image-gen>\n"
+        );
+        handle
+            .write_project_file(
+                &WorkspacePath::parse(&format!("canvases/main/nodes/{id}.xml"))?,
+                &xml,
+                None,
+            )
+            .await?;
+    }
+    let score_xml = "<audio-gen id=\"score\" name=\"Score cue\">\n  <params provider=\"studio\" model=\"audio-preview\" />\n  <prompt>@{shot-08} score cue</prompt>\n</audio-gen>\n";
+    handle
+        .write_project_file(
+            &WorkspacePath::parse("canvases/main/nodes/score.xml")?,
+            score_xml,
+            None,
+        )
+        .await?;
+    for index in 1..=6 {
+        let id = format!("still-{index:02}");
+        let xml = format!(
+            "<image-gen id=\"{id}\" name=\"Still {index:02}\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>Still {index:02}.</prompt>\n</image-gen>\n"
+        );
+        handle
+            .write_project_file(
+                &WorkspacePath::parse(&format!("canvases/main/nodes/{id}.xml"))?,
+                &xml,
+                None,
+            )
+            .await?;
+    }
+    for (id, name, document) in [
+        ("doc-episode", "Episode Script", "episode"),
+        ("doc-notes", "Scene Notes", "notes"),
+    ] {
+        let xml = format!(
+            "<text-gen id=\"{id}\" name=\"{name}\">\n  <params provider=\"studio\" model=\"text-preview\" />\n  <prompt>@{{{document}}} outline.</prompt>\n</text-gen>\n"
+        );
+        handle
+            .write_project_file(
+                &WorkspacePath::parse(&format!("canvases/main/nodes/{id}.xml"))?,
+                &xml,
+                None,
+            )
+            .await?;
+    }
+    let canvas_path = WorkspacePath::parse("canvases/main/canvas.json")?;
+    let revision = handle.semantic_source_revision(&canvas_path)?;
+    handle
+        .write_project_file(&canvas_path, &spine_canvas_document(), revision)
+        .await?;
+    handle.refresh_semantic_snapshot().await?;
+    Ok(())
+}
+
+fn spine_canvas_document() -> String {
+    let mut entries = Vec::new();
+    let mut add = |id: String, x: f64, y: f64| {
+        entries.push(format!(
+            "    \"{id}\": {{\n      \"position\": {{\n        \"x\": {x},\n        \"y\": {y}\n      }}\n    }}"
+        ));
+    };
+    for index in 1..=8 {
+        add(
+            format!("shot-{index:02}"),
+            (index - 1) as f64 * 520.0,
+            (index % 3) as f64 * 90.0,
+        );
+    }
+    for index in 1..=7 {
+        add(
+            format!("anchor-{index:02}"),
+            (index - 1) as f64 * 520.0 + 260.0,
+            320.0,
+        );
+    }
+    for index in 1..=3 {
+        add(format!("exclusive-{index}"), -360.0, index as f64 * 160.0);
+    }
+    add("score".to_owned(), 7.0 * 520.0 + 320.0, 480.0);
+    for index in 1..=6 {
+        add(
+            format!("still-{index:02}"),
+            ((index - 1) % 3) as f64 * 260.0,
+            1500.0 + ((index - 1) / 3) as f64 * 220.0,
+        );
+    }
+    for (index, id) in ["doc-episode", "doc-notes"].into_iter().enumerate() {
+        add(id.to_owned(), index as f64 * 320.0, 2100.0);
+    }
+    drop(add);
+    format!(
+        "{{\n  \"openflowCanvas\": true,\n  \"version\": 3,\n  \"id\": \"main\",\n  \"name\": \"主画布\",\n  \"layout\": {{\n{}\n  }},\n  \"nodes\": []\n}}\n",
+        entries.join(",\n")
+    )
+}
+
 fn sample_media_descriptor() -> ProviderDescriptor {
     let mut descriptor = ProviderDescriptor::new("snapshot-media", "Snapshot Media", "1.0.0");
     descriptor.models = vec![
@@ -1887,6 +2080,7 @@ struct SnapshotProjects<'a> {
     runtime: &'a tokio::runtime::Runtime,
     sample_directory: &'a Path,
     reference_directory: &'a Path,
+    spine_directory: &'a Path,
 }
 
 struct CaptureEnvironment<'a> {
@@ -1990,6 +2184,113 @@ fn ensure_reference_project(projects: &SnapshotProjects<'_>) -> Result<(), Strin
         .map_err(|error| format!("failed to prepare reference project: {error:?}"))
 }
 
+fn ensure_spine_project(projects: &SnapshotProjects<'_>) -> Result<(), String> {
+    if projects.spine_directory.join("openflow.toml").exists() {
+        let canvas_path = projects
+            .spine_directory
+            .join("canvases/main/canvas.json");
+        return std::fs::write(canvas_path, spine_canvas_document())
+            .map_err(|error| format!("failed to reset spine canvas: {error}"));
+    }
+    std::fs::create_dir_all(projects.spine_directory).map_err(|error| {
+        format!(
+            "failed to create spine project directory {}: {error}",
+            projects.spine_directory.display()
+        )
+    })?;
+    projects
+        .runtime
+        .block_on(prepare_spine_sample(
+            projects.handle,
+            projects.spine_directory,
+        ))
+        .map_err(|error| format!("failed to prepare spine project: {error:?}"))
+}
+
+fn arrange_spine_snapshot_canvas(
+    window_handle: AnyWindowHandle,
+    environment: &CaptureEnvironment<'_>,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    let canvas_path = WorkspacePath::parse("canvases/main/canvas.json")
+        .map_err(|error| format!("invalid spine canvas path: {error:?}"))?;
+    let before = environment
+        .projects
+        .runtime
+        .block_on(environment.projects.handle.read_project_file(&canvas_path))
+        .map_err(|error| format!("failed to read spine canvas: {error:?}"))?;
+    let mut clicked = false;
+    for _ in 0..300 {
+        let ready = cx
+            .update_window(window_handle, |_, window, cx| {
+                window.render_frame(cx);
+                if window.try_find("semantic-card-shot-01").is_none()
+                    || window.try_find("semantic-canvas-arrange").is_none()
+                {
+                    return false;
+                }
+                window.click("semantic-canvas-arrange", cx);
+                true
+            })
+            .map_err(|error| {
+                format!("window unavailable while arranging the spine canvas: {error}")
+            })?;
+        if ready {
+            clicked = true;
+            break;
+        }
+        settle(cx, Duration::from_millis(10));
+        pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+    }
+    if !clicked {
+        return Err("spine canvas arrange control never became ready".to_owned());
+    }
+    let mut changed = false;
+    for _ in 0..300 {
+        settle(cx, Duration::from_millis(10));
+        pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+        let current = environment
+            .projects
+            .runtime
+            .block_on(environment.projects.handle.read_project_file(&canvas_path))
+            .map_err(|error| format!("failed to read arranged spine canvas: {error:?}"))?;
+        if current != before {
+            changed = true;
+            break;
+        }
+    }
+    if !changed {
+        return Err("spine canvas arrangement was not saved".to_owned());
+    }
+    let mut fitted = false;
+    for _ in 0..300 {
+        let ready = cx
+            .update_window(window_handle, |_, window, cx| {
+                window.render_frame(cx);
+                if window.try_find("semantic-canvas-fit").is_none() {
+                    return false;
+                }
+                window.click("semantic-canvas-fit", cx);
+                true
+            })
+            .map_err(|error| {
+                format!("window unavailable while fitting the spine canvas: {error}")
+            })?;
+        if ready {
+            fitted = true;
+            break;
+        }
+        settle(cx, Duration::from_millis(10));
+        pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+    }
+    if !fitted {
+        return Err("spine canvas fit control never became ready".to_owned());
+    }
+    settle(cx, Duration::from_millis(200));
+    pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    Ok(())
+}
+
 fn reset_snapshot_panels(shell: &Entity<AppShell>, cx: &mut HeadlessAppContext) {
     cx.update(|cx| {
         let Some(workspace) = shell.read(cx).workspace().cloned() else {
@@ -2091,6 +2392,7 @@ fn capture_route(
     cx: &mut HeadlessAppContext,
 ) -> Result<(), String> {
     let reference = is_reference_fixture(spec.fixture);
+    let spine = is_spine_fixture(spec.fixture);
     let home_activity = spec.fixture == FixtureState::HomeActivity;
     let autosave = cx.update(|cx| environment.preferences.read(cx).autosave());
     if home_activity {
@@ -2107,6 +2409,15 @@ fn capture_route(
         switch_snapshot_project(
             environment.projects,
             environment.projects.reference_directory,
+            window_handle,
+            cx,
+        )?;
+    }
+    if spine {
+        ensure_spine_project(environment.projects)?;
+        switch_snapshot_project(
+            environment.projects,
+            environment.projects.spine_directory,
             window_handle,
             cx,
         )?;
@@ -2145,6 +2456,35 @@ fn capture_route(
             }
             if let Err(forget_error) = forgotten {
                 eprintln!("failed to remove the reference project from the list: {forget_error}");
+            }
+            return result;
+        }
+        restored?;
+        forgotten?;
+    }
+    if spine {
+        let restored = switch_snapshot_project(
+            environment.projects,
+            environment.projects.sample_directory,
+            window_handle,
+            cx,
+        );
+        let forgotten = environment
+            .projects
+            .runtime
+            .block_on(
+                environment
+                    .projects
+                    .handle
+                    .forget_project(environment.projects.spine_directory),
+            )
+            .map_err(|error| format!("failed to forget spine project: {error:?}"));
+        if result.is_err() {
+            if let Err(restore_error) = restored {
+                eprintln!("failed to restore the sample project: {restore_error}");
+            }
+            if let Err(forget_error) = forgotten {
+                eprintln!("failed to remove the spine project from the list: {forget_error}");
             }
             return result;
         }
@@ -2320,7 +2660,7 @@ fn capture_route_inner(
                             workspace.open_inspector("shot01", window, cx);
                         });
                     }
-                    FixtureState::SemanticCanvas => {
+                    FixtureState::SemanticCanvas | FixtureState::CanvasArrangeSpine => {
                         if let Ok(path) = WorkspacePath::parse("canvases/main/canvas.json") {
                             workspace.update(cx, |workspace, cx| {
                                 workspace.open_target(
@@ -2378,6 +2718,9 @@ fn capture_route_inner(
         set_snapshot_canvas_zoom(window_handle, shell, zoom, cx);
         settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    }
+    if spec.fixture == FixtureState::CanvasArrangeSpine {
+        arrange_spine_snapshot_canvas(window_handle, environment, cx)?;
     }
     if spec.fixture == FixtureState::MediaAddProvider {
         let opened = cx.update_window(window_handle, |_, window, cx| {
@@ -2804,7 +3147,7 @@ fn captures_in_panel_window(overlay: SnapshotOverlay) -> bool {
 }
 
 fn is_deferred_route(spec: RouteSpec) -> bool {
-    is_reference_fixture(spec.fixture)
+    is_reference_fixture(spec.fixture) || is_spine_fixture(spec.fixture)
 }
 
 fn open_snapshot_window(
@@ -3477,6 +3820,7 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             reference_directory.display()
         )
     })?;
+    let spine_directory = harness.data_directory().join(SPINE_SAMPLE_DIRECTORY);
     runtime
         .block_on(pin_sample_project_timestamps(&handle))
         .map_err(|error| format!("failed to pin sample project timestamps: {error:?}"))?;
@@ -3512,6 +3856,7 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             runtime: &runtime,
             sample_directory: &project_directory,
             reference_directory: &reference_directory,
+            spine_directory: &spine_directory,
         };
         open_snapshot_window(
             handle,
