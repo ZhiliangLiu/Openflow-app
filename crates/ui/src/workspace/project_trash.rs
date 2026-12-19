@@ -17,6 +17,7 @@ use gpui_kit::Size as GeometrySize;
 use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
 use gpui_kit::{ListAlignment, ListState};
 use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -26,16 +27,16 @@ use theme::{AppTheme, TypographyRole};
 use crate::design::dialog::{
     AppDialog, AppDialogWindowExt, DialogActions, DialogSize, DialogVariant,
 };
-use crate::design::icons::{Concept, concept};
+use crate::design::icons::{Concept, asset_type, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::card::frame_presentation;
 use crate::design::media::extract::ExtractionService;
-use crate::design::media::frame::{MediaFit, MediaItem, MediaSource, MediaState};
+use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult, ViewerOrigin};
 use crate::design::toast::Toast;
 use crate::design::{
-    CheckboxField, EmptyState, EmptyStateVariant, InlineAlert, SegmentedControl, SegmentedItem,
-    StatusTone, TrashCard, TrashCardThumbnail, action_button_sized, typography,
+    CheckboxField, EmptyState, EmptyStateVariant, InlineAlert, Row, SegmentedControl,
+    SegmentedItem, StatusTone, action_button_sized, typography,
 };
 use crate::i18n::{localize_count, localize_error};
 use crate::state::runtime::{run_task, runtime_unavailable};
@@ -44,7 +45,7 @@ use crate::state::{AppState, AppStateEvent};
 const SECONDS_PER_DAY: i64 = 86_400;
 const TRASH_INTEREST_OVERSCAN_ROWS: usize = 1;
 const TRASH_THUMBNAIL_CACHE_BYTES: usize = 32 << 20;
-const THUMBNAIL_ASPECT: f32 = 4. / 3.;
+const LIST_THUMBNAIL_SIDE: f32 = 40.;
 const SKELETON_IDS: [&str; 6] = [
     "project-trash-skeleton-one",
     "project-trash-skeleton-two",
@@ -118,35 +119,32 @@ impl TrashDateGroup {
 }
 
 #[derive(Clone)]
-struct TrashCardModel {
+struct TrashRowModel {
     entry: TrashEntry,
     asset_type: AssetType,
     title: SharedString,
     caption: SharedString,
     caption_warning: bool,
-    extension: Option<SharedString>,
 }
 
 #[derive(Clone)]
-enum TrashGridRow {
+enum TrashListRow {
     Header(TrashDateGroup),
-    Cards { start: usize, end: usize },
+    Entry(usize),
 }
 
 #[derive(Clone)]
-struct TrashGridContext {
+struct TrashRowContext {
     panel: WeakEntity<ProjectTrashPanel>,
     thumbnail_cache: Entity<ThumbnailCache>,
     extraction: Entity<ExtractionService>,
     selected: Arc<HashSet<TrashId>>,
-    focused: Option<TrashId>,
     panel_focused: bool,
     busy: bool,
-    card_width: Pixels,
 }
 
 #[derive(Clone, Copy)]
-struct TrashCardClick {
+struct TrashRowClick {
     click_count: usize,
     modifiers: Modifiers,
 }
@@ -174,7 +172,6 @@ pub struct ProjectTrashPanel {
     window_handle: AnyWindowHandle,
     thumbnail_cache: Entity<ThumbnailCache>,
     extraction: Entity<ExtractionService>,
-    grid_width: Pixels,
     grid_list: ListState,
     focus_node_handler: Option<Rc<FocusNodeHandler>>,
     focus_path_handler: Option<Rc<FocusPathHandler>>,
@@ -230,7 +227,6 @@ impl ProjectTrashPanel {
             window_handle,
             thumbnail_cache,
             extraction,
-            grid_width: Pixels::ZERO,
             grid_list: ListState::new(0, ListAlignment::Top, px(0.)),
             focus_node_handler: None,
             focus_path_handler: None,
@@ -440,24 +436,6 @@ impl ProjectTrashPanel {
             .collect()
     }
 
-    fn available_width(&self, theme: &AppTheme) -> Pixels {
-        if self.grid_width > px(0.) {
-            self.grid_width
-        } else {
-            (theme.style.layout.dialog_lg - theme.style.space.panel_padding * 2.)
-                .max(px(1.))
-        }
-    }
-
-    fn columns(&self, cx: &App) -> usize {
-        let theme = cx.global::<AppTheme>();
-        trash_columns(
-            self.available_width(theme),
-            theme.style.layout.candidate_card_width,
-            theme.style.layout.grid_gutter_compact,
-        )
-    }
-
     fn select_all_filtered(&mut self, cx: &mut Context<Self>) {
         let visible = self.visible_ids();
         if visible.is_empty() {
@@ -474,53 +452,33 @@ impl ProjectTrashPanel {
         cx.notify();
     }
 
-    fn move_focus(&mut self, dx: isize, dy: isize, cx: &mut Context<Self>) {
-        let columns = self.columns(cx).max(1);
-        let today = Local::now().date_naive();
-        let rows = grid_focus_rows(&self.entries, self.filter, columns, today);
-        if rows.is_empty() {
+    fn move_focus(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let ids = self.visible_ids();
+        if ids.is_empty() {
             return;
         }
-        let current = self.focused.as_ref().and_then(|focused| {
-            rows.iter().enumerate().find_map(|(row_index, row)| {
-                row.iter()
-                    .position(|id| id == focused)
-                    .map(|column| (row_index, column))
-            })
-        });
+        let current = self
+            .focused
+            .as_ref()
+            .and_then(|focused| ids.iter().position(|id| id == focused));
         let target = match current {
-            Some((row_index, column)) if dy != 0 => {
-                let next_row =
-                    (row_index as isize + dy).clamp(0, rows.len() as isize - 1) as usize;
-                let next_column = column.min(rows[next_row].len().saturating_sub(1));
-                Some((next_row, next_column))
-            }
-            Some((row_index, column)) => {
-                let next_column = column as isize + dx;
-                if next_column >= 0 && (next_column as usize) < rows[row_index].len() {
-                    Some((row_index, next_column as usize))
-                } else {
-                    None
+            Some(index) => {
+                let next = index as isize + delta;
+                if next < 0 || next >= ids.len() as isize {
+                    return;
                 }
+                next as usize
             }
-            None if dx < 0 || dy < 0 => {
-                let row_index = rows.len() - 1;
-                Some((row_index, rows[row_index].len().saturating_sub(1)))
-            }
-            None => Some((0, 0)),
+            None if delta < 0 => ids.len() - 1,
+            None => 0,
         };
-        let Some((row_index, column)) = target else {
-            return;
-        };
-        let Some(id) = rows
-            .get(row_index)
-            .and_then(|row| row.get(column))
-            .cloned()
-        else {
+        let Some(id) = ids.get(target).cloned() else {
             return;
         };
         self.focused = Some(id.clone());
-        if let Some(row) = row_index_for(&self.entries, self.filter, &id, columns, today) {
+        if let Some(row) =
+            row_index_for(&self.entries, self.filter, &id, Local::now().date_naive())
+        {
             self.grid_list.scroll_to_reveal_item(row);
         }
         cx.notify();
@@ -549,21 +507,16 @@ impl ProjectTrashPanel {
             return;
         }
         match key {
-            "left" => {
+            "left" | "right" => {
                 cx.stop_propagation();
-                self.move_focus(-1, 0, cx);
-            }
-            "right" => {
-                cx.stop_propagation();
-                self.move_focus(1, 0, cx);
             }
             "up" => {
                 cx.stop_propagation();
-                self.move_focus(0, -1, cx);
+                self.move_focus(-1, cx);
             }
             "down" => {
                 cx.stop_propagation();
-                self.move_focus(0, 1, cx);
+                self.move_focus(1, cx);
             }
             "space" => {
                 if let Some(id) = self.focused.clone() {
@@ -593,10 +546,10 @@ impl ProjectTrashPanel {
         }
     }
 
-    fn handle_card_click(
+    fn handle_row_click(
         &mut self,
         id: TrashId,
-        click: TrashCardClick,
+        click: TrashRowClick,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1059,34 +1012,11 @@ fn restore_toasts(
         .collect()
 }
 
-fn trash_columns(available: Pixels, minimum: Pixels, gap: Pixels) -> usize {
-    let available = available.max(px(0.));
-    if available <= px(0.) {
-        return 1;
-    }
-    let columns = ((available + gap) / (minimum + gap)).floor();
-    columns.max(1.) as usize
-}
-
-fn trash_card_width(available: Pixels, columns: usize, gap: Pixels) -> Pixels {
-    let columns = columns.max(1);
-    let gaps = gap * (columns.saturating_sub(1) as f32);
-    ((available - gaps) / columns as f32).max(px(1.))
-}
-
 fn trash_file_name(path: &str) -> &str {
     path.rsplit('/')
         .next()
         .filter(|name| !name.is_empty())
         .unwrap_or(path)
-}
-
-fn trash_extension(file_name: &str) -> Option<SharedString> {
-    let (stem, extension) = file_name.rsplit_once('.')?;
-    if stem.is_empty() || extension.is_empty() {
-        return None;
-    }
-    Some(SharedString::from(extension.to_ascii_uppercase()))
 }
 
 fn is_candidate_entry(entry: &TrashEntry) -> bool {
@@ -1151,31 +1081,6 @@ fn ordered_visible_ids(
     ids
 }
 
-fn grid_focus_rows(
-    entries: &[TrashEntry],
-    filter: TrashFilter,
-    columns: usize,
-    today: NaiveDate,
-) -> Vec<Vec<TrashId>> {
-    let columns = columns.max(1);
-    let mut rows = Vec::new();
-    for group in TrashDateGroup::ALL {
-        let mut row = Vec::new();
-        for entry in entries.iter().filter(|entry| {
-            filter.includes(entry) && date_group(entry.removed_at(), today) == group
-        }) {
-            row.push(entry.id().clone());
-            if row.len() == columns {
-                rows.push(std::mem::take(&mut row));
-            }
-        }
-        if !row.is_empty() {
-            rows.push(row);
-        }
-    }
-    rows
-}
-
 fn node_display_name(snapshot: &app::SemanticSnapshot, node: &str) -> Option<String> {
     let node = node.trim();
     if node.is_empty() {
@@ -1212,14 +1117,13 @@ fn key_display_name(snapshot: Option<&app::SemanticSnapshot>, node: &app::NodeKe
     node_display_name(snapshot, &node.qualified_address())
 }
 
-fn build_trash_grid(
+fn build_trash_list(
     entries: &[TrashEntry],
     filter: TrashFilter,
-    columns: usize,
     today: NaiveDate,
     snapshot: Option<&app::SemanticSnapshot>,
     now: DateTime<Utc>,
-) -> (Arc<Vec<TrashCardModel>>, Arc<Vec<TrashGridRow>>) {
+) -> (Arc<Vec<TrashRowModel>>, Arc<Vec<TrashListRow>>) {
     let mut models = Vec::new();
     let mut rows = Vec::new();
     for group in TrashDateGroup::ALL {
@@ -1232,31 +1136,20 @@ fn build_trash_grid(
         if group_entries.is_empty() {
             continue;
         }
-        rows.push(TrashGridRow::Header(group));
-        let base = models.len();
+        rows.push(TrashListRow::Header(group));
         for entry in group_entries {
-            models.push(card_model(entry, snapshot, now));
-        }
-        let group_len = models.len() - base;
-        let columns = columns.max(1);
-        let mut offset = 0;
-        while offset < group_len {
-            let end = (offset + columns).min(group_len);
-            rows.push(TrashGridRow::Cards {
-                start: base + offset,
-                end: base + end,
-            });
-            offset = end;
+            models.push(row_model(entry, snapshot, now));
+            rows.push(TrashListRow::Entry(models.len() - 1));
         }
     }
     (Arc::new(models), Arc::new(rows))
 }
 
-fn card_model(
+fn row_model(
     entry: &TrashEntry,
     snapshot: Option<&app::SemanticSnapshot>,
     now: DateTime<Utc>,
-) -> TrashCardModel {
+) -> TrashRowModel {
     let file_name = trash_file_name(entry.original_path().as_str());
     let fallback_title = SharedString::from(file_name.to_owned());
     let title = entry
@@ -1272,13 +1165,12 @@ fn card_model(
     let reason = reason_label(entry.reason());
     let (expiry, caption_warning) = expiry_caption(entry, now);
     let caption = SharedString::from(format!("{reason} · {expiry}"));
-    TrashCardModel {
+    TrashRowModel {
         entry: entry.clone(),
         asset_type: entry_asset_type(entry.original_path().as_str()),
         title,
         caption,
         caption_warning,
-        extension: trash_extension(file_name),
     }
 }
 
@@ -1286,10 +1178,8 @@ fn row_index_for(
     entries: &[TrashEntry],
     filter: TrashFilter,
     target: &TrashId,
-    columns: usize,
     today: NaiveDate,
 ) -> Option<usize> {
-    let columns = columns.max(1);
     let mut row = 0usize;
     for group in TrashDateGroup::ALL {
         let ids: Vec<&TrashId> = entries
@@ -1304,9 +1194,9 @@ fn row_index_for(
         }
         row += 1;
         if let Some(position) = ids.iter().position(|id| *id == target) {
-            return Some(row + position / columns);
+            return Some(row + position);
         }
-        row += ids.len().div_ceil(columns);
+        row += ids.len();
     }
     None
 }
@@ -1379,90 +1269,151 @@ fn media_source_for_entry(entry: &TrashEntry) -> MediaSource {
         .unwrap_or(MediaSource::Placeholder(MediaState::Missing))
 }
 
-fn trash_card_element(
-    model: &TrashCardModel,
-    context: &TrashGridContext,
+fn trash_row_leading(
+    model: &TrashRowModel,
+    context: &TrashRowContext,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let selected = context.selected.contains(model.entry.id());
-    let focused = context.panel_focused && context.focused.as_ref() == Some(model.entry.id());
+    let theme = cx.global::<AppTheme>().clone();
+    let side = px(LIST_THUMBNAIL_SIDE);
+    let frame_size = GeometrySize {
+        width: side,
+        height: side,
+    };
+    let thumbnail_id =
+        ElementId::Name(format!("project-trash-thumbnail-{}", model.entry.id().as_str()).into());
     let source = media_source_for_entry(&model.entry);
-    let thumbnail = match model.asset_type {
+    match model.asset_type {
         AssetType::Image => {
-            let item = trash_media_item(&model.entry, model.title.clone());
-            let presentation = item.map(|item| {
+            let presentation = trash_media_item(&model.entry, model.title.clone()).map(|item| {
                 let request = ThumbnailRequest::new(
                     item,
-                    GeometrySize {
-                        width: context.card_width,
-                        height: context.card_width / THUMBNAIL_ASPECT,
-                    },
+                    frame_size,
                     window.scale_factor(),
                     MediaFit::Cover,
                     DecodeTier::Thumbnail,
                 );
                 context.thumbnail_cache.read(cx).presentation(&request)
             });
-            TrashCardThumbnail::image(source).presentation(presentation)
+            MediaFrame::new(thumbnail_id, source)
+                .asset_type(AssetType::Image)
+                .fit(MediaFit::Cover)
+                .aspect(Some(1.))
+                .paint_size(Some(frame_size))
+                .corner_radius(theme.style.radius.xs)
+                .when_some(presentation, MediaFrame::presentation)
+                .into_any_element()
         }
         AssetType::Video => {
             let item = trash_media_item(&model.entry, model.title.clone());
-            let (poster, duration, failed) = match &item {
+            let (poster, failed) = match &item {
                 Some(item) => {
                     let extraction = context.extraction.read(cx);
-                    (
-                        extraction.poster(item),
-                        extraction.duration(item),
-                        extraction.poster_failed(item),
-                    )
+                    (extraction.poster(item), extraction.poster_failed(item))
                 }
-                None => (None, None, true),
+                None => (None, true),
             };
+            let loading = poster.is_none() && !failed;
             let presentation = poster.as_ref().map(frame_presentation);
-            TrashCardThumbnail::video(source)
-                .presentation(presentation)
-                .duration(duration)
-                .poster_failed(failed)
-        }
-        AssetType::Audio => {
-            let item = trash_media_item(&model.entry, model.title.clone());
-            let (peaks, duration) = match &item {
-                Some(item) => {
-                    let extraction = context.extraction.read(cx);
-                    (extraction.peaks(item), extraction.duration(item))
-                }
-                None => (None, None),
-            };
-            TrashCardThumbnail::audio().peaks(peaks).duration(duration)
+            MediaFrame::new(thumbnail_id, source)
+                .asset_type(AssetType::Video)
+                .fit(MediaFit::Cover)
+                .aspect(Some(1.))
+                .paint_size(Some(frame_size))
+                .corner_radius(theme.style.radius.xs)
+                .when_some(presentation, MediaFrame::presentation)
+                .when(failed, |frame| frame.state(MediaState::PosterUnavailable))
+                .when(loading, |frame| {
+                    frame
+                        .state(MediaState::Loading)
+                        .show_state_icon(false)
+                        .show_state_copy(false)
+                })
+                .into_any_element()
         }
         AssetType::Directory
+        | AssetType::Audio
         | AssetType::Document
         | AssetType::Model3d
-        | AssetType::Other => {
-            TrashCardThumbnail::file(model.asset_type, model.extension.clone())
+        | AssetType::Other
+        | _ => {
+            let (icon, category) = asset_type(model.asset_type);
+            let icon_color = category.map_or(theme.colors.text.muted, |category| {
+                theme.category(category)
+            });
+            div()
+                .id(thumbnail_id)
+                .test_support()
+                .flex_shrink_0()
+                .size(side)
+                .rounded(theme.style.radius.xs)
+                .bg(theme.colors.surface.sunken)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Icon::new(icon)
+                        .with_size(theme.style.size_metrics(Size::Medium).icon)
+                        .text_color(icon_color),
+                )
+                .into_any_element()
         }
-        _ => TrashCardThumbnail::file(model.asset_type, model.extension.clone()),
-    };
-    let preview_enabled = matches!(
-        model.asset_type,
-        AssetType::Image | AssetType::Video | AssetType::Audio
-    );
+    }
+}
+
+fn trash_row_element(
+    model: &TrashRowModel,
+    context: &TrashRowContext,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let theme = cx.global::<AppTheme>().clone();
+    let size = Size::Small;
+    let selected = context.selected.contains(model.entry.id());
+    let leading = trash_row_leading(model, context, window, cx);
+    let title = typography(
+        div().w_full().min_w_0().truncate(),
+        TypographyRole::Control,
+        size,
+        cx,
+    )
+    .font_weight(FontWeight::MEDIUM)
+    .text_color(theme.colors.text.primary)
+    .child(model.title.clone());
+    let caption = typography(
+        div().w_full().min_w_0().truncate(),
+        TypographyRole::Caption,
+        size,
+        cx,
+    )
+    .text_color(if model.caption_warning {
+        theme.colors.status.warning
+    } else {
+        theme.colors.text.secondary
+    })
+    .child(model.caption.clone());
+    let accessible_label = SharedString::from(format!("{} · {}", model.title, model.caption));
     let entry_id = model.entry.id().clone();
-    let card_id = ElementId::Name(
-        format!("project-trash-card-{}", model.entry.id().as_str()).into(),
-    );
+    let row_id = SharedString::from(format!("project-trash-row-{}", entry_id.as_str()));
+    let restore_id = SharedString::from(format!("project-trash-restore-{}", entry_id.as_str()));
+    let delete_id = SharedString::from(format!("project-trash-delete-{}", entry_id.as_str()));
+    let busy_reason = SharedString::from(t!("project_trash.busy_reason").into_owned());
+    let restore_label = SharedString::from(t!("project_trash.restore_action").into_owned());
+    let delete_label =
+        SharedString::from(t!("project_trash.delete_permanently").into_owned());
+    let busy = context.busy;
     let on_click = {
         let panel = context.panel.clone();
         let id = entry_id.clone();
         move |event: &ClickEvent, window: &mut Window, cx: &mut App| {
-            let click = TrashCardClick {
+            let click = TrashRowClick {
                 click_count: event.click_count(),
                 modifiers: event.modifiers(),
             };
             if let Some(panel) = panel.upgrade() {
                 panel.update(cx, |panel, cx| {
-                    panel.handle_card_click(id.clone(), click, window, cx);
+                    panel.handle_row_click(id.clone(), click, window, cx);
                 });
             }
         }
@@ -1479,18 +1430,6 @@ fn trash_card_element(
             }
         }
     };
-    let on_preview = {
-        let panel = context.panel.clone();
-        let id = entry_id.clone();
-        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-            cx.stop_propagation();
-            if let Some(panel) = panel.upgrade() {
-                panel.update(cx, |panel, cx| {
-                    panel.preview_entry(id.clone(), window, cx);
-                });
-            }
-        }
-    };
     let on_delete = {
         let panel = context.panel.clone();
         move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -1502,27 +1441,43 @@ fn trash_card_element(
             }
         }
     };
-    TrashCard::new(
-        card_id,
-        thumbnail,
-        model.title.clone(),
-        model.caption.clone(),
-    )
-    .caption_warning(model.caption_warning)
-    .selected(selected)
-    .focused(focused)
-    .busy(context.busy)
-    .preview_enabled(preview_enabled)
-    .restore_label(SharedString::from(t!("project_trash.restore_action").into_owned()))
-    .more_label(SharedString::from(t!("project_trash.more_actions").into_owned()))
-    .preview_label(SharedString::from(t!("project_trash.preview_action").into_owned()))
-    .delete_label(SharedString::from(t!("project_trash.delete_permanently").into_owned()))
-    .disabled_reason(SharedString::from(t!("project_trash.busy_reason").into_owned()))
-    .on_click(on_click)
-    .on_restore(on_restore)
-    .on_preview(on_preview)
-    .on_delete(on_delete)
-    .into_any_element()
+    let restore = action_button_sized(restore_id, !busy, size, cx)
+        .primary()
+        .label(restore_label)
+        .when(busy, |button| button.tooltip(busy_reason.clone()))
+        .on_click(on_restore);
+    let delete = action_button_sized(delete_id, !busy, size, cx)
+        .ghost()
+        .danger()
+        .label(delete_label)
+        .when(busy, |button| button.tooltip(busy_reason))
+        .on_click(on_delete);
+    Row::new(row_id)
+        .with_size(size)
+        .multiline()
+        .leading(leading)
+        .label(accessible_label)
+        .hide_label()
+        .child(
+            v_flex()
+                .w_full()
+                .flex_1()
+                .min_w_0()
+                .gap(theme.style.space.field_detail_gap)
+                .child(title)
+                .child(caption),
+        )
+        .trailing_actions(
+            h_flex()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .child(restore)
+                .child(delete),
+        )
+        .selected(selected)
+        .region_focused(context.panel_focused)
+        .on_click(on_click)
+        .into_any_element()
 }
 
 fn visible_row_range_for_interest(
@@ -1564,82 +1519,91 @@ fn visible_row_range_for_interest(
 }
 
 fn trash_interest_requests(
-    rows: &[TrashGridRow],
-    models: &[TrashCardModel],
+    rows: &[TrashListRow],
+    models: &[TrashRowModel],
     range: std::ops::Range<usize>,
-    card_width: Pixels,
     scale: f32,
 ) -> (Vec<ThumbnailRequest>, Vec<MediaItem>) {
-    let height = card_width / THUMBNAIL_ASPECT;
+    let side = px(LIST_THUMBNAIL_SIDE);
     let mut image_requests = Vec::new();
     let mut extraction_items = Vec::new();
     let Some(rows) = rows.get(range) else {
         return (image_requests, extraction_items);
     };
     for row in rows {
-        let TrashGridRow::Cards { start, end } = row else {
+        let TrashListRow::Entry(index) = row else {
             continue;
         };
-        if *start >= models.len() {
+        let Some(model) = models.get(*index) else {
             continue;
-        }
-        let end = (*end).min(models.len());
-        for model in &models[*start..end] {
-            match model.asset_type {
-                AssetType::Image => {
-                    if let Some(item) = trash_media_item(&model.entry, model.title.clone()) {
-                        image_requests.push(ThumbnailRequest::new(
-                            item,
-                            GeometrySize {
-                                width: card_width,
-                                height,
-                            },
-                            scale,
-                            MediaFit::Cover,
-                            DecodeTier::Thumbnail,
-                        ));
-                    }
+        };
+        match model.asset_type {
+            AssetType::Image => {
+                if let Some(item) = trash_media_item(&model.entry, model.title.clone()) {
+                    image_requests.push(ThumbnailRequest::new(
+                        item,
+                        GeometrySize {
+                            width: side,
+                            height: side,
+                        },
+                        scale,
+                        MediaFit::Cover,
+                        DecodeTier::Thumbnail,
+                    ));
                 }
-                AssetType::Video | AssetType::Audio => {
-                    if let Some(item) = trash_media_item(&model.entry, model.title.clone()) {
-                        extraction_items.push(item);
-                    }
-                }
-                AssetType::Directory
-                | AssetType::Document
-                | AssetType::Model3d
-                | AssetType::Other => {}
-                _ => {}
             }
+            AssetType::Video => {
+                if let Some(item) = trash_media_item(&model.entry, model.title.clone()) {
+                    extraction_items.push(item);
+                }
+            }
+            AssetType::Directory
+            | AssetType::Audio
+            | AssetType::Document
+            | AssetType::Model3d
+            | AssetType::Other => {}
+            _ => {}
         }
     }
     (image_requests, extraction_items)
 }
 
-fn skeleton_grid(theme: &AppTheme, columns: usize, card_width: Pixels) -> AnyElement {
-    let columns = columns.max(1);
-    let gap = theme.style.layout.grid_gutter_compact;
-    let row_count = SKELETON_IDS.len().div_ceil(columns);
-    let rows = (0..row_count).map(|row| {
-        h_flex()
-            .w_full()
-            .items_start()
-            .gap(gap)
-            .pb(gap)
-            .children((0..columns).filter_map(|column| {
-                let index = row * columns + column;
-                let id = *SKELETON_IDS.get(index)?;
-                Some(
-                    div().w(card_width).min_w_0().child(
-                        TrashCard::new(
-                            id,
-                            TrashCardThumbnail::skeleton(),
-                            "",
-                            "",
-                        ),
+fn skeleton_rows(theme: &AppTheme) -> AnyElement {
+    let size = Size::Small;
+    let side = px(LIST_THUMBNAIL_SIDE);
+    let title_height = theme.style.typography(TypographyRole::Control, size).line_height;
+    let caption_height = theme.style.typography(TypographyRole::Caption, size).line_height;
+    let rows = SKELETON_IDS.iter().map(|id| {
+        Row::new(SharedString::from(*id))
+            .with_size(size)
+            .multiline()
+            .leading(
+                Skeleton::new()
+                    .w(side)
+                    .h(side)
+                    .rounded(theme.style.radius.xs),
+            )
+            .hide_label()
+            .child(
+                v_flex()
+                    .w_full()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(theme.style.space.field_detail_gap)
+                    .child(
+                        Skeleton::new()
+                            .w(relative(0.52))
+                            .h(title_height)
+                            .rounded(theme.style.radius.xs),
+                    )
+                    .child(
+                        Skeleton::new()
+                            .w(relative(0.34))
+                            .h(caption_height)
+                            .rounded(theme.style.radius.xs),
                     ),
-                )
-            }))
+            )
+            .into_any_element()
     });
     v_flex().w_full().children(rows).into_any_element()
 }
@@ -1661,17 +1625,12 @@ impl Render for ProjectTrashPanel {
             size = crate::format::size(self.used_bytes)
         )
         .into_owned();
-        let columns = self.columns(cx);
-        let available_width = self.available_width(&theme);
-        let gap = theme.style.layout.grid_gutter_compact;
-        let card_width = trash_card_width(available_width, columns, gap);
         let now = Utc::now();
         let today = Local::now().date_naive();
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
-        let (models, rows) = build_trash_grid(
+        let (models, rows) = build_trash_list(
             &self.entries,
             self.filter,
-            columns,
             today,
             snapshot.as_deref(),
             now,
@@ -1687,16 +1646,13 @@ impl Render for ProjectTrashPanel {
         let selected_count = self.selected.len();
         let busy = self.busy;
         let selected_arc = Arc::new(self.selected.clone());
-        let focused_id = self.focused.clone();
-        let context = TrashGridContext {
+        let context = TrashRowContext {
             panel: cx.entity().downgrade(),
             thumbnail_cache: self.thumbnail_cache.clone(),
             extraction: self.extraction.clone(),
             selected: selected_arc,
-            focused: focused_id,
             panel_focused: region_focused,
             busy,
-            card_width,
         };
         let rows_for_list = rows.clone();
         let rows_for_interest = rows.clone();
@@ -1875,7 +1831,7 @@ impl Render for ProjectTrashPanel {
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .child(skeleton_grid(&theme, columns, card_width))
+                .child(skeleton_rows(&theme))
                 .into_any_element()
         } else if let Some(error) = error_state {
             v_flex()
@@ -1944,10 +1900,11 @@ impl Render for ProjectTrashPanel {
                     return div().into_any_element();
                 };
                 match row {
-                    TrashGridRow::Header(group) => v_flex()
+                    TrashListRow::Header(group) => v_flex()
                         .id(ElementId::Name(
                             format!("project-trash-group-{}", group.key()).into(),
                         ))
+                        .test_support()
                         .w_full()
                         .pt(list_theme.style.space.control_gap)
                         .pb(list_theme.style.space.control_gap * 0.5)
@@ -1964,26 +1921,22 @@ impl Render for ProjectTrashPanel {
                             )),
                         )
                         .into_any_element(),
-                    TrashGridRow::Cards { start, end } => h_flex()
-                        .w_full()
-                        .items_start()
-                        .gap(list_theme.style.layout.grid_gutter_compact)
-                        .pb(list_theme.style.layout.grid_gutter_compact)
-                        .children((*start..*end).filter_map(|model_index| {
-                            let model = list_models.get(model_index)?;
-                            Some(
-                                div()
-                                    .w(list_context.card_width)
-                                    .min_w_0()
-                                    .child(trash_card_element(
-                                        model,
-                                        &list_context,
-                                        window,
-                                        cx,
-                                    )),
-                            )
-                        }))
-                        .into_any_element(),
+                    TrashListRow::Entry(model_index) => {
+                        let Some(model) = list_models.get(*model_index) else {
+                            return div().into_any_element();
+                        };
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .pb(list_theme.style.space.field_detail_gap)
+                            .child(trash_row_element(
+                                model,
+                                &list_context,
+                                window,
+                                cx,
+                            ))
+                            .into_any_element()
+                    }
                 }
             });
             v_flex()
@@ -2001,7 +1954,6 @@ impl Render for ProjectTrashPanel {
                         rows_for_interest.as_slice(),
                         models_for_interest.as_slice(),
                         range,
-                        card_width,
                         window.scale_factor(),
                     );
                     let ids = items
@@ -2048,12 +2000,8 @@ impl Render for ProjectTrashPanel {
             .min_h_0()
             .gap(theme.style.space.section_gap)
             .track_focus(&self.focus_handle)
-            .on_prepaint(move |bounds, window, cx| {
-                let width = bounds.size.width;
-                let needs_update = list_for_layout.item_count() != target_rows
-                    || root_weak
-                        .upgrade()
-                        .is_some_and(|panel| panel.read(cx).grid_width != width);
+            .on_prepaint(move |_, window, cx| {
+                let needs_update = list_for_layout.item_count() != target_rows;
                 if !needs_update {
                     return;
                 }
@@ -2066,14 +2014,6 @@ impl Render for ProjectTrashPanel {
                         if let Some(panel) = root_weak.upgrade() {
                             panel.update(cx, |_, cx| cx.notify());
                         }
-                    }
-                    if let Some(panel) = root_weak.upgrade() {
-                        panel.update(cx, |panel, cx| {
-                            if panel.grid_width != width {
-                                panel.grid_width = width;
-                                cx.notify();
-                            }
-                        });
                     }
                 });
             })
@@ -2137,13 +2077,12 @@ mod tests {
     use chrono::Duration;
     use gpui_kit::component::{Root, WindowExt as _};
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-    use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext, px, size};
+    use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext, size};
     use rust_i18n::t;
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{
         ProjectTrashPanel, TrashDateGroup, date_group, entry_asset_type, remaining_days,
-        trash_columns, trash_extension,
     };
     use crate::design::toast::ToastLayer;
     use crate::state::AppState;
@@ -2199,20 +2138,6 @@ mod tests {
         assert_eq!(remaining_days(now - Duration::seconds(1), now), 0);
         assert_eq!(remaining_days(now - Duration::days(1), now), -1);
         assert_eq!(remaining_days(now - Duration::days(8), now), -8);
-    }
-
-    #[test]
-    fn trash_grid_columns_follow_available_width() {
-        assert_eq!(trash_columns(px(528.), px(240.), px(16.)), 2);
-        assert_eq!(trash_columns(px(260.), px(240.), px(16.)), 1);
-        assert_eq!(trash_columns(px(0.), px(240.), px(16.)), 1);
-    }
-
-    #[test]
-    fn trash_extension_is_uppercase_and_skips_empty() {
-        assert_eq!(trash_extension("notes.md").as_deref(), Some("MD"));
-        assert_eq!(trash_extension("no-extension"), None);
-        assert_eq!(trash_extension(".hidden"), None);
     }
 
     #[test]

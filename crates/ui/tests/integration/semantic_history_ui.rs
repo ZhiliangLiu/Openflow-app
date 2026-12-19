@@ -575,8 +575,8 @@ fn trash_media_with(
         .expect("media trashed");
 }
 
-fn card_id(id: &app::TrashId) -> String {
-    format!("project-trash-card-{}", id.as_str())
+fn trash_row_id(id: &app::TrashId) -> String {
+    format!("project-trash-row-{}", id.as_str())
 }
 
 #[gpui_kit::test]
@@ -640,7 +640,7 @@ fn status_bar_trash_count_updates_after_trash_changed(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn trash_panel_filter_counts_and_cards_follow_the_selected_filter(cx: &mut TestAppContext) {
+fn trash_panel_filter_counts_and_rows_follow_the_selected_filter(cx: &mut TestAppContext) {
     let runtime = start_runtime();
     ui::state::runtime::install(runtime.handle().clone());
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
@@ -689,7 +689,7 @@ fn trash_panel_filter_counts_and_cards_follow_the_selected_filter(cx: &mut TestA
     wait_for(window, &runtime, |window| {
         window.update(|window, cx| {
             window.render_frame(cx);
-            ids.iter().all(|id| window.try_find(card_id(id)).is_some())
+            ids.iter().all(|id| window.try_find(trash_row_id(id)).is_some())
         })
     });
     window.update(|window, cx| {
@@ -706,7 +706,7 @@ fn trash_panel_filter_counts_and_cards_follow_the_selected_filter(cx: &mut TestA
         window.update(|window, cx| {
             window.render_frame(cx);
             ids.iter()
-                .filter(|id| window.try_find(card_id(id)).is_some())
+                .filter(|id| window.try_find(trash_row_id(id)).is_some())
                 .count()
                 == 1
         })
@@ -740,12 +740,12 @@ fn trash_panel_multi_select_supports_select_all_and_shift_range(cx: &mut TestApp
     wait_for(window, &runtime, |window| {
         window.update(|window, cx| {
             window.render_frame(cx);
-            ids.iter().all(|id| window.try_find(card_id(id)).is_some())
+            ids.iter().all(|id| window.try_find(trash_row_id(id)).is_some())
         })
     });
-    let first = card_id(&ids[0]);
-    let second = card_id(&ids[1]);
-    let third = card_id(&ids[2]);
+    let first = trash_row_id(&ids[0]);
+    let second = trash_row_id(&ids[1]);
+    let third = trash_row_id(&ids[2]);
     window.update(|window, cx| {
         window.render_frame(cx);
         window.click(first.clone(), cx);
