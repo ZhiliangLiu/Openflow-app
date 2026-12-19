@@ -9,26 +9,17 @@ metadata:
 
 # Entity XML Protocol (`entities/**/*.xml`)
 
-Entities are global Library objects, visible from every canvas. Use them for characters, locations, props, styles, voices, and other recurring concepts; variants hold state changes and media bindings.
+Entities are global Library objects visible from every canvas. Use them for characters, locations, props, styles, voices, and other recurring concepts; variants hold state changes and media bindings.
 
 ## Schema
 
-- Root: `<entity id="<symbol-id>" kind="<kind>" name="<display-name>">`.
-- `kind`: one of `character`, `location`, `prop`, `style`, `voice`, `other`.
-- Optional root attributes/children before variants:
-  - `<alias>...</alias>` elements (repeatable; unique per entity; bounded count).
-  - `<summary>...</summary>` (at most one).
-  - `<voice provider="<id>" voice-id="<id>" speech-rate="<0.5–2.0>" pitch-semitones="<-12–12>" ... />` (at most one; `provider` and `voice-id` required; optional `reference-audio` and `emotion-default`). Used for TTS/speaker bindings.
-- Variants:
-  - At least one `<variant id="<variant-id>" name="<variant-name>">`; exactly one must have `id="default"`.
-  - Each variant requires exactly one `<desc>...</desc>`; optional `<alias>` and any number of `<media ... />` elements follow.
-- Media bindings:
-  - `<media id="<media-id>" src="<project-relative-path>" name="<optional-label>" />` (optional `<alias>` children inside a non-self-closing `<media>`).
-  - `src` must start with `media/imports/` or `media/outputs/`; parent traversal (`../`), absolute paths, backslashes, and unsupported path characters are forbidden. The first `<media>` is the variant's primary media; when audio is needed, the first audio media is used.
-  - Saving a generated result into an entity (Save to entity or Save as new variant) copies it into `media/imports/` as an independent file. Never point an entity binding at a canvas node's un-adopted output.
-  - Voice entities bind audio media; image generation is disabled for `voice` entities.
+- Root: `<entity id="<symbol-id>" kind="<kind>" name="<display-name>">`. `kind` is one of `character`, `location`, `prop`, `style`, `voice`, `other`.
+- Optional root children before variants: repeatable `<alias>...</alias>` (unique per entity, bounded count); one `<summary>...</summary>`; one `<voice provider="<id>" voice-id="<id>" ... />` used for TTS/speaker bindings (`provider` and `voice-id` required; optional `speech-rate` 0.5–2.0, `pitch-semitones` -12–12, `reference-audio`, `emotion-default`).
+- Variants: at least one `<variant id="<variant-id>" name="<variant-name>">`; exactly one has `id="default"`. Each variant requires exactly one `<desc>...</desc>`, optional `<alias>` elements, and any number of `<media ... />` elements.
+- Media: `<media id="<media-id>" src="<project-relative-path>" name="<optional-label>" />`, or a non-self-closing `<media>` containing `<alias>` children. `src` must start with `media/imports/` or `media/outputs/`; parent traversal (`../`), absolute paths, backslashes, and unsupported path characters are forbidden. The first `<media>` is the variant's primary media; when audio is needed, the first audio media is used. Saving a generated result into an entity (Save to entity or Save as new variant) copies it into `media/imports/` as an independent file; never point an entity binding at a canvas node's un-adopted output.
+- Voice entities bind audio media; image generation is disabled for `voice` entities.
 - Aliases are at most 8 per object, each 1–64 Unicode scalars without control characters; duplicate aliases on one object are rejected.
-- XML constraints: no DTD, namespaces, or processing instructions; no nested markup inside `<desc>` or `<summary>`. Escape `&` as `&amp;` and `<` as `&lt;`.
+- XML rejects DTDs, namespaces, processing instructions, and nested markup inside `<desc>` or `<summary>`. Escape `&` as `&amp;` and `<` as `&lt;`.
 
 ## Minimal valid example
 
@@ -48,8 +39,7 @@ Entities are global Library objects, visible from every canvas. Use them for cha
 
 ## Common errors
 
-- Missing `<variant id="default">`, or defining two default variants.
-- Using a `default="true"` attribute (invalid; use `id="default"`).
-- Omitting `<desc>` inside a variant, or adding duplicate `<summary>` elements.
+- Missing `<variant id="default">`, two defaults, or using `default="true"` instead of `id="default"`.
+- Missing `<desc>` inside a variant, or duplicate `<summary>` elements.
 - Using `../`, absolute paths, or a directory outside `media/imports/` and `media/outputs/` in `src`.
 - Creating image generation nodes for a `voice` entity instead of audio nodes.

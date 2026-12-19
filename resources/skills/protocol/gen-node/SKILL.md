@@ -9,7 +9,7 @@ metadata:
 
 # Generation Node XML Protocol (`canvases/<canvas>/nodes/<id>.xml`)
 
-One XML file is one generation node and one canvas card. Canvas nodes live under `canvases/<canvas>/nodes/<id>.xml` and are scoped to that canvas; Inspector scratch nodes use the same format under `.openflow/scratch/<session>/` and are owned by the app — agents must not write there. Node IDs are unique within their scope; the same ID may exist in different canvases. Reference syntax, selectors, and scope rules are owned by [protocol/mentions](../mentions/SKILL.md).
+One XML file is one generation node and one canvas card. Canvas nodes live under `canvases/<canvas>/nodes/<id>.xml` and are scoped to that canvas; Inspector scratch nodes use the same format under `.openflow/scratch/<session>/` and are owned by the app, so agents must not write there. Node IDs are unique within their scope; the same ID may exist in different canvases. Reference syntax, selectors, and scope rules are owned by [protocol/mentions](../mentions/SKILL.md).
 
 ## Schema
 
@@ -18,14 +18,14 @@ One XML file is one generation node and one canvas card. Canvas nodes live under
 - Children in canonical order:
   1. Optional `<alias>...</alias>` elements (repeatable).
   2. Required `<params ... />`:
-     - `provider` and `model` are either both written on the node or both omitted to inherit the manifest's model defaults for the node type.
-     - Attribute names are lowercase-hyphenated. Common creative overrides are `aspect-ratio`, `resolution`, `fps`, and `language`; the model schema declares the remaining keys, ranges, enums, and defaults.
+     - Write both `provider` and `model` on the node or omit both to inherit the manifest's model defaults for the node type.
+     - Use lowercase ASCII attribute names. Common creative overrides are `aspect-ratio`, `resolution`, `fps`, and `language`; the model schema declares the remaining keys, ranges, enums, and defaults.
      - Audio nodes require `mode` (`tts`, `music`, or `sfx`). Text nodes accept booleans `vision` and `doc-glossary` (default false).
      - Unknown keys, invalid combinations, and models without a schema block generation.
   3. Optional `<inputs>` containing `<ref role="<role>" target="<address>" />`.
      - Roles: `first-frame`, `last-frame`, `reference-image`, `style-reference`, `inpaint-mask`, `control-depth`, `control-pose`, `reference-video`, `voice-reference`, `audio-reference`, `background-audio`, `lip-sync-audio`, `system-context`, `attachment`, and `sequence`.
      - `target` is a semantic address without `@{...}`, for example `shot01#last`, `linxiao/default`, or `media:imports/a.mp4#first`. It resolves in the node's canvas scope (same-canvas nodes first, then Global).
-     - `<inputs>` is for structured slots. `sequence` is ordering only: it passes no media slot or prompt text, creates no execution dependency, conflicts with no model role rule, and drives storyboard/canvas order. Narrative references stay inline in `<prompt>` instead of being duplicated in `<inputs>`.
+     - `<inputs>` is for structured slots. `sequence` is ordering only: it passes no media slot or prompt text, creates no execution dependency, conflicts with no model role rule, and drives storyboard/canvas order. Keep narrative references inline in `<prompt>` instead of duplicating them in `<inputs>`.
      - Models with mutually exclusive role groups (for example MiniMax H3 with separate first/last-frame and reference modes, Seedance 2.5, Google Gemini Omni 1.2) reject `first-frame`/`last-frame` combined with `reference-image`/`reference-video`/`audio-reference` on the same node.
   4. Required `<prompt>...</prompt>` with semantic `@{...}` references only; never hand-write model-native markers. Escape `&` as `&amp;` and `<` as `&lt;`. The one literal-text exception is the local title-card model: with `<params provider="openflow-local" model="title-card" />`, `<prompt>` is the exact on-screen text and must not contain `@{...}` references.
   5. Optional `<markers>` on `<video-gen>` and `<audio-gen>` only.
@@ -76,7 +76,7 @@ Saving a generated result back to an entity is always an explicit user action (S
 </video-gen>
 ```
 
-Local title cards (`openflow-local` / `title-card`) are always available free of charge, use literal `<prompt>` text with no `@{...}` references (the prompt may be empty to draw no text), and accept at most one `first-frame` background image. Their parameter keys keep underscores (`font_size`, `text_color`, `text_style`, `background_color`, `fade_in`, `fade_out`, `text_fade`); `ratio` defaults to the canvas aspect ratio when unset. See [video-prompting · Local title cards](../../video-prompting/SKILL.md#local-title-cards) for all parameter keys, defaults, and examples.
+Local title cards (`openflow-local` / `title-card`) are always available free of charge, use literal `<prompt>` text with no `@{...}` references (an empty prompt draws no text), and accept at most one `first-frame` background image. Their parameter keys keep underscores (`font_size`, `text_color`, `text_style`, `background_color`, `fade_in`, `fade_out`, `text_fade`); `ratio` defaults to the canvas aspect ratio when unset. See [video-prompting · Local title cards](../../video-prompting/SKILL.md#local-title-cards) for all parameter keys, defaults, and examples.
 
 For reference-sheet nodes, use `@{<entity>#desc}` (or `@{<entity>/<variant>#desc}`) in `<prompt>` instead of copying description text. For multi-segment chaining, per-clip opening-role decisions, clean handover frames, image re-anchoring, and `sequence` versus `first-frame` topologies, read [long-video-chaining](../../long-video-chaining/SKILL.md): a previous tail frame is `reference-image` by default and becomes `first-frame` only under its continuous-take, face-inventory and frame-quality conditions, while a composed verified opening still is the normal `first-frame`.
 

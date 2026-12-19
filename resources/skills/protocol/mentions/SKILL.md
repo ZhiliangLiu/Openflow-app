@@ -22,8 +22,8 @@ metadata:
 | `#name` | Display name; in image/video prompts a Character's `#name` is only for quoted dialogue (text prompts allow it; outside quotes warns) |
 | `#summary` | Entity or document summary |
 | `#desc` | Entity or variant description |
-| `#image` | Primary image of an entity, variant, entity media, or video |
-| `#output` | Adopted output of a generation node (media output, frame, or text output) |
+| `#image` | Primary image of an entity, variant, image/video media or generation node, or the first frame of a video |
+| `#output` | Adopted output of a generation node (media or text output) |
 | `#first` | First displayed frame of a video |
 | `#last` | Last displayed frame of a video |
 | `#t=<time>` | Frame at a timestamp: `#t=2.5s`, `#t=2500ms`, `#t=1:02.5` |
@@ -36,7 +36,7 @@ Examples: `@{linxiao}` (default variant), `@{linxiao/elder#desc}`, `@{shot01#las
 
 - **Global scope = the Library:** `entities/**/*.xml` (characters, locations, props, styles, voices, other entities with variants and media) and `docs/**/*.md` (scripts, storyboards, lore, notes). Global symbols are visible from every canvas.
 - **Canvas scope:** `canvases/<canvas>/canvas.json`, `canvases/<canvas>/nodes/<id>.xml`, and `canvases/<canvas>/results/`. One canvas is one production unit (for example one episode or sequence). A node ID lives in its canvas scope; the same node ID may exist in different canvases.
-- **Scratch scope:** `.openflow/scratch/<session>/` belongs to temporary Inspector generation on an entity. It is never in Git, the Library, a canvas, or search. Agents must not write there.
+- **Scratch scope:** `.openflow/scratch/<session>/` belongs to temporary Inspector generation on an entity. It is never in Git, the Library, or a canvas. Agents must not write there.
 - **References look upward only.** A canvas or scratch source resolves a root in its own scope first, then in Global. It can never resolve a node defined only in another canvas or scratch session.
 - **Global sources never reference generation nodes.** Entities and documents live in Global and cannot reference any generation node. Documents never reference generation nodes.
 - **Documents in prompts.** Only text generation nodes may reference documents and document sections, for example `@{ep01-script}` or `@{ep01-script/s02}`; a referenced heading must carry an explicit `{#s02}` anchor. Image, video, and audio generation prompts never reference documents or document sections: write the needed script, storyboard, dialogue, or action text directly into the prompt.

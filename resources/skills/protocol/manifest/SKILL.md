@@ -20,7 +20,7 @@ Required keys:
 - `name`: non-empty display name.
 - `created_at` (app-owned): RFC 3339 timestamp.
 - `created_with` (app-owned): application version at creation.
-- `[creative_defaults]`: `aspect_ratio` (`"16:9"`), `resolution` (`"1080p"`), `fps` (positive integer), and `language` (BCP 47 language tag). All four are required.
+- `[creative_defaults]`: `aspect_ratio` (for example `"16:9"`), `resolution` (for example `"1080p"`), `fps` (positive integer), and `language` (BCP 47 language tag). All four are required.
 
 Optional keys:
 
