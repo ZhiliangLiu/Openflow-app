@@ -464,20 +464,27 @@ impl WorkspaceShell {
             _new_project_dialog: None,
             _subscriptions: Vec::new(),
         };
-        let state_subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
-            if matches!(
-                event,
-                AppStateEvent::ProjectChanged | AppStateEvent::SnapshotReplaced
-            ) {
-                this.refresh_project(cx);
-            }
-            if matches!(
-                event,
-                AppStateEvent::SnapshotReplaced | AppStateEvent::DocumentChanged
-            ) {
-                this.arm_save_badge_settle(cx);
-            }
-        });
+        let state_subscription = cx.subscribe_in(
+            &app_state,
+            window,
+            |this, _, event: &AppStateEvent, window, cx| {
+                if matches!(event, AppStateEvent::ProjectChanged) {
+                    this.refresh_project(cx);
+                    this.open_pending_generation_node(window, cx);
+                } else if matches!(event, AppStateEvent::SnapshotReplaced) {
+                    this.refresh_project(cx);
+                }
+                if matches!(event, AppStateEvent::OpenGenerationNode) {
+                    this.open_pending_generation_node(window, cx);
+                }
+                if matches!(
+                    event,
+                    AppStateEvent::SnapshotReplaced | AppStateEvent::DocumentChanged
+                ) {
+                    this.arm_save_badge_settle(cx);
+                }
+            },
+        );
         shell._subscriptions.push(state_subscription);
         let mut pending = shell.agent.read(cx).has_pending_approval();
         shell
@@ -883,6 +890,7 @@ impl WorkspaceShell {
                 this.set_window_active(window.is_window_active() && window.is_visible(), cx);
             }));
         shell.refresh_project(cx);
+        shell.open_pending_generation_node(window, cx);
         shell
     }
 
@@ -2811,6 +2819,66 @@ impl WorkspaceShell {
         }
         self.pending_canvas_focus = Some((path.clone(), node));
         self.open_target(WorkspaceTabTarget::Canvas(path), window, cx);
+    }
+
+    pub(crate) fn open_pending_generation_node(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current_directory = self
+            .app_state
+            .read(cx)
+            .project()
+            .map(|project| project.directory().to_path_buf());
+        let pending = self.app_state.update(cx, |state, _| {
+            state.take_pending_generation_node_for_project(current_directory.as_deref())
+        });
+        let Some(pending) = pending else {
+            return;
+        };
+        self.open_generation_node(pending.node().clone(), window, cx);
+    }
+
+    fn open_generation_node(
+        &mut self,
+        node: app::NodeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            return;
+        };
+        let active_scope = self.app_state.read(cx).active_canvas_scope();
+        let row = snapshot
+            .core()
+            .symbols()
+            .filter(|row| {
+                row.category() == app::SymbolCategory::GenerationNode
+                    && row.root().as_str() == node.as_str()
+            })
+            .min_by_key(|row| u8::from(row.scope() != &active_scope))
+            .cloned();
+        let Some(row) = row else {
+            return;
+        };
+        let address = row.address().to_owned();
+        let canvas_path = match row.scope() {
+            app::SymbolScope::Canvas(canvas) => app::WorkspacePath::parse(&format!(
+                "canvases/{}/canvas.json",
+                canvas.as_str()
+            ))
+            .ok(),
+            app::SymbolScope::Scratch(session) => {
+                app::WorkspacePath::parse(&format!(".openflow/scratch/{session}/canvas.json"))
+                    .ok()
+            }
+            _ => None,
+        };
+        if let Some(path) = canvas_path {
+            self.locate_canvas_node(path, node, window, cx);
+        }
+        self.open_inspector(address, window, cx);
     }
 
     fn locate_asset(&mut self, path: app::AssetPath, window: &mut Window, cx: &mut Context<Self>) {

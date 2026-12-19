@@ -128,7 +128,7 @@ Overlay captures open the same dialogs, popovers and menus the app opens for a u
 | `projects-delete` | Delete project dialog with the folder path and the unchecked-by-default move-to-trash checkbox | Projects page |
 | `media-viewer` | Full-screen media viewer with a 24 frame filmstrip, file name, position and info column | `MediaViewer::open` with generated PNG fixtures |
 | `media-viewer-compare` | The same viewer in slider comparison mode | `MediaViewer::open_compare` with two generated PNG fixtures |
-| `task-center` | Task center popover with two running, one queued, one finished and one failed task | `TaskCenterPopover` in a dedicated window with seeded fixture tasks |
+| `task-center` | Task center popover with both result-review states (accepted with a remote id, and not accepted) plus one finished task | `TaskCenterPopover` in a dedicated window with seeded fixture tasks |
 | `workspace-version-history` | Version history panel with a manual checkpoint, collapsed automatic checkpoints and a restore preview | `ProjectHistoryPanel` in a dedicated window over a semantic fixture project |
 | `workspace-trash` | Trash panel with one replaced media entry, its reason and remaining days | `ProjectTrashPanel` in a dedicated window over a semantic fixture project |
 | `plugin-permission` | Permission confirmation for the installed fixture package with its digest, id, version and canonical permissions | Plugins page install action |

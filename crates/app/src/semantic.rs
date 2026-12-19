@@ -2744,11 +2744,14 @@ impl AppHandle {
                 .await?
         };
         let (recovered_project_id, recovered_project_name) = opened.project.manifest_summary();
+        let snapshot = opened.project.snapshot();
         opened.recovered_tasks = crate::media_generation::recover_semantic_generation_snapshots(
+            self,
             workspace,
             recovered_project_id.as_str(),
             &recovered_project_name,
             runtime_session,
+            snapshot.as_ref(),
         )
         .await;
         if let Some(registry) = &self.0.registry {

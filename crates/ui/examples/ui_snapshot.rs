@@ -3329,7 +3329,7 @@ fn capture_task_center_window(
         mode,
         SnapshotOverlay::TaskCenter,
     );
-    harness.seed_snapshot_tasks();
+    harness.seed_task_center_snapshot_tasks();
     cx.update(|cx| {
         shell.update(cx, |shell, cx| {
             shell.navigate(Route::Workspace, cx);

@@ -269,8 +269,14 @@ Scroll through `Active` and `Recent` while the header keeps the active count and
 `Background tasks` tracks every asynchronous job across Openflow: `Image generation`, `Video generation`, `Audio generation`, `Canvas run`, `Assistant run`, `Asset import`, `Project export`, `Project clone`, `Project search`, `Project replace`, `Price estimate`, `Provider setup`, and `App update`.
 
 - **States**: `Queued` (with queue position), `Running`, `Completed`, `Failed`, `Cancelled`, `Interrupted`, and `Result needs review`.
-- **Safe recovery**:
-  - `Resume`: For interrupted or `Result needs review` generation jobs, checks the provider for an already-submitted result without resubmitting or double-charging (`The request may already be submitted. Resume checks the provider without resubmitting.`).
+- **Result needs review**: A generation appears as `Result needs review` when the provider accepted it but the result did not come back, or when the app cannot confirm whether the request was accepted after a restart. The title shows the generation type and node label, for example `Image generation · Hero shot`. The row explains the state in plain words:
+  - Accepted with a saved remote task id: `Provider accepted it but the result didn't come back. It may be billed.`
+  - Not accepted: `Not sure the request reached the provider. Check your provider dashboard for charges.`
+
+  Clicking a `Result needs review` row opens the project, selects and reveals the node on its canvas, and opens it in the `Inspector`. Requests rejected before submission (for example rate limits, insufficient balance, or invalid configuration) are recorded as `Failed` instead of `Result needs review`.
+- **Task actions**:
+  - `Check again`: Shown only when the provider accepted the request and saved a remote task id. It checks the existing provider job without resubmitting or double-charging (`Ask the provider for the result without resubmitting`). If the result comes back, normal candidate takes are restored; if the result is still unknown, the row stays with a short note.
+  - `Dismiss`: Hides the `Result needs review` task permanently for the project. Dismissing does not cancel or confirm the provider job, so check your provider dashboard for charges when you are unsure.
   - `Retry`: Re-runs a failed task.
   - `Open result`: Opens the completed media output directly in the viewer.
 
