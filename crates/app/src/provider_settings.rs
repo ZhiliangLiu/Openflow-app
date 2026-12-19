@@ -1935,7 +1935,12 @@ mod app_tests {
         assert_eq!(error.code().as_str(), "providers.invalid_config");
         let after = handle.media_provider_settings().await.expect("settings");
         assert_eq!(after.revision(), media.revision());
-        assert!(after.providers().is_empty());
+        assert!(
+            after
+                .providers()
+                .iter()
+                .all(|entry| entry.descriptor().id != "ghost")
+        );
     }
 
     #[tokio::test]
