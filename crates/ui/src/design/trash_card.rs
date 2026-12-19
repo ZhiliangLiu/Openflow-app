@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use app::AssetType;
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::v_flex;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::{Disableable, Icon, Selectable, Sizable, Size};

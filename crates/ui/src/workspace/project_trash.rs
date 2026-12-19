@@ -26,7 +26,7 @@ use theme::{AppTheme, TypographyRole};
 use crate::design::dialog::{
     AppDialog, AppDialogWindowExt, DialogActions, DialogSize, DialogVariant,
 };
-use crate::design::icons::{Concept, asset_type, concept};
+use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::card::frame_presentation;
 use crate::design::media::extract::ExtractionService;
