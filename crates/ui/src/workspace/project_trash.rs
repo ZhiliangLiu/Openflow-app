@@ -340,8 +340,7 @@ impl ProjectTrashPanel {
         self.busy = false;
         self.notice = None;
         self.error = None;
-        let count = self.grid_list.item_count();
-        self.grid_list.splice(0..count, 0);
+        self.grid_list.reset(0);
     }
 
     pub fn entry_count(&self) -> usize {
@@ -2010,7 +2009,11 @@ impl Render for ProjectTrashPanel {
                 window.defer(cx, move |_, cx| {
                     if list_state.item_count() != target_rows {
                         let current = list_state.item_count();
-                        list_state.splice(0..current, target_rows);
+                        if current == 0 || target_rows == 0 {
+                            list_state.reset(target_rows);
+                        } else {
+                            list_state.splice(0..current, target_rows);
+                        }
                         if let Some(panel) = root_weak.upgrade() {
                             panel.update(cx, |_, cx| cx.notify());
                         }
