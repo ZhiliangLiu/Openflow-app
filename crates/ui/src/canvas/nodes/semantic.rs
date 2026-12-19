@@ -70,6 +70,7 @@ use crate::design::{
     HoldToConfirmButton, IconButton, InputField, StatusBadge, StatusDot, StatusTone, Surface,
     SurfaceVariant, ToolbarSeparator, action_button, typography,
 };
+use crate::motion::{MotionChannel, transition_asymmetric};
 use crate::plugin_ui;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 use crate::workspace::semantic_library::{SemanticLibraryDrag, is_image_path};
@@ -2576,9 +2577,9 @@ struct CanvasEditBase {
     revision: Option<app::FileRevision>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 enum CanvasNoticeAction {
-    ArrangeAgain,
+    ArrangeAgain { scope: ArrangeScope },
 }
 
 #[derive(Clone, Debug)]
@@ -3714,9 +3715,9 @@ impl SemanticCanvasPanel {
         .detach();
     }
 
-    fn show_arrange_again_notice(&mut self, cx: &mut Context<Self>) {
+    fn show_arrange_again_notice(&mut self, scope: ArrangeScope, cx: &mut Context<Self>) {
         self.show_notice(t!("canvas.semantic.notice.arrange_stale").into(), cx);
-        self.notice_action = Some(CanvasNoticeAction::ArrangeAgain);
+        self.notice_action = Some(CanvasNoticeAction::ArrangeAgain { scope });
         cx.notify();
     }
 
@@ -3727,7 +3728,7 @@ impl SemanticCanvasPanel {
         cx: &mut Context<Self>,
     ) {
         if is_canvas_revision_conflict(&error) {
-            self.reload(cx);
+            self.reload_after_conflict(cx);
             self.show_transient_notice(t!("canvas.semantic.notice.change_not_applied").into(), cx);
         } else {
             ErrorCenter::report(scope, error, cx);
@@ -3829,7 +3830,16 @@ impl SemanticCanvasPanel {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
-        if self.document.is_some()
+        self.reload_with_force(false, cx);
+    }
+
+    fn reload_after_conflict(&mut self, cx: &mut Context<Self>) {
+        self.reload_with_force(true, cx);
+    }
+
+    fn reload_with_force(&mut self, force: bool, cx: &mut Context<Self>) {
+        if !force
+            && self.document.is_some()
             && self.document_project.is_some()
             && self.document_project == self.project_identity(cx)
             && let Some(current) = self.source_revision(cx)
@@ -5197,7 +5207,7 @@ impl SemanticCanvasPanel {
 
     fn retry_arrange(&mut self, request: &ArrangeRequest, cx: &mut Context<Self>) {
         let Some(document) = self.document.clone() else {
-            self.show_arrange_again_notice(cx);
+            self.show_arrange_again_notice(request.scope.clone(), cx);
             self.flush_queued_canvas_edits(cx);
             return;
         };
@@ -5209,7 +5219,7 @@ impl SemanticCanvasPanel {
             .ok()
             .or_else(|| self.app_state.read(cx).semantic_snapshot().cloned());
         let Some(snapshot) = snapshot else {
-            self.show_arrange_again_notice(cx);
+            self.show_arrange_again_notice(request.scope.clone(), cx);
             self.flush_queued_canvas_edits(cx);
             return;
         };
@@ -5221,7 +5231,7 @@ impl SemanticCanvasPanel {
             request.scope.clone(),
             cx,
         ) else {
-            self.show_arrange_again_notice(cx);
+            self.show_arrange_again_notice(request.scope.clone(), cx);
             self.flush_queued_canvas_edits(cx);
             return;
         };
@@ -5231,7 +5241,7 @@ impl SemanticCanvasPanel {
             return;
         }
         let Some(revision) = self.revision.clone() else {
-            self.show_arrange_again_notice(cx);
+            self.show_arrange_again_notice(request.scope.clone(), cx);
             self.flush_queued_canvas_edits(cx);
             return;
         };
@@ -5344,16 +5354,22 @@ impl SemanticCanvasPanel {
                                 ) {
                                     panel.retry_arrange(request, cx);
                                 } else {
-                                    panel.show_arrange_again_notice(cx);
+                                    panel.show_arrange_again_notice(
+                                        request.scope.clone(),
+                                        cx,
+                                    );
                                     panel.refresh_projection(cx);
                                     cx.notify();
                                 }
                                 return;
                             }
-                            let still_extra = arrange.as_ref().is_some_and(|request| {
-                                request.retried
-                                    && receipt_has_new_nodes(&receipt, &request.input_nodes)
-                            });
+                            let exhausted_scope = arrange
+                                .as_ref()
+                                .filter(|request| {
+                                    request.retried
+                                        && receipt_has_new_nodes(&receipt, &request.input_nodes)
+                                })
+                                .map(|request| request.scope.clone());
                             let adopted = panel.adopt_canvas_edit(
                                 &receipt,
                                 &applied,
@@ -5361,8 +5377,8 @@ impl SemanticCanvasPanel {
                                 &base_revision,
                                 cx,
                             );
-                            if still_extra {
-                                panel.show_arrange_again_notice(cx);
+                            if let Some(scope) = exhausted_scope {
+                                panel.show_arrange_again_notice(scope, cx);
                             } else if !receipt.skipped_nodes().is_empty() {
                                 panel.show_transient_notice(
                                     t!("canvas.semantic.notice.assistant_skipped_positions").into(),
@@ -5380,12 +5396,15 @@ impl SemanticCanvasPanel {
                             panel.queued_canvas_edits.clear();
                             panel.queued_arrange = None;
                             if is_canvas_revision_conflict(&error) {
-                                panel.reload(cx);
-                                if arrange
+                                panel.reload_after_conflict(cx);
+                                if let Some(request) = arrange
                                     .as_ref()
-                                    .is_some_and(|request| request.retried)
+                                    .filter(|request| request.retried)
                                 {
-                                    panel.show_arrange_again_notice(cx);
+                                    panel.show_arrange_again_notice(
+                                        request.scope.clone(),
+                                        cx,
+                                    );
                                 } else {
                                     panel.show_transient_notice(
                                         t!("canvas.semantic.notice.change_not_applied").into(),
@@ -6465,7 +6484,7 @@ impl SemanticCanvasPanel {
         }
     }
 
-    fn canvas(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.loading {
             let insets = self.insets;
             return v_flex()
@@ -6485,10 +6504,11 @@ impl SemanticCanvasPanel {
             .pending_prompt
             .as_ref()
             .map(|pending| self.prompt_preview(pending, cx));
+        let notice_action = self.notice_action.clone();
         let notice = self
             .notice
             .clone()
-            .map(|notice| self.notice_view(notice, self.notice_action, cx));
+            .map(|notice| self.notice_view(notice, notice_action, window, cx));
         let text_scale = crate::design::text_scale(cx);
         let panel = cx.weak_entity();
         let status_panel = panel.clone();
@@ -7023,23 +7043,49 @@ impl SemanticCanvasPanel {
         &self,
         notice: SharedString,
         action: Option<CanvasNoticeAction>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
+        let opacity_id = ElementId::from("semantic-canvas-notice-opacity");
+        let shown_generation = window.use_keyed_state(
+            "semantic-canvas-notice-generation",
+            cx,
+            |_, _| Cell::new(0u64),
+        );
+        if shown_generation.read(cx).replace(self.notice_generation) != self.notice_generation {
+            transition_asymmetric(
+                opacity_id.clone(),
+                false,
+                MotionChannel::Opacity,
+                window,
+                cx,
+            );
+        }
+        let opacity = transition_asymmetric(
+            opacity_id,
+            true,
+            MotionChannel::Opacity,
+            window,
+            cx,
+        );
         let action = action.map(|action| match action {
-            CanvasNoticeAction::ArrangeAgain => action_button("semantic-canvas-notice-arrange", true, cx)
-                .label(t!("canvas.semantic.notice.arrange_again"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.clear_notice();
-                    cx.notify();
-                    this.arrange_canvas(None, Some(window), cx);
-                })),
+            CanvasNoticeAction::ArrangeAgain { scope } => {
+                action_button("semantic-canvas-notice-arrange", true, cx)
+                    .label(t!("canvas.semantic.notice.arrange_again"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.clear_notice();
+                        cx.notify();
+                        this.arrange_canvas(Some(scope.clone()), Some(window), cx);
+                    }))
+            }
         });
         div()
             .absolute()
             .top(theme.style.layout.canvas_edge_margin)
             .right(theme.style.layout.canvas_edge_margin)
             .occlude()
+            .opacity(opacity)
             .id("semantic-canvas-notice")
             .test_support()
             .child(
@@ -7162,11 +7208,11 @@ fn canvas_chrome_column(insets: CanvasInsets, content: impl IntoElement) -> Div 
 }
 
 impl Render for SemanticCanvasPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let insets = self.insets;
         let capture_bars = self.plugin_capture_bars(cx);
-        let canvas = self.canvas(cx);
+        let canvas = self.canvas(window, cx);
         let overlays = self.overlays(cx);
         let candidate = self.candidate_strip.clone();
         v_flex()
@@ -11159,6 +11205,132 @@ mod tests {
         window.update(|_, cx| {
             let panel = panel.read(cx);
             assert!(panel.projection.card(&note_id).is_none());
+            assert!(errors.read(cx).items().is_empty());
+        });
+        window
+            .cx
+            .background_executor
+            .advance_clock(crate::motion::TRANSIENT_NOTICE_HOLD + Duration::from_millis(100));
+        window.run_until_parked();
+        window.update(|_, cx| {
+            assert!(panel.read(cx).notice().is_none());
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn strict_conflict_reloads_and_shows_a_transient_notice_without_error_center(
+        cx: &mut TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.path().to_path_buf(), "Canvas")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
+        let note_id = NodeId::parse("note").expect("note id");
+        let assistant_id = NodeId::parse("assistant").expect("assistant id");
+        let document = CanvasDocument::new("main".to_owned(), "Main".to_owned())
+            .expect("canvas")
+            .with_nodes(vec![CanvasNode::new(
+                note_id.clone(),
+                CanvasNodeData::Note(NoteContent::new("keep me".to_owned())),
+                Point::new(40.0, 40.0).expect("point"),
+            )])
+            .expect("nodes");
+        let text =
+            String::from_utf8(document.to_bytes().expect("canvas bytes")).expect("canvas text");
+        let revision = handle
+            .semantic_source_revision(&path)
+            .expect("revision")
+            .expect("source revision");
+        runtime
+            .block_on(handle.write_project_file(&path, &text, Some(revision)))
+            .expect("canvas written");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        let view = runtime
+            .block_on(handle.open_semantic_canvas(&path))
+            .expect("canvas view");
+        let stale_revision = view.revision().clone();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let errors = cx.update(|cx| cx.new(ErrorCenter::new));
+        cx.update(|cx| ErrorCenter::install_global(errors.clone(), cx));
+        let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+        let (panel, window) =
+            cx.add_window_view(|_, cx| SemanticCanvasPanel::from_view(state, view, cx));
+        runtime
+            .block_on(handle.apply_semantic_canvas_edit(
+                SemanticCanvasEdit::new(path.clone())
+                    .expected_revision(stale_revision)
+                    .with_patch(ViewPatch::AddNode {
+                        index: 1,
+                        node: CanvasNode::new(
+                            assistant_id.clone(),
+                            CanvasNodeData::Note(NoteContent::new("assistant".to_owned())),
+                            Point::new(300.0, 0.0).expect("point"),
+                        ),
+                    }),
+                Default::default(),
+            ))
+            .expect("concurrent edit");
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.unmount_nodes(vec![note_id.clone()], window, cx);
+            });
+        });
+        let expected_notice = t!("canvas.semantic.notice.change_not_applied").to_string();
+        let mut notice = None;
+        let mut reloaded = false;
+        for _ in 0..600 {
+            window.run_until_parked();
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+            notice = window.update(|_, cx| {
+                panel
+                    .read(cx)
+                    .notice()
+                    .map(|notice| notice.to_string())
+            });
+            reloaded = window.update(|_, cx| {
+                let panel = panel.read(cx);
+                panel.projection.card(&assistant_id).is_some()
+                    && panel.projection.card(&note_id).is_some()
+            });
+            if notice.as_deref() == Some(expected_notice.as_str()) && reloaded {
+                break;
+            }
+        }
+        assert_eq!(notice.as_deref(), Some(expected_notice.as_str()));
+        assert!(reloaded, "the latest canvas was not reloaded");
+        let bytes = runtime
+            .block_on(handle.read_project_file(&path))
+            .expect("canvas read");
+        let saved = CanvasDocument::parse(&bytes).expect("canvas parsed");
+        assert!(saved.node(&note_id).is_some());
+        assert!(saved.node(&assistant_id).is_some());
+        window.update(|_, cx| {
             assert!(errors.read(cx).items().is_empty());
         });
         window

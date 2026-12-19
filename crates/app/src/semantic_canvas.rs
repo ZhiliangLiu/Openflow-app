@@ -1197,7 +1197,11 @@ impl AppHandle {
                 None
             } else {
                 Some(encode_canvas_patches_with_document(
-                    &document, &patches, &snapshot, &scope,
+                    &document,
+                    &patches,
+                    &snapshot,
+                    &scope,
+                    rebased,
                 )?)
             };
             let encode_us = encode_started
@@ -2642,7 +2646,7 @@ pub(crate) fn encode_canvas_patches(
     scope: &project_model::SymbolScope,
 ) -> Result<(Vec<u8>, Vec<NodeId>), AppError> {
     let (bytes, node_ids, _) =
-        encode_canvas_patches_with_document(document, patches, snapshot, scope)?;
+        encode_canvas_patches_with_document(document, patches, snapshot, scope, false)?;
     Ok((bytes, node_ids))
 }
 
@@ -2651,17 +2655,20 @@ pub(crate) fn encode_canvas_patches_with_document(
     patches: &[ViewPatch],
     snapshot: &SemanticSnapshot,
     scope: &project_model::SymbolScope,
+    preserve_layouts: bool,
 ) -> Result<(Vec<u8>, Vec<NodeId>, CanvasDocument), AppError> {
     let mut session = CanvasSessionV2::open(document.clone());
     let patch = CanvasPatch::new(session.content_revision()).with_patches(patches.to_vec());
     session.apply(patch)?;
     let mut pruned = session.document().clone();
-    pruned.retain_layout(|id| {
-        is_generation_node_row(snapshot, scope, id)
-            || patches
-                .iter()
-                .any(|patch| patch_touches_layout(patch, id))
-    });
+    if !preserve_layouts {
+        pruned.retain_layout(|id| {
+            is_generation_node_row(snapshot, scope, id)
+                || patches
+                    .iter()
+                    .any(|patch| patch_touches_layout(patch, id))
+        });
+    }
     let node_ids = patches
         .iter()
         .filter_map(|patch| match patch {

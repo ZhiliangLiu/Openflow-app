@@ -294,6 +294,52 @@ async fn layout_only_rebase_applies_on_latest_and_skips_deleted_nodes() {
         CanvasNodeData::Note(note) if note.text() == "assistant"
     ));
     assert!(document.node(&deleted).is_none());
+
+    handle
+        .undo_project()
+        .await
+        .expect("undo")
+        .expect("undo step");
+    let text = read(&handle, "canvases/main/canvas.json").await;
+    let document = CanvasDocument::parse(text.as_bytes()).expect("canvas parsed");
+    assert_eq!(
+        document
+            .node(&moved)
+            .expect("moved node")
+            .position(),
+        Point::new(200.0, 0.0).expect("point")
+    );
+    let keep_node = document.node(&keep).expect("keep node");
+    assert_eq!(keep_node.size(), None);
+    assert!(matches!(
+        keep_node.data(),
+        CanvasNodeData::Note(note) if note.text() == "assistant text"
+    ));
+    assert!(
+        document
+            .node(&NodeId::parse("new").expect("new id"))
+            .is_some()
+    );
+    assert!(document.node(&deleted).is_none());
+
+    handle
+        .redo_project()
+        .await
+        .expect("redo")
+        .expect("redo step");
+    let text = read(&handle, "canvases/main/canvas.json").await;
+    let document = CanvasDocument::parse(text.as_bytes()).expect("canvas parsed");
+    assert_eq!(
+        document
+            .node(&moved)
+            .expect("moved node")
+            .position(),
+        Point::new(500.0, 600.0).expect("point")
+    );
+    assert_eq!(
+        document.node(&keep).expect("keep node").size(),
+        Some(app::Size::new(320.0, 180.0).expect("size"))
+    );
 }
 
 #[tokio::test]

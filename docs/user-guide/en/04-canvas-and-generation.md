@@ -42,7 +42,7 @@ Smart arrangement follows the projected `Input`, `Sequence`, and `Prompt` edges.
 
 After arranging, the view fits the result automatically so the arranged cards stay in frame.
 
-When the AI Assistant edits the same canvas while you work, dragging, resizing, and arranging rebase your layout changes onto the latest canvas and keep their positions saved; if the Assistant removed a card you moved, a brief in-canvas notice reads `The Assistant just changed this canvas; some positions weren't saved.` and dismisses itself. Other canvas edits that conflict with the Assistant's changes reload the latest canvas and show `The Assistant just changed this canvas. Your last change wasn't applied.` instead of the global error banner. Arranging retries once to include cards the Assistant added and, if it still cannot converge, shows an in-canvas `Arrange again` action.
+When the AI Assistant edits the same canvas while you work, dragging and arranging rebase your layout changes onto the latest canvas and keep their positions saved; if the Assistant removed a card you moved, a brief in-canvas notice reads `The Assistant just changed this canvas; some positions weren't saved.` and dismisses itself. Other canvas edits that conflict with the Assistant's changes reload the latest canvas and show `The Assistant just changed this canvas. Your last change wasn't applied.` instead of the global error banner. Arranging retries once to include cards the Assistant added and, if it still cannot converge, shows an in-canvas `Arrange again` action.
 
 ### Card Detail Tiers and Preview
 
