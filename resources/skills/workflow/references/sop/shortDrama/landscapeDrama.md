@@ -1,11 +1,12 @@
 # Horizontal short drama
 
-A horizontal-screen series with 5–20 minutes per episode and a complete setup–development–turn–resolution inside each episode. Test: **moved to a TV and watched two episodes in a row, does the second need rewinding?** If it does, it is a stretched vertical hook drama → `portraitDrama.md`; if not, it is a landscape short drama with self-contained episodes.
+A horizontal-screen series with 5–20 minutes per episode and a complete setup–development–turn–resolution inside each episode. Test: moved to a TV and watched two episodes in a row, does the second need rewinding? If it does, it is a stretched vertical hook drama → `portraitDrama.md`; if not, it is a landscape short drama with self-contained episodes.
 
 ## Applies / does not apply
 
 - Applies: horizontal screen, 5–20 minutes per episode, in a series (a 12–24 episode mid-length drama, or a 30–80 episode landscape short drama); each episode has its own setup, development, turn and resolution rather than a string of 90-second hooks.
-- Does not apply: 60–90 second hook serials → `portraitDrama.md`; non-realistic art styles such as anime, Chinese animation or Japanese anime with 60–120 seconds per episode → `aiComicDrama.md`; non-realistic style over 5 minutes per episode, where episode structure follows this file and assets and picture conventions follow `aiComicDrama.md`; corporate, city and product image films → `promotionalVideos/`.
+- Does not apply: 60–90 second hook serials → `portraitDrama.md`; non-realistic art styles such as anime, Chinese animation or Japanese anime with 60–120 seconds per episode → `aiComicDrama.md`; non-realistic style over 5 minutes per episode, where episode structure follows this file and assets and picture conventions follow `aiComicDrama.md`; corporate, city and product image films → `../promotionalVideos/companyPromo.md`, `../promotionalVideos/cityTourism.md`, `../promotionalVideos/productPromo.md`.
+
 ## Must ask before starting
 
 1. How long is an episode: 5–10 minutes or 10–20 minutes? — decides structure and cost.
@@ -17,18 +18,19 @@ If there is no answer, use 10 minutes, 12 episodes, the first three episodes fir
 
 ## What makes it work
 
-- 10-minute beats: **Cold open → Setup → First turn → Escalating confrontation → Episode end.** The cold open shows the consequence of something that has already happened, with characters cleaning up, and no backstory explanation; Setup lands who wants what, who blocks it and how he plans to get it; First turn makes the method fail or turn against him and forces the goal to change; Escalating confrontation raises the cost and turns the relationship once; Episode end lands a small settlement (gaining or losing one thing) plus a question that must be answered. The 5-minute version uses one turn; the 20-minute version adds a second escalation section. Episodes run 5–20 minutes (5–10 is the steadiest), seasons 12–24 or 30–80.
+- 10-minute beats: Cold open → Setup → First turn → Escalating confrontation → Episode end. The cold open shows the consequence of something that has already happened, with characters cleaning up, and no backstory explanation; Setup lands who wants what, who blocks it and how he plans to get it; First turn makes the method fail or turn against him and forces the goal to change; Escalating confrontation raises the cost and turns the relationship once; Episode end lands a small settlement (gaining or losing one thing) plus a question that must be answered. The 5-minute version uses one turn; the 20-minute version adds a second escalation section. Episodes run 5–20 minutes (5–10 is the steadiest), seasons 12–24 or 30–80.
 - Whole season: episodes 1–3 establish the world and main question with a self-contained small case each; middle episodes confront and turn, changing a relationship or leverage every few episodes; final episodes close the main question and leave a renewal hook without opening a crowd of new factions.
 - Hard constraints: keep scenes and speaking cast tight—few scenes per episode and few speakers per scene—because each added location or speaker multiplies assets; every scene has a goal and no pure transitions, so no scene wastes time; the cold open starts with a person and a consequence, not exposition, because consequence hooks before backstory; the episode's end question comes from this episode's choice, not a "next episode" preview, and the next episode's opening answers the previous question, so each episode pays off its own setup.
 - Leave a beat of reaction or aftermath in every scene and let characters pause, or scenes feel like a synopsis; add a real turn at the midpoint of long episodes instead of filling time with inserts and walking. In each scene give the conflict an object or a position to fight over (a bait parcel, a key, a seat) because dialogue alone has no visual conflict. Deliver versions with and without dialogue.
+- Shared writing, reference-sheet, segment, shot, performance and sound rules follow [story and screenwriting](../../methods/storyDevelopment.md), [asset design](../../methods/assetDesign.md), [segmentation and assembly](../../methods/segmentationAndAssembly.md), [shot design](../../methods/shotDesign.md), [performance and action](../../methods/actingAndMovement.md) and [sound](../../methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 
-- Establish the scene master first and take sub-areas from it; do not rebuild the location each time or it stops reading as the same place. Vehicles and animals follow the prop rules: give them a structure board, not an "atmosphere image", so their form stays consistent.
+- Establish the scene master first and take sub-areas from it; do not rebuild the location each time or it stops reading as the same place. Vehicles and animals follow the prop rules: give them a structure sheet, not an "atmosphere image", so their form stays consistent.
 - Write the spatial map and axis once per scene and paste them verbatim for every clip in that scene so ensemble blocking does not jump between clips; with a group in frame, keep enough distinct outline, clothing and blocking that people can be told apart.
-- Make main-character boards first and compare outline and brightness side by side so leads stay separable in the same frame; ensemble and supporting characters get stable markers or a permitted appearance range so viewers can tell them apart. Period, costume and injury variants derive from the previous state and are named separately.
-- Keep scene masters, character boards and spatial constants reused across episodes; do not rebuild them for a new clip.
+- Make main-character sheets first and compare outline and brightness side by side so leads stay separable in the same frame; ensemble and supporting characters get stable markers or a permitted appearance range so viewers can tell them apart. Period, costume and injury variants derive from the previous state and are named separately.
+- Keep scene masters, character sheets and spatial constants reused across episodes; do not rebuild them for a new clip.
 
 ## Assets and reference sheets
 
-Reference sheets are needed for main characters (compare outline and brightness side by side), scene masters first and then sub-areas, and key props that carry information or flip the situation; ensemble groups get stable markers or an allowed appearance range. Period and injury variants derive from the previous state, and all imagery is generated from the adopted boards and scene masters.
+Reference sheets are needed for main characters, scene masters first and then sub-areas, and key props that carry information or flip the situation; ensemble groups get stable markers or an allowed appearance range. All imagery is generated from the adopted sheets and scene masters.

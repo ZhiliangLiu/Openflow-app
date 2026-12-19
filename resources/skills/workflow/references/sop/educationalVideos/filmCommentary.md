@@ -5,10 +5,10 @@ Use someone else's work to make your own argument. The premise is added value: w
 ## Applies / does not apply
 
 - Applies: reviews, thematic analysis, character analysis, technique breakdowns, and comparative readings of films, series, documentaries, and variety shows; requires a clear viewpoint and argumentation.
-- Not applicable: pure editing mashups or famous-scene compilations → `gamingAndAnime/fanEdit.md`; explaining a knowledge principle → `scienceExplainer.md`; original stories → `shortDrama/`.
+- Does not apply: pure editing mashups or famous-scene compilations → `../gamingAndAnime/fanEdit.md`; explaining a knowledge principle → `scienceExplainer.md`; original stories → `../shortDrama/portraitDrama.md`.
 - Precondition: there must be an independent viewpoint (you can write "I think this film is about X"); do not turn the whole piece into a chronological plot recap.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. What is the judgment you want to make—"this is a film about the failure of dignity", or "its editing is deceiving the audience"? — without a judgment it is only a summary.
 2. Cover the whole film or break down one passage? — breaking down one scene is often deeper and more persuasive.
@@ -33,4 +33,4 @@ Conservative defaults if unanswered: break down one scene, A-tier material (stil
 
 ## Assets and reference sheets
 
-Reference sheets are a character sheet for the commentator (real live action, or an original digital design), graphic standards for diagrams/relationship charts and quoted-text cards, and original character/set designs for reenactments; stills and original footage need no sheets. Real material is archival stills/posters and, in B-tier, original clips used only as examples; generated material covers reenactment scenes, diagrams, and digital commentary—never replicate the original's characters, costumes, sets, or iconic shots, and never pass a reenactment off as original footage.
+Reference sheets are a character sheet for the commentator (real live action, or an original digital design), graphic standards for diagrams/relationship charts and quoted-text cards, and original character/set designs for reenactments; stills and original footage need no sheets. Real material is archival stills/posters and, in B-tier, original clips used only as examples; generated material covers reenactment scenes, diagrams, and digital commentary.

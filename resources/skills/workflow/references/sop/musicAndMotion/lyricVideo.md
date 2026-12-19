@@ -1,12 +1,12 @@
 # Lyric video
 
-The picture's subject is **the text itself**: no actors, no scenes. Type size, weight and the way words appear are the shot size and camera movement. Test: **pause on any frame and the text is legible, lines up, and stays inside the frame.**
+The picture's subject is the text itself: no actors, no scenes. Type size, weight and the way words appear are the shot size and camera movement. Test: pause on any frame and the text is legible, lines up, and stays inside the frame.
 
 ## Applies / does not apply
 
 - Applies: an official lyric video for a song; a chorus clip before release (15–30 seconds); vertical lyric cards; multi-ratio derivatives of the same song.
 - Does not apply: actor performance and narrative → `musicVideo.md`; lip sync needed → `musicVideo.md`; footage cut to the beat → `beatSyncedMontage.md`; brand title sequence → `titleSequence.md`.
-- **Filling the whole screen with a verse in one go is not design.** Words lead; motion is punctuation.
+- Filling the whole screen with a verse in one go is not design. Words lead; motion is punctuation.
 
 ## Must ask before starting
 
@@ -20,10 +20,11 @@ If the answer is unclear, use one 27-second vertical chorus clip in one language
 ## What makes it work
 
 - Song duration: a chorus clip is 15–30 seconds; a whole song follows the track, usually 3–5 minutes. The text is laid out one or two rows per screen.
-- Chorus clip: **Title hold → Verse line by line → Chorus word by word → Last line hold.** The title and artist sit small and held; verse lines appear one row at a time at stable size; chorus keywords enlarge and may invert or slam so the chorus lands; the last row holds at least 1.5 seconds and ends on the last beat.
-- Whole song: **Intro title small and held → Verse line by line → Chorus keywords enlarged → Interlude negative space or one word → Chorus two stronger → Outro last row holds.**
+- Chorus clip: Title hold → Verse line by line → Chorus word by word → Last line hold. The title and artist sit small and held; verse lines appear one row at a time at stable size; chorus keywords enlarge and may invert or slam so the chorus lands; the last row holds at least 1.5 seconds and ends on the last beat.
+- Whole song: Intro title small and held → Verse line by line → Chorus keywords enlarged → Interlude negative space or one word → Chorus two stronger → Outro last row holds.
 - Hard constraints: lock the words and word-by-word timecodes against the waveform before designing because layout is built on exact word timing; keep one to two rows per screen so each line can be read in time; use only three emphasis levels (whisper, normal, chorus accent) so the chorus accent stays clear; every text entry leads the vocal slightly—appearing later than the voice is the main amateur tell.
 - Break a long line at punctuation or before conjunctions so it stays readable rather than shrinking it. If a fast song would flash single words faster than they can be read, switch to full-line karaoke with the current word highlighted.
+- Shared reference-sheet, lighting, prompt and sound rules follow [asset design](../../methods/assetDesign.md), [light and color](../../methods/lightingAndColor.md), [prompt writing](../../methods/promptWriting.md) and [sound](../../methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 
@@ -35,4 +36,4 @@ If the answer is unclear, use one 27-second vertical chorus clip in one language
 
 ## Assets and reference sheets
 
-No character or scene sheets are needed; the assets are the original lyrics unchanged (punctuation, capitalization and repeated sections intact), a word-by-word timecode table verified against the waveform, one typeface family, a restrained palette, background clips and the cover first frame. Only background textures and insert shots are generated; title, lyrics and tags are never generated and no live-action performance appears.
+No character or scene sheets are needed; the assets are the original lyrics unchanged (punctuation, capitalization and repeated sections intact), a word-by-word timecode table verified against the waveform, one typeface family, a restrained palette, background clips and the cover first frame.

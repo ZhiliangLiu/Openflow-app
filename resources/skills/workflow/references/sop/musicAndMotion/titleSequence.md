@@ -1,11 +1,12 @@
 # Title sequence package
 
-Build reusable packaging assets: opening, logo animation, end card, transitions and corner badges. Test: **take the second film and apply it directly, without changing a single pixel.** If it cannot be reused on a different film, it is a work, not an asset.
+Build reusable packaging assets: opening, logo animation, end card, transitions and corner badges. Test: take the second film and apply it directly, without changing a single pixel. If it cannot be reused on a different film, it is a work, not an asset.
 
 ## Applies / does not apply
 
 - Applies: a fixed opening and closing for a brand, column, account or series.
-- Does not apply: one-off event opening → `documentariesAndEvents/eventOpening.md`; trailer → `trailer.md`; overall film style (decided at step two of the process); motion poster → `animatedPoster.md`.
+- Does not apply: one-off event opening → `../documentariesAndEvents/eventOpening.md`; trailer → `trailer.md`; overall film style (decided at step two of the process); motion poster → `animatedPoster.md`.
+
 ## Must ask before starting
 
 1. Is there a brand guideline with logo vector, fonts, color values and safe margins? — if not, first make a one-page minimum spec (logo minimum size, safe margin, main colors).
@@ -17,11 +18,12 @@ If there is no answer, use a 4-second opening, three end-card tiers, horizontal/
 
 ## What makes it work
 
-- Opening beats: **Trigger → Establish → Hold → Close.** One action or sound grabs attention without showing the logo first; graphics unfold from the center bringing in brand colors and fonts; the complete logo holds long enough to read; the close leaves a tail for dissolving into the main content, never a hard cut to black.
+- Opening beats: Trigger → Establish → Hold → Close. One action or sound grabs attention without showing the logo first; graphics unfold from the center bringing in brand colors and fonts; the complete logo holds long enough to read; the close leaves a tail for dissolving into the main content, never a hard cut to black.
 - Opening duration is about 4 seconds for regular use, up to 8 seconds for brand films; longer gets skipped.
-- End card beats: **Appear → Hold → Dissolve**, with three duration tiers: short (about 1.5 seconds, for social material under 30 seconds), standard (about 3 seconds), cinematic (about 5 seconds, for brand films, narrative content and documentaries). The 1.5-second tier is shorter than common video-model minimum clips; check the current model schema and, below its minimum, build it with motion graphics and vector compositing only. Make all three tiers at once so later films do not need a rebuild.
+- End card beats: Appear → Hold → Dissolve, with three duration tiers: short (about 1.5 seconds, for social material under 30 seconds), standard (about 3 seconds), cinematic (about 5 seconds, for brand films, narrative content and documentaries). The 1.5-second tier is shorter than common video-model minimum clips; check the current model schema and, below its minimum, build it with motion graphics and vector compositing only. Make all three tiers at once so later films do not need a rebuild.
 - Hard constraints: animation starts from the center; the sonic logo lands on the same frame as the image; a brand-specific transition is used once per film, not stacked; logo and text stay inside generous safe margins clear of bottom info bars and platform UI; each ratio is re-laid out rather than cropped, because cropping cuts the logo or text.
 - The end card dissolves into the main content without a hard edge.
+- Shared writing, reference-sheet, lighting, prompt and sound rules follow [script and voice-over](../../methods/scriptsAndNarration.md), [asset design](../../methods/assetDesign.md), [light and color](../../methods/lightingAndColor.md), [prompt writing](../../methods/promptWriting.md) and [sound](../../methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 
@@ -32,4 +34,4 @@ If there is no answer, use a 4-second opening, three end-card tiers, horizontal/
 
 ## Assets and reference sheets
 
-The reusable assets are the brand guideline (logo vector including monochrome, color values, fonts, minimum size and safe margins), an editable template project with changeable text and colors, the sonic logo as separate audio, a size-output list, and a usage guide; no character or scene sheets are made. Logo, text and titles are vector-post assets and never generated; generation only makes material backgrounds without text or logos, and the short end-card tiers use no generation.
+The reusable assets are the brand guideline (logo vector including monochrome, color values, fonts, minimum size and safe margins), an editable template project with changeable text and colors, the sonic logo as separate audio, a size-output list, and a usage guide; no character or scene sheets are made.

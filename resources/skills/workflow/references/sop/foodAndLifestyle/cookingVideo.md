@@ -5,10 +5,10 @@ Answer only one thing: can this dish be made right now, and how appetising does 
 ## Applies / does not apply
 
 - Applies: one dish, one drink, or one staple food from raw to done, with visible steps in between; quick version 15–60 seconds, tutorial version 60–180 seconds.
-- Not applicable: telling the story of a restaurant → `venueVisit.md`; a piece of cookware → `productUnboxing.md`; principle only → `educationalVideos/scienceExplainer.md`; finished product already made and only shot prettily → `ecommerceAds/productVideo.md`.
+- Does not apply: telling the story of a restaurant → `venueVisit.md`; a piece of cookware → `productUnboxing.md`; principle only → `../educationalVideos/scienceExplainer.md`; finished product already made and only shot prettily → `../ecommerceAds/productVideo.md`.
 - Criterion: do you capture at least two visible changes between raw ingredients and the finished dish? Only the finished dish and plating belongs to product video.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. What is the most tempting moment in this dish—cutting open the molten centre, the sizzle when it hits the pan, the cheese pull? — decides the opening.
 2. How many steps are there in total, and which is easiest to fail? — decides how much time the difficult section gets.
@@ -36,4 +36,4 @@ Conservative defaults if unanswered: 60-second quick version, grams for key rati
 
 ## Assets and reference sheets
 
-Reference sheets are for pickups: raw ingredients and the finished dish (same dish, consistent colour/portion), the pans and countertop location view fixing camera/fire/hand positions, and the fixed pair of hands with the same cuffs. Real footage is the cooking process itself, all readings (temperature/time/weight with instrument or scale in frame), and the actual dish; generated material is limited to cross-sections, microscopic changes, and moments that cannot be shot live—never the real cooking process, never generated readings, and never a different dish from the one being made.
+Reference sheets are for pickups: raw ingredients and the finished dish (same dish, consistent colour/portion), the pans and countertop location view fixing camera/fire/hand positions, and the fixed pair of hands with the same cuffs. Real footage is the cooking process itself, all readings (temperature/time/weight with instrument or scale in frame), and the actual dish.

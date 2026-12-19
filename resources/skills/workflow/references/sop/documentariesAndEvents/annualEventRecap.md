@@ -5,10 +5,10 @@ A year's events told to insiders after the fact, for the year-end banquet, annua
 ## Applies / does not apply
 
 - Applies: 2–10 minute annual recaps, interview thanks, composite versions, and individual recognition pieces.
-- Does not apply: opening tone-setting → `eventOpening.md`; external brand film → `promotionalVideos/companyPromo.md`; the short highlights released that night are a separate piece, not something to squeeze into the recap.
+- Does not apply: opening tone-setting → `eventOpening.md`; external brand film → `../promotionalVideos/companyPromo.md`; the short highlights released that night are a separate piece, not something to squeeze into the recap.
 - Criterion: can every department find its own people in the film? If not, someone on site will be looking at their phone.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. Who watches it—everyone, management, or are clients present? — decides whether business milestones or internal highlights lead.
 2. When does it play, and how many minutes can it take on site? — decides the version and on-site limit.
@@ -28,7 +28,7 @@ Conservative defaults if unanswered: annual recap type, 3-minute production, 2�
 
 ## AI-generation specifics and pitfalls
 
-- The subject is existing material and live action. Real people do not enter the generation pool: employees' faces use only real material because a generated face is not the employee and breaks trust. When shots are missing, shoot pickups; keep generated pickups empty of people.
+- The subject is existing material and live action. Real people and real events do not enter the generation pool: employees' faces use only real material because a generated face is not the employee and breaks trust. When shots are missing, shoot pickups; keep generated pickups empty of people.
 - Generation only does caption-card motion, data motion, and empty shots that cannot be filmed.
 - Verify every name on the awards list word for word against the written list from HR, because one misread name embarrasses the person on stage; give every number a source and signatory.
 - Check the annual event table item by item so a big event of the year is not missed; go through the department list by year of joining because new employees get left out when material comes only from veteran employees' phones.
@@ -37,4 +37,4 @@ Conservative defaults if unanswered: annual recap type, 3-minute production, 2�
 
 ## Assets and reference sheets
 
-No character sheets are made; instead keep the people list table and annual event table, plus a style reference for caption cards and data motion. Real footage is the main body—an annual material library organised by quarter, a must-shoot list for the night (sign-in, entering expressions, backstage, handshakes, raffle, toasts, veteran employees called out, group photo), interviewees with a concrete question sheet, annual numbers with signatories, and historical photos with source and year; generated assets are limited to caption card motion, data motion, and unfilmable empty shots—employees, interviews, and real events are never generated.
+No character sheets are made; instead keep the people list table and annual event table, plus a style reference for caption cards and data motion. Real footage is the main body—an annual material library organised by quarter, a must-shoot list for the night (sign-in, entering expressions, backstage, handshakes, raffle, toasts, veteran employees called out, group photo), interviewees with a concrete question sheet, annual numbers with signatories, and historical photos with source and year.

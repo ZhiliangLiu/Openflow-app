@@ -5,10 +5,10 @@ Edit the result, not the process. The audience gives you only 1–2 seconds; whe
 ## Applies / does not apply
 
 - Applies: screen recordings, livestream replays, console or phone captures, edited into 15 seconds to 8 minutes: highlight reels, commentary clips, challenge stunts, walkthrough progress, memorable-moment recaps.
-- Not applicable: official promotion → `gamePromo.md`; only one character → `characterShort.md`; re-editing someone else's work → `fanEdit.md`; explaining mechanics or control principles → `educationalVideos/skillTutorial.md`; official tournament highlights → `sportsAndEvents/eventHighlights.md`; pure re-uploads of someone else's gameplay → do not make.
+- Does not apply: official promotion → `gamePromo.md`; only one character → `characterShort.md`; re-editing someone else's work → `fanEdit.md`; explaining mechanics or control principles → `../educationalVideos/skillTutorial.md`; official tournament highlights → `../sportsAndEvents/eventHighlights.md`; pure re-uploads of someone else's gameplay → do not make.
 - The main line is editing; generation only fills the cover and a few transitions. If the user wants pure editing with no generation at all, state that boundary and limit the work accordingly.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. Which form—vertical short video (15–30 seconds), horizontal highlight (30–60 seconds), or full gameplay (3–8 minutes)? — determines duration and opening intensity.
 2. What is this piece selling: "I'm skilled", "it's funny", or "this game is really fun"? — determines which segments to choose and what subtitles say.
@@ -35,4 +35,4 @@ Conservative defaults if unanswered: vertical 30 seconds, highlight-oriented, wi
 
 ## Assets and reference sheets
 
-There are no reference sheets for characters; the cues are the resulting material selection, commentary script, beat map, and tied graphic templates for subtitles/decorative text/cover (cover states the result, not the player name). Real footage is your own captured gameplay and its original sound, with the in-game face as-is; generated material is limited to the cover and a few transitions—never gameplay footage, never someone else's gameplay passed off as yours, and never a drawn character unless the cover needs one.
+There are no reference sheets for characters; the cues are the resulting material selection, commentary script, beat map, and tied graphic templates for subtitles/decorative text/cover.

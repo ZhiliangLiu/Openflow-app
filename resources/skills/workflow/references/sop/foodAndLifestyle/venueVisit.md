@@ -5,10 +5,10 @@ Make one decision for the audience: is this place worth visiting, when should yo
 ## Applies / does not apply
 
 - Applies: on-site filming at a venue—restaurants, cafés, bakeries, snack stalls, first visits to new places, and return-visit comparisons; 45–90 seconds.
-- Does not apply: how to cook a dish → `cookingVideo.md`; whether kitchenware is useful → `productUnboxing.md`; a city or destination as the main subject → `promotionalVideos/cityTourism.md`; an official store image film → `promotionalVideos/companyPromo.md`.
+- Does not apply: how to cook a dish → `cookingVideo.md`; whether kitchenware is useful → `productUnboxing.md`; a city or destination as the main subject → `../promotionalVideos/cityTourism.md`; an official store image film → `../promotionalVideos/companyPromo.md`.
 - Criterion: is there a judgment basis that "can only be filmed by visiting the venue"? Portion size, serving speed, waiting time, real prices. Without on-site evidence, it is just assembled footage.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. What is the one-sentence conclusion ("40 per person, frightening portions")? — the first sentence of the film.
 2. What are the per-person spend, address, opening hours, and whether there is a wait? — these facts must be provided and verified.
@@ -29,10 +29,10 @@ Conservative defaults if unanswered: 60 seconds, one real shortcoming required. 
 ## AI-generation specifics and pitfalls
 
 - Live footage is the evidence: the venue, dishes, and environment are always filmed, never generated. Generation is used only for covers, information-card backgrounds, and illustrative transitions; live-action sections use real footage directly, while generated text cards and illustrative shots are written explicitly as such.
-- No dish sheet is made because live footage is the reference; the cover and information card are the only graphic assets. Store exterior is real and not another time of day as a stand-in, because a different hour changes the crowd and light; interior space shows seating, counter, and circulation so viewers can judge "can I get a seat, is it noisy". The on-camera person stays the same person and outfit across episodes.
+- Store exterior is real and not another time of day as a stand-in, because a different hour changes the crowd and light; interior space shows seating, counter, and circulation so viewers can judge "can I get a seat, is it noisy". The on-camera person stays the same person and outfit across episodes.
 - Bring a small fill light and film dishes at a window seat if the venue is too dark; venues are often dim and footage otherwise comes out black. Show per-person spend, address, and opening hours together on screen, verified against the menu.
 - Pitfalls: viewers swipe away in the first 8 seconds from storefront B-roll + self-introduction—replace the first sentence with the judgment; feels like an advertorial with only praise—add one real shortcoming and who should not come; forgettable highlights from listing too many points—cut to two or three; portions do not match because another table's food was used—film as soon as it reaches the table and re-shoot if it does not match; information wrong from estimates—verify before screen; per-person spend basis unexplained (calculate from one normal order and state it); venue too dark (bring a small fill light and film near a window).
 
 ## Assets and reference sheets
 
-Required references are an information card showing per-person spend, address, and opening hours, plus a cover graphic; there is no dish sheet, and the on-camera person keeps one consistent appearance across episodes. Real footage is the store exterior, interior, dishes as they reach the table, menu/price list, and the visit itself; generated material is limited to covers, information-card backgrounds, and illustrative transitions—never the venue, dishes, environment, portions, or prices.
+Required references are an information card showing per-person spend, address, and opening hours, plus a cover graphic; there is no dish sheet, and the on-camera person keeps one consistent appearance across episodes. Real footage is the store exterior, interior, dishes as they reach the table, menu/price list, and the visit itself.

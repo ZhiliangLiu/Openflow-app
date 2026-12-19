@@ -5,10 +5,10 @@ An unboxing gives a judgment, not a parcel. Choose one of two purposes: decision
 ## Applies / does not apply
 
 - Applies: single-product unboxing, same-model comparison, package contents and accessories, first impression and hands-on. Decision type 45–90 seconds, stress-relief type 15–45 seconds.
-- Does not apply: how to make a dish → `cookingVideo.md`; whether a shop is worth visiting → `venueVisit.md`; only showing appearance and specs without giving a judgment → `ecommerceAds/productVideo.md`; recommendation and sharing → `ecommerceAds/productRecommendation.md`.
+- Does not apply: how to make a dish → `cookingVideo.md`; whether a shop is worth visiting → `venueVisit.md`; only showing appearance and specs without giving a judgment → `../ecommerceAds/productVideo.md`; recommendation and sharing → `../ecommerceAds/productRecommendation.md`.
 - Criterion: the decision type must have a verifiable judgment and one reason not to buy; the stress-relief type does not require judgment or parameters and checks only sound, rhythm, and ending.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. Decision type or stress-relief type? — determines structure and acceptance; once decided, do not change it.
 2. What is the one-sentence conclusion, and can it be verified ("89 yuan, and I put away the other two at home")? — decides the opening judgment.
@@ -34,4 +34,4 @@ If you cannot tell whether it is decision type or stress-relief type, describe w
 
 ## Assets and reference sheets
 
-Reference sheets are the product sheet for pickups, a fixed pair of hands (same nails), a pickup scenario sheet for the decision type, and reference objects kept real for size; packaging and contents are aligned item by item with the real list rather than generated. Real footage is the unboxing itself, test readings with the instrument screen in frame, and the physical contents—never someone else's footage impersonating an unboxing; generated material is limited to internal structure, cross-sections, and schematics referencing the same product sheet, never the real unboxing, readings, comparisons, or a staged box opening.
+Reference sheets are the product sheet for pickups, a fixed pair of hands (same nails), a pickup scenario sheet for the decision type, and reference objects kept real for size; packaging and contents are aligned item by item with the real list rather than generated. Real footage is the unboxing itself, test readings with the instrument screen in frame, and the physical contents—never someone else's footage impersonating an unboxing.

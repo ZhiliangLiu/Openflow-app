@@ -5,11 +5,11 @@ Deliver an explanatory chain that can be retold: phenomenon → why → why that
 ## Applies / does not apply
 
 - Applies: explaining a phenomenon, principle, mechanism, or misconception; debunking; conceptual science; "why does X do Y" topics.
-- Not applicable: teaching someone to complete a specific task → `skillTutorial.md`; systematic courses with lessons, chapters, and assessment → `courseVideo.md`; discussing a film or television work → `filmCommentary.md`; product selling point display → `ecommerceAds/productVideo.md`.
+- Does not apply: teaching someone to complete a specific task → `skillTutorial.md`; systematic courses with lessons, chapters, and assessment → `courseVideo.md`; discussing a film or television work → `filmCommentary.md`; product selling point display → `../ecommerceAds/productVideo.md`.
 - Criterion: with images removed and only the spoken track left, can the audience still retell the causality? If yes, it is a science explainer; if they must watch the operation to follow, it is a tutorial.
 - Premise: the wrong belief being dismantled must be stated clearly first. If the audience does not know what they are wrong about, the explanation has no landing point.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. Which specific misconception is being corrected? — one misconception per video.
 2. Who is it for—people with no background at all, or people with some common sense who remember it wrong? — decides whether the first line enters from common sense or from a counterexample.
@@ -29,11 +29,11 @@ Conservative defaults if unanswered: dismantle one misconception, explain to zer
 
 ## AI-generation specifics and pitfalls
 
-- Graphic assets—principle diagrams, data charts, subtitle cards—do not enter the generation pipeline; make them in post. Generation is used only for principle animation, microscopic illustration, and analogy scenes; result shots of real experiments are preferably shot live, and generated illustrative shots must be recognisably illustrations. Mark generated microscopic and cross-section images "illustration" in the corner—mistaking illustrative animation for real microscopy is a serious failure.
+- Graphic assets—principle diagrams, data charts, subtitle cards—do not enter the generation pipeline; make them in post. Generation is used only for principle animation, microscopic illustration, and analogy scenes; result shots of real experiments are preferably shot live, and generated illustrative shots must be recognisably illustrations. Never fabricate experiment results, readings, or data with a generated image. Mark generated microscopic and cross-section images "illustration" in the corner—mistaking illustrative animation for real microscopy is a serious failure.
 - Demonstration shots show a visible before-change → during-change → after-change arc. Take numbers from user-provided or measured data with a source; never invent a study or number because a fabricated citation destroys the film's authority.
 - Keep diagram images, chart style, arrow language, and fonts consistent across the film, and diagram colours independent of scene light. If an explainer is on camera, use one character sheet for the same account.
 - Pitfalls: cannot say what it was about after watching because there are only knowledge points and no causal chain—rewrite the chain linking segments with "because… so…"; drop-off in the first 3 seconds from background setup—move the conclusion to second 0; abandonment because the image has not changed—insert charts, cross-sections, slow motion, analogy animation; audience learns a more wrong version because there is no boundary—add conditions; analogy misleads—switch to a mapped object and say where it differs; argument does not stand from empty citations or correlation treated as causation—add sources and change "causes" to "correlates"; illustrative animation mistaken for microscopy—label it; second link just rewords the first—give a deeper cause.
 
 ## Assets and reference sheets
 
-Required references are a diagram/principle-diagram graphic spec (at least a couple that can be reused across shots, with colours not changing with scene light), a sheet for key experiment/demo props, data-chart specs with units/scale/source on the image, subtitle-card templates for terms/numbers/conclusions, and a character sheet if an explainer is on camera. Real footage is preferred for experiment result shots and demo props that must show a visible change; generated material is limited to principle animation, microscopic illustration, and analogy scenes marked as illustrations—never generate fake experiment results, readings, data, or present an illustration as real microscopy.
+Required references are a diagram/principle-diagram graphic spec (at least a couple that can be reused across shots, with colours not changing with scene light), a sheet for key experiment/demo props, data-chart specs with units/scale/source on the image, subtitle-card templates for terms/numbers/conclusions, and a character sheet if an explainer is on camera. Real footage is preferred for experiment result shots and demo props that must show a visible change; generated material is limited to principle animation, microscopic illustration, and analogy scenes marked as illustrations.

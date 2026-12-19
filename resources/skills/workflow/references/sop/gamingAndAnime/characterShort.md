@@ -5,10 +5,10 @@ Answers only one question: who is he. It does not sell a version or teach gamepl
 ## Applies / does not apply
 
 - Applies: character PV, character demo, character trailer, character short; mainly 60–90 seconds, long version 3–5 minutes.
-- Not applicable: selling the game or a version → `gamePromo.md`; the playing process → `gameplayEdit.md`; re-cutting an existing work → `fanEdit.md`; multi-character long stories with per-episode advancement → `shortDrama/aiComicDrama.md`.
+- Does not apply: selling the game or a version → `gamePromo.md`; the playing process → `gameplayEdit.md`; re-cutting an existing work → `fanEdit.md`; multi-character long stories with per-episode advancement → `../shortDrama/aiComicDrama.md`.
 - Criterion: does the whole film answer only "who is he"? Once it has to answer "how do you play this game", it does not belong here. With only settings and no scene, add a scene first.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. What does this character want most, and what is he most afraid of losing? — one film answers only this question; if unclear everything else is pointless.
 2. Do viewers know him now—a brand-new character, one with existing fans, or an internal figure? — decides whether to spend the first seconds establishing identity.
@@ -27,11 +27,11 @@ Conservative defaults if unanswered: 75 seconds, no dialogue. State they can be 
 
 ## AI-generation specifics and pitfalls
 
-- All pictures can be completed by generation; the protagonist sheet is the first asset and must pass its tests before shots proceed. For a character with an existing in-game model, make the sheet from model screenshots rather than redrawing from imagination, so the film matches the game. The protagonist must stay recognisable under different actions, shot sizes, and locations, and two people in one scene must be distinguishable at a glance.
+- All pictures can be completed by generation; the protagonist sheet is the first asset and must pass its tests before shots proceed. For a character with an existing in-game model, make the sheet from model screenshots rather than redrawing from imagination, so the film matches the game. Every generated shot references the protagonist sheet and existing in-game designs rather than inventing a second version. The protagonist must stay recognisable under different actions, shot sizes, and locations, and two people in one scene must be distinguishable at a glance.
 - Co-stars get sheets only when they recur, checked side by side for distinguishability ("who is who" first). Scene masters are one per location; an identifying object (weapon, accessory, pattern) is what the audience recognises the character by. Title and end cards are composited in post.
 - Reveal a skill once in combat and once at the end. Run the "face" first then the "action", locking hairstyle, identifying object, and clothing across pieces; keep one voice for the character across pieces, and finish voice acting before lip sync.
 - Pitfalls: after watching you do not know who he is because narration recites setting—delete the narration and add one small thing only he would do; cardboard because he is only strong with no cost—add a contrast of tiredness, fear, or miscalculation; skill showcase feels disconnected—grow the skill into the plot; empty expressions like posing—rewrite as visible actions rather than adjectives; sheet does not match the in-game model—use model screenshots; another summarising line in the afterglow—delete it and keep one action or empty shot.
 
 ## Assets and reference sheets
 
-Required references are the protagonist sheet tested first, sheets for recurring co-stars and one scene master per location, identifying-object sheets where the shot needs them, and plot variants such as outfit, injury or age; one voice is reused across films and title/end cards are composited in post. All images can be completed by generation, including the protagonist, co-stars, scenes, and identifying objects, but every generated shot references the protagonist sheet and existing in-game designs rather than inventing a second version.
+Required references are the protagonist sheet tested first, sheets for recurring co-stars and one scene master per location, identifying-object sheets where the shot needs them, and plot variants such as outfit, injury or age; one voice is reused across films and title/end cards are composited in post.

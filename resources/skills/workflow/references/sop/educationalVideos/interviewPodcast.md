@@ -5,10 +5,10 @@ Deliver a chain of judgements cut out of a conversation: why the guest thinks th
 ## Applies / does not apply
 
 - Applies: two-person or multi-person long conversations, guest interviews, round tables; opinion clips re-cut from a livestream or recording.
-- Does not apply: one-person teaching → `scienceExplainer.md` / `courseVideo.md` / `lectureClips.md`; a character piece using the interviewee as material → `documentariesAndEvents/personalDocumentary.md`; live-stream selling → `ecommerceAds/`; fictional conversation → `shortDrama/`.
+- Does not apply: one-person teaching → `scienceExplainer.md` / `courseVideo.md` / `lectureClips.md`; a character piece using the interviewee as material → `../documentariesAndEvents/personalDocumentary.md`; live-stream selling → `../ecommerceAds/salesPitch.md`; fictional conversation → `../shortDrama/portraitDrama.md`.
 - Precondition: the main work is editing, and generation only fills insert shots and graphics. If the user wants pure editing with no generation at all, state that boundary and limit the work accordingly.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. Who is it for—people who want to hear how this person thinks, or people who want one specific thing? — the first cuts opinions, the second cuts events.
 2. How many tracks of material do you have—recorded on separate tracks, or only one mixed track? — a mixed track can only be used in whole stretches; jump cuts will crack the audio.
@@ -27,11 +27,11 @@ Conservative defaults if unanswered: two people on separate tracks, 45-second cl
 ## AI-generation specifics and pitfalls
 
 - Real people on camera go through live action only and never enter the generation pool; no sheets for people. Keep chat logs, ID documents, medical records, and court judgments as real material or omit them, because a generated screenshot that "looks real" fabricates evidence—the most serious failure in this category.
-- A location reference sheet is made only when insert shots are to be generated and is reused across sessions. Insert/table inserts prefer footage shot that day; label generated inserts "pickup" or "insert" and never pass them off as on-site footage, because fake inserts misrepresent the interview.
+- Insert/table inserts prefer footage shot that day; label generated inserts "pickup" or "insert" and never pass them off as on-site footage, because fake inserts misrepresent the interview.
 - Identity bar/quote card and keyword card are graphic specifications with one layout throughout (keyword card no more than a few characters per screen). Keep a sentence-by-sentence timecoded transcript and select segments from it. Keep the original voice—do not replace it with dubbing, because dubbing rewrites what the guest said—and highlight keywords without decorative captions filling the screen.
 - Single-camera material can use a slight digital zoom for a fake reverse shot; keep it modest. Vertical cropping should split screen top and bottom or follow the focus rather than cutting half a face. With only one audio track, do not jump cut—hide the break with insert shots and subtitle cards, because jump cuts crack mixed audio.
 - Pitfalls: full version reads like a transcript—cut by question, remove greetings and repetition; clip opens mid-sentence so you cannot tell what it is about—give the conclusion in the first 3 seconds and identity subtitle at 3–9 seconds; hook line sounds like boasting because its premise was cut—add the premise immediately after the hook; host talks more than the guest—keep one question and cut the rest.
 
 ## Assets and reference sheets
 
-Required references are a location main view only when generated insert shots are needed (reused across sessions), one identity-bar/quote-card layout and keyword-card graphic spec used throughout, and a timecoded transcript; there are no sheets for people. Real footage is the interview itself, the on-camera guests, and any real documents; generated material is limited to labelled pickup inserts, table inserts, and graphics—never generated people, fake chat logs, ID documents, medical records, or court judgments.
+Required references are a location main view only when generated insert shots are needed (reused across sessions), one identity-bar/quote-card layout and keyword-card graphic spec used throughout, and a timecoded transcript; there are no sheets for people. Real footage is the interview itself, the on-camera guests, and any real documents; generated material is limited to labelled pickup inserts, table inserts, and graphics.

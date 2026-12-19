@@ -5,10 +5,10 @@ Re-cut a class that has already been taught into things that can be watched inde
 ## Applies / does not apply
 
 - Applies: secondary editing of livestream replays, screen-recorded classes, internal training recordings, talks, and open classes; the same material must produce both a "complete chapter version" and several clips.
-- Not applicable: a class that has not happened yet → `courseVideo.md` / `skillTutorial.md`; live sales with co-hosts → `ecommerceAds/livestreamClips.md`; interviews and roundtables → `interviewPodcast.md`.
+- Does not apply: a class that has not happened yet → `courseVideo.md` / `skillTutorial.md`; live sales with co-hosts → `../ecommerceAds/livestreamClips.md`; interviews and roundtables → `interviewPodcast.md`.
 - The mainline is editing, and generation only fills in diagrams and demonstration animations; if the user wants pure editing with no generation, state that boundary and limit the work accordingly.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. What must be delivered this time—a chaptered replay, a set of clips, or both? — decides the structure and deliverables.
 2. Is there a slide deck? — with a deck, the knife follows the page turns; without it, the knife can only follow speech paragraphs.
@@ -27,7 +27,7 @@ Conservative defaults if unanswered: one chaptered replay + six clips, cut at sl
 
 ## AI-generation specifics and pitfalls
 
-- Generated diagrams/demonstration animations are made only for abstract mechanisms when a real demo cannot be filmed; if a real demo can be filmed, skip the animation. Generated pictures are marked "schematic" so they are not taken for real footage; the original lecture, slides, and screen recording are real material and are not regenerated.
+- Generated diagrams/demonstration animations are made only for abstract mechanisms when a real demo cannot be filmed; if a real demo can be filmed, skip the animation. Generated pictures are marked "schematic" so they are not taken for real footage; the original lecture, slides, and screen recording are real material and are not regenerated. Never generate a lecturer, fake class footage, or non-schematic slides.
 - Fix the diagram colour scheme once so it does not drift across shots, and give schematic shots a fixed viewpoint and distance (for example straight down from the desk).
 - Chapter cards and keyword cards use one graphic template with the same layout for the whole batch; opening and transitions are uniform across the batch, not customised per clip. Diagrams have visible sources/units where relevant.
 - Only written prompts for pickup diagrams and demonstration animations; little or no other generation. Run the chapter pass first, then cut clips and export the batch at once with uniform parameters.
@@ -35,4 +35,4 @@ Conservative defaults if unanswered: one chaptered replay + six clips, cut at sl
 
 ## Assets and reference sheets
 
-Required references are the slide deck and timecoded transcript (record page-turn points separately as the cut basis), one chapter/keyword-card graphic template shared across the batch, and uniform opening/transition templates; no character sheets are needed. Real material is the original replay, slide deck, and screen recording; generated material is limited to schematic diagrams/demonstration animations for abstract points that cannot be filmed live, marked "schematic", and never a lecturer, fake class footage, or non-schematic slides.
+Required references are the slide deck and timecoded transcript (record page-turn points separately as the cut basis), one chapter/keyword-card graphic template shared across the batch, and uniform opening/transition templates; no character sheets are needed. Real material is the original replay, slide deck, and screen recording; generated material is limited to schematic diagrams and demonstration animations for abstract points that cannot be filmed live, marked "schematic".

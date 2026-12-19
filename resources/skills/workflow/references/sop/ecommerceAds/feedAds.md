@@ -5,10 +5,10 @@ Only one goal: stop the finger before it swipes away, and do not make them feel 
 ## Applies / does not apply
 
 - Applies: short-video conversion material aimed at clicks, orders, or lead capture; batch creative testing and rapid iteration with multiple openings.
-- Not applicable: organic-traffic content → `salesPitch.md`; always-on video for a product detail page → `productVideo.md`; brand exposure that does not measure conversion → `brandAds.md`.
+- Does not apply: organic-traffic content → `salesPitch.md`; always-on video for a product detail page → `productVideo.md`; brand exposure that does not measure conversion → `brandAds.md`.
 - Premise: the landing page (product detail or livestream room) and the material must be about the same thing. Material promising A while the landing page sells B is the most common way to waste budget.
 
-## Must-ask before starting
+## Must ask before starting
 
 1. Which action is being measured—orders for sales, or form submissions for lead capture? — decides whether the ending says "order" or "tap to consult".
 2. Who is this aimed at? — one piece of material targets one audience; specificity decides the first-second hook.
@@ -36,4 +36,4 @@ Conservative defaults if unanswered: sales measured by orders, single audience, 
 
 ## Assets and reference sheets
 
-Required references are the product sheet for the real product and a variant for each before/after state; an on-camera person and scenes are useful when those segments exist, and evidence props are real. Real material covers product states, reading shots, and measurable evidence; generation is limited to atmosphere, scenes, and illustrative openings—never fake comparison states, fabricated readings, or a different product than the one sold—while promo stickers and corner badges are fixed graphic assets composited in post, not generated into the footage.
+Required references are the product sheet for the real product and a variant for each before/after state; an on-camera person and scenes are useful when those segments exist, and evidence props are real. Real material covers product states, reading shots, and measurable evidence; generated material is limited to atmosphere, scenes, and illustrative openings.
