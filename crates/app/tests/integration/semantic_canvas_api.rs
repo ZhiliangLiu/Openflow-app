@@ -178,6 +178,262 @@ async fn checked_canvas_edits_commit_one_undo_step() {
 }
 
 #[tokio::test]
+async fn layout_only_rebase_applies_on_latest_and_skips_deleted_nodes() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    refresh(&handle).await;
+    let keep = NodeId::parse("keep").expect("keep id");
+    let moved = NodeId::parse("moved").expect("moved id");
+    let deleted = NodeId::parse("deleted").expect("deleted id");
+    let base = CanvasDocument::new("main".to_owned(), "Main".to_owned())
+        .expect("canvas")
+        .with_nodes(vec![
+            note_node("keep", "original", 0.0, 0.0),
+            note_node("deleted", "delete me", 100.0, 0.0),
+            note_node("moved", "move me", 200.0, 0.0),
+        ])
+        .expect("nodes");
+    write_bytes(
+        &handle,
+        "canvases/main/canvas.json",
+        base.to_bytes().expect("canvas bytes"),
+    )
+    .await;
+    let view = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .expect("canvas view");
+
+    handle
+        .apply_semantic_canvas_edit(
+            SemanticCanvasEdit::new(canvas.clone())
+                .expected_revision(view.revision().clone())
+                .with_patches(vec![
+                    ViewPatch::AddNode {
+                        index: 3,
+                        node: note_node("new", "assistant", 300.0, 0.0),
+                    },
+                    ViewPatch::RemoveNode {
+                        node: deleted.clone(),
+                    },
+                    ViewPatch::SetData {
+                        node: keep.clone(),
+                        data: CanvasNodeData::Note(app::NoteContent::new(
+                            "assistant text".to_owned(),
+                        )),
+                    },
+                ]),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("concurrent edit");
+
+    let receipt = handle
+        .apply_semantic_canvas_edit(
+            SemanticCanvasEdit::new(canvas.clone())
+                .expected_revision(view.revision().clone())
+                .rebase_layout_only(true)
+                .with_patches(vec![
+                    ViewPatch::MoveNode {
+                        node: moved.clone(),
+                        position: Point::new(500.0, 600.0).expect("point"),
+                    },
+                    ViewPatch::MoveNode {
+                        node: deleted.clone(),
+                        position: Point::new(700.0, 800.0).expect("point"),
+                    },
+                    ViewPatch::ResizeNode {
+                        node: keep.clone(),
+                        size: app::Size::new(320.0, 180.0).expect("size"),
+                    },
+                ]),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("rebased layout edit");
+
+    assert!(receipt.rebased());
+    assert_eq!(
+        receipt.applied_nodes(),
+        [moved.clone(), keep.clone()].as_slice()
+    );
+    assert_eq!(receipt.skipped_nodes(), [deleted.clone()].as_slice());
+    assert_ne!(receipt.revision(), view.revision());
+    let latest_view = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .expect("latest canvas view");
+    assert_eq!(receipt.revision(), latest_view.revision());
+    assert!(
+        receipt
+            .latest_node_ids()
+            .iter()
+            .any(|id| id.as_str() == "new")
+    );
+
+    let text = read(&handle, "canvases/main/canvas.json").await;
+    let document = CanvasDocument::parse(text.as_bytes()).expect("canvas parsed");
+    assert_eq!(
+        document
+            .node(&moved)
+            .expect("moved node")
+            .position(),
+        Point::new(500.0, 600.0).expect("point")
+    );
+    let keep_node = document.node(&keep).expect("keep node");
+    assert_eq!(keep_node.position(), Point::new(0.0, 0.0).expect("point"));
+    assert_eq!(keep_node.size(), Some(app::Size::new(320.0, 180.0).expect("size")));
+    assert!(matches!(
+        keep_node.data(),
+        CanvasNodeData::Note(note) if note.text() == "assistant text"
+    ));
+    let added = document.node(&NodeId::parse("new").expect("new id")).expect("new node");
+    assert!(matches!(
+        added.data(),
+        CanvasNodeData::Note(note) if note.text() == "assistant"
+    ));
+    assert!(document.node(&deleted).is_none());
+}
+
+#[tokio::test]
+async fn mixed_canvas_edit_with_stale_revision_still_conflicts() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    refresh(&handle).await;
+    let base = CanvasDocument::new("main".to_owned(), "Main".to_owned())
+        .expect("canvas")
+        .with_nodes(vec![note_node("target", "move me", 20.0, 30.0)])
+        .expect("nodes");
+    write_bytes(
+        &handle,
+        "canvases/main/canvas.json",
+        base.to_bytes().expect("canvas bytes"),
+    )
+    .await;
+    let view = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .expect("canvas view");
+    handle
+        .apply_semantic_canvas_edit(
+            SemanticCanvasEdit::new(canvas.clone())
+                .expected_revision(view.revision().clone())
+                .with_patch(ViewPatch::AddNode {
+                    index: 1,
+                    node: note_node("assistant", "added", 300.0, 0.0),
+                }),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("concurrent edit");
+
+    let error = match handle
+        .apply_semantic_canvas_edit(
+            SemanticCanvasEdit::new(canvas)
+                .expected_revision(view.revision().clone())
+                .rebase_layout_only(true)
+                .with_patches(vec![
+                    ViewPatch::MoveNode {
+                        node: NodeId::parse("target").expect("target id"),
+                        position: Point::new(400.0, 500.0).expect("point"),
+                    },
+                    ViewPatch::AddNode {
+                        index: 2,
+                        node: note_node("mixed", "mixed", 0.0, 0.0),
+                    },
+                ]),
+            CancellationToken::new(),
+        )
+        .await
+    {
+        Ok(_) => panic!("mixed stale edit accepted"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code().as_str(), "project_model.revision_conflict");
+    let text = read(&handle, "canvases/main/canvas.json").await;
+    let document = CanvasDocument::parse(text.as_bytes()).expect("canvas parsed");
+    assert_eq!(
+        document
+            .node(&NodeId::parse("target").expect("target id"))
+            .expect("target node")
+            .position(),
+        Point::new(20.0, 30.0).expect("point")
+    );
+    assert!(
+        document
+            .node(&NodeId::parse("assistant").expect("assistant id"))
+            .is_some()
+    );
+    assert!(
+        document
+            .node(&NodeId::parse("mixed").expect("mixed id"))
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn layout_edit_without_rebase_opt_in_keeps_strict_conflict() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (_app, handle) = common::start_app(&temp).await;
+    let canvas = create_project(&handle, &temp).await;
+    refresh(&handle).await;
+    let base = CanvasDocument::new("main".to_owned(), "Main".to_owned())
+        .expect("canvas")
+        .with_nodes(vec![note_node("target", "keep", 20.0, 30.0)])
+        .expect("nodes");
+    write_bytes(
+        &handle,
+        "canvases/main/canvas.json",
+        base.to_bytes().expect("canvas bytes"),
+    )
+    .await;
+    let view = handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .expect("canvas view");
+    handle
+        .apply_semantic_canvas_edit(
+            SemanticCanvasEdit::new(canvas.clone())
+                .expected_revision(view.revision().clone())
+                .with_patch(ViewPatch::AddNode {
+                    index: 1,
+                    node: note_node("assistant", "added", 300.0, 0.0),
+                }),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("concurrent edit");
+
+    let error = match handle
+        .apply_semantic_canvas_edit(
+            SemanticCanvasEdit::new(canvas)
+                .expected_revision(view.revision().clone())
+                .with_patch(ViewPatch::MoveNode {
+                    node: NodeId::parse("target").expect("target id"),
+                    position: Point::new(400.0, 500.0).expect("point"),
+                }),
+            CancellationToken::new(),
+        )
+        .await
+    {
+        Ok(_) => panic!("stale edit without opt-in accepted"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code().as_str(), "project_model.revision_conflict");
+    let text = read(&handle, "canvases/main/canvas.json").await;
+    let document = CanvasDocument::parse(text.as_bytes()).expect("canvas parsed");
+    assert_eq!(
+        document
+            .node(&NodeId::parse("target").expect("target id"))
+            .expect("target node")
+            .position(),
+        Point::new(20.0, 30.0).expect("point")
+    );
+}
+
+#[tokio::test]
 async fn create_generation_node_on_canvas_writes_node_file_and_layout_in_one_transaction() {
     let temp = tempfile::tempdir().expect("temp");
     let (_app, handle) = common::start_app(&temp).await;
