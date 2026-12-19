@@ -11,6 +11,18 @@ agent.transcript.references:
 agent.transcript.reference_preview:
   en: 'Preview reference'
   zh-CN: '预览引用'
+agent.transcript.reference_canvas_preview:
+  en: 'On canvas %{canvas} · %{detail}'
+  zh-CN: '位于画布 %{canvas} · %{detail}'
+agent.transcript.reference_ambiguous_preview:
+  en: 'Found on several canvases: %{canvases}'
+  zh-CN: '多个画布都有此节点：%{canvases}'
+agent.transcript.reference_missing_preview:
+  en: 'Reference not found: %{address}'
+  zh-CN: '未找到引用：%{address}'
+agent.transcript.reference_ambiguous_opened:
+  en: 'Found on several canvases: %{canvases}. Opened %{canvas}.'
+  zh-CN: '多个画布都有此节点：%{canvases}。已打开 %{canvas}。'
 agent.transcript.diagnostics:
   en: 'Reference problems'
   zh-CN: '引用问题'

@@ -126,6 +126,28 @@ const SEMANTIC_CANVAS_DOCUMENT: &str = r#"{
   ]
 }
 "#;
+const ASSISTANT_REFERENCES_LONG_ENTITY: &str = r#"<entity id="rainy-night-inn-keeper" kind="character" name="雨夜客栈老板娘年轻时的秘密手稿与旧照收藏档案">
+  <summary>雨夜客栈的旧日记录</summary>
+  <variant id="default" name="青年">
+    <desc>穿青色布衣，手持旧照。</desc>
+  </variant>
+</entity>
+"#;
+const ASSISTANT_REFERENCES_EP01_NODE: &str = r#"<video-gen id="ep01-shot02" name="镜头名">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>雨夜街头的镜头</prompt>
+</video-gen>
+"#;
+const ASSISTANT_REFERENCES_POSTER_NODE: &str = r#"<image-gen id="poster" name="雨夜海报">
+  <params provider="studio" model="image-preview" />
+  <prompt>雨夜海报</prompt>
+</image-gen>
+"#;
+const ASSISTANT_REFERENCES_SHARED_NODE: &str = r#"<image-gen id="shared-shot" name="共用镜头">
+  <params provider="studio" model="image-preview" />
+  <prompt>共用镜头</prompt>
+</image-gen>
+"#;
 const REFERENCE_PROJECT_DIRECTORY: &str = "openflow-reference";
 const REFERENCE_PROJECT_NAME: &str = "Reference Editor";
 const REFERENCE_DOCUMENT_FILE: &str = "docs/script.md";
@@ -361,6 +383,7 @@ enum FixtureState {
     SemanticGeneration,
     AssistantPanel,
     AssistantHistory,
+    AssistantReferences,
     AssistantThinkingTools,
     AssistantApprovalQuestion,
     AssistantPatchApproval,
@@ -416,6 +439,7 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
     match fixture {
         FixtureState::AssistantPanel => Some(SnapshotFixture::AssistantPanel),
         FixtureState::AssistantHistory => Some(SnapshotFixture::AssistantHistory),
+        FixtureState::AssistantReferences => Some(SnapshotFixture::AssistantReferences),
         FixtureState::AssistantThinkingTools => Some(SnapshotFixture::AssistantThinkingTools),
         FixtureState::AssistantApprovalQuestion => Some(SnapshotFixture::AssistantApprovalQuestion),
         FixtureState::AssistantPatchApproval => Some(SnapshotFixture::AssistantPatchApproval),
@@ -721,6 +745,13 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
         slug: "assistant-history",
         aliases: &[],
         fixture: FixtureState::AssistantHistory,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "assistant-references",
+        aliases: &[],
+        fixture: FixtureState::AssistantReferences,
         window_height: None,
     },
     RouteSpec {
@@ -1385,6 +1416,51 @@ async fn prepare_semantic_canvas_sample(handle: &AppHandle) -> Result<(), AppErr
     handle
         .write_project_file(&canvas_path, SEMANTIC_CANVAS_DOCUMENT, revision)
         .await?;
+    handle.refresh_semantic_snapshot().await?;
+    Ok(())
+}
+
+async fn prepare_assistant_references_sample(handle: &AppHandle) -> Result<(), AppError> {
+    for (id, name, layout) in [
+        (
+            "ep01",
+            "第一集",
+            r#"{"ep01-shot02":{"position":{"x":320,"y":160}}}"#,
+        ),
+        ("scene01", "海报画布", "{}"),
+        ("a", "分镜甲", "{}"),
+        ("b", "分镜乙", "{}"),
+    ] {
+        let path = WorkspacePath::parse(&format!("canvases/{id}/canvas.json"))?;
+        let document = format!(
+            r#"{{"openflowCanvas":true,"version":3,"id":"{id}","name":"{name}","layout":{layout},"nodes":[]}}"#
+        );
+        handle.write_project_file(&path, &document, None).await?;
+    }
+    for (path, text) in [
+        (
+            "canvases/ep01/nodes/ep01-shot02.xml",
+            ASSISTANT_REFERENCES_EP01_NODE,
+        ),
+        (
+            "canvases/ep01/results/ep01-shot02.json",
+            r#"{"version":2,"node":"ep01-shot02","src":"media/outputs/ep01-shot02.mp4"}"#,
+        ),
+        (
+            "canvases/scene01/nodes/poster.xml",
+            ASSISTANT_REFERENCES_POSTER_NODE,
+        ),
+        ("canvases/a/nodes/shared-shot.xml", ASSISTANT_REFERENCES_SHARED_NODE),
+        ("canvases/b/nodes/shared-shot.xml", ASSISTANT_REFERENCES_SHARED_NODE),
+        (
+            "entities/rainy-night-inn-keeper.xml",
+            ASSISTANT_REFERENCES_LONG_ENTITY,
+        ),
+    ] {
+        handle
+            .write_project_file(&WorkspacePath::parse(path)?, text, None)
+            .await?;
+    }
     handle.refresh_semantic_snapshot().await?;
     Ok(())
 }
@@ -2328,6 +2404,7 @@ fn capture_route_inner(
                     | FixtureState::ReferenceDocument
                     | FixtureState::AssistantPanel
                     | FixtureState::AssistantHistory
+                    | FixtureState::AssistantReferences
                     | FixtureState::AssistantThinkingTools
                     | FixtureState::AssistantApprovalQuestion
                     | FixtureState::AssistantPatchApproval
@@ -3457,6 +3534,17 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
         runtime
             .block_on(prepare_semantic_canvas_sample(&handle))
             .map_err(|error| format!("failed to prepare semantic canvas sample: {error:?}"))?;
+    }
+    if options
+        .routes
+        .iter()
+        .any(|route| route.fixture == FixtureState::AssistantReferences)
+    {
+        runtime
+            .block_on(prepare_assistant_references_sample(&handle))
+            .map_err(|error| {
+                format!("failed to prepare assistant references sample: {error:?}")
+            })?;
     }
     let reference_directory = harness.data_directory().join(REFERENCE_PROJECT_DIRECTORY);
     std::fs::create_dir_all(&reference_directory).map_err(|error| {

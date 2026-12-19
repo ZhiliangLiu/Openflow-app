@@ -36,13 +36,14 @@ use crate::design::generative_art::art_fallback;
 use crate::design::icon_button::empty_code_block_highlighter;
 use crate::design::icons::{Concept, concept, status};
 use crate::design::media::cache::{ThumbnailCache, ThumbnailRequest};
-use crate::design::mention_picker::reference_display_name;
+use crate::design::mention_picker::{localized_list_separator, reference_display_name};
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, ArtTone, IconButton, InputField, ReferenceAnchor, ReferenceDetails,
     ReferenceDetailsEvent, Row, StageProgress, StatusBadge, StatusBadgeVariant, StatusTone,
     Surface, SurfaceVariant, SwitchField, TextareaField, ToggleChip, action_button,
-    action_button_sized, apply_reference_edit, diagnostic_message, reference_chips, typography,
+    action_button_sized, apply_reference_edit, diagnostic_message,
+    reference_chips_with_canvas_candidates, typography,
 };
 use crate::i18n::localize_error;
 use crate::perf::WorkloadCounters;
@@ -146,11 +147,25 @@ impl LocateMention {
 impl EventEmitter<LocateMention> for AgentPanel {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LocateReference(String);
+pub struct LocateReference {
+    source: String,
+    scope: app::SymbolScope,
+}
 
 impl LocateReference {
+    pub fn new(source: impl Into<String>, scope: app::SymbolScope) -> Self {
+        Self {
+            source: source.into(),
+            scope,
+        }
+    }
+
     pub fn source(&self) -> &str {
-        &self.0
+        &self.source
+    }
+
+    pub fn scope(&self) -> &app::SymbolScope {
+        &self.scope
     }
 }
 
@@ -1911,6 +1926,56 @@ impl AgentPanel {
         self.send(prompt, Vec::new(), None, cx);
     }
 
+    pub(crate) fn snapshot_seed_references(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.history_open = false;
+        self.parent_file = None;
+        self.approvals.clear();
+        self.questions.clear();
+        let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
+        let default_label = semantic
+            .as_ref()
+            .and_then(|snapshot| reference_display_name(snapshot.core(), "@{linxiao}"))
+            .unwrap_or_else(|| "linxiao".to_owned());
+        let zh = rust_i18n::locale().starts_with("zh");
+        let user_text = if zh {
+            "检查镜头引用与跨画布范围。"
+        } else {
+            "Check shot references across canvases."
+        };
+        let assistant_text = if zh {
+            "已核对 `@{ep01-shot02#at=95%}` 的画面构图与 `@{linxiao}` 的造型，并同步 `@{poster}` 的色调。`@{shared-shot}` 在多份分镜里都有记录，`@{missing-shot}` 暂未找到对应节点，`@{rainy-night-inn-keeper}` 的设定仍可继续引用。"
+        } else {
+            "I checked `@{ep01-shot02#at=95%}` against `@{linxiao}` and matched the palette of `@{poster}`. `@{shared-shot}` appears in several storyboards, `@{missing-shot}` could not be found, and `@{rainy-night-inn-keeper}` remains available for reference."
+        };
+        self.transcript.update(cx, |transcript, cx| {
+            transcript.set_semantic_snapshot(semantic.clone(), cx);
+            transcript.snapshot_show_references(user_text, assistant_text, cx);
+        });
+        self.composer.update(cx, |composer, cx| {
+            composer.set_semantic_snapshot(semantic, cx);
+            composer.set_value("", window, cx);
+            composer.seed_default_mention("@{linxiao}", default_label, cx);
+            composer.set_context_usage(
+                Some(ContextUsage {
+                    tokens: 18_240,
+                    context_window: 200_000,
+                    model_context_window: 200_000,
+                    session_context_limit: app::ContextLimit::Auto,
+                    input_budget: 168_000,
+                    compact_at: 152_000,
+                    percent: 9.12,
+                }),
+                cx,
+            );
+            composer.set_running(false, cx);
+        });
+        cx.notify();
+    }
+
     pub(crate) fn snapshot_seed_conversation(
         &mut self,
         window: &mut Window,
@@ -2722,7 +2787,8 @@ impl AgentPanel {
     fn jump_from_details(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
         self.close_reference_details(cx);
         self.restore_reference_focus(source.clone(), window, cx);
-        cx.emit(LocateReference(source));
+        let scope = self.app_state.read(cx).active_canvas_scope();
+        cx.emit(LocateReference::new(source, scope));
     }
 
     fn restore_reference_focus(
@@ -5304,15 +5370,42 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
         } => {
             let model = transcript.read(cx);
             let snapshot = model.semantic_snapshot().map(|snapshot| snapshot.core());
+            let scope = app_state.read(cx).active_canvas_scope();
+            let cached_canvases = model.reference_canvas_candidates(message_id);
             let diagnostics = model.reply_diagnostics(message_id);
             let panel = (*panel).clone();
-            let chips = reference_chips(
+            let chips = reference_chips_with_canvas_candidates(
                 &format!("agent-reference-{message_id}"),
                 references,
                 snapshot,
-                Some(Rc::new(move |source, _, cx| {
+                &scope,
+                cached_canvases,
+                Some(Rc::new(move |source, target_scope, ambiguous, window, cx| {
+                    if let Some(canvases) = ambiguous {
+                        let names = canvases
+                            .iter()
+                            .map(app::SymbolId::as_str)
+                            .collect::<Vec<_>>()
+                            .join(localized_list_separator());
+                        if let Some(first) = canvases.first() {
+                            Toast::info(
+                                t!(
+                                    "agent.transcript.reference_ambiguous_opened",
+                                    canvas = first.as_str(),
+                                    canvases = names
+                                )
+                                .into_owned(),
+                            )
+                            .push(window, cx);
+                        }
+                    }
                     if let Some(panel) = panel.upgrade() {
-                        panel.update(cx, |_, cx| cx.emit(LocateReference(source.to_owned())));
+                        panel.update(cx, |_, cx| {
+                            cx.emit(LocateReference::new(
+                                source.to_owned(),
+                                target_scope.clone(),
+                            ));
+                        });
                     }
                 })),
             );

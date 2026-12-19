@@ -56,6 +56,7 @@ pub(crate) fn snapshot_log_time(time: SystemTime) -> String {
 pub enum SnapshotFixture {
     AssistantPanel,
     AssistantHistory,
+    AssistantReferences,
     AssistantThinkingTools,
     AssistantApprovalQuestion,
     AssistantPatchApproval,
@@ -74,6 +75,7 @@ impl SnapshotFixture {
         match self {
             SnapshotFixture::AssistantPanel => "assistant-panel",
             SnapshotFixture::AssistantHistory => "assistant-history",
+            SnapshotFixture::AssistantReferences => "assistant-references",
             SnapshotFixture::AssistantThinkingTools => "assistant-thinking-tools",
             SnapshotFixture::AssistantApprovalQuestion => "assistant-approval-question",
             SnapshotFixture::AssistantPatchApproval => "assistant-patch-approval",
