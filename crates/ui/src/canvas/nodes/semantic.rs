@@ -2789,7 +2789,8 @@ impl SemanticCanvasPanel {
                 | AppStateEvent::TrashChanged
                 | AppStateEvent::UpdateChanged
                 | AppStateEvent::PluginSettingsChanged { .. }
-                | AppStateEvent::SessionOpenRequested => {}
+                | AppStateEvent::SessionOpenRequested
+                | AppStateEvent::OpenGenerationNode => {}
             },
         );
         self._subscriptions.push(subscription);

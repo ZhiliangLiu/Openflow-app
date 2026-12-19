@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use app::{
@@ -31,6 +32,7 @@ pub enum AppStateEvent {
     ProjectsListChanged,
     DocumentChanged,
     TasksUpdated,
+    OpenGenerationNode,
     PendingInteractionsUpdated,
     ExternalChange {
         path: WorkspacePath,
@@ -51,12 +53,29 @@ pub enum AppStateEvent {
     },
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct PendingGenerationNode {
+    directory: Option<PathBuf>,
+    node: app::NodeId,
+}
+
+impl PendingGenerationNode {
+    pub(crate) fn directory(&self) -> Option<&Path> {
+        self.directory.as_deref()
+    }
+
+    pub(crate) fn node(&self) -> &app::NodeId {
+        &self.node
+    }
+}
+
 pub struct AppState {
     handle: AppHandle,
     snapshot: AppSnapshot,
     project: Option<ProjectSummary>,
     projects: Vec<ProjectSummary>,
     tasks: Vec<TaskSnapshot>,
+    pending_generation_node: Option<PendingGenerationNode>,
     approvals: Vec<PendingApproval>,
     questions: Vec<PendingQuestion>,
     document_saves: HashMap<app::DocumentId, app::DocumentSaveState>,
@@ -102,6 +121,7 @@ impl AppState {
             project: snapshot.project().cloned(),
             projects: Vec::new(),
             tasks,
+            pending_generation_node: None,
             approvals: snapshot.pending_approvals().to_vec(),
             questions: snapshot.pending_questions().to_vec(),
             document_saves: snapshot
@@ -265,6 +285,12 @@ impl AppState {
                 }
                 self.prune_generation_tasks(true);
                 prune_finished_tasks(&mut self.tasks);
+                cx.emit(AppStateEvent::TasksUpdated);
+                true
+            }
+            AppEvent::TaskRemoved { task } => {
+                self.tasks.retain(|item| item.id() != &task);
+                self.prune_generation_tasks(true);
                 cx.emit(AppStateEvent::TasksUpdated);
                 true
             }
@@ -445,6 +471,38 @@ impl AppState {
 
     pub fn take_pending_agent_session(&mut self) -> Option<app::SessionFile> {
         self.pending_agent_session.take()
+    }
+
+    pub fn request_generation_node(
+        &mut self,
+        directory: Option<PathBuf>,
+        node: app::NodeId,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        self.pending_generation_node = Some(PendingGenerationNode { directory, node });
+        cx.emit(AppStateEvent::OpenGenerationNode);
+    }
+
+    pub(crate) fn pending_generation_node(&self) -> Option<&PendingGenerationNode> {
+        self.pending_generation_node.as_ref()
+    }
+
+    pub(crate) fn take_pending_generation_node_for_project(
+        &mut self,
+        directory: Option<&Path>,
+    ) -> Option<PendingGenerationNode> {
+        let matches = self
+            .pending_generation_node
+            .as_ref()
+            .is_some_and(|pending| match (pending.directory(), directory) {
+                (Some(target), Some(current)) => target == current,
+                (Some(_), None) => false,
+                (None, _) => true,
+            });
+        if !matches {
+            return None;
+        }
+        self.pending_generation_node.take()
     }
 
     pub fn set_prompt_draft(

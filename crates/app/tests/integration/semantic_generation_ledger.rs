@@ -256,9 +256,13 @@ async fn create_project(
 }
 
 async fn write_node(handle: &AppHandle, node: &str, prompt: &str) {
+    write_named_node(handle, node, node, prompt).await;
+}
+
+async fn write_named_node(handle: &AppHandle, node: &str, name: &str, prompt: &str) {
     let epoch = handle.project_epoch().expect("epoch");
     let xml = format!(
-        "<image-gen id=\"{node}\" name=\"{node}\"><params provider=\"{PROVIDER}\" model=\"{MODEL}\" /><prompt>{prompt}</prompt></image-gen>"
+        "<image-gen id=\"{node}\" name=\"{name}\"><params provider=\"{PROVIDER}\" model=\"{MODEL}\" /><prompt>{prompt}</prompt></image-gen>"
     );
     let path = WorkspacePath::parse(&format!("canvases/main/nodes/{node}.xml")).expect("node path");
     let expected = handle
@@ -420,6 +424,100 @@ fn candidate_hash(record: &serde_json::Value) -> String {
         .as_str()
         .expect("candidate hash")
         .to_owned()
+}
+
+fn ambiguous_record(
+    source: &serde_json::Value,
+    task: &TaskId,
+    node: &str,
+    created_at_milliseconds: i64,
+    error_code: &str,
+    remote_id: Option<&str>,
+) -> serde_json::Value {
+    let mut record = source.clone();
+    record["taskId"] = serde_json::Value::String(task.as_str().to_owned());
+    record["node"] = serde_json::Value::String(node.to_owned());
+    record["state"] = serde_json::Value::String("resultUnknown".to_owned());
+    record["errorCode"] = serde_json::Value::String(error_code.to_owned());
+    record["dismissed"] = serde_json::Value::Bool(false);
+    record["createdAtMilliseconds"] = serde_json::json!(created_at_milliseconds);
+    record["updatedAtMilliseconds"] = serde_json::json!(created_at_milliseconds);
+    record["candidates"] = serde_json::json!([]);
+    let checkpoint = match remote_id {
+        Some(remote_id) => serde_json::json!({
+            "version": 1,
+            "providerId": PROVIDER,
+            "adapterIdentity": "scripted-ledger-1",
+            "connectionRevision": "revision",
+            "stage": "accepted",
+            "providerData": { "remoteId": remote_id }
+        }),
+        None => serde_json::json!({
+            "version": 1,
+            "providerId": PROVIDER,
+            "adapterIdentity": "scripted-ledger-1",
+            "connectionRevision": "revision",
+            "stage": "prepared"
+        }),
+    };
+    record["checkpoint"] = checkpoint;
+    record
+}
+
+fn completed_record(
+    source: &serde_json::Value,
+    task: &TaskId,
+    node: &str,
+    state: &str,
+    created_at_milliseconds: i64,
+) -> serde_json::Value {
+    let mut record = source.clone();
+    record["taskId"] = serde_json::Value::String(task.as_str().to_owned());
+    record["node"] = serde_json::Value::String(node.to_owned());
+    record["state"] = serde_json::Value::String(state.to_owned());
+    record["dismissed"] = serde_json::Value::Bool(false);
+    record["errorCode"] = serde_json::Value::Null;
+    record["createdAtMilliseconds"] = serde_json::json!(created_at_milliseconds);
+    record["updatedAtMilliseconds"] = serde_json::json!(created_at_milliseconds);
+    record["candidates"] = serde_json::json!([]);
+    record
+}
+
+async fn reopen_project(handle: &AppHandle, directory: &Path) {
+    handle.close_project().await.expect("close project");
+    handle
+        .open_project(ProjectLocation::new(directory.to_path_buf()))
+        .await
+        .expect("reopen project");
+}
+
+async fn baseline_record(
+    handle: &AppHandle,
+    provider: &Arc<ScriptedLedgerProvider>,
+    task: &TaskId,
+    bytes: &[u8],
+) -> serde_json::Value {
+    provider.push_generate(GenerateAction::Complete(bytes.to_vec()));
+    handle
+        .semantic_generation_execute_media_for_test(node_key(NODE), task.clone(), image_request())
+        .await
+        .expect("baseline generation");
+    record_value(handle, task).await
+}
+
+async fn baseline_record_for_node(
+    handle: &AppHandle,
+    provider: &Arc<ScriptedLedgerProvider>,
+    node: &str,
+    task: &TaskId,
+    bytes: &[u8],
+) -> serde_json::Value {
+    provider.push_generate(GenerateAction::Complete(bytes.to_vec()));
+    handle
+        .semantic_generation_execute_media_for_test(node_key(node), task.clone(), image_request())
+        .await
+        .expect("baseline generation");
+    record_value(handle, task).await
 }
 
 #[tokio::test]
@@ -964,12 +1062,286 @@ async fn reopening_a_project_reports_interrupted_attempts_as_unknown() {
         panic!("interrupted attempt must recover as result unknown");
     };
     assert_eq!(error.code().as_str(), "providers.result_unknown");
-    assert_eq!(recovered.task_type(), TaskType::Other);
+    assert_eq!(recovered.task_type(), TaskType::ImageGeneration);
+    assert_eq!(recovered.name(), "hero");
     assert_eq!(
         recovered.source().project_id(),
         handle.open_project_id(),
         "recovered snapshot belongs to the reopened project"
     );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn recovery_reclassifies_pre_acceptance_rejections_as_failed() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "reclassify").await;
+    write_node(&handle, NODE, "rate limited prompt").await;
+    let baseline_task = TaskId::new();
+    let baseline =
+        baseline_record(&handle, &provider, &baseline_task, b"baseline rejection image").await;
+    let rejected_task = TaskId::new();
+    let rejected = ambiguous_record(
+        &baseline,
+        &rejected_task,
+        NODE,
+        now_milliseconds(),
+        "providers.rate_limited",
+        None,
+    );
+    write_record_value(&handle, &rejected_task, rejected).await;
+    reopen_project(&handle, &directory).await;
+    assert!(
+        handle.task(&rejected_task).is_none(),
+        "reclassified record must not surface"
+    );
+    let stored = record_value(&handle, &rejected_task).await;
+    assert_eq!(stored["state"], "failed");
+    assert_eq!(stored["errorCode"], "providers.rate_limited");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn recovery_surfaces_accepted_remote_records_with_generation_identity() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "identity").await;
+    write_named_node(&handle, NODE, "Hero shot", "hero prompt").await;
+    let baseline_task = TaskId::new();
+    let baseline =
+        baseline_record(&handle, &provider, &baseline_task, b"accepted identity image").await;
+    let accepted_task = TaskId::new();
+    let accepted = ambiguous_record(
+        &baseline,
+        &accepted_task,
+        NODE,
+        now_milliseconds().saturating_add(10),
+        "providers.result_unknown",
+        Some("job-42"),
+    );
+    write_record_value(&handle, &accepted_task, accepted).await;
+    let unaccepted_task = TaskId::new();
+    let unaccepted = ambiguous_record(
+        &baseline,
+        &unaccepted_task,
+        NODE,
+        now_milliseconds().saturating_add(20),
+        "providers.result_unknown",
+        None,
+    );
+    write_record_value(&handle, &unaccepted_task, unaccepted).await;
+    reopen_project(&handle, &directory).await;
+
+    let snapshot = handle.task(&accepted_task).expect("accepted snapshot");
+    let TaskState::ResultUnknown(error) = snapshot.state() else {
+        panic!("accepted record must surface as result unknown");
+    };
+    assert_eq!(error.code().as_str(), "providers.result_unknown");
+    assert!(matches!(
+        error.params().get("remote_id"),
+        Some(app::ParamValue::Text(value)) if value.as_str() == "job-42"
+    ));
+    assert_eq!(snapshot.task_type(), TaskType::ImageGeneration);
+    assert_eq!(snapshot.name(), "Hero shot");
+    assert_eq!(
+        snapshot.source().node().map(|node| node.as_str()),
+        Some(NODE)
+    );
+    assert_eq!(snapshot.source().node_label(), Some("Hero shot"));
+    assert_eq!(snapshot.source().project_id(), handle.open_project_id());
+
+    let unaccepted_snapshot = handle.task(&unaccepted_task).expect("unaccepted snapshot");
+    let TaskState::ResultUnknown(unaccepted_error) = unaccepted_snapshot.state() else {
+        panic!("unaccepted record must surface as result unknown");
+    };
+    assert!(unaccepted_error.params().get("remote_id").is_none());
+    assert_eq!(unaccepted_snapshot.task_type(), TaskType::ImageGeneration);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn recovery_dismisses_records_superseded_by_newer_ready_or_adopted_records() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "superseded-recovery").await;
+    write_node(&handle, NODE, "superseded prompt").await;
+    let baseline_task = TaskId::new();
+    let baseline =
+        baseline_record(&handle, &provider, &baseline_task, b"superseded baseline").await;
+    std::fs::remove_file(task_path(&directory, &baseline_task)).expect("remove baseline record");
+    let now = now_milliseconds();
+    let stale_task = TaskId::new();
+    let stale = ambiguous_record(
+        &baseline,
+        &stale_task,
+        NODE,
+        now.saturating_sub(10_000),
+        "providers.result_unknown",
+        None,
+    );
+    write_record_value(&handle, &stale_task, stale).await;
+    let adopted_task = TaskId::new();
+    let adopted = completed_record(&baseline, &adopted_task, NODE, "adopted", now);
+    write_record_value(&handle, &adopted_task, adopted).await;
+    reopen_project(&handle, &directory).await;
+
+    assert!(handle.task(&stale_task).is_none());
+    let stored = record_value(&handle, &stale_task).await;
+    assert_eq!(stored["dismissed"], true);
+    assert_eq!(stored["state"], "resultUnknown");
+    assert!(handle.task(&adopted_task).is_none());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn in_session_ready_dismisses_older_ambiguous_records_and_removes_their_tasks() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "superseded-session").await;
+    write_node(&handle, NODE, "in session prompt").await;
+    write_node(&handle, "other", "other prompt").await;
+    let baseline_task = TaskId::new();
+    let baseline = baseline_record_for_node(
+        &handle,
+        &provider,
+        "other",
+        &baseline_task,
+        b"other node baseline",
+    )
+    .await;
+    let stale_task = TaskId::new();
+    let stale = ambiguous_record(
+        &baseline,
+        &stale_task,
+        NODE,
+        now_milliseconds().saturating_sub(10_000),
+        "providers.result_unknown",
+        Some("job-old"),
+    );
+    write_record_value(&handle, &stale_task, stale).await;
+    reopen_project(&handle, &directory).await;
+    assert!(handle.task(&stale_task).is_some());
+
+    let ready_task = TaskId::new();
+    provider.push_generate(GenerateAction::Complete(b"fresh image".to_vec()));
+    let takes = handle
+        .semantic_generation_execute_media_for_test(
+            node_key(NODE),
+            ready_task.clone(),
+            image_request(),
+        )
+        .await
+        .expect("new generation becomes ready");
+    assert_eq!(takes.len(), 1);
+    assert!(handle.task(&stale_task).is_none());
+    let stale_stored = record_value(&handle, &stale_task).await;
+    assert_eq!(stale_stored["dismissed"], true);
+    let ready_stored = record_value(&handle, &ready_task).await;
+    assert_eq!(ready_stored["state"], "ready");
+    assert_ne!(ready_stored["dismissed"], true);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn in_session_adoption_dismisses_older_ambiguous_records() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (_, _) = create_project(&handle, &temp, "superseded-adoption").await;
+    write_node(&handle, NODE, "adoption prompt").await;
+    let baseline_task = TaskId::new();
+    let baseline =
+        baseline_record(&handle, &provider, &baseline_task, b"adoption baseline").await;
+    let ready_task = TaskId::new();
+    provider.push_generate(GenerateAction::Complete(b"adoption candidate".to_vec()));
+    let takes = handle
+        .semantic_generation_execute_media_for_test(
+            node_key(NODE),
+            ready_task.clone(),
+            image_request(),
+        )
+        .await
+        .expect("new generation becomes ready");
+    let ready_record = record_value(&handle, &ready_task).await;
+    let created_at = ready_record["createdAtMilliseconds"]
+        .as_i64()
+        .expect("created time");
+    let stale_task = TaskId::new();
+    let stale = ambiguous_record(
+        &baseline,
+        &stale_task,
+        NODE,
+        created_at.saturating_sub(1),
+        "providers.result_unknown",
+        None,
+    );
+    write_record_value(&handle, &stale_task, stale).await;
+    let epoch = handle.project_epoch().expect("epoch");
+    handle
+        .adopt_semantic_take(
+            AdoptSemanticTake::new(epoch, node_key(NODE), takes[0].id().clone()),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("adopt fresh candidate");
+    let stored = record_value(&handle, &stale_task).await;
+    assert_eq!(stored["dismissed"], true);
+    let adopted = record_value(&handle, &ready_task).await;
+    assert_eq!(adopted["state"], "adopted");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn dismissing_a_review_task_persists_and_is_validated() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(ScriptedLedgerProvider::new());
+    let (mut app, handle) = start_app_with_provider(&temp, Arc::clone(&provider)).await;
+    let (directory, _) = create_project(&handle, &temp, "dismiss").await;
+    write_node(&handle, NODE, "dismiss prompt").await;
+    let baseline_task = TaskId::new();
+    let baseline =
+        baseline_record(&handle, &provider, &baseline_task, b"dismiss baseline").await;
+    let task = TaskId::new();
+    let accepted = ambiguous_record(
+        &baseline,
+        &task,
+        NODE,
+        now_milliseconds().saturating_add(10),
+        "providers.result_unknown",
+        Some("job-dismiss"),
+    );
+    write_record_value(&handle, &task, accepted).await;
+    reopen_project(&handle, &directory).await;
+    assert!(handle.task(&task).is_some());
+
+    handle
+        .dismiss_generation_task(task.clone())
+        .await
+        .expect("dismiss review task");
+    assert!(handle.task(&task).is_none());
+    let stored = record_value(&handle, &task).await;
+    assert_eq!(stored["dismissed"], true);
+
+    reopen_project(&handle, &directory).await;
+    assert!(handle.task(&task).is_none());
+    let stored = record_value(&handle, &task).await;
+    assert_eq!(stored["dismissed"], true);
+
+    let unknown = handle
+        .dismiss_generation_task(TaskId::new())
+        .await
+        .expect_err("unknown task");
+    assert_eq!(unknown.code().as_str(), "app.not_found");
+    let completed = handle
+        .dismiss_generation_task(baseline_task)
+        .await
+        .expect_err("completed record is not ambiguous");
+    assert_eq!(completed.code().as_str(), "app.task_not_resumable");
     app.shutdown().await.expect("shutdown");
 }
 

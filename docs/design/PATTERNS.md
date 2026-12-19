@@ -125,7 +125,8 @@ Rules:
 | Progress | Use determinate progress when a ratio can be computed; otherwise show only the stage name and elapsed time, never a fake percentage; show remaining time only when reliable |
 | Queue | Shows "排队中 · 第 N 位" (Queued · position N); queue order can be reordered by dragging in the Popover (within the same provider) |
 | Cancel | Immediately change the state to "正在取消…" (Cancelling…) and disable the cancel button; becomes "已取消" (Cancelled) once the provider confirms; cancelling does not ask for confirmation |
-| Retry | Failed, interrupted, and result-unknown tasks offer "重试" (Retry) with the original parameters; automatic retry is only for idempotent reads (fetching model lists), at most 3 times, after 1 s, 4 s, 10 s |
+| Retry | Failed and interrupted tasks offer "重试" (Retry) with the original parameters; automatic retry is only for idempotent reads (fetching model lists), at most 3 times, after 1 s, 4 s, 10 s |
+| Result needs review | Generation tasks titled "<type> · <node label>" explain whether the provider accepted the request and the billing risk, offer "再查一次" (Check again) only when a remote task id was saved and "忽略" (Dismiss) always, and open the project, reveal the node on its canvas and open it in the Inspector when clicked |
 | Completion notice | Source visible: update only at the source (generation reveal); source invisible: Toast "视频已生成" (Video generated) + "查看" (View); app not in foreground: system notification ([Interaction Guidelines · Notifications](UX_GUIDELINES.md#notifications-banners-and-status)) |
 | Closing the project | When tasks are running, ask "继续在后台运行 / 取消任务" (Keep running in background / Cancel tasks); if generation tasks continue, state is restored when the project is reopened (handling of `Interrupted` and `ResultUnknown` in [Media Presentation · AI Generation States](MEDIA.md#ai-generation-states)) |
 

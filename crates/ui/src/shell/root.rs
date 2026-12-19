@@ -458,9 +458,10 @@ impl AppShell {
         subscriptions.push(cx.observe(&prefs, |this, prefs, cx| {
             crate::home::home::persist_generation_milestone(&this.app_state, &prefs, cx);
         }));
-        subscriptions.push(cx.subscribe(
+        subscriptions.push(cx.subscribe_in(
             &app_state,
-            |this, _, event: &AppStateEvent, cx| match event {
+            window,
+            |this, _, event: &AppStateEvent, window, cx| match event {
                 AppStateEvent::ProjectChanged => {
                     media_playback::stop_current(cx);
                     crate::design::media::extract::ExtractionService::clear_global(cx);
@@ -491,6 +492,7 @@ impl AppShell {
                     }
                     cx.notify();
                 }
+                AppStateEvent::OpenGenerationNode => this.handle_open_generation_node(window, cx),
                 AppStateEvent::DocumentChanged
                 | AppStateEvent::PendingInteractionsUpdated
                 | AppStateEvent::CapabilitiesChanged
@@ -649,6 +651,47 @@ impl AppShell {
             open_project_with_prompts(app_state, directory, on_opened, cx).await;
         })
         .detach();
+    }
+
+    fn handle_open_generation_node(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(pending) = self.app_state.read(cx).pending_generation_node().cloned() else {
+            return;
+        };
+        let current_directory = self
+            .app_state
+            .read(cx)
+            .project()
+            .map(|project| project.directory().to_path_buf());
+        if let Some(directory) = pending
+            .directory()
+            .filter(|directory| current_directory.as_deref() != Some(*directory))
+        {
+            let directory = directory.to_path_buf();
+            let app_state = self.app_state.clone();
+            let shell = cx.weak_entity();
+            cx.spawn(async move |_this, cx| {
+                let on_opened: OpenProjectCallback = Rc::new(move |_: &mut Window, cx: &mut App| {
+                    if let Some(shell) = shell.upgrade() {
+                        shell.update(cx, |shell, cx| {
+                            shell.navigate(Route::Workspace, cx);
+                        });
+                    }
+                });
+                open_project_with_prompts(app_state, directory, on_opened, cx).await;
+            })
+            .detach();
+            return;
+        }
+        if self.app_state.read(cx).project().is_none() {
+            return;
+        }
+        self.navigate(Route::Workspace, cx);
+        drop(self.ensure_route_view(window, cx));
+        if let Some(workspace) = self.workspace.clone() {
+            workspace.update(cx, |workspace, cx| {
+                workspace.open_pending_generation_node(window, cx);
+            });
+        }
     }
 
     fn offer_refused_legacy_project(

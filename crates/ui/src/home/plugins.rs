@@ -107,7 +107,8 @@ impl PluginsView {
                     | AppStateEvent::UpdateChanged
                     | AppStateEvent::RepositoryChanged
                     | AppStateEvent::TrashChanged
-                    | AppStateEvent::SessionOpenRequested => {}
+                    | AppStateEvent::SessionOpenRequested
+                    | AppStateEvent::OpenGenerationNode => {}
                 },
             ),
         );

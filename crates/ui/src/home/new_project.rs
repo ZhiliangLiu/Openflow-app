@@ -1235,6 +1235,7 @@ impl NewProjectDialog {
                 | AppStateEvent::SnapshotReplaced => this.load_models(window, cx),
                 AppStateEvent::ProjectChanged
                 | AppStateEvent::SessionOpenRequested
+                | AppStateEvent::OpenGenerationNode
                 | AppStateEvent::ProjectsListChanged
                 | AppStateEvent::DocumentChanged
                 | AppStateEvent::TasksUpdated

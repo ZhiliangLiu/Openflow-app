@@ -978,6 +978,16 @@ impl TestAppHarness {
 
     pub fn seed_snapshot_tasks(&self) {
         let (source, completed_result) = self.snapshot_activity_source();
+        let generation_source = |label: &str, node: &str| {
+            let source = match NodeId::parse(node) {
+                Ok(node) => source.clone().with_node(node),
+                Err(_) => source.clone(),
+            };
+            source.with_node_label(label)
+        };
+        let accepted_error = AppError::builder(ErrorCode::from_static("providers.result_unknown"))
+            .param("remote_id", "snapshot-remote")
+            .build();
         let snapshots = vec![
             snapshot_task(
                 TaskState::Running,
@@ -1021,7 +1031,27 @@ impl TestAppHarness {
                 TaskType::TextSearch,
                 None,
                 Some(0.45),
-                source,
+                source.clone(),
+                None,
+            ),
+            snapshot_task(
+                TaskState::ResultUnknown(accepted_error),
+                "Hero shot",
+                TaskType::ImageGeneration,
+                None,
+                None,
+                generation_source("Hero shot", "hero"),
+                None,
+            ),
+            snapshot_task(
+                TaskState::ResultUnknown(AppError::new(ErrorCode::from_static(
+                    "providers.result_unknown",
+                ))),
+                "Opening shot",
+                TaskType::VideoGeneration,
+                None,
+                None,
+                generation_source("Opening shot", "opening"),
                 None,
             ),
         ];
@@ -1067,6 +1097,10 @@ impl TestAppHarness {
 
     pub fn clear_snapshot_tasks(&self) {
         self.handle.state().tasks.clear_snapshot_tasks();
+    }
+
+    pub fn remove_snapshot_task(&self, task: TaskId) -> bool {
+        self.handle.remove_tasks(&[task]) > 0
     }
 
     pub async fn shutdown(mut self) -> Result<FlushOutcome, AppError> {

@@ -832,6 +832,9 @@ pub enum AppEvent {
     TaskChanged {
         task: TaskSnapshot,
     },
+    TaskRemoved {
+        task: TaskId,
+    },
     TasksCleared,
     QuestionChanged {
         id: QuestionId,
