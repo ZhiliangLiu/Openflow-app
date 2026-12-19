@@ -20,15 +20,21 @@ The format rules have one owner each. Read the matching file before writing and 
 
 Use one format per film; read the matching rule file before writing. The [H3 conversion table](../workflow/references/methods/formatRules/minimaxH3.md#1-when-to-choose-h3) covers what a switch loses.
 
-**Inside a generation node XML file under `canvases/<canvas>/nodes/<id>.xml`, always write `@{...}` semantic references in `<prompt>` and `<inputs>`**; never hand-write model-native tokens in the XML source. Image, video, and audio generation prompts never reference documents or document sections; write the needed script or storyboard content directly into the prompt. Document references belong in text generation nodes only. The compiler renders `@{...}` automatically: Seedance `{{ref N}}`, MiniMax H3 `<Picture N>` / `<Video N>` / `<Audio N>`, Qwen Image 2.1 `<imageN>`, Kling `<<<image_N>>>`, Google Nano Banana `Image N`, and clean semantic text for Google Gemini Omni / Veo. The worked examples below show the compiled model-facing text; Preview Compilation in the Inspector shows the exact translated prompt.
+## Source versus compiled examples
 
-For continuous shots over 15s or multi-segment long takes, read [long-video-chaining](../long-video-chaining/SKILL.md) for handover frames, model FL2V vs R2V physics, and `sequence` vs `first-frame` wiring.
+Inside a generation node XML file under `canvases/<canvas>/nodes/<id>.xml`, write semantic `@{...}` references in `<prompt>`, and write plain **unbraced** semantic addresses in `<inputs>` `target` attributes (for example `<ref role="first-frame" target="shot01#t=4.2s" />`). Never put `@{...}` braces inside a `<inputs>` target, and never hand-write model-native markers such as Seedance `{{ref N}}` or MiniMax H3 `<Picture N>` / `<Video N>` / `<Audio N>` in the XML source. The protocol owns exact target syntax; load `read_skill reference-binding` when choosing references, selectors, and input roles for a prompt.
 
-## Worked example: one shot in both formats
+The compiler translates source `@{...}` references automatically: Seedance `{{ref N}}`, MiniMax H3 `<Picture N>` / `<Video N>` / `<Audio N>`, Qwen Image 2.1 `<imageN>`, Kling `<<<image_N>>>`, Google Nano Banana `Image N`, and clean semantic text for Google Gemini Omni / Veo. **The worked prompts below are compiled model-facing examples, not XML source.** Do not copy their native markers or compiled prose back into XML source. Preview Compilation in the Inspector shows the exact translated prompt.
 
-The same five-second shot — a woman reads a letter under a doorway awning in the rain, then looks up, no dialogue — written completely in each format. Replace the identifiers and reference numbers with the project's real ones. The prompts below are English equivalents; when the project content language is Chinese, write the model-facing text in Chinese with the labels and fixed sentences required by the matching rule file.
+Image, video, and audio generation prompts never reference documents or document sections; write the needed script or storyboard content directly into the prompt. Document references belong in text generation nodes only. For sentence-level wording, constants, and positive phrasing use the workflow method `promptWriting` (`workflow` reference `references/methods/promptWriting.md`). For previous-clip handover and continuity, load `read_skill shot-continuity` or `read_skill video-analysis` conditionally; for reviewing generated frames against intended facts use `read_skill visual-review`. These are direct conditional pointers, not prerequisites for using this skill.
 
-### Seedance
+For continuous shots over 15s or multi-segment long takes, read [long-video-chaining](../long-video-chaining/SKILL.md) for handover frames, FL2V vs R2V physics, and `sequence` vs `first-frame` wiring.
+
+## Worked example: one shot in both formats (compiled output)
+
+The same five-second shot — a woman reads a letter under a doorway awning in the rain, then looks up, no dialogue — is shown below as compiled model-facing prompt text in each format, not as XML source. Replace the identifiers and reference numbers with the project's real ones. The prompts below are English equivalents; when the project content language is Chinese, write the model-facing text in Chinese with the labels and fixed sentences required by the matching rule file.
+
+### Seedance (compiled prompt)
 
 ```text
 【Scene background】Rainy night; Xiao Zhou stands under the awning at the entrance of the apartment building, opening a letter. This clip must deliver: she finishes reading the letter and looks up off-screen.
@@ -61,7 +67,7 @@ Shot 1 — (0.0–5.0 s) Camera position and composition locked. 0.6 s Xiao Zhou
 Total duration about 5 s. Shot count 1. Cut count 0.
 ```
 
-### MiniMax H3
+### MiniMax H3 (compiled prompt)
 
 ```text
 subject_definitions:
@@ -90,3 +96,4 @@ N/A
 1. Save the complete prompt in its semantic file — `canvases/<canvas>/nodes/<id>.xml` for a generation recipe, or `docs/<id>.md` when the prompt is a standalone document. Writing the node XML creates its generation card on the canvas; add a `note` with the same text in `data.text` via `addCanvasNode` only when a readable canvas card is needed. The semantic file stays the source of truth.
 2. Run the self-check owned by the chosen format and report it line by line with a basis: [Seedance self-check](../workflow/references/methods/formatRules/seedance.md#13-pre-handover-self-check) and [H3 self-check](../workflow/references/methods/formatRules/minimaxH3.md#11-pre-handoff-self-check). Write "unchecked" for anything not verified; never write a vague "all passed".
 3. Confirm the delivered prompt still follows the rule file's block or key order, reference numbering, duration limits and fixed sentences, and that no analysis, revision notes or self-check lines leaked into the prompt body.
+4. This prompt self-check is not a visual review of generated media: after an authorized generation run, inspect actual frames with `read_skill visual-review`, record what passed or failed, and never claim visual inspection from the prompt or metadata.

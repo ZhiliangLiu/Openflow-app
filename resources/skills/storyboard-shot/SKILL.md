@@ -19,14 +19,15 @@ Use for converting confirmed scripts into structured shot tables as global Libra
 2. Write the shot table as a Markdown document under `docs/` with required front matter (`id`, `kind: storyboard` or the script's document, `name`). Required columns per shot:
    - Shot ID, duration, shot size, camera angle, camera movement, visible action, dialogue/audio cue, referenced assets (`@{...}`).
 3. Shot prompts: image, video, and audio generation prompts never reference scripts, storyboards, or other documents. Write the shot's action, dialogue, and continuity notes directly into its `<prompt>`. Document references belong in text generation nodes only; never write a shot reference into a document.
-4. Continuity checks:
-   - Maintain screen direction (180-degree line), character wardrobe/prop state, lighting direction, and spatial landmarks across adjacent shots.
-   - Specify exact entry/exit framing when cutting between wide, medium, and close-up shots.
+4. Continuity and state:
+   - Before drafting, read the relevant script/storyboard, previous events, current and next beats, and the last relevant appearances even if nonadjacent. Load `read_skill narrative-continuity` conditionally when shots cross scenes, revisit nonadjacent characters or props, use flashbacks, or follow approved changes; track persistent versus temporary states and handle actual footage versus intent conflicts instead of assuming intent happened.
+   - When a shot follows a cut, reverse angle, or handover, load `read_skill shot-continuity` conditionally to match screen direction (180-degree line), camera motion, pose, handover/contact state, wardrobe and prop state, lighting direction, landmarks, and exact entry/exit framing. When adopted opening images or previous clips exist, inspect actual frames with `read_skill video-analysis` before fixing the handover state; never assume `#last` is crisp. Keep camera motion, performance and gaze, and action as separate tracks.
+   - If the shot contains people, load `read_skill performance-direction` for expressions, gaze, and dialogue reactions and `read_skill motion-design` for weight, contact, and object motion when those need detailed direction. Load `read_skill cinematography`, `read_skill spatial-composition`, or `read_skill character-blocking` only when framing, scale, or staging is being designed. These are direct conditional loads, not prerequisites for reading this skill.
 5. Separation of concerns:
    - Keep camera position, focal length, and cut points in the storyboard and shot nodes, not in the base script.
-   - Reference confirmed Library entities via `@{id}` or `@{id/variant}` instead of duplicating appearance paragraphs across every shot.
+   - Reference confirmed Library entities via `@{id}` or `@{id/variant}` instead of duplicating appearance paragraphs across every shot. Use `read_skill reference-binding` when choosing selectors or input roles for a prompt.
 6. Materialize each approved shot as a generation node XML file under `canvases/<canvas>/nodes/<id>.xml` on its production-unit canvas; one file is one card. Keep its prompt and `<inputs>` self-contained; avoid copying node IDs to another canvas (promote results into an entity variant instead).
-7. Wait for user confirmation of the shot table before generating keyframe or video batches.
+7. Wait for user confirmation of the shot table before generating keyframe or video batches. Any generation or extra retry consumes compute and needs explicit authorization; check `read_skill visual-review` on actual generated frames before acceptance.
 
 ## Default Templates
 
@@ -35,3 +36,19 @@ If the user attached one or more templates via `@template:` (present as `<templa
 - Scene script drafting: `doc/script-scene`
 - Storyboard shot table: `doc/storyboard-table`
 - Cinematic lighting fragment: `lighting/cinematic-mood`
+
+## Pitfalls
+
+- Writing shots from the immediate previous shot alone and missing an earlier nonadjacent state change.
+- Letting a generation prompt reference the script or storyboard document instead of writing the needed action, dialogue, and continuity text into the prompt.
+- Fixing a handover pose by guesswork instead of inspecting actual adopted frames, or assuming the video tail `#last` is crisp.
+- Copying node IDs across canvases instead of promoting results into an entity variant.
+- Mixing camera, performance, and action into one instruction or generating keyframes before the shot table is confirmed.
+
+## Checks
+
+- [ ] Relevant script/storyboard, previous events, current and next beats, and last relevant appearances were read.
+- [ ] Each shot row includes the required columns (shot ID, duration, shot size, camera angle, camera movement, visible action, dialogue/audio cue, referenced assets); dialogue stays in its original language.
+- [ ] Continuity state, entry/exit framing, and handover/contact facts are explicit and match adjacent shots.
+- [ ] Generation prompts are self-contained, reference only confirmed Library entities and same-canvas nodes, and contain no document references.
+- [ ] The shot table is confirmed and compute authorization is explicit before keyframe or video batches.

@@ -1,8 +1,8 @@
 # Generation and rework
 
-For S5: set the budget and pass criteria before rolling; when a shot is wrong, decide which layer it belongs to, what to change first, and when to stop. Specific fixes live in the corresponding methods; this file handles triage and discipline.
+For S5: set the budget and pass criteria before rolling; when a shot is wrong, decide which layer it belongs to, what to change first, and when to stop. This method owns budget, pass thresholds, the triage ladder, reroll discipline, model-prior workarounds, stop-loss, trigger-word logging, and rule solidification. For inspecting actual generated images or sampled video frames and diagnosing the failing visual dimension, load `read_skill visual-review` directly when that review is in scope; the pointer is conditional and never a recursive prerequisite.
 
-Before every generation, ask the user: what to generate, how many images or clips, and what it is meant to confirm.
+Before every generation, ask the user: what to generate, how many images or clips, and what it is meant to confirm. State that it will use compute; include an estimate only when reliable, otherwise say compute usage unknown. Follow the six-item plan and explicit authorization rule in `canvasAndDelivery` (`workflow` reference `references/methods/canvasAndDelivery.md`). An ordinary "continue", silence, a failed attempt, or a form failure is not new authorization for added quantity, a changed plan, or an extra retry.
 
 ## 1. Before rolling: budget and pass criteria
 
@@ -17,7 +17,7 @@ Write down "how many rolls, what counts as a pass" before rolling, instead of de
 
 Write the allocation of uses before starting: "this shot has a budget of 6 rolls: 3 with the same wording, 2 changing the light direction, 1 changing the camera position". Rolling a hero shot only twice while rolling a transition 8 times is the most common budget misallocation.
 
-**Score each of five items from 1 to 5**:
+**Score each of five items from 1 to 5 by inspecting the actual result with `read_skill visual-review`** — never from prompt text, metadata, or a single still if motion or continuity is in question:
 
 | Item | 1 point (reject immediately) | 5 points (what a hero shot wants) |
 |---|---|---|
@@ -27,26 +27,13 @@ Write the allocation of uses before starting: "this shot has a budget of 6 rolls
 | Action | Floating, clipping, formless | Weight transfer, contact points, cloth delay all present |
 | Performance | Pushed expressions, waiting for cues, dead face | Continuous behavior, reaction before dialogue, one unexpected but real choice |
 
-Reject and pass: any item at 1 means immediate rejection; if face, light, or space is below 3, reject; a hero shot passes only with a total ≥ 17 and performance ≥ 4; a transition passes with a total ≥ 12 and face ≥ 3. After rolling, just tick and rank; no more discussion.
+Reject and pass: any item at 1 means immediate rejection; if face, light, or space is below 3, reject; a hero shot passes only with a total ≥ 17 and performance ≥ 4; a transition passes with a total ≥ 12 and face ≥ 3. After rolling, just tick and rank; no more discussion. Rolling 20 clips and not finding one means the criteria were not written down, not that the quantity is insufficient. To judge whether a prompt is well written, look at "how many hits out of 5", not "whether this one hit".
 
-Rolling 20 clips and not finding one means the criteria were not written down, not that the quantity is insufficient. To judge whether a prompt is well written, look at "how many hits out of 5", not "whether this one hit".
+**No unauthorized retries.** A failed attempt does not authorize another roll. Before any rerun, additional sample, or retry outside the user's approved batch, check the count, model, prompt, references, and specifications; any changed plan, added quantity, or retry beyond scope needs fresh explicit confirmation that it will use compute.
 
 ## 2. Triage: pin it to a layer first, then climb the ladder
 
-Before changing anything, pin the symptom to one layer:
-
-| What you see | Layer | Check first |
-|---|---|---|
-| The next shot has a different person or a different face | Identity | Is only one identity reference attached? Does the appearance description compete with the reference image? Is an identity lock written? |
-| The shot slides toward a medium shot, what should be compressed is not compressed, the face deforms | Optics | Does one shot lock one viewpoint? Are viewpoint, distance, and result written? Did you write "shoot the face with an ultra-wide angle"? |
-| The image is flat, the face is brightened, there is no true black | Light | Exposure priority, allowed highlights, contrast ratio, light direction written? |
-| Action floats, props have no weight, it looks like a game engine | Motion and physics | Contact points, weight transfer, in-transit states written? Is the total amount of action beyond the duration? |
-| Space falls apart when the camera moves, axis crossed, teleporting, prop duplicated | Space and scale | Does each scene have one unchanging spatial map? Are the axis, landmark distances, and object counts written? |
-| The face acts while the body rests, dead eyes, extras synchronized | Performance | Are there goals and tactics? Is the reaction earlier than the end of the line? Is there a visible micro-event every 1–2 seconds? |
-| Dialogue, lip sync, timbre drift across shots | Dialogue and sound | Is the timbre block identical word for word? Do non-speaking characters have still lips written? |
-| A person or object from the previous shot bleeds into this shot, an extra person appears | Context | Does the body contain "before, same as above, continue from the previous shot"? Are only references appearing in this shot attached? |
-| The more you ban, the more it appears | Negative | Does the descriptive body contain "do not X"? Change it to a positive state. |
-| Rim light and studio light from the sheet enter every shot | Boundary between sheet and shot | Does the sheet have rim light or studio light? The sheet only delivers identity, structure, and true color. |
+Before changing anything, pin the symptom to one layer: **Identity** (same person, face, costume), **Optics** (viewpoint, distance, lens result), **Light** (source direction, exposure, ratio, highlights), **Motion and physics** (contact, weight, timing, material behavior), **Space and scale** (spatial map, axis, landmarks, counts, size), **Performance** (objective, tactics, listening, reaction timing), **Dialogue and sound** (timbre, lip sync, silence), **Context** (leakage from previous shot, only references in this shot), **Negative** (banning triggers the concept), and **Boundary** (sheet light or framing entering the shot). For evidence-based visual inspection of actual frames and the failing dimension, load `read_skill visual-review`; for the layer's detailed fix guidance, use the matching skill or workflow method conditionally (for example `read_skill motion-design` for contact, `read_skill performance-direction` for reactions, `read_skill shot-continuity` for an adjacent handover).
 
 Then climb the five steps, **one step per round**:
 
@@ -69,11 +56,11 @@ Three rules: **patch only the failed part**, do not rewrite the whole thing — 
 Four rules:
 
 1. **Change one variable per round**: seed, one phrase, one reference, model switch; change only one at a time.
-2. **For the first 2–3 attempts, reroll with the original wording**; rule out randomness first, then talk about changing wording.
+2. **For the first 2–3 attempts, reroll with the original wording** within the authorized batch; rule out randomness first, then talk about changing wording.
 3. **Stop after three misses with the same wording**; change wording, change reference, or split the shot, then recount three. Do not roll the same line up to the ninth time.
-4. **Archive hits**, and state what it anchors: face, light, geometry, or composition.
+4. **Archive hits**, and state what they anchor: face, light, geometry, or composition.
 
-A selection at low resolution is not a final shot: record the parameters → rerun at a higher setting with the same wording → score the face again. If the face collapses or the skin turns waxy after upscaling, this line only holds at low resolution.
+A selection at low resolution is not a final shot: record the parameters -> rerun at a higher setting with the same wording -> score the face again. If the face collapses or the skin turns waxy after upscaling, this line only holds at low resolution. Each reroll or change in plan still requires checking the authorized batch; no retry is automatic.
 
 ## 4. What cannot be fixed: model priors
 
@@ -95,8 +82,8 @@ For anything ruled "work around", write the workaround into the project status f
 
 ## 5. Stop-loss: see whether failures share a shape
 
-- **Every time it fails in the same place (same shape)** → change only that line of wording, not the structure.
-- **Every time it fails differently (different shapes)** → simplify the shot, not the sentence: split it in two, remove one action, change the angle.
+- **Every time it fails in the same place (same shape)** -> change only that line of wording, not the structure.
+- **Every time it fails differently (different shapes)** -> simplify the shot, not the sentence: split it in two, remove one action, change the angle.
 - If one shot has gone through a dozen versions without passing, change the shot, not the sentence. At that point it is beyond the model's capability boundary, and continuing is sunk cost.
 - After crossing the stop-loss line, do not submit the original wording again. Deleting adjectives alone is useless — the shot itself cannot contain it, and deleting words will not save it.
 
@@ -110,7 +97,7 @@ When reworking, ask first: can this failure be attributed to **one word**? If ye
 |---|---|---|
 | soft, gentle, softly | soft light, soft focus, soft shadows | low, light, small, faint |
 
-Recording only a phenomenon such as "the eyes look fake" cannot be searched next time, and the mistake repeats; recording only a single word and not the word family will miss related forms such as "softly" when the log says "soft".
+Recording only a phenomenon such as "the eyes look fake" cannot be searched next time, and the mistake repeats; recording only a single word and not the word family will miss related forms such as "softly" when the log says "soft". The full easily-mis-triggered word table lives in the workflow method `promptWriting` (`workflow` reference `references/methods/promptWriting.md`).
 
 ## 7. Solidify judgment into rules
 
@@ -120,4 +107,4 @@ The rule library is a scar log, not an aesthetic manifesto: only judgments of th
 2. Can it be tied to a specific block or slot? If you cannot answer "where to change it", do not write it.
 3. Does it hold only for this film? If yes, write it into the production notes document under `docs/` in the Library; only if it holds across films may you propose improving this skill's methodology.
 
-Entries are always three-part: **symptom → fix → which block to put it in**. Append new entries for new pitfalls; do not reorder or delete old entries. Writing a rule does not mean it is followed: periodically review a few passed prompts, patch rules that were not executed, and do not treat "written into the document" as "in effect".
+Entries are always three-part: **symptom -> fix -> which block to put it in**. Append new entries for new pitfalls; do not reorder or delete old entries. Writing a rule does not mean it is followed: periodically review a few passed prompts, patch rules that were not executed, and do not treat "written into the document" as "in effect".

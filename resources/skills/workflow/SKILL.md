@@ -55,6 +55,46 @@ When work costs money or someone else must accept it and the client's standard i
 | S6 | Voiceover, sound effects, score, and subtitles |
 | S7 | Acceptance against the SOP checklist and delivery of each version |
 
+## Skills by stage
+
+All twenty creative skills below are standalone and directly readable. Call `read_skill` with the skill **name** shown in the table directly from this workflow; batch up to eight names per call, and use `reference` only for a single skill's relative file. Load only the rows needed for the current stage or task. These are direct stage loads, not recursive prerequisites, and no skill requires reading another skill before it can be used.
+
+| Stage | Direct `read_skill` name | When to load |
+|---|---|---|
+| S1 | `read_skill narrative-continuity` | Recovering relevant script/storyboard events, previous events, current and next beats, last appearances even if nonadjacent, persistent/temporary states, flashbacks, approved changes, and actual-versus-intent conflicts |
+| S2 | `read_skill reference-analysis` | Inspecting actual reference images, assigning visual roles, and resolving conflicting references |
+| S2–S3 | `read_skill character-design` | Describing recognizable faces, body proportions, wardrobe, and changing character states |
+| S2–S3 | `read_skill environment-design` | Establishing locations, landmarks, and reusable scene geometry |
+| S2–S3 | `read_skill prop-design` | Defining prop scale, construction, handling, and persistent details |
+| S2–S3 | `read_skill visual-style` | Defining and preserving art direction across shots and assets |
+| S2–S5 | `read_skill lighting-and-color` | Unifying light sources, shadows, exposure, and color across references and adjacent shots |
+| S3 | `read_skill image-prompting` | Writing or minimally editing a generation node's image prompt in the project language |
+| S3–S5 | `read_skill reference-binding` | Choosing Openflow references, selectors, and input roles for a generation prompt |
+| S3–S4 | `read_skill spatial-composition` | Controlling relative scale, perspective, depth, occlusion, and contact in a frame |
+| S3–S4 | `read_skill first-frame-composition` | Combining multiple references into a consistent opening frame ready for action |
+| S3–S5 | `read_skill visual-review` | Inspecting actual generated images and video frames against intended facts, diagnosing the failing dimension, and avoiding unauthorized retries |
+| S4 | `read_skill storyboard-shot` | Breaking scripts into shot tables in `docs/` and materializing approved shots as generation nodes on a canvas |
+| S4 | `read_skill cinematography` | Choosing camera position, lens, framing, axis, and movement |
+| S4 | `read_skill character-blocking` | Planning staging, eyelines, reachable paths, and interactions between actors |
+| S4–S5 | `read_skill motion-design` | Planning natural action, weight shifts, hand contact, transfer, occlusion, and object motion |
+| S4–S5 | `read_skill performance-direction` | Directing expressions, gaze, dialogue reactions, and emotional timing |
+| S4–S7 | `read_skill shot-continuity` | Matching adjacent shots, camera motion, pose, handover contact, and next opening state |
+| S4–S5 | `read_skill video-prompting` | Writing model-specific video prompt formats and keeping source references distinct from compiled examples |
+| S4–S5 | `read_skill video-analysis` | Inspecting selected frames from previous adopted clips to infer movement, support, uncertainty, and handover state |
+| S7 | `read_skill narrative-continuity` | Checking final continuity against story states, flashbacks, approved changes, and actual adopted footage |
+
+Skills not listed in the stage table still apply when their scope matches: `read_skill asset-design` for Library entity maintenance, `read_skill long-video-chaining` for multi-segment wiring and handover topology, and the protocol skills when editing protocol files.
+
+## Single-owner workflow methods
+
+Workflow-owned methods are not standalone skills and keep one owner under this skill. Refer to each by its **method name plus relative reference**, and load it with `read_skill` name `workflow` and `reference` set to that path; never traverse files from another skill. The existing links in this file and in SOP section 6 point to these same references.
+
+- `storyDevelopment` (`references/methods/storyDevelopment.md`), `scriptsAndNarration` (`references/methods/scriptsAndNarration.md`), `assetDesign` (`references/methods/assetDesign.md`), `lightingAndColor` (`references/methods/lightingAndColor.md`), `shotDesign` (`references/methods/shotDesign.md`), `segmentationAndAssembly` (`references/methods/segmentationAndAssembly.md`), `actingAndMovement` (`references/methods/actingAndMovement.md`), `sound` (`references/methods/sound.md`), `promptWriting` (`references/methods/promptWriting.md`), `generationAndRevision` (`references/methods/generationAndRevision.md`), `canvasAndDelivery` (`references/methods/canvasAndDelivery.md`).
+- Project and routing references: `globalStyle` (`references/globalStyle.md`), `preferences` (`references/preferences.md`), `responseStyle` (`references/responseStyle.md`), `sopRouting` (`references/sopRouting.md`), and the SOP files under `references/sop/`.
+- Model-specific format files stay in place under `references/methods/formatRules/`: `script` (`references/methods/formatRules/script.md`), `assets` (`references/methods/formatRules/assets.md`), `seedance` (`references/methods/formatRules/seedance.md`), `minimaxH3` (`references/methods/formatRules/minimaxH3.md`).
+
+The standalone skills and workflow methods never replace the user's language, content confirmation, generation authorization, or result adoption. Any generation batch or retry still requires the explicit authorization and six-item plan in `canvasAndDelivery` (`references/methods/canvasAndDelivery.md`), including a plain-language statement that it will use compute.
+
 ## Default Templates
 
 When drafting entities, scripts, storyboards, or reference sheet prompts, follow any `<template>` block attached by the user via `@template:`. If no template is attached, load the stage-appropriate default template(s) via `read_template` (`doc/script-scene`, `doc/storyboard-table`, `character/profile`, `character/variant-state`, `location/scene-design`, `prop/design`, `style/art-direction`, `voice/profile`, `sheet/character-turnaround`, `sheet/prop-2x2`, `portrait/front-closeup`, `framing/location-establishing`, `lighting/studio-neutral`, `lighting/cinematic-mood`).
