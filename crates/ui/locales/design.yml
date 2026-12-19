@@ -42,3 +42,6 @@ design.number.decrease:
 design.number.increase:
   en: 'Increase'
   zh-CN: '增加'
+design.option_card.media_missing:
+  en: 'Image unavailable'
+  zh-CN: '图片不可用'

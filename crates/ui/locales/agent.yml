@@ -374,6 +374,72 @@ agent.question.option.approve:
 agent.question.option.reject:
   en: 'Keep planning'
   zh-CN: '继续规划'
+agent.question.option.yes:
+  en: 'Yes'
+  zh-CN: '是'
+agent.question.option.no:
+  en: 'No'
+  zh-CN: '否'
+agent.question.recommended:
+  en: 'Recommended'
+  zh-CN: '推荐'
+agent.question.other:
+  en: 'Other…'
+  zh-CN: '其他…'
+agent.question.other_placeholder:
+  en: 'Type your answer'
+  zh-CN: '输入你的回答'
+agent.question.add_note:
+  en: 'Add note'
+  zh-CN: '添加备注'
+agent.question.note_placeholder:
+  en: 'Add a note'
+  zh-CN: '添加备注'
+agent.question.required_field:
+  en: 'This question needs an answer'
+  zh-CN: '请回答此问题'
+agent.question.step:
+  en: 'Question %{number}'
+  zh-CN: '问题 %{number}'
+agent.question.preview_caption:
+  en: 'Preview · %{option}'
+  zh-CN: '预览 · %{option}'
+agent.question.next:
+  en: 'Next'
+  zh-CN: '下一步'
+agent.question.back:
+  en: 'Back'
+  zh-CN: '上一步'
+agent.question.hint.choose:
+  en: '1–%{count} to choose'
+  zh-CN: '1–%{count} 选择'
+agent.question.hint.enter_next:
+  en: 'Enter to continue'
+  zh-CN: 'Enter 继续'
+agent.question.hint.enter_submit:
+  en: 'Enter to submit'
+  zh-CN: 'Enter 提交'
+agent.question.hint.switch_question:
+  en: 'Alt+←/→ to switch question'
+  zh-CN: 'Alt+←/→ 切换问题'
+agent.question.hint.text_submit:
+  en: 'Cmd/Ctrl+Enter to submit'
+  zh-CN: 'Cmd/Ctrl+Enter 提交'
+agent.question.summary.asked_one:
+  en: 'Asked %{count} question'
+  zh-CN: '询问了 %{count} 个问题'
+agent.question.summary.asked:
+  en: 'Asked %{count} questions'
+  zh-CN: '询问了 %{count} 个问题'
+agent.question.summary.other:
+  en: 'Other: %{value}'
+  zh-CN: '其他：%{value}'
+agent.question.summary.note:
+  en: 'Note: %{value}'
+  zh-CN: '备注：%{value}'
+agent.question.summary.skipped:
+  en: 'Skipped'
+  zh-CN: '已跳过'
 agent.browser:
   en: 'Open browser'
   zh-CN: '打开浏览器'
@@ -548,6 +614,9 @@ agent.tool.name.update_plan:
 agent.tool.name.exit_plan_mode:
   en: 'Submit plan'
   zh-CN: '提交计划'
+agent.tool.name.requestInput:
+  en: 'Request input'
+  zh-CN: '请求输入'
 agent.message.fork:
   en: 'Fork from here'
   zh-CN: '从这里分叉'

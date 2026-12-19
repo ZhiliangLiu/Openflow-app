@@ -1234,7 +1234,10 @@ impl TranscriptModel {
             .unwrap_or(0);
         if expanding {
             let body_spec = match self.rows.get(index) {
-                Some(TranscriptRow::ToolCall { row, .. }) if row.presentation.skills.is_empty() => {
+                Some(TranscriptRow::ToolCall { row, .. })
+                    if row.presentation.skills.is_empty()
+                        && row.presentation.asked_questions.is_empty() =>
+                {
                     let markdown = row.presentation.body_markdown(row.full);
                     Some((markdown, row.presentation.truncated(), row.full))
                 }
@@ -2002,7 +2005,10 @@ impl TranscriptModel {
             if let Some(TranscriptRow::ToolCall { row, .. }) = self.rows.get_mut(index) {
                 row.call = call;
                 row.presentation = presentation;
-                if expanded && row.presentation.skills.is_empty() {
+                if expanded
+                    && row.presentation.skills.is_empty()
+                    && row.presentation.asked_questions.is_empty()
+                {
                     let markdown = row.presentation.body_markdown(row.full);
                     updated_body = Some((markdown, row.presentation.truncated(), row.full));
                 }
@@ -2539,7 +2545,10 @@ impl TranscriptModel {
         let mut markdown = None;
         if let Some(TranscriptRow::ToolCall { row, .. }) = self.rows.get_mut(index) {
             row.full = full;
-            if expanded && row.presentation.skills.is_empty() {
+            if expanded
+                && row.presentation.skills.is_empty()
+                && row.presentation.asked_questions.is_empty()
+            {
                 markdown = Some((
                     row.presentation.body_markdown(full),
                     row.presentation.truncated(),

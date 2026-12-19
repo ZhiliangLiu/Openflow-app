@@ -161,6 +161,7 @@ SegmentedControl::new("projects-view", self.view)
 | CountBadge | Enable RollingNumber and change the count from one digit to the capped value. The badge follows the current label width. |
 | Disclosure | Toggle `bordered`. The borderless summary sits flush with its container. |
 | ChoiceCard | Select either style with previews visible or hidden. The unselected option uses a sunken surface and 1 px hairline; the selected option uses a 2 px accent stroke without shifting content. |
+| OptionCard | Toggle Selected, Recommended, Description, Media, Missing media, Disabled and Multi. Confirm the radio or checkbox indicator, accent selection fill without content shift, image-first and leading thumbnail layouts, and the dashed image-off placeholder tooltip. |
 | HeroHeader | Toggle the subtitle and compare both variants. The subtitle uses Body at the theme’s default size. |
 | NavSection | Toggle the Recent title and collapse the sidebar. Expanded titles align with the row icons. |
 
@@ -400,6 +401,8 @@ Tokens: `TypographyRole::FieldLabel`, `Caption`, `Body`; `style.space.field_labe
 | `ColorSwatch` | Accent color selection | `ColorSwatch::new(id, color: Hsla, label).selected(bool).with_size(Size).preview_only(bool).on_click(…)` | Hit target square `button_height` (32 Medium / 28 Small); 20 px color fill; selected outer ring 2 px `text.primary` with 2 px gap (28 px visual); unselected hover ring `border.default`; outset focus ring around the hit target; disabled `disabled_opacity()`; `preview_only` keeps the 20 px fill with no interaction styling |
 
 Replaces: the text segmented control and accent color text buttons in `settings/shell_and_general.rs:642` `render_appearance`.
+
+`OptionCard::new(id, label)` renders a selectable option card for structured questions and single- or multi-select lists, with `.description(…)`, `.recommended(label)`, `.media(impl IntoElement)`, `.media_missing(bool)`, `.leading_icon(icon)`, `.multiple(bool)`, `.image_first(bool)`, `.focused(bool)`, `.on_click(…)`, `.on_hover_change(…)`, `Sizable`, `Disableable`, `Selectable` and `ParentElement` for inline children such as the "Other…" input. Radio and checkbox indicators use `size_metrics(size).checkbox`; the label uses `Control` 500, descriptions use `Body` secondary text, and the Recommended badge uses `Caption` on `accent.subtle` with `accent.text`. Unselected cards use `surface.sunken` with a 1 px `border_hairline()` stroke; selected cards use `accent.subtle` fill with a 2 px `accent.default` stroke and compensating padding so content never shifts; hover swaps to `border.strong()`, pressed uses the pressed state layer, keyboard focus uses an inset focus ring, and disabled uses `disabled_opacity()`. Media tiles use `option_media_size(theme, image_first)` to derive their fixed 4:3 frame from `layout.candidate_thumbnail_height` or `space.control_height × 2.5`, rounded with `radius.md`; the missing-media tile uses a dashed `border.default` frame, muted `image-off` icon and `design.option_card.media_missing` tooltip. The component keeps the default arrow cursor and exposes `Role::RadioButton` or `Role::CheckBox` with `aria_toggled`.
 
 ### Collections
 

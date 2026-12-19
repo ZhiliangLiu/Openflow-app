@@ -1744,6 +1744,7 @@ impl WorkspaceShell {
                 | SnapshotFixture::AssistantHistory
                 | SnapshotFixture::AssistantThinkingTools
                 | SnapshotFixture::AssistantApprovalQuestion
+                | SnapshotFixture::AssistantStructuredQuestion
         );
         let compact_right_open = assistant && self.is_compact();
         if self.compact_right_open != compact_right_open {
@@ -1801,6 +1802,15 @@ impl WorkspaceShell {
                 self.layout.right_collapsed = false;
                 self.agent.update(cx, |agent, cx| {
                     agent.snapshot_seed_approval_and_question(window, cx)
+                });
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::AssistantStructuredQuestion => {
+                self.right_tab = WorkspaceRightTab::Assistant;
+                self.layout.right_collapsed = false;
+                self.agent.update(cx, |agent, cx| {
+                    agent.snapshot_seed_structured_question(window, cx)
                 });
                 cx.notify();
                 Ok(true)
@@ -1917,7 +1927,8 @@ impl WorkspaceShell {
         match fixture {
             SnapshotFixture::AssistantPanel
             | SnapshotFixture::AssistantThinkingTools
-            | SnapshotFixture::AssistantApprovalQuestion => {
+            | SnapshotFixture::AssistantApprovalQuestion
+            | SnapshotFixture::AssistantStructuredQuestion => {
                 self.agent.read(cx).snapshot_conversation_ready(cx)
             }
             SnapshotFixture::AssistantHistory => self.agent.read(cx).snapshot_history_ready(),

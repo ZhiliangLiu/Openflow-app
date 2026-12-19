@@ -1,13 +1,15 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use app::{AgentApprovalPolicy, AppHandle, ContextUsage};
+use app::{AgentApprovalPolicy, AppHandle, AssetType, ContextUsage, WorkspacePath};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
 use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::Size as GeometrySize;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Copy, Escape, Input, InputState, TextareaState};
 use gpui_kit::component::message_scroller::MessageScroller;
@@ -16,14 +18,14 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, ResolvedMode, TypographyRole};
+use theme::{AppTheme, FocusRingPlacement, ResolvedMode, TypographyRole};
 
 use crate::agent::cards;
 use crate::agent::composer::{Composer, ComposerEvent, PendingMention};
 use crate::agent::history_and_auto::HistoryView;
 use crate::agent::markdown_block::{
-    ChatSelectionEventLayer, ChatTextSelectionHandle, render_markdown_block_with_selection,
-    selectable_alert, styled_plain_text,
+    ChatSelectionEventLayer, ChatTextSelectionHandle, render_markdown_block,
+    render_markdown_block_with_selection, selectable_alert, styled_plain_text,
 };
 use crate::agent::prompt_help::{
     PromptProposalCardActions, composer_models, live_prompt_for_node, node_locked, node_missing,
@@ -35,16 +37,19 @@ use crate::design::brand::{BrandBackdrop, card_media_radius};
 use crate::design::generative_art::art_fallback;
 use crate::design::icon_button::empty_code_block_highlighter;
 use crate::design::icons::{Concept, concept, status};
-use crate::design::media::cache::{ThumbnailCache, ThumbnailRequest};
+use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
+use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
 use crate::design::mention_picker::reference_display_name;
 use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, ArtTone, IconButton, InputField, ReferenceAnchor, ReferenceDetails,
-    ReferenceDetailsEvent, Row, StageProgress, StatusBadge, StatusBadgeVariant, StatusTone,
-    Surface, SurfaceVariant, SwitchField, TextareaField, ToggleChip, action_button,
-    action_button_sized, apply_reference_edit, diagnostic_message, reference_chips, typography,
+    AppMenu, AppMenuItem, ArtTone, FilterChip, IconButton, InputField, OptionCard, ReferenceAnchor,
+    ReferenceDetails, ReferenceDetailsEvent, Row, StageProgress, StatusBadge, StatusBadgeVariant,
+    StatusDot, StatusTone, Surface, SurfaceVariant, SwitchField, TextareaField, action_button,
+    action_button_sized, apply_reference_edit, diagnostic_message, option_media_size,
+    reference_chips, typography,
 };
 use crate::i18n::localize_error;
+use crate::layout::WindowClass;
 use crate::perf::WorkloadCounters;
 use crate::shell::root::control_size;
 use crate::state::errors::ErrorClass;
@@ -297,10 +302,95 @@ impl QuestionAnswers {
 
 const QUESTION_FREE_TEXT_FIELD: &str = "answer";
 
+fn question_custom_key(field: &str) -> String {
+    format!("{field}.custom")
+}
+
+fn question_note_key(field: &str) -> String {
+    format!("{field}.note")
+}
+
+fn question_options(field: &app::QuestionField) -> Vec<app::QuestionOption> {
+    if field.field_type == "confirm" && field.options.is_empty() {
+        return vec![
+            app::QuestionOption::new("yes", ""),
+            app::QuestionOption::new("no", ""),
+        ];
+    }
+    field.options.clone()
+}
+
+fn question_option_label(option: &app::QuestionOption) -> String {
+    if !option.label.trim().is_empty() {
+        return option.label.clone();
+    }
+    match option.value.as_str() {
+        "approve" => t!("agent.question.option.approve").into_owned(),
+        "reject" => t!("agent.question.option.reject").into_owned(),
+        "yes" => t!("agent.question.option.yes").into_owned(),
+        "no" => t!("agent.question.option.no").into_owned(),
+        other => other.to_owned(),
+    }
+}
+
+fn is_multi_step_question(request: &app::QuestionRequest) -> bool {
+    (2..=4).contains(&request.fields.len())
+        && request.fields.iter().all(|field| {
+            field
+                .prompt
+                .as_deref()
+                .is_some_and(|prompt| !prompt.trim().is_empty())
+        })
+}
+
+fn field_has_options(field: &app::QuestionField) -> bool {
+    !question_options(field).is_empty()
+        || matches!(field.field_type.as_str(), "radio" | "checkbox" | "confirm")
+}
+
+fn is_note_field(field: &app::QuestionField) -> bool {
+    matches!(field.field_type.as_str(), "radio" | "checkbox" | "confirm")
+}
+
+fn field_is_multiline(field: &app::QuestionField) -> bool {
+    matches!(
+        field.field_type.as_str(),
+        "" | "textarea" | "multiline" | "longtext" | "freeform"
+    )
+}
+
+fn option_has_media(option: &app::QuestionOption) -> bool {
+    option.media.is_some() || option.media_path.is_some() || option.media_missing
+}
+
+fn option_layout_is_image_first(options: &[app::QuestionOption]) -> bool {
+    !options.is_empty() && options.iter().all(option_has_media)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct QuestionFieldError {
+    field: String,
+    message: SharedString,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuestionChoice {
+    Option(usize),
+    Other,
+}
+
 #[derive(Clone, Debug, Default)]
 struct QuestionDraft {
     values: HashMap<String, serde_json::Value>,
     error: Option<SharedString>,
+    field_errors: HashMap<String, SharedString>,
+    step: usize,
+    focused_option: Option<usize>,
+    hovered_option: Option<(String, usize)>,
+    custom_selected: HashSet<String>,
+    custom_cleared: HashSet<String>,
+    notes_open: HashSet<String>,
+    preview_expanded: Option<String>,
 }
 
 impl QuestionDraft {
@@ -319,6 +409,26 @@ impl QuestionDraft {
         matches!(field.field_type.as_str(), "number" | "inputNumber")
     }
 
+    fn required_error() -> SharedString {
+        SharedString::from(t!("agent.question.required_field").into_owned())
+    }
+
+    fn invalid_error() -> SharedString {
+        SharedString::from(t!("agent.question.invalid").into_owned())
+    }
+
+    fn first_option_index(field: &app::QuestionField) -> Option<usize> {
+        if field_has_options(field) || (field.allow_custom && field.field_type != "confirm") {
+            Some(0)
+        } else {
+            None
+        }
+    }
+
+    fn custom_allowed(field: &app::QuestionField) -> bool {
+        field.allow_custom && field.field_type != "confirm"
+    }
+
     fn selected_options(&self, field: &str) -> Vec<String> {
         match self.values.get(field) {
             Some(serde_json::Value::String(selected)) => vec![selected.clone()],
@@ -332,6 +442,7 @@ impl QuestionDraft {
 
     fn select(&mut self, field: &app::QuestionField, option: &str) {
         self.error = None;
+        self.field_errors.remove(&field.field);
         if Self::is_multi(field) {
             let mut items = self.selected_options(&field.field);
             if let Some(index) = items.iter().position(|item| item == option) {
@@ -346,6 +457,8 @@ impl QuestionDraft {
                 ),
             );
         } else {
+            self.custom_selected.remove(&field.field);
+            self.custom_cleared.insert(field.field.clone());
             self.values.insert(
                 field.field.clone(),
                 serde_json::Value::String(option.to_owned()),
@@ -353,8 +466,36 @@ impl QuestionDraft {
         }
     }
 
+    fn activate_custom(&mut self, field: &app::QuestionField) -> bool {
+        self.error = None;
+        self.field_errors.remove(&field.field);
+        if Self::is_multi(field) {
+            if self.custom_selected.contains(&field.field) {
+                self.custom_selected.remove(&field.field);
+                self.custom_cleared.insert(field.field.clone());
+                false
+            } else {
+                self.custom_selected.insert(field.field.clone());
+                self.custom_cleared.remove(&field.field);
+                true
+            }
+        } else {
+            self.values.remove(&field.field);
+            self.custom_selected.insert(field.field.clone());
+            self.custom_cleared.remove(&field.field);
+            true
+        }
+    }
+
+    fn custom_selected(&self, field: &app::QuestionField, text: &str) -> bool {
+        Self::custom_allowed(field)
+            && !self.custom_cleared.contains(&field.field)
+            && (self.custom_selected.contains(&field.field) || !text.trim().is_empty())
+    }
+
     fn set_switch(&mut self, field: &str, enabled: bool) {
         self.error = None;
+        self.field_errors.remove(field);
         self.values
             .insert(field.to_owned(), serde_json::Value::Bool(enabled));
     }
@@ -363,100 +504,231 @@ impl QuestionDraft {
         matches!(self.values.get(field), Some(serde_json::Value::Bool(true)))
     }
 
-    fn answer(
+    fn reveal_note(&mut self, field: &str) {
+        self.notes_open.insert(field.to_owned());
+    }
+
+    fn note_open(&self, field: &str) -> bool {
+        self.notes_open.contains(field)
+    }
+
+    fn update_hovered(&mut self, field: &str, option: usize, hovered: bool) -> bool {
+        if hovered {
+            let next = Some((field.to_owned(), option));
+            if self.hovered_option == next {
+                return false;
+            }
+            self.hovered_option = next;
+            true
+        } else if self
+            .hovered_option
+            .as_ref()
+            .is_some_and(|(hovered_field, hovered_option)| {
+                hovered_field == field && *hovered_option == option
+            })
+        {
+            self.hovered_option = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn field_has_answer(
+        &self,
+        field: &app::QuestionField,
+        text_values: &HashMap<String, String>,
+    ) -> bool {
+        if Self::is_switch(field) {
+            return true;
+        }
+        if field_has_options(field) {
+            let selected = self.selected_options(&field.field);
+            let custom = Self::custom_allowed(field)
+                && !self.custom_cleared.contains(&field.field)
+                && text_values
+                    .get(&question_custom_key(&field.field))
+                    .is_some_and(|text| !text.trim().is_empty());
+            return !selected.is_empty() || custom;
+        }
+        text_values
+            .get(&field.field)
+            .is_some_and(|text| !text.trim().is_empty())
+    }
+
+    fn build_answer(
         &self,
         request: &app::QuestionRequest,
         text_values: &HashMap<String, String>,
-    ) -> Result<app::QuestionAnswer, SharedString> {
+    ) -> Result<app::QuestionAnswer, Vec<QuestionFieldError>> {
         let mut values = serde_json::Map::new();
+        let mut errors = Vec::new();
         if request.fields.is_empty() {
             let text = text_values
                 .get(QUESTION_FREE_TEXT_FIELD)
                 .map(|text| text.trim())
                 .unwrap_or_default();
             if text.is_empty() {
-                return Err(SharedString::from(
-                    t!("agent.question.required").into_owned(),
-                ));
+                errors.push(QuestionFieldError {
+                    field: QUESTION_FREE_TEXT_FIELD.to_owned(),
+                    message: Self::required_error(),
+                });
+            } else {
+                values.insert(
+                    QUESTION_FREE_TEXT_FIELD.to_owned(),
+                    serde_json::Value::String(text.to_owned()),
+                );
             }
-            values.insert(
-                QUESTION_FREE_TEXT_FIELD.to_owned(),
-                serde_json::Value::String(text.to_owned()),
-            );
-            return Ok(app::QuestionAnswer { values });
+            return if errors.is_empty() {
+                Ok(app::QuestionAnswer { values })
+            } else {
+                Err(errors)
+            };
         }
         for field in &request.fields {
-            let value = if Self::is_switch(field) {
-                serde_json::Value::Bool(self.switch(&field.field))
-            } else if !field.options.is_empty() {
+            if Self::is_switch(field) {
+                values.insert(
+                    field.field.clone(),
+                    serde_json::Value::Bool(self.switch(&field.field)),
+                );
+                continue;
+            }
+            if field_has_options(field) {
+                let options = question_options(field);
+                let custom_key = question_custom_key(&field.field);
+                let custom_text = text_values
+                    .get(&custom_key)
+                    .map(|text| text.trim())
+                    .unwrap_or_default();
+                let has_custom = Self::custom_allowed(field)
+                    && !self.custom_cleared.contains(&field.field)
+                    && !custom_text.is_empty();
                 if Self::is_multi(field) {
-                    let selected = self.selected_options(&field.field);
-                    if selected.is_empty() {
+                    let selected = self
+                        .selected_options(&field.field)
+                        .into_iter()
+                        .filter(|value| options.iter().any(|option| option.value == *value))
+                        .collect::<Vec<_>>();
+                    if selected.is_empty() && !has_custom {
                         if field.required {
-                            return Err(SharedString::from(
-                                t!("agent.question.required").into_owned(),
-                            ));
+                            errors.push(QuestionFieldError {
+                                field: field.field.clone(),
+                                message: Self::required_error(),
+                            });
                         }
-                        continue;
+                    } else {
+                        if !selected.is_empty() {
+                            values.insert(
+                                field.field.clone(),
+                                serde_json::Value::Array(
+                                    selected.into_iter().map(serde_json::Value::String).collect(),
+                                ),
+                            );
+                        }
+                        if has_custom {
+                            values.insert(
+                                custom_key,
+                                serde_json::Value::String(custom_text.to_owned()),
+                            );
+                        }
                     }
-                    serde_json::Value::Array(
-                        selected
-                            .into_iter()
-                            .map(serde_json::Value::String)
-                            .collect(),
-                    )
+                } else if has_custom {
+                    values.insert(
+                        custom_key,
+                        serde_json::Value::String(custom_text.to_owned()),
+                    );
                 } else {
-                    let Some(selected) = self
+                    let selected = self
                         .values
                         .get(&field.field)
                         .and_then(|value| value.as_str())
-                        .map(str::to_owned)
-                    else {
-                        if field.required {
-                            return Err(SharedString::from(
-                                t!("agent.question.required").into_owned(),
-                            ));
+                        .map(str::to_owned);
+                    if let Some(selected) = selected {
+                        if options.iter().any(|option| option.value == selected) {
+                            values.insert(
+                                field.field.clone(),
+                                serde_json::Value::String(selected),
+                            );
+                        } else {
+                            errors.push(QuestionFieldError {
+                                field: field.field.clone(),
+                                message: Self::invalid_error(),
+                            });
                         }
-                        continue;
-                    };
-                    if !field.options.iter().any(|option| option == &selected) {
-                        return Err(SharedString::from(
-                            t!("agent.question.invalid").into_owned(),
-                        ));
+                    } else if field.required {
+                        errors.push(QuestionFieldError {
+                            field: field.field.clone(),
+                            message: Self::required_error(),
+                        });
                     }
-                    serde_json::Value::String(selected)
                 }
-            } else {
-                let raw = text_values
-                    .get(&field.field)
-                    .map(|text| text.trim())
-                    .unwrap_or_default();
-                if raw.is_empty() {
-                    if field.required {
-                        return Err(SharedString::from(
-                            t!("agent.question.required").into_owned(),
-                        ));
+                if is_note_field(field) {
+                    let note_key = question_note_key(&field.field);
+                    if let Some(note) = text_values
+                        .get(&note_key)
+                        .map(|text| text.trim())
+                        .filter(|text| !text.is_empty())
+                    {
+                        values.insert(note_key, serde_json::Value::String(note.to_owned()));
                     }
+                }
+                continue;
+            }
+            let raw = text_values
+                .get(&field.field)
+                .map(|text| text.trim())
+                .unwrap_or_default();
+            if raw.is_empty() {
+                if field.required {
+                    errors.push(QuestionFieldError {
+                        field: field.field.clone(),
+                        message: Self::required_error(),
+                    });
+                }
+                continue;
+            }
+            if Self::is_number(field) {
+                let Ok(number) = raw.parse::<f64>() else {
+                    errors.push(QuestionFieldError {
+                        field: field.field.clone(),
+                        message: Self::invalid_error(),
+                    });
                     continue;
-                }
-                if Self::is_number(field) {
-                    let Ok(number) = raw.parse::<f64>() else {
-                        return Err(SharedString::from(
-                            t!("agent.question.invalid").into_owned(),
-                        ));
-                    };
-                    serde_json::Number::from_f64(number)
-                        .map(serde_json::Value::Number)
-                        .ok_or_else(|| {
-                            SharedString::from(t!("agent.question.invalid").into_owned())
-                        })?
-                } else {
-                    serde_json::Value::String(raw.to_owned())
-                }
-            };
-            values.insert(field.field.clone(), value);
+                };
+                let Some(number) = serde_json::Number::from_f64(number) else {
+                    errors.push(QuestionFieldError {
+                        field: field.field.clone(),
+                        message: Self::invalid_error(),
+                    });
+                    continue;
+                };
+                values.insert(field.field.clone(), serde_json::Value::Number(number));
+            } else {
+                values.insert(
+                    field.field.clone(),
+                    serde_json::Value::String(raw.to_owned()),
+                );
+            }
         }
-        Ok(app::QuestionAnswer { values })
+        if errors.is_empty() {
+            Ok(app::QuestionAnswer { values })
+        } else {
+            Err(errors)
+        }
+    }
+
+    fn answer(
+        &self,
+        request: &app::QuestionRequest,
+        text_values: &HashMap<String, String>,
+    ) -> Result<app::QuestionAnswer, SharedString> {
+        self.build_answer(request, text_values).map_err(|errors| {
+            errors
+                .into_iter()
+                .next()
+                .map(|error| error.message)
+                .unwrap_or_else(Self::required_error)
+        })
     }
 }
 
@@ -482,6 +754,324 @@ fn read_question_text_values(
         .collect()
 }
 
+fn focus_question_input(
+    inputs: &HashMap<String, QuestionInput>,
+    key: &str,
+    window: &mut Window,
+    cx: &mut Context<AgentPanel>,
+) {
+    match inputs.get(key) {
+        Some(QuestionInput::Single(state)) => {
+            state.update(cx, |state, cx| state.focus(window, cx));
+        }
+        Some(QuestionInput::Multi(state)) => {
+            state.update(cx, |state, cx| state.focus(window, cx));
+        }
+        None => {}
+    }
+}
+
+fn clear_question_input(
+    inputs: &HashMap<String, QuestionInput>,
+    key: &str,
+    window: &mut Window,
+    cx: &mut Context<AgentPanel>,
+) {
+    if let Some(QuestionInput::Single(state)) = inputs.get(key) {
+        state.update(cx, |state, cx| state.set_value("", window, cx));
+    }
+}
+
+fn option_media_item(
+    question_id_text: &str,
+    field_index: usize,
+    field_name: &str,
+    option_index: usize,
+    option: &app::QuestionOption,
+) -> Option<MediaItem> {
+    if option.media_missing {
+        return None;
+    }
+    let path = option.media_path.as_deref()?.trim();
+    if path.is_empty() {
+        return None;
+    }
+    let id = ElementId::Name(
+        format!("agent-question-media-{question_id_text}-{field_index}-{field_name}-{option_index}")
+            .into(),
+    );
+    let source = WorkspacePath::parse(path)
+        .map(MediaSource::ProjectFile)
+        .unwrap_or(MediaSource::Placeholder(MediaState::Missing));
+    Some(MediaItem::new(
+        id,
+        question_option_label(option),
+        AssetType::Image,
+        source,
+    ))
+}
+
+fn option_media_request(
+    item: &MediaItem,
+    image_first: bool,
+    scale: f32,
+    cx: &App,
+) -> ThumbnailRequest {
+    let theme = cx.global::<AppTheme>();
+    let (width, height) = option_media_size(theme, image_first);
+    ThumbnailRequest::new(
+        item.clone(),
+        GeometrySize { width, height },
+        scale,
+        MediaFit::Cover,
+        DecodeTier::Thumbnail,
+    )
+}
+
+fn question_media_requests(panel: &AgentPanel, scale: f32, cx: &App) -> Vec<ThumbnailRequest> {
+    let mut requests = Vec::new();
+    for question in panel.visible_questions() {
+        let id_text = question.id().to_string();
+        for (field_index, field) in question.request().fields.iter().enumerate() {
+            if !field_has_options(field) {
+                continue;
+            }
+            let options = question_options(field);
+            let image_first = option_layout_is_image_first(&options);
+            for (option_index, option) in options.iter().enumerate() {
+                if let Some(item) = option_media_item(
+                    &id_text,
+                    field_index,
+                    &field.field,
+                    option_index,
+                    option,
+                ) {
+                    requests.push(option_media_request(&item, image_first, scale, cx));
+                }
+            }
+        }
+    }
+    requests
+}
+
+fn reveal_opacity(id: ElementId, window: &mut Window, cx: &mut App) -> f32 {
+    let policy = crate::motion::transition_policy(
+        crate::motion::MotionDuration::Normal,
+        crate::motion::MotionEasing::Enter,
+        crate::motion::MotionChannel::Opacity,
+        cx,
+    );
+    gpui_kit::base::motion::Presence::new(id, true)
+        .transition(policy)
+        .sample(window, cx)
+        .progress
+        .clamp(0., 1.)
+}
+
+const PREVIEW_CLIP_LINES: usize = 6;
+const PREVIEW_CLIP_BYTES: usize = 320;
+
+fn preview_needs_clip(preview: &str) -> bool {
+    preview.len() > PREVIEW_CLIP_BYTES || preview.matches('\n').count() >= PREVIEW_CLIP_LINES
+}
+
+fn option_preview(options: &[app::QuestionOption], index: usize) -> Option<(usize, &str)> {
+    options
+        .get(index)
+        .and_then(|option| option.preview.as_deref())
+        .map(str::trim)
+        .filter(|preview| !preview.is_empty())
+        .map(|preview| (index, preview))
+}
+
+fn question_field_aria_label(field: &app::QuestionField) -> SharedString {
+    if !field.title.trim().is_empty() {
+        return SharedString::from(field.title.clone());
+    }
+    if let Some(prompt) = field
+        .prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|prompt| !prompt.is_empty())
+    {
+        return SharedString::from(prompt.to_owned());
+    }
+    SharedString::from(t!("agent.question.title").into_owned())
+}
+
+fn snapshot_structured_question_request(zh: bool) -> app::QuestionRequest {
+    let look_options = vec![
+        app::QuestionOption {
+            value: "rain_coat".to_owned(),
+            label: if zh {
+                "雨衣".to_owned()
+            } else {
+                "Rain coat".to_owned()
+            },
+            description: Some(if zh {
+                "涂蜡帆布雨衣，雨珠在灯笼侧光下发亮。".to_owned()
+            } else {
+                "Oiled canvas rain coat with rain beads catching the lantern light."
+                    .to_owned()
+            }),
+            recommended: true,
+            preview: Some(if zh {
+                "**推荐造型 · 雨衣**\n\n- 防水涂蜡帆布，肩线硬挺\n- 袖口与下摆挂有雨珠高光\n- 与雨夜灯笼侧光形成冷暖对比".to_owned()
+            } else {
+                "**Recommended look · Rain coat**\n\n- Oiled canvas with structured shoulders\n- Rain beads glint on the cuffs and hem\n- Cool canvas against warm lantern sidelight"
+                    .to_owned()
+            }),
+            media: Some("@{linxiao/default}".to_owned()),
+            media_path: Some("media/imports/linxiao-portrait.png".to_owned()),
+            media_missing: false,
+        },
+        app::QuestionOption {
+            value: "cyan_robe".to_owned(),
+            label: if zh {
+                "青色布衣".to_owned()
+            } else {
+                "Cyan linen robe".to_owned()
+            },
+            description: Some(if zh {
+                "延续前几镜已经建立的青色布衣连续性。".to_owned()
+            } else {
+                "Keeps the cyan linen continuity established in the earlier shots.".to_owned()
+            }),
+            recommended: false,
+            preview: None,
+            media: None,
+            media_path: None,
+            media_missing: false,
+        },
+        app::QuestionOption {
+            value: "dark_cloak".to_owned(),
+            label: if zh {
+                "深色斗篷".to_owned()
+            } else {
+                "Dark hooded cloak".to_owned()
+            },
+            description: Some(if zh {
+                "更安静的雨夜轮廓，参考图尚未解析。".to_owned()
+            } else {
+                "A quieter silhouette for the storm; its reference image is unresolved."
+                    .to_owned()
+            }),
+            recommended: false,
+            preview: None,
+            media: Some("@{shot01}".to_owned()),
+            media_path: None,
+            media_missing: true,
+        },
+    ];
+    let detail_options = vec![
+        app::QuestionOption::new(
+            "lantern",
+            if zh {
+                "灯笼侧光"
+            } else {
+                "Lantern sidelight"
+            },
+        ),
+        app::QuestionOption::new(
+            "puddles",
+            if zh {
+                "积水倒影"
+            } else {
+                "Puddle reflections"
+            },
+        ),
+        app::QuestionOption::new(
+            "rain_on_sleeve",
+            if zh {
+                "袖口雨珠"
+            } else {
+                "Rain beads on sleeves"
+            },
+        ),
+    ]
+    .into_iter()
+    .map(|mut option| {
+        option.description = Some(if zh {
+            format!("补充「{}」的雨夜细节。", option.label)
+        } else {
+            format!("Add {} to the rainy-night look.", option.label.to_lowercase())
+        });
+        option
+    })
+    .collect::<Vec<_>>();
+    let look = app::QuestionField {
+        field: "look".to_owned(),
+        title: if zh {
+            "造型".to_owned()
+        } else {
+            "Look".to_owned()
+        },
+        field_type: "radio".to_owned(),
+        options: look_options,
+        required: true,
+        prompt: Some(if zh {
+            "@{linxiao} 在雨夜分镜里穿哪一套造型？".to_owned()
+        } else {
+            "Which look should @{linxiao} wear in the rainy-night storyboard?".to_owned()
+        }),
+        allow_custom: true,
+        placeholder: None,
+    };
+    let details = app::QuestionField {
+        field: "details".to_owned(),
+        title: if zh {
+            "细节".to_owned()
+        } else {
+            "Details".to_owned()
+        },
+        field_type: "checkbox".to_owned(),
+        options: detail_options,
+        required: false,
+        prompt: Some(if zh {
+            "还要在分镜里补充哪些雨夜细节？".to_owned()
+        } else {
+            "Which rainy-night details should the storyboard include?".to_owned()
+        }),
+        allow_custom: true,
+        placeholder: None,
+    };
+    app::QuestionRequest::new(
+        app::RunId::new(),
+        app::SessionHandle::for_snapshot(),
+        if zh {
+            "雨夜分镜方案确认"
+        } else {
+            "Confirm rainy-night storyboard plan"
+        },
+        if zh {
+            "是否按当前方案生成三格分镜并写入 `nodes/shot.xml`？"
+        } else {
+            "Generate the three-panel storyboard and write it to `nodes/shot.xml` with the current plan?"
+        },
+    )
+    .with_fields(vec![look, details])
+}
+
+fn question_error_caption(
+    id: String,
+    error: SharedString,
+    selection: &ChatTextSelectionHandle,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    div()
+        .min_w_0()
+        .child(styled_plain_text(
+            ElementId::Name(id.into()),
+            error,
+            TypographyRole::Caption,
+            theme.colors.status.danger,
+            Some(selection),
+            cx,
+        ))
+        .into_any_element()
+}
+
 #[derive(Clone, Copy)]
 enum QueueAction {
     Steer,
@@ -503,7 +1093,7 @@ struct TranscriptViewportView {
     panel: WeakEntity<AgentPanel>,
     focus_handle: FocusHandle,
     selection: ChatTextSelectionHandle,
-    last_image_state: Rc<Cell<(u64, u32)>>,
+    last_image_state: Rc<Cell<(u64, u32, u64)>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -531,7 +1121,7 @@ impl TranscriptViewportView {
             panel,
             focus_handle,
             selection,
-            last_image_state: Rc::new(Cell::new((u64::MAX, 0))),
+            last_image_state: Rc::new(Cell::new((u64::MAX, 0, 0))),
             _subscriptions: subscriptions,
         }
     }
@@ -549,6 +1139,7 @@ pub struct AgentPanel {
     questions: Vec<app::PendingQuestion>,
     question_answers: QuestionAnswers,
     question_drafts: HashMap<app::QuestionId, QuestionDraft>,
+    question_focuses: HashMap<app::QuestionId, FocusHandle>,
     default_selection: Option<app::ModelSelection>,
     session_model: Option<(String, String)>,
     session_thinking: Option<Option<app::ThinkingLevel>>,
@@ -649,6 +1240,7 @@ impl AgentPanel {
             questions,
             question_answers: QuestionAnswers::default(),
             question_drafts: HashMap::new(),
+            question_focuses: HashMap::new(),
             default_selection: None,
             session_model: None,
             session_thinking: None,
@@ -688,6 +1280,13 @@ impl AgentPanel {
             window_handle,
             _subscriptions: Vec::new(),
         };
+        for question in panel.questions.clone() {
+            panel
+                .question_focuses
+                .insert(question.id().clone(), cx.focus_handle());
+        }
+        let thumbnail_subscription = cx.observe(&thumbnails, |_, _, cx| cx.notify());
+        panel._subscriptions.push(thumbnail_subscription);
         let state_subscription =
             cx.subscribe(
                 &app_state,
@@ -1920,6 +2519,7 @@ impl AgentPanel {
         self.parent_file = None;
         self.approvals.clear();
         self.questions.clear();
+        self.question_focuses.clear();
         let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
         let default_label = semantic
             .as_ref()
@@ -1963,6 +2563,7 @@ impl AgentPanel {
         self.parent_file = None;
         self.approvals.clear();
         self.questions.clear();
+        self.question_focuses.clear();
         let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
         let default_label = semantic
             .as_ref()
@@ -2059,50 +2660,24 @@ impl AgentPanel {
                 },
             ),
         ];
-        let question_request = app::QuestionRequest::new(
-            app::RunId::new(),
-            app::SessionHandle::for_snapshot(),
-            if zh {
-                "雨夜分镜方案确认"
-            } else {
-                "Confirm rainy-night storyboard plan"
-            },
-            if zh {
-                "是否按当前方案生成三格分镜并写入 `nodes/shot.xml`？"
-            } else {
-                "Generate the three-panel storyboard and write it to `nodes/shot.xml` with the current plan?"
-            },
-        )
-        .with_fields(vec![
-            app::QuestionField {
-                field: "decision".to_owned(),
-                title: if zh {
-                    "方案决定".to_owned()
-                } else {
-                    "Decision".to_owned()
-                },
-                field_type: "radio".to_owned(),
-                options: vec!["approve".to_owned(), "reject".to_owned()],
-                required: true,
-            },
-            app::QuestionField {
-                field: "feedback".to_owned(),
-                title: if zh {
-                    "补充说明（可选）".to_owned()
-                } else {
-                    "Notes (optional)".to_owned()
-                },
-                field_type: "textarea".to_owned(),
-                options: Vec::new(),
-                required: false,
-            },
-        ]);
+        let question_id = app::QuestionId::from_host("snapshot-question-1");
+        let question_request = snapshot_structured_question_request(zh);
         self.questions = vec![app::PendingQuestion::for_snapshot(
-            app::QuestionId::from_host("snapshot-question-1"),
+            question_id.clone(),
             question_request,
         )];
         self.question_answers = QuestionAnswers::default();
         self.question_drafts.clear();
+        let mut draft = QuestionDraft::default();
+        draft.values.insert(
+            "look".to_owned(),
+            serde_json::Value::String("rain_coat".to_owned()),
+        );
+        draft.focused_option = Some(0);
+        self.question_drafts.insert(question_id.clone(), draft);
+        self.question_focuses.clear();
+        self.question_focuses.insert(question_id, cx.focus_handle());
+        self.viewport.update(cx, |_, cx| cx.notify());
         self.composer.update(cx, |composer, cx| {
             composer.set_semantic_snapshot(semantic, cx);
             composer.set_value("", window, cx);
@@ -2121,6 +2696,16 @@ impl AgentPanel {
             );
             composer.set_running(true, cx);
         });
+        cx.notify();
+    }
+
+    pub(crate) fn snapshot_seed_structured_question(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.snapshot_seed_approval_and_question(window, cx);
+        self.approvals.clear();
         cx.notify();
     }
 
@@ -2277,6 +2862,19 @@ impl AgentPanel {
         self.question_answers.retain(&self.questions);
         self.question_drafts
             .retain(|id, _| self.questions.iter().any(|question| question.id() == id));
+        self.question_focuses
+            .retain(|id, _| self.questions.iter().any(|question| question.id() == id));
+        let focus_ids = self
+            .questions
+            .iter()
+            .map(|question| question.id().clone())
+            .collect::<Vec<_>>();
+        for id in focus_ids {
+            if !self.question_focuses.contains_key(&id) {
+                self.question_focuses.insert(id, cx.focus_handle());
+            }
+        }
+        self.viewport.update(cx, |_, cx| cx.notify());
     }
 
     fn answer(
@@ -3973,166 +4571,266 @@ impl AgentPanel {
             .get(&question_id)
             .cloned()
             .unwrap_or_default();
-        let placeholder = SharedString::from(t!("agent.question.answer_placeholder").into_owned());
-        let mut text_inputs = HashMap::new();
-        let mut field_elements = Vec::new();
+        let answer_placeholder = SharedString::from(t!("agent.question.answer_placeholder").into_owned());
+        let other_placeholder = SharedString::from(t!("agent.question.other_placeholder").into_owned());
+        let note_placeholder = SharedString::from(t!("agent.question.note_placeholder").into_owned());
+        let mut text_inputs: HashMap<String, QuestionInput> = HashMap::new();
         if request.fields.is_empty() {
             let key = ElementId::Name(format!("agent-question-input-{id_text}-answer").into());
-            let placeholder = placeholder.clone();
+            let placeholder = answer_placeholder.clone();
             let state = window.use_keyed_state(key, cx, |window, cx| {
                 TextareaState::new(window, cx).placeholder(placeholder)
             });
             text_inputs.insert(
                 QUESTION_FREE_TEXT_FIELD.to_owned(),
-                QuestionInput::Multi(state.clone()),
-            );
-            field_elements.push(
-                TextareaField::new(&state)
-                    .aria_label(t!("agent.question.answer_placeholder").into_owned())
-                    .disabled(expired)
-                    .min_h(theme.style.space.control_height * 3.)
-                    .into_any_element(),
+                QuestionInput::Multi(state),
             );
         } else {
             for field in &request.fields {
-                let field_id = format!("{id_text}-{}", field.field);
                 if QuestionDraft::is_switch(field) {
-                    let panel = cx.weak_entity();
-                    let field_key = field.field.clone();
-                    let question_id = question_id.clone();
-                    let switch = SwitchField::new(
-                        ElementId::Name(format!("agent-question-switch-{field_id}").into()),
-                        draft.switch(&field.field),
-                    )
-                    .label(SharedString::from(field.title.clone()))
-                    .divider(false)
-                    .disabled(expired)
-                    .on_change(move |enabled, _, cx| {
-                        if let Err(error) = panel.update(cx, |panel, cx| {
-                            let draft = panel
-                                .question_drafts
-                                .entry(question_id.clone())
-                                .or_default();
-                            draft.set_switch(&field_key, *enabled);
-                            cx.notify();
-                        }) {
-                            logging::warn!(reason = ?error, "agent panel released before switch");
-                        }
-                    });
-                    field_elements.push(switch.into_any_element());
                     continue;
                 }
-                let mut column = v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap(theme.style.space.field_label_gap);
-                if !field.title.is_empty() {
-                    column = column.child(
-                        h_flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                typography(div(), TypographyRole::FieldLabel, size, cx)
-                                    .text_color(theme.colors.text.primary)
-                                    .child(SharedString::from(field.title.clone())),
-                            )
-                            .when(field.required, |row| {
-                                row.child(
-                                    typography(div(), TypographyRole::Caption, size, cx)
-                                        .text_color(theme.colors.text.muted)
-                                        .child(t!("agent.question.required_mark").into_owned()),
-                                )
-                            }),
-                    );
-                }
-                if !field.options.is_empty() {
-                    let label_key = |option: &str| -> SharedString {
-                        let label = match option {
-                            "approve" => t!("agent.question.option.approve").into_owned(),
-                            "reject" => t!("agent.question.option.reject").into_owned(),
-                            other => other.to_owned(),
-                        };
-                        SharedString::from(label)
-                    };
-                    let selected = draft.selected_options(&field.field);
-                    let chips = field
-                        .options
-                        .iter()
-                        .enumerate()
-                        .map(|(option_index, option)| {
-                            let panel = cx.weak_entity();
-                            let field_clone = field.clone();
-                            let option_clone = option.clone();
-                            let question_id = question_id.clone();
-                            ToggleChip::new(
-                                ElementId::Name(
-                                    format!("agent-question-option-{field_id}-{option_index}").into(),
-                                ),
-                                label_key(option),
-                            )
-                            .selected(selected.iter().any(|item| item == option))
-                            .disabled(expired)
-                            .on_change(move |_, _, cx| {
-                                if let Err(error) = panel.update(cx, |panel, cx| {
-                                    let draft = panel
-                                        .question_drafts
-                                        .entry(question_id.clone())
-                                        .or_default();
-                                    draft.select(&field_clone, &option_clone);
-                                    cx.notify();
-                                }) {
-                                    logging::warn!(reason = ?error, "agent panel released before option");
-                                }
-                            })
-                            .into_any_element()
-                        })
-                        .collect::<Vec<_>>();
-                    column = column.child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .flex_wrap()
-                            .gap_2()
-                            .children(chips),
-                    );
+                let field_id = format!("{id_text}-{}", field.field);
+                if field_has_options(field) {
+                    if QuestionDraft::custom_allowed(field) {
+                        let key = ElementId::Name(
+                            format!("agent-question-input-{field_id}-custom").into(),
+                        );
+                        let placeholder = field
+                            .placeholder
+                            .clone()
+                            .filter(|placeholder| !placeholder.trim().is_empty())
+                            .map(SharedString::from)
+                            .unwrap_or_else(|| other_placeholder.clone());
+                        let state = window.use_keyed_state(key, cx, |window, cx| {
+                            InputState::new(window, cx).placeholder(placeholder)
+                        });
+                        text_inputs.insert(
+                            question_custom_key(&field.field),
+                            QuestionInput::Single(state),
+                        );
+                    }
+                    if is_note_field(field) {
+                        let key =
+                            ElementId::Name(format!("agent-question-input-{field_id}-note").into());
+                        let placeholder = note_placeholder.clone();
+                        let state = window.use_keyed_state(key, cx, |window, cx| {
+                            InputState::new(window, cx).placeholder(placeholder)
+                        });
+                        text_inputs.insert(
+                            question_note_key(&field.field),
+                            QuestionInput::Single(state),
+                        );
+                    }
                 } else {
-                    let is_multiline = matches!(
-                        field.field_type.as_str(),
-                        "" | "textarea" | "multiline" | "longtext" | "freeform"
-                    );
-                    let key = ElementId::Name(
-                        format!("agent-question-input-{id_text}-{}", field.field).into(),
-                    );
-                    if is_multiline {
-                        let placeholder = placeholder.clone();
+                    let placeholder = field
+                        .placeholder
+                        .clone()
+                        .filter(|placeholder| !placeholder.trim().is_empty())
+                        .map(SharedString::from)
+                        .unwrap_or_else(|| answer_placeholder.clone());
+                    let key = ElementId::Name(format!("agent-question-input-{field_id}").into());
+                    if field_is_multiline(field) {
                         let state = window.use_keyed_state(key, cx, |window, cx| {
                             TextareaState::new(window, cx).placeholder(placeholder)
                         });
                         text_inputs
-                            .insert(field.field.clone(), QuestionInput::Multi(state.clone()));
-                        column = column.child(
-                            TextareaField::new(&state)
-                                .aria_label(SharedString::from(field.title.clone()))
-                                .disabled(expired)
-                                .min_h(theme.style.space.control_height * 3.),
-                        );
+                            .insert(field.field.clone(), QuestionInput::Multi(state));
                     } else {
-                        let placeholder = placeholder.clone();
                         let state = window.use_keyed_state(key, cx, |window, cx| {
                             InputState::new(window, cx).placeholder(placeholder)
                         });
                         text_inputs
-                            .insert(field.field.clone(), QuestionInput::Single(state.clone()));
-                        column = column.child(
-                            InputField::new(&state)
-                                .aria_label(SharedString::from(field.title.clone()))
-                                .disabled(expired),
-                        );
+                            .insert(field.field.clone(), QuestionInput::Single(state));
                     }
                 }
-                field_elements.push(column.into_any_element());
             }
         }
+        let inputs = Rc::new(text_inputs);
+        let text_values = read_question_text_values(inputs.as_ref(), cx);
+        let multi_step = is_multi_step_question(request);
+        let current_step = if multi_step {
+            draft.step.min(request.fields.len().saturating_sub(1))
+        } else {
+            0
+        };
+        let active_option_field = if multi_step {
+            request
+                .fields
+                .get(current_step)
+                .filter(|field| field_has_options(field) || QuestionDraft::custom_allowed(field))
+                .map(|_| current_step)
+        } else {
+            request
+                .fields
+                .iter()
+                .position(|field| field_has_options(field) || QuestionDraft::custom_allowed(field))
+        };
+        let live_errors = draft
+            .build_answer(request, &text_values)
+            .err()
+            .unwrap_or_default();
+        let live_errors_by_field = live_errors
+            .iter()
+            .map(|error| (error.field.clone(), error.message.clone()))
+            .collect::<HashMap<_, _>>();
+        let invalid_fields = draft
+            .field_errors
+            .keys()
+            .filter(|field| live_errors_by_field.contains_key(*field))
+            .cloned()
+            .collect::<HashSet<_>>();
+        let card_focus = self.question_focuses.get(&question_id).cloned();
+        let keyboard_focused = card_focus
+            .as_ref()
+            .is_some_and(|handle| handle.is_focused(window) && window.last_input_was_keyboard());
+        let step_strip = multi_step.then(|| {
+            let chips = request
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(index, field)| {
+                    let title = if !field.title.trim().is_empty() {
+                        field.title.clone()
+                    } else {
+                        t!(
+                            "agent.question.step",
+                            number = crate::format::integer(i64::try_from(index + 1).unwrap_or(i64::MAX))
+                        )
+                        .into_owned()
+                    };
+                    let is_current = index == current_step;
+                    let is_invalid = invalid_fields.contains(&field.field);
+                    let answered = draft.field_has_answer(field, &text_values);
+                    let mut chip = FilterChip::new(
+                        ElementId::Name(format!("agent-question-step-{id_text}-{index}").into()),
+                        SharedString::from(title),
+                    )
+                    .selected(is_current)
+                    .disabled(expired)
+                    .with_size(Size::Small);
+                    if is_invalid {
+                        chip = chip.leading(StatusDot::new(StatusTone::Danger));
+                    } else if answered {
+                        chip = chip.leading(
+                            Icon::new(concept(Concept::Copied))
+                                .with_size(Size::XSmall)
+                                .text_color(theme.colors.accent.text),
+                        );
+                    }
+                    let panel = cx.weak_entity();
+                    let question_id = question_id.clone();
+                    let request = question.request().clone();
+                    let inputs = inputs.clone();
+                    chip.on_click(move |_, window, cx| {
+                        if let Err(error) = panel.update(cx, |panel, cx| {
+                            panel.navigate_question_step(
+                                &question_id,
+                                &request,
+                                index,
+                                inputs.as_ref(),
+                                window,
+                                cx,
+                            );
+                        }) {
+                            logging::warn!(reason = ?error, "agent panel released before question step");
+                        }
+                    })
+                    .into_any_element()
+                })
+                .collect::<Vec<_>>();
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .children(chips)
+                .into_any_element()
+        });
+        let mut field_elements = Vec::new();
+        if request.fields.is_empty() {
+            let free_text_error = live_errors_by_field
+                .get(QUESTION_FREE_TEXT_FIELD)
+                .filter(|_| draft.field_errors.contains_key(QUESTION_FREE_TEXT_FIELD))
+                .cloned();
+            if let Some(QuestionInput::Multi(state)) =
+                inputs.get(QUESTION_FREE_TEXT_FIELD)
+            {
+                field_elements.push(
+                    TextareaField::new(state)
+                        .aria_label(t!("agent.question.answer_placeholder").into_owned())
+                        .disabled(expired)
+                        .invalid(free_text_error.is_some())
+                        .min_h(theme.style.space.control_height * 3.)
+                        .into_any_element(),
+                );
+            }
+            if let Some(error) = free_text_error {
+                field_elements.push(question_error_caption(
+                    format!("agent-question-field-error-{id_text}-answer"),
+                    error,
+                    selection,
+                    cx,
+                ));
+            }
+        } else if multi_step {
+            let field = &request.fields[current_step];
+            let live_error = live_errors_by_field
+                .get(&field.field)
+                .filter(|_| draft.field_errors.contains_key(&field.field));
+            field_elements.push(self.render_question_field(
+                question,
+                field,
+                current_step,
+                true,
+                &draft,
+                &inputs,
+                &text_values,
+                live_error,
+                keyboard_focused,
+                active_option_field == Some(current_step),
+                selection,
+                window,
+                cx,
+            ));
+        } else {
+            for (index, field) in request.fields.iter().enumerate() {
+                let live_error = live_errors_by_field
+                    .get(&field.field)
+                    .filter(|_| draft.field_errors.contains_key(&field.field));
+                field_elements.push(self.render_question_field(
+                    question,
+                    field,
+                    index,
+                    false,
+                    &draft,
+                    &inputs,
+                    &text_values,
+                    live_error,
+                    keyboard_focused,
+                    active_option_field == Some(index),
+                    selection,
+                    window,
+                    cx,
+                ));
+            }
+        }
+        let step_opacity = if multi_step {
+            reveal_opacity(
+                ElementId::Name(format!("agent-question-step-{id_text}-{current_step}").into()),
+                window,
+                cx,
+            )
+        } else {
+            1.
+        };
+        let fields_section = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .opacity(step_opacity)
+            .children(field_elements);
         let panel_skip = cx.weak_entity();
         let skip_question = question.clone();
         let skip = action_button(
@@ -4149,26 +4847,127 @@ impl AgentPanel {
                 logging::warn!(reason = ?error, "agent panel released before question skip");
             }
         });
-        let panel_submit = cx.weak_entity();
-        let submit_question = question.clone();
-        let submit_inputs = text_inputs;
-        let submit = action_button(
-            ElementId::Name(format!("agent-question-submit-{id_text}").into()),
-            !expired,
-            cx,
-        )
-        .primary()
-        .label(t!("agent.question.submit").into_owned())
-        .on_click(move |_, _, cx| {
-            let text_values = read_question_text_values(&submit_inputs, cx);
-            if let Err(error) = panel_submit.update(cx, |panel, cx| {
-                panel.submit_question(submit_question.clone(), text_values, cx);
-            }) {
-                logging::warn!(reason = ?error, "agent panel released before question submit");
-            }
+        let show_back = multi_step && current_step > 0;
+        let back = show_back.then(|| {
+            let panel = cx.weak_entity();
+            let question_id = question_id.clone();
+            let request = question.request().clone();
+            let inputs = inputs.clone();
+            action_button(
+                ElementId::Name(format!("agent-question-back-{id_text}").into()),
+                !expired,
+                cx,
+            )
+            .label(t!("agent.question.back").into_owned())
+            .on_click(move |_, window, cx| {
+                if let Err(error) = panel.update(cx, |panel, cx| {
+                    panel.navigate_question_step(
+                        &question_id,
+                        &request,
+                        current_step.saturating_sub(1),
+                        inputs.as_ref(),
+                        window,
+                        cx,
+                    );
+                }) {
+                    logging::warn!(reason = ?error, "agent panel released before question back");
+                }
+            })
         });
+        let last_step = !multi_step || current_step + 1 >= request.fields.len();
+        let primary_id = if last_step {
+            format!("agent-question-submit-{id_text}")
+        } else {
+            format!("agent-question-next-{id_text}")
+        };
+        let primary_label = if last_step {
+            t!("agent.question.submit").into_owned()
+        } else {
+            t!("agent.question.next").into_owned()
+        };
+        let panel_primary = cx.weak_entity();
+        let primary_question = question.clone();
+        let primary_inputs = inputs.clone();
+        let primary = action_button(ElementId::Name(primary_id.into()), !expired, cx)
+            .primary()
+            .label(primary_label)
+            .on_click(move |_, window, cx| {
+                if let Err(error) = panel_primary.update(cx, |panel, cx| {
+                    panel.advance_or_submit_question(
+                        &primary_question,
+                        primary_inputs.as_ref(),
+                        window,
+                        cx,
+                    );
+                }) {
+                    logging::warn!(reason = ?error, "agent panel released before question submit");
+                }
+            });
+        let current_field = if multi_step {
+            request.fields.get(current_step)
+        } else if let Some(index) = active_option_field {
+            request.fields.get(index)
+        } else {
+            None
+        };
+        let current_has_options = current_field.is_some_and(|field| {
+            field_has_options(field) || QuestionDraft::custom_allowed(field)
+        });
+        let mut hint_parts = Vec::new();
+        if let Some(field) = current_field
+            && current_has_options
+        {
+            let option_count = question_options(field).len();
+            if option_count > 0 {
+                hint_parts.push(
+                    t!(
+                        "agent.question.hint.choose",
+                        count = crate::format::integer(
+                            i64::try_from(option_count).unwrap_or(i64::MAX)
+                        )
+                    )
+                    .into_owned(),
+                );
+            }
+        }
+        if multi_step {
+            if last_step {
+                hint_parts.push(t!("agent.question.hint.enter_submit").into_owned());
+            } else {
+                hint_parts.push(t!("agent.question.hint.enter_next").into_owned());
+            }
+            hint_parts.push(t!("agent.question.hint.switch_question").into_owned());
+        } else if current_has_options {
+            hint_parts.push(t!("agent.question.hint.enter_submit").into_owned());
+        } else {
+            hint_parts.push(t!("agent.question.hint.text_submit").into_owned());
+        }
+        let hint = hint_parts.join(" · ");
+        let footer = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.field_detail_gap)
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(skip)
+                    .child(div().flex_1())
+                    .when_some(back, |row, back| row.child(back))
+                    .child(primary),
+            )
+            .when(!hint.is_empty(), |footer| {
+                footer.child(
+                    typography(div().min_w_0(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(SharedString::from(hint)),
+                )
+            });
         let question_source: Arc<str> = Arc::from(request.question.clone());
-        Surface::new()
+        let surface = Surface::new()
             .variant(SurfaceVariant::Raised)
             .flex_shrink_0()
             .padding(theme.style.space.panel_padding)
@@ -4215,7 +5014,8 @@ impl AgentPanel {
                             cx,
                         ))
                     })
-                    .children(field_elements)
+                    .when_some(step_strip, |card, strip| card.child(strip))
+                    .child(fields_section)
                     .when_some(draft.error.clone(), |card, error| {
                         card.child(div().min_w_0().child(styled_plain_text(
                             ElementId::Name(format!("agent-question-error-{id_text}").into()),
@@ -4226,17 +5026,7 @@ impl AgentPanel {
                             cx,
                         )))
                     })
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .child(skip)
-                            .child(div().flex_1())
-                            .child(submit),
-                    )
+                    .child(footer)
                     .when(expired, |card| {
                         card.child(div().min_w_0().child(styled_plain_text(
                             ElementId::Name(format!("agent-question-expired-{id_text}").into()),
@@ -4247,28 +5037,937 @@ impl AgentPanel {
                             cx,
                         )))
                     }),
-            )
+            );
+        let key_panel = cx.weak_entity();
+        let key_question = question.clone();
+        let key_inputs = inputs.clone();
+        let card_focus_ring = theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.panel);
+        div()
+            .id(ElementId::Name(format!("agent-question-card-{id_text}").into()))
+            .w_full()
+            .min_w_0()
+            .when_some(card_focus, |card, handle| {
+                card.track_focus(&handle)
+                    .tab_stop(true)
+                    .rounded(theme.style.radius.md)
+                    .focus_visible(move |style| style.shadow(card_focus_ring))
+            })
+            .capture_key_down(move |event, window, cx| {
+                let handled = key_panel
+                    .update(cx, |panel, cx| {
+                        panel.handle_question_key(
+                            &key_question,
+                            key_inputs.as_ref(),
+                            event,
+                            window,
+                            cx,
+                        )
+                    })
+                    .unwrap_or(false);
+                if handled {
+                    cx.stop_propagation();
+                }
+            })
+            .child(surface)
             .into_any_element()
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The field renderer keeps its question, draft, inputs, focus state, selection and context explicit."
+    )]
+    fn render_question_field(
+        &self,
+        question: &app::PendingQuestion,
+        field: &app::QuestionField,
+        field_index: usize,
+        multi_step: bool,
+        draft: &QuestionDraft,
+        inputs: &Rc<HashMap<String, QuestionInput>>,
+        text_values: &HashMap<String, String>,
+        live_error: Option<&SharedString>,
+        keyboard_focused: bool,
+        active_option_field: bool,
+        selection: &ChatTextSelectionHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let question_id = question.id().clone();
+        let id_text = question_id.to_string();
+        let expired = self.question_answers.expired(&question_id);
+        let field_id = format!("{id_text}-{}", field.field);
+        let aria_label = question_field_aria_label(field);
+        let mut column = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.field_label_gap);
+        let prompt = field
+            .prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|prompt| !prompt.is_empty())
+            .map(str::to_owned);
+        if QuestionDraft::is_switch(field) {
+            if let Some(prompt) = prompt.as_deref() {
+                column = column.child(div().min_w_0().child(styled_plain_text(
+                    ElementId::Name(format!("agent-question-prompt-{field_id}").into()),
+                    SharedString::from(prompt.to_owned()),
+                    TypographyRole::Body,
+                    theme.colors.text.primary,
+                    Some(selection),
+                    cx,
+                )));
+            }
+            let panel = cx.weak_entity();
+            let field_key = field.field.clone();
+            let question_id = question_id.clone();
+            let switch = SwitchField::new(
+                ElementId::Name(format!("agent-question-switch-{field_id}").into()),
+                draft.switch(&field.field),
+            )
+            .label(SharedString::from(field.title.clone()))
+            .divider(false)
+            .disabled(expired)
+            .on_change(move |enabled, _, cx| {
+                if let Err(error) = panel.update(cx, |panel, cx| {
+                    let draft = panel
+                        .question_drafts
+                        .entry(question_id.clone())
+                        .or_default();
+                    draft.set_switch(&field_key, *enabled);
+                    cx.notify();
+                }) {
+                    logging::warn!(reason = ?error, "agent panel released before switch");
+                }
+            });
+            column = column.child(switch);
+            if let Some(error) = live_error {
+                column = column.child(question_error_caption(
+                    format!("agent-question-field-error-{field_id}"),
+                    error.clone(),
+                    selection,
+                    cx,
+                ));
+            }
+            return column.into_any_element();
+        }
+        if !multi_step && !field.title.trim().is_empty() {
+            column = column.child(
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        typography(div(), TypographyRole::FieldLabel, size, cx)
+                            .text_color(theme.colors.text.primary)
+                            .child(SharedString::from(field.title.clone())),
+                    )
+                    .when(field.required, |row| {
+                        row.child(
+                            typography(div(), TypographyRole::Caption, size, cx)
+                                .text_color(theme.colors.text.muted)
+                                .child(t!("agent.question.required_mark").into_owned()),
+                        )
+                    }),
+            );
+        }
+        if let Some(prompt) = prompt {
+            column = column.child(div().min_w_0().child(styled_plain_text(
+                ElementId::Name(format!("agent-question-prompt-{field_id}").into()),
+                SharedString::from(prompt),
+                TypographyRole::Body,
+                theme.colors.text.primary,
+                Some(selection),
+                cx,
+            )));
+        }
+        if !field_has_options(field) {
+            let is_multiline = field_is_multiline(field);
+            if is_multiline {
+                if let Some(QuestionInput::Multi(state)) = inputs.get(&field.field) {
+                    column = column.child(
+                        TextareaField::new(state)
+                            .aria_label(aria_label)
+                            .disabled(expired)
+                            .invalid(live_error.is_some())
+                            .min_h(theme.style.space.control_height * 3.),
+                    );
+                }
+            } else if let Some(QuestionInput::Single(state)) = inputs.get(&field.field) {
+                column = column.child(
+                    InputField::new(state)
+                        .aria_label(aria_label)
+                        .disabled(expired)
+                        .invalid(live_error.is_some()),
+                );
+            }
+            if let Some(error) = live_error {
+                column = column.child(question_error_caption(
+                    format!("agent-question-field-error-{field_id}"),
+                    error.clone(),
+                    selection,
+                    cx,
+                ));
+            }
+            return column.into_any_element();
+        }
+        let options = question_options(field);
+        let multi = QuestionDraft::is_multi(field);
+        let image_first = option_layout_is_image_first(&options);
+        let narrow = WindowClass::from_width(window.viewport_size().width) == WindowClass::Compact;
+        let columns = if image_first && !narrow { 2u16 } else { 1u16 };
+        let selected_values = draft.selected_options(&field.field);
+        let custom_key = question_custom_key(&field.field);
+        let custom_text = text_values.get(&custom_key).cloned().unwrap_or_default();
+        let custom_selected = draft.custom_selected(field, &custom_text);
+        let focused_index = draft.focused_option.unwrap_or(0);
+        let scale = window.scale_factor();
+        let mut option_cards = Vec::new();
+        for (option_index, option) in options.iter().enumerate() {
+            let label = question_option_label(option);
+            let selected = selected_values.iter().any(|value| value == &option.value);
+            let effective_selected = if multi { selected } else { selected && !custom_selected };
+            let media_item =
+                option_media_item(&id_text, field_index, &field.field, option_index, option);
+            let has_any_media = option_has_media(option);
+            let media_missing = option.media_missing || (has_any_media && media_item.is_none());
+            let mut card = OptionCard::new(
+                ElementId::Name(
+                    format!("agent-question-option-{id_text}-{}-{option_index}", field.field)
+                        .into(),
+                ),
+                label,
+            )
+            .multiple(multi)
+            .selected(effective_selected)
+            .disabled(expired)
+            .image_first(image_first)
+            .focused(
+                keyboard_focused && active_option_field && focused_index == option_index,
+            );
+            if let Some(description) = option
+                .description
+                .clone()
+                .filter(|description| !description.trim().is_empty())
+            {
+                card = card.description(description);
+            }
+            if option.recommended {
+                card = card.recommended(t!("agent.question.recommended").into_owned());
+            }
+            if let Some(item) = media_item {
+                let request = option_media_request(&item, image_first, scale, cx);
+                let presentation = self
+                    .viewport
+                    .read(cx)
+                    .thumbnails
+                    .read(cx)
+                    .presentation(&request);
+                let frame = MediaFrame::new(
+                    ElementId::Name(
+                        format!(
+                            "agent-question-media-frame-{id_text}-{field_index}-{}-{option_index}",
+                            field.field
+                        )
+                        .into(),
+                    ),
+                    item.source().clone(),
+                )
+                .asset_type(AssetType::Image)
+                .fit(MediaFit::Cover)
+                .fill_container()
+                .presentation(presentation)
+                .corner_radius(theme.style.radius.md)
+                .show_state_icon(false)
+                .show_state_copy(false);
+                card = card.media(frame);
+            } else if media_missing {
+                card = card.media_missing(true);
+            }
+            let panel = cx.weak_entity();
+            let question_id = question_id.clone();
+            let field_clone = field.clone();
+            let inputs_clone = inputs.clone();
+            card = card.on_click(move |_, window, cx| {
+                if let Err(error) = panel.update(cx, |panel, cx| {
+                    panel.activate_question_choice(
+                        &question_id,
+                        &field_clone,
+                        QuestionChoice::Option(option_index),
+                        inputs_clone.as_ref(),
+                        true,
+                        window,
+                        cx,
+                    );
+                }) {
+                    logging::warn!(reason = ?error, "agent panel released before question option");
+                }
+            });
+            let panel = cx.weak_entity();
+            let question_id = question_id.clone();
+            let field_name = field.field.clone();
+            card = card.on_hover_change(move |hovered, _, cx| {
+                if let Err(error) = panel.update(cx, |panel, cx| {
+                    let changed = panel
+                        .question_drafts
+                        .entry(question_id.clone())
+                        .or_default()
+                        .update_hovered(&field_name, option_index, hovered);
+                    if changed {
+                        cx.notify();
+                    }
+                }) {
+                    logging::warn!(reason = ?error, "agent panel released before question hover");
+                }
+            });
+            option_cards.push(card.into_any_element());
+        }
+        let options_container = if image_first && columns > 1 {
+            div()
+                .w_full()
+                .min_w_0()
+                .grid()
+                .grid_cols(columns)
+                .gap(theme.style.space.control_gap)
+                .children(option_cards)
+                .into_any_element()
+        } else {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap)
+                .children(option_cards)
+                .into_any_element()
+        };
+        column = column.child(options_container);
+        if QuestionDraft::custom_allowed(field) {
+            let other_index = options.len();
+            let other_label = t!("agent.question.other").into_owned();
+            let mut other = OptionCard::new(
+                ElementId::Name(
+                    format!("agent-question-option-{id_text}-{}-other", field.field).into(),
+                ),
+                SharedString::from(other_label.clone()),
+            )
+            .multiple(multi)
+            .leading_icon(Icon::new(concept(Concept::Edit)))
+            .selected(custom_selected)
+            .disabled(expired)
+            .focused(
+                keyboard_focused && active_option_field && focused_index == other_index,
+            );
+            if custom_selected
+                && let Some(QuestionInput::Single(state)) = inputs.get(&custom_key)
+            {
+                let input = InputField::new(state)
+                    .aria_label(SharedString::from(other_label.clone()))
+                    .disabled(expired)
+                    .invalid(live_error.is_some());
+                let opacity = reveal_opacity(
+                    ElementId::Name(
+                        format!("agent-question-other-reveal-{id_text}-{}", field.field).into(),
+                    ),
+                    window,
+                    cx,
+                );
+                other = other.child(div().w_full().min_w_0().opacity(opacity).child(input));
+            }
+            let panel = cx.weak_entity();
+            let question_id = question_id.clone();
+            let field_clone = field.clone();
+            let inputs_clone = inputs.clone();
+            other = other.on_click(move |_, window, cx| {
+                if let Err(error) = panel.update(cx, |panel, cx| {
+                    panel.activate_question_choice(
+                        &question_id,
+                        &field_clone,
+                        QuestionChoice::Other,
+                        inputs_clone.as_ref(),
+                        true,
+                        window,
+                        cx,
+                    );
+                }) {
+                    logging::warn!(reason = ?error, "agent panel released before question option");
+                }
+            });
+            let panel = cx.weak_entity();
+            let question_id = question_id.clone();
+            let field_name = field.field.clone();
+            other = other.on_hover_change(move |hovered, _, cx| {
+                if let Err(error) = panel.update(cx, |panel, cx| {
+                    let changed = panel
+                        .question_drafts
+                        .entry(question_id.clone())
+                        .or_default()
+                        .update_hovered(&field_name, other_index, hovered);
+                    if changed {
+                        cx.notify();
+                    }
+                }) {
+                    logging::warn!(reason = ?error, "agent panel released before question hover");
+                }
+            });
+            column = column.child(other);
+        }
+        if let Some(error) = live_error {
+            column = column.child(question_error_caption(
+                format!("agent-question-field-error-{field_id}"),
+                error.clone(),
+                selection,
+                cx,
+            ));
+        }
+        if is_note_field(field) {
+            let note_key = question_note_key(&field.field);
+            let note_visible = draft.note_open(&field.field)
+                || text_values
+                    .get(&note_key)
+                    .is_some_and(|value| !value.trim().is_empty());
+            if note_visible {
+                if let Some(QuestionInput::Single(state)) = inputs.get(&note_key) {
+                    let input = InputField::new(state)
+                        .aria_label(t!("agent.question.note_placeholder").into_owned())
+                        .disabled(expired);
+                    let opacity = reveal_opacity(
+                        ElementId::Name(
+                            format!("agent-question-note-reveal-{id_text}-{}", field.field)
+                                .into(),
+                        ),
+                        window,
+                        cx,
+                    );
+                    column =
+                        column.child(div().w_full().min_w_0().opacity(opacity).child(input));
+                }
+            } else {
+                let panel = cx.weak_entity();
+                let question_id = question_id.clone();
+                let field_name = field.field.clone();
+                let inputs_clone = inputs.clone();
+                column = column.child(
+                    action_button_sized(
+                        ElementId::Name(
+                            format!("agent-question-note-add-{id_text}-{}", field.field).into(),
+                        ),
+                        !expired,
+                        Size::Small,
+                        cx,
+                    )
+                    .ghost()
+                    .label(t!("agent.question.add_note").into_owned())
+                    .on_click(move |_, window, cx| {
+                        if let Err(error) = panel.update(cx, |panel, cx| {
+                            panel.toggle_question_note(
+                                &question_id,
+                                &field_name,
+                                inputs_clone.as_ref(),
+                                window,
+                                cx,
+                            );
+                        }) {
+                            logging::warn!(
+                                reason = ?error,
+                                "agent panel released before question note"
+                            );
+                        }
+                    }),
+                );
+            }
+        }
+        let hovered_index = draft
+            .hovered_option
+            .as_ref()
+            .filter(|(hovered_field, _)| hovered_field == &field.field)
+            .map(|(_, index)| *index);
+        let preview_indices = if custom_selected {
+            Vec::new()
+        } else {
+            options
+                .iter()
+                .enumerate()
+                .filter(|(_, option)| {
+                    selected_values
+                        .iter()
+                        .any(|value| value == &option.value)
+                })
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>()
+        };
+        let active_preview = preview_indices
+            .iter()
+            .find_map(|index| option_preview(&options, *index))
+            .or_else(|| {
+                if active_option_field {
+                    draft
+                        .focused_option
+                        .or_else(|| keyboard_focused.then_some(0))
+                        .and_then(|index| option_preview(&options, index))
+                } else {
+                    None
+                }
+            })
+            .or_else(|| hovered_index.and_then(|index| option_preview(&options, index)));
+        if let Some((preview_index, preview_source)) = active_preview {
+            let option_label = question_option_label(&options[preview_index]);
+            let preview_key = format!("{}:{preview_index}", field.field);
+            let expanded = draft.preview_expanded.as_deref() == Some(preview_key.as_str());
+            let needs_clip = preview_needs_clip(preview_source);
+            let max_height = theme.style.space.control_height * 5.;
+            let source: Arc<str> = Arc::from(preview_source);
+            let markdown = render_markdown_block(
+                ElementId::Name(
+                    format!(
+                        "agent-question-preview-md-{id_text}-{}-{preview_index}",
+                        field.field
+                    )
+                    .into(),
+                ),
+                &source,
+                false,
+                cx,
+            );
+            let body = div()
+                .w_full()
+                .min_w_0()
+                .when(!expanded && needs_clip, |body| {
+                    body.max_h(max_height).overflow_hidden()
+                })
+                .child(markdown);
+            let mut preview_surface = Surface::new()
+                .variant(SurfaceVariant::Inset)
+                .w_full()
+                .min_w_0()
+                .padding(theme.style.space.control_gap)
+                .gap(theme.style.space.control_gap)
+                .child(
+                    typography(div().min_w_0(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.text.secondary)
+                        .child(
+                            t!("agent.question.preview_caption", option = option_label)
+                                .into_owned(),
+                        ),
+                )
+                .child(body);
+            if needs_clip {
+                let panel = cx.weak_entity();
+                let question_id = question_id.clone();
+                let preview_key = preview_key.clone();
+                preview_surface = preview_surface.child(
+                    action_button_sized(
+                        ElementId::Name(
+                            format!(
+                                "agent-question-preview-toggle-{id_text}-{}-{preview_index}",
+                                field.field
+                            )
+                            .into(),
+                        ),
+                        !expired,
+                        Size::Small,
+                        cx,
+                    )
+                    .ghost()
+                    .label(if expanded {
+                        t!("agent.tool.show_less").into_owned()
+                    } else {
+                        t!("agent.tool.show_more").into_owned()
+                    })
+                    .on_click(move |_, _, cx| {
+                        if let Err(error) = panel.update(cx, |panel, cx| {
+                            let draft = panel
+                                .question_drafts
+                                .entry(question_id.clone())
+                                .or_default();
+                            if expanded {
+                                draft.preview_expanded = None;
+                            } else {
+                                draft.preview_expanded = Some(preview_key.clone());
+                            }
+                            cx.notify();
+                        }) {
+                            logging::warn!(
+                                reason = ?error,
+                                "agent panel released before preview toggle"
+                            );
+                        }
+                    }),
+                );
+            }
+            let opacity = reveal_opacity(
+                ElementId::Name(
+                    format!(
+                        "agent-question-preview-reveal-{id_text}-{}-{preview_index}",
+                        field.field
+                    )
+                    .into(),
+                ),
+                window,
+                cx,
+            );
+            column = column.child(div().w_full().min_w_0().opacity(opacity).child(preview_surface));
+        }
+        column.into_any_element()
+    }
+
+    fn navigate_question_step(
+        &mut self,
+        question_id: &app::QuestionId,
+        request: &app::QuestionRequest,
+        target_step: usize,
+        inputs: &HashMap<String, QuestionInput>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_multi_step_question(request) {
+            return;
+        }
+        let count = request.fields.len();
+        let target_step = target_step.min(count.saturating_sub(1));
+        let field = &request.fields[target_step];
+        let first_option = QuestionDraft::first_option_index(field);
+        let focus_handle = self.question_focuses.get(question_id).cloned();
+        {
+            let draft = self.question_drafts.entry(question_id.clone()).or_default();
+            draft.step = target_step;
+            draft.focused_option = first_option;
+            draft.hovered_option = None;
+            draft.preview_expanded = None;
+        }
+        if first_option.is_some() {
+            if let Some(handle) = focus_handle {
+                handle.focus(window, cx);
+            }
+        } else {
+            let key = field.field.clone();
+            focus_question_input(inputs, &key, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn activate_question_choice(
+        &mut self,
+        question_id: &app::QuestionId,
+        field: &app::QuestionField,
+        choice: QuestionChoice,
+        inputs: &HashMap<String, QuestionInput>,
+        move_focus_to_input: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let multi = QuestionDraft::is_multi(field);
+        let options = question_options(field);
+        let custom_key = question_custom_key(&field.field);
+        let focus_handle = self.question_focuses.get(question_id).cloned();
+        match choice {
+            QuestionChoice::Option(index) => {
+                let Some(option) = options.get(index) else {
+                    return;
+                };
+                let value = option.value.clone();
+                {
+                    let draft = self.question_drafts.entry(question_id.clone()).or_default();
+                    draft.select(field, &value);
+                    draft.focused_option = Some(index);
+                    draft.hovered_option = None;
+                    draft.error = None;
+                }
+                if !multi && QuestionDraft::custom_allowed(field) {
+                    clear_question_input(inputs, &custom_key, window, cx);
+                }
+                if let Some(handle) = focus_handle {
+                    handle.focus(window, cx);
+                }
+            }
+            QuestionChoice::Other => {
+                let now_selected;
+                {
+                    let draft = self.question_drafts.entry(question_id.clone()).or_default();
+                    now_selected = draft.activate_custom(field);
+                    draft.focused_option = Some(options.len());
+                    draft.hovered_option = None;
+                    draft.error = None;
+                }
+                if now_selected {
+                    if move_focus_to_input {
+                        focus_question_input(inputs, &custom_key, window, cx);
+                    } else if let Some(handle) = focus_handle {
+                        handle.focus(window, cx);
+                    }
+                } else {
+                    clear_question_input(inputs, &custom_key, window, cx);
+                    if let Some(handle) = focus_handle {
+                        handle.focus(window, cx);
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn toggle_question_note(
+        &mut self,
+        question_id: &app::QuestionId,
+        field: &str,
+        inputs: &HashMap<String, QuestionInput>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.question_drafts
+            .entry(question_id.clone())
+            .or_default()
+            .reveal_note(field);
+        let key = question_note_key(field);
+        focus_question_input(inputs, &key, window, cx);
+        cx.notify();
+    }
+
+    fn advance_or_submit_question(
+        &mut self,
+        question: &app::PendingQuestion,
+        inputs: &HashMap<String, QuestionInput>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let request = question.request();
+        if is_multi_step_question(request) {
+            let current = self
+                .question_drafts
+                .get(question.id())
+                .map(|draft| draft.step)
+                .unwrap_or(0)
+                .min(request.fields.len().saturating_sub(1));
+            if current + 1 < request.fields.len() {
+                self.navigate_question_step(
+                    question.id(),
+                    request,
+                    current + 1,
+                    inputs,
+                    window,
+                    cx,
+                );
+                return;
+            }
+        }
+        let text_values = read_question_text_values(inputs, cx);
+        self.submit_question(question.clone(), text_values, inputs, window, cx);
+    }
+
+    fn handle_question_key(
+        &mut self,
+        question: &app::PendingQuestion,
+        inputs: &HashMap<String, QuestionInput>,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let request = question.request();
+        let question_id = question.id();
+        let key = event.keystroke.key.as_str();
+        let modifiers = event.keystroke.modifiers;
+        if self.question_answers.expired(question_id) {
+            return false;
+        }
+        if modifiers.secondary(cx) && !modifiers.alt && key == "enter" {
+            self.advance_or_submit_question(question, inputs, window, cx);
+            return true;
+        }
+        let Some(focus_handle) = self.question_focuses.get(question_id).cloned() else {
+            return false;
+        };
+        if !focus_handle.is_focused(window) {
+            return false;
+        }
+        if modifiers.secondary(cx) {
+            return false;
+        }
+        let multi_step = is_multi_step_question(request);
+        let current_step = if multi_step {
+            self.question_drafts
+                .get(question_id)
+                .map(|draft| draft.step)
+                .unwrap_or(0)
+                .min(request.fields.len().saturating_sub(1))
+        } else {
+            0
+        };
+        if modifiers.alt && matches!(key, "left" | "right") && !modifiers.shift {
+            if !multi_step {
+                return false;
+            }
+            let target = if key == "left" {
+                current_step.saturating_sub(1)
+            } else {
+                (current_step + 1).min(request.fields.len().saturating_sub(1))
+            };
+            self.navigate_question_step(question_id, request, target, inputs, window, cx);
+            return true;
+        }
+        if key == "enter" && !modifiers.modified() {
+            self.advance_or_submit_question(question, inputs, window, cx);
+            return true;
+        }
+        let active_field_index = if multi_step {
+            request
+                .fields
+                .get(current_step)
+                .filter(|field| field_has_options(field) || QuestionDraft::custom_allowed(field))
+                .map(|_| current_step)
+        } else {
+            request
+                .fields
+                .iter()
+                .position(|field| field_has_options(field) || QuestionDraft::custom_allowed(field))
+        };
+        let Some(field_index) = active_field_index else {
+            return false;
+        };
+        let field = &request.fields[field_index];
+        let options = question_options(field);
+        let row_count = options.len() + usize::from(QuestionDraft::custom_allowed(field));
+        if row_count == 0 {
+            return false;
+        }
+        let current_index = self
+            .question_drafts
+            .get(question_id)
+            .and_then(|draft| draft.focused_option)
+            .unwrap_or(0)
+            .min(row_count.saturating_sub(1));
+        match key {
+            "up" | "down" if !modifiers.modified() => {
+                let next = if key == "up" {
+                    (current_index + row_count - 1) % row_count
+                } else {
+                    (current_index + 1) % row_count
+                };
+                let draft = self.question_drafts.entry(question_id.clone()).or_default();
+                draft.focused_option = Some(next);
+                cx.notify();
+                true
+            }
+            "space" if !modifiers.modified() => {
+                let choice = if current_index < options.len() {
+                    QuestionChoice::Option(current_index)
+                } else {
+                    QuestionChoice::Other
+                };
+                self.activate_question_choice(
+                    question_id, field, choice, inputs, true, window, cx,
+                );
+                true
+            }
+            _ if !modifiers.modified()
+                && key.chars().count() == 1
+                && key.chars().next().is_some_and(|ch| ch.is_ascii_digit()) =>
+            {
+                let Some(digit) = key.chars().next().and_then(|ch| ch.to_digit(10)) else {
+                    return false;
+                };
+                if digit == 0 {
+                    return false;
+                }
+                let index = (digit as usize).saturating_sub(1);
+                if index >= options.len() {
+                    return false;
+                }
+                self.activate_question_choice(
+                    question_id,
+                    field,
+                    QuestionChoice::Option(index),
+                    inputs,
+                    true,
+                    window,
+                    cx,
+                );
+                true
+            }
+            _ => false,
+        }
     }
 
     fn submit_question(
         &mut self,
         question: app::PendingQuestion,
         text_values: HashMap<String, String>,
+        inputs: &HashMap<String, QuestionInput>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let id = question.id().clone();
+        let request = question.request().clone();
         let mut draft = self.question_drafts.get(&id).cloned().unwrap_or_default();
-        let answer = match draft.answer(question.request(), &text_values) {
+        let answer = match draft.build_answer(&request, &text_values) {
             Ok(answer) => answer,
-            Err(message) => {
-                draft.error = Some(message);
-                self.question_drafts.insert(id, draft);
+            Err(errors) => {
+                let first_field = errors.first().map(|error| error.field.clone());
+                let mut messages = HashMap::new();
+                for error in &errors {
+                    messages.insert(error.field.clone(), error.message.clone());
+                }
+                let error_step = first_field
+                    .as_deref()
+                    .and_then(|field| {
+                        request
+                            .fields
+                            .iter()
+                            .position(|question_field| question_field.field == field)
+                    });
+                let mut focus_key = None;
+                let mut focus_card = false;
+                if is_multi_step_question(&request) && !request.fields.is_empty() {
+                    let step = error_step
+                        .unwrap_or(draft.step)
+                        .min(request.fields.len().saturating_sub(1));
+                    draft.step = step;
+                    draft.focused_option =
+                        QuestionDraft::first_option_index(&request.fields[step]);
+                    draft.hovered_option = None;
+                    draft.preview_expanded = None;
+                }
+                let target_field = error_step
+                    .and_then(|index| request.fields.get(index))
+                    .or_else(|| request.fields.get(draft.step));
+                if let Some(field) = target_field {
+                    let field_error = first_field
+                        .as_deref()
+                        .is_some_and(|field| field == field.field);
+                    if field_error {
+                        draft.focused_option = QuestionDraft::first_option_index(field);
+                        if field_has_options(field) {
+                            let custom_text = text_values
+                                .get(&question_custom_key(&field.field))
+                                .map(String::as_str)
+                                .unwrap_or_default();
+                            if QuestionDraft::custom_allowed(field)
+                                && draft.custom_selected(field, custom_text)
+                            {
+                                focus_key = Some(question_custom_key(&field.field));
+                            } else {
+                                focus_card = true;
+                            }
+                        } else {
+                            focus_key = Some(field.field.clone());
+                        }
+                    }
+                } else if first_field.as_deref() == Some(QUESTION_FREE_TEXT_FIELD) {
+                    focus_key = Some(QUESTION_FREE_TEXT_FIELD.to_owned());
+                }
+                draft.field_errors = messages;
+                draft.error = None;
+                self.question_drafts.insert(id.clone(), draft);
+                let focus_handle = self.question_focuses.get(&id).cloned();
+                if let Some(key) = focus_key {
+                    focus_question_input(inputs, &key, window, cx);
+                } else if focus_card && let Some(handle) = focus_handle {
+                    handle.focus(window, cx);
+                }
                 cx.notify();
                 return;
             }
         };
         draft.error = None;
+        draft.field_errors.clear();
         self.question_drafts.insert(id.clone(), draft);
         if !self.question_answers.begin(&id) {
             return;
@@ -5597,6 +7296,7 @@ impl Render for TranscriptViewportView {
 
         let interest_transcript = self.transcript.clone();
         let interest_cache = self.thumbnails.clone();
+        let interest_panel = self.panel.clone();
         let last_image_state = self.last_image_state.clone();
         v_flex()
             .relative()
@@ -5616,12 +7316,30 @@ impl Render for TranscriptViewportView {
             .on_children_prepainted(move |_, window, cx| {
                 let model = interest_transcript.read(cx);
                 let scale = window.scale_factor();
-                let key = (model.image_generation(), scale.to_bits());
+                let panel = interest_panel.upgrade();
+                let question_key = panel.as_ref().map_or(0, |panel| {
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    for question in panel.read(cx).visible_questions() {
+                        question.id().to_string().hash(&mut hasher);
+                        for field in &question.request().fields {
+                            for option in &field.options {
+                                option.media.hash(&mut hasher);
+                                option.media_path.hash(&mut hasher);
+                                option.media_missing.hash(&mut hasher);
+                            }
+                        }
+                    }
+                    hasher.finish()
+                });
+                let key = (model.image_generation(), scale.to_bits(), question_key);
                 if last_image_state.get() == key {
                     return;
                 }
                 last_image_state.set(key);
-                let requests = image_requests(model, scale);
+                let mut requests = image_requests(model, scale);
+                if let Some(panel) = panel.as_ref() {
+                    requests.extend(question_media_requests(panel.read(cx), scale, cx));
+                }
                 let cache = interest_cache.clone();
                 window.defer(cx, move |window, cx| {
                     cache.update(cx, |cache, cx| {
@@ -8089,8 +9807,14 @@ mod tests {
                 field: "decision".to_owned(),
                 title: "Decision".to_owned(),
                 field_type: "radio".to_owned(),
-                options: vec!["approve".to_owned(), "reject".to_owned()],
+                options: vec![
+                    app::QuestionOption::new("approve", ""),
+                    app::QuestionOption::new("reject", ""),
+                ],
                 required: true,
+                prompt: None,
+                allow_custom: false,
+                placeholder: None,
             },
             app::QuestionField {
                 field: "feedback".to_owned(),
@@ -8098,6 +9822,9 @@ mod tests {
                 field_type: "textarea".to_owned(),
                 options: Vec::new(),
                 required: false,
+                prompt: None,
+                allow_custom: false,
+                placeholder: None,
             },
         ]);
         let mut draft = QuestionDraft::default();
@@ -8129,8 +9856,14 @@ mod tests {
                 field: "tags".to_owned(),
                 title: "Tags".to_owned(),
                 field_type: "checkbox".to_owned(),
-                options: vec!["a".to_owned(), "b".to_owned()],
+                options: vec![
+                    app::QuestionOption::new("a", "a"),
+                    app::QuestionOption::new("b", "b"),
+                ],
                 required: true,
+                prompt: None,
+                allow_custom: false,
+                placeholder: None,
             },
             app::QuestionField {
                 field: "notify".to_owned(),
@@ -8138,6 +9871,9 @@ mod tests {
                 field_type: "switch".to_owned(),
                 options: Vec::new(),
                 required: false,
+                prompt: None,
+                allow_custom: false,
+                placeholder: None,
             },
             app::QuestionField {
                 field: "count".to_owned(),
@@ -8145,6 +9881,9 @@ mod tests {
                 field_type: "inputNumber".to_owned(),
                 options: Vec::new(),
                 required: true,
+                prompt: None,
+                allow_custom: false,
+                placeholder: None,
             },
             app::QuestionField {
                 field: "note".to_owned(),
@@ -8152,6 +9891,9 @@ mod tests {
                 field_type: "input".to_owned(),
                 options: Vec::new(),
                 required: false,
+                prompt: None,
+                allow_custom: false,
+                placeholder: None,
             },
         ]);
         let mut draft = QuestionDraft::default();
@@ -8168,6 +9910,93 @@ mod tests {
         assert!(!answer.values.contains_key("note"));
         texts.insert("count".to_owned(), "three".to_owned());
         assert!(draft.answer(&request, &texts).is_err());
+    }
+
+    #[test]
+    fn question_draft_builds_custom_note_confirm_and_multi_answers() {
+        let request = app::QuestionRequest::new(
+            app::RunId::new(),
+            app::SessionHandle::for_snapshot(),
+            "Structured",
+            "Choose the look",
+        )
+        .with_fields(vec![
+            app::QuestionField {
+                field: "look".to_owned(),
+                title: "Look".to_owned(),
+                field_type: "radio".to_owned(),
+                options: vec![
+                    app::QuestionOption::new("rain_coat", "Rain coat"),
+                    app::QuestionOption::new("robe", "Robe"),
+                ],
+                required: true,
+                prompt: Some("Which look?".to_owned()),
+                allow_custom: true,
+                placeholder: None,
+            },
+            app::QuestionField {
+                field: "details".to_owned(),
+                title: "Details".to_owned(),
+                field_type: "checkbox".to_owned(),
+                options: vec![
+                    app::QuestionOption::new("lantern", "Lantern"),
+                    app::QuestionOption::new("puddles", "Puddles"),
+                ],
+                required: false,
+                prompt: Some("Which details?".to_owned()),
+                allow_custom: true,
+                placeholder: None,
+            },
+            app::QuestionField {
+                field: "confirm".to_owned(),
+                title: "Confirm".to_owned(),
+                field_type: "confirm".to_owned(),
+                options: vec![
+                    app::QuestionOption::new("yes", ""),
+                    app::QuestionOption::new("no", ""),
+                ],
+                required: false,
+                prompt: Some("Proceed?".to_owned()),
+                allow_custom: false,
+                placeholder: None,
+            },
+        ]);
+        let mut texts = std::collections::HashMap::new();
+        texts.insert("look.custom".to_owned(), "Silk hood".to_owned());
+        texts.insert("look.note".to_owned(), "  Keep the collar  ".to_owned());
+        texts.insert("details.custom".to_owned(), "Fog".to_owned());
+        texts.insert("confirm.note".to_owned(), String::new());
+        let draft = QuestionDraft::default();
+        let answer = draft.answer(&request, &texts).expect("custom answer");
+        assert!(!answer.values.contains_key("look"));
+        assert_eq!(answer.values["look.custom"], serde_json::json!("Silk hood"));
+        assert_eq!(answer.values["look.note"], serde_json::json!("Keep the collar"));
+        assert_eq!(answer.values["details.custom"], serde_json::json!("Fog"));
+        assert!(!answer.values.contains_key("confirm"));
+        assert!(!answer.values.contains_key("confirm.note"));
+
+        let empty_texts = std::collections::HashMap::new();
+        let mut draft = QuestionDraft::default();
+        assert!(draft.answer(&request, &empty_texts).is_err());
+        draft.activate_custom(&request.fields[0]);
+        assert!(draft.answer(&request, &empty_texts).is_err());
+        draft.select(&request.fields[0], "robe");
+        let answer = draft.answer(&request, &empty_texts).expect("regular answer");
+        assert_eq!(answer.values["look"], serde_json::json!("robe"));
+        assert!(!answer.values.contains_key("look.custom"));
+        assert!(draft.custom_selected.is_empty());
+
+        let mut multi_texts = std::collections::HashMap::new();
+        multi_texts.insert("details.custom".to_owned(), "Fog".to_owned());
+        draft.select(&request.fields[1], "lantern");
+        draft.activate_custom(&request.fields[1]);
+        let answer = draft.answer(&request, &multi_texts).expect("multi answer");
+        assert_eq!(answer.values["details"], serde_json::json!(["lantern"]));
+        assert_eq!(answer.values["details.custom"], serde_json::json!("Fog"));
+
+        draft.select(&request.fields[2], "yes");
+        let answer = draft.answer(&request, &multi_texts).expect("confirm answer");
+        assert_eq!(answer.values["confirm"], serde_json::json!("yes"));
     }
 
     #[test]
@@ -8224,6 +10053,46 @@ mod tests {
         assert!(!answers.answered(&id));
         assert!(answers.expired(&id));
         assert!(!answers.begin(&id));
+    }
+
+    #[gpui_kit::test]
+    fn question_card_number_keys_select_options(cx: &mut TestAppContext) {
+        let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        wait_for_current_session(&runtime, window, &panel);
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.snapshot_seed_structured_question(window, cx);
+            });
+        });
+        let question_id = app::QuestionId::from_host("snapshot-question-1");
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let focus = panel
+                .read(cx)
+                .question_focuses
+                .get(&question_id)
+                .cloned()
+                .expect("question focus handle");
+            window.focus(&focus, cx);
+            window.press("2", cx);
+        });
+        let draft = window.update(|_, cx| {
+            panel
+                .read(cx)
+                .question_drafts
+                .get(&question_id)
+                .cloned()
+                .expect("question draft")
+        });
+        assert_eq!(draft.values.get("look"), Some(&serde_json::json!("cyan_robe")));
+        assert_eq!(draft.focused_option, Some(1));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
     #[gpui_kit::test]
