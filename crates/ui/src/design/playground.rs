@@ -1773,13 +1773,23 @@ impl ComponentGalleryView {
                             )
                             .child(
                                 ReferenceChip::new(
+                                    "demo-reference-chip-warning",
+                                    "shared-shot",
+                                    "Found on several canvases: a, b",
+                                    ReferenceCategory::Unknown,
+                                )
+                                .warning(true)
+                                .preview("Found on several canvases: a, b"),
+                            )
+                            .child(
+                                ReferenceChip::new(
                                     "demo-reference-chip-invalid",
                                     "missing",
                                     "Invalid reference: missing",
                                     ReferenceCategory::Unknown,
                                 )
                                 .invalid(true)
-                                .preview("Invalid reference: missing"),
+                                .preview("Reference not found: missing"),
                             ),
                     )
                     .into_any_element()

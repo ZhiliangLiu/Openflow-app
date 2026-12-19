@@ -17,9 +17,9 @@ use gpui_kit::{
     TextStyle, UniformListScrollHandle, Window, div, uniform_list,
 };
 use project_model::{
-    CompletionItem, CompletionQuery, EntityKind, SearchForms, SearchMatcher, SearchQuery,
-    SemanticSnapshot, SelectorLabel, SelectorValue, SymbolCategory, SymbolScope, Target,
-    resolve, resolve_in_scope,
+    CompletionItem, CompletionQuery, EntityKind, ResolvedTarget, SearchForms, SearchMatcher,
+    SearchQuery, SemanticSnapshot, SelectorLabel, SelectorValue, SymbolCategory, SymbolId,
+    SymbolScope, Target, resolve_in_scope,
 };
 use rich_text::{
     ReferenceCatalog, ReferenceCategory, ReferenceDisplay, ReferenceDisposition, ReferenceSpan,
@@ -2368,6 +2368,7 @@ pub struct ReferenceChip {
     preview: Option<SharedString>,
     category: ReferenceCategory,
     invalid: bool,
+    warning: bool,
     on_click: Option<Rc<ChipClick>>,
 }
 
@@ -2387,6 +2388,7 @@ impl ReferenceChip {
             preview: None,
             category,
             invalid: false,
+            warning: false,
             on_click: None,
         }
     }
@@ -2401,19 +2403,33 @@ impl ReferenceChip {
         self
     }
 
+    pub fn warning(mut self, warning: bool) -> Self {
+        self.warning = warning;
+        self
+    }
+
     fn effective_accessibility_label(&self) -> SharedString {
-        if self.invalid && self.accessibility_label.is_empty() {
+        if !self.accessibility_label.is_empty() {
+            self.accessibility_label.clone()
+        } else if self.invalid {
             SharedString::from(invalid_reference_label(&self.label))
+        } else if self.warning {
+            self.label.clone()
         } else {
             self.accessibility_label.clone()
         }
     }
 
     fn effective_preview(&self) -> Option<SharedString> {
-        self.preview.clone().or_else(|| {
+        let preview = self.preview.clone().or_else(|| {
             self.invalid
                 .then(|| SharedString::from(invalid_reference_label(&self.label)))
-        })
+        })?;
+        if self.label.is_empty() || preview.contains(self.label.as_ref()) {
+            Some(preview)
+        } else {
+            Some(SharedString::from(format!("{} · {}", self.label, preview)))
+        }
     }
 
     pub fn on_click(
@@ -2431,37 +2447,65 @@ impl RenderOnce for ReferenceChip {
         let size = theme.style.default_size;
         let icon = if self.invalid {
             super::icons::status(StatusTone::Danger)
+        } else if self.warning {
+            super::icons::status(StatusTone::Warning)
         } else {
             concept(reference_concept(self.category))
         };
-        let icon_color = self.invalid.then_some(theme.colors.status.danger);
+        let icon_color = if self.invalid {
+            Some(theme.colors.status.danger)
+        } else if self.warning {
+            Some(theme.colors.status.warning)
+        } else {
+            None
+        };
         let label_color = if self.invalid {
             theme.colors.status.danger
+        } else if self.warning {
+            theme.colors.status.warning
         } else {
             theme.colors.text.secondary
         };
         let accessibility_label = self.effective_accessibility_label();
         let preview = self.effective_preview();
-        let chip = Tag::new().outline().with_size(Size::Small).child(
-            h_flex()
-                .items_center()
-                .gap(theme.style.space.control_gap)
-                .child(
-                    Icon::new(icon)
-                        .with_size(Size::XSmall)
-                        .when_some(icon_color, |icon, color| icon.text_color(color)),
-                )
-                .child(
-                    typography(div(), TypographyRole::Caption, size, cx)
+        let chip = Tag::new()
+            .outline()
+            .with_size(Size::Small)
+            .min_w_0()
+            .max_w_full()
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .min_w_0()
+                    .child(
+                        Icon::new(icon)
+                            .with_size(Size::XSmall)
+                            .flex_shrink_0()
+                            .when_some(icon_color, |icon, color| icon.text_color(color)),
+                    )
+                    .child(
+                        typography(
+                            div()
+                                .min_w(theme.style.space.control_height)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis_middle(),
+                            TypographyRole::Caption,
+                            size,
+                            cx,
+                        )
                         .text_color(label_color)
                         .child(self.label),
-                ),
-        );
+                    ),
+            );
         let interactive = self.on_click.clone();
         let clickable = interactive.is_some();
         div()
             .id(self.id)
             .test_support()
+            .flex_shrink_0()
+            .max_w_full()
             .role(if clickable { Role::Button } else { Role::Label })
             .aria_label(accessibility_label)
             .when(clickable, |element| element.tab_index(0))
@@ -2501,7 +2545,7 @@ pub fn diagnostic_key(code: &str) -> String {
     format!("semantic_diagnostics.project_model.{bare}")
 }
 
-fn localized_list_separator() -> &'static str {
+pub(crate) fn localized_list_separator() -> &'static str {
     if rust_i18n::locale().starts_with("zh") {
         "、"
     } else {
@@ -2652,95 +2696,213 @@ pub fn reference_source_address(source: &str) -> Option<&str> {
         .and_then(|rest| rest.strip_suffix('}'))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReferenceChipState {
+    CurrentCanvas,
+    OtherCanvas(SymbolId),
+    Ambiguous(Vec<SymbolId>),
+    Missing,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReferenceChipResolution {
+    label: String,
+    accessibility_label: String,
+    preview: Option<String>,
+    category: ReferenceCategory,
+    state: ReferenceChipState,
+    locate_scope: SymbolScope,
+}
+
+impl ReferenceChipResolution {
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub fn accessibility_label(&self) -> &str {
+        &self.accessibility_label
+    }
+
+    pub fn preview(&self) -> Option<&str> {
+        self.preview.as_deref()
+    }
+
+    pub fn category(&self) -> ReferenceCategory {
+        self.category
+    }
+
+    pub fn state(&self) -> &ReferenceChipState {
+        &self.state
+    }
+
+    pub fn locate_scope(&self) -> &SymbolScope {
+        &self.locate_scope
+    }
+}
+
 pub fn reference_preview(
     snapshot: &project_model::SemanticSnapshot,
+    scope: &SymbolScope,
     source: &str,
 ) -> Option<String> {
-    let address = reference_source_address(source)?;
-    let target = Target::parse(address).ok()?;
-    let resolved = resolve(snapshot, &target).ok()?;
-    Some(
-        resolved
-            .summary()
-            .or_else(|| resolved.description())
-            .unwrap_or_else(|| resolved.address())
-            .to_owned(),
-    )
-}
-
-type ReferenceClick = dyn Fn(&str, &mut Window, &mut App);
-
-pub fn reference_chips(
-    id_prefix: &str,
-    sources: &[String],
-    snapshot: Option<&project_model::SemanticSnapshot>,
-    on_click: Option<Rc<ReferenceClick>>,
-) -> Option<AnyElement> {
-    if sources.is_empty() {
-        return None;
+    let resolution = resolve_reference_chip_internal(snapshot, scope, source, None);
+    if let ReferenceChipState::Missing = &resolution.state {
+        None
+    } else {
+        resolution.preview
     }
-    let mut occurrences: HashMap<&str, usize> = HashMap::new();
-    let chips = sources.iter().map(|source| {
-        let address = reference_source_address(source).unwrap_or(source);
-        let resolved = snapshot.and_then(|snapshot| chip_display(snapshot, source));
-        let label = resolved
-            .as_ref()
-            .map(|resolved| resolved.name.clone())
-            .unwrap_or_else(|| address.to_owned());
-        let category = resolved
-            .as_ref()
-            .map(|resolved| resolved.category)
-            .unwrap_or(ReferenceCategory::Unknown);
-        let occurrence = occurrences.entry(address).or_default();
-        *occurrence += 1;
-        let identifier = if *occurrence == 1 {
-            format!("{id_prefix}-{address}")
-        } else {
-            format!("{id_prefix}-{address}-{occurrence}")
-        };
-        let invalid = snapshot.is_some() && resolved.is_none();
-        let preview = snapshot
-            .and_then(|snapshot| reference_preview(snapshot, source))
-            .or_else(|| invalid.then(|| invalid_reference_label(address)));
-        let chip = ReferenceChip::new(
-            ElementId::Name(identifier.into()),
-            label,
-            resolved
-                .as_ref()
-                .map(|resolved| resolved.accessibility.clone())
-                .unwrap_or_else(|| invalid_reference_label(address)),
-            category,
-        )
-        .invalid(invalid)
-        .when_some(preview, |chip, preview| chip.preview(preview));
-        match on_click.clone() {
-            Some(handler) => {
-                let address = address.to_owned();
-                chip.on_click(move |_, window, cx| (handler.as_ref())(&address, window, cx))
-                    .into_any_element()
-            }
-            None => chip.into_any_element(),
+}
+
+pub fn resolve_reference_chip(
+    snapshot: &project_model::SemanticSnapshot,
+    scope: &SymbolScope,
+    source: &str,
+) -> ReferenceChipResolution {
+    resolve_reference_chip_internal(snapshot, scope, source, None)
+}
+
+pub(crate) fn reference_canvas_candidates(
+    snapshot: &project_model::SemanticSnapshot,
+    source: &str,
+) -> Vec<SymbolId> {
+    let Some(address) = reference_source_address(source) else {
+        return Vec::new();
+    };
+    let Ok(target) = Target::parse(address) else {
+        return Vec::new();
+    };
+    if !target.members().is_empty() {
+        return Vec::new();
+    }
+    let Some(root) = target.root() else {
+        return Vec::new();
+    };
+    let mut canvases = BTreeSet::new();
+    for row in snapshot.symbols() {
+        if row.root() != root {
+            continue;
         }
-    });
-    Some(
-        h_flex()
-            .flex_wrap()
-            .gap_1()
-            .children(chips)
-            .into_any_element(),
+        let SymbolScope::Canvas(canvas) = row.scope() else {
+            continue;
+        };
+        if !matches!(
+            row.category(),
+            SymbolCategory::GenerationNode | SymbolCategory::TimeMarker
+        ) {
+            continue;
+        }
+        canvases.insert(canvas.clone());
+    }
+    canvases
+        .into_iter()
+        .filter(|canvas| {
+            resolve_in_scope(snapshot, &SymbolScope::Canvas(canvas.clone()), &target).is_ok()
+        })
+        .collect()
+}
+
+fn resolve_reference_chip_internal(
+    snapshot: &project_model::SemanticSnapshot,
+    scope: &SymbolScope,
+    source: &str,
+    canvas_candidates: Option<&[SymbolId]>,
+) -> ReferenceChipResolution {
+    let Some(address) = reference_source_address(source) else {
+        return missing_reference_resolution(scope, source);
+    };
+    let Ok(target) = Target::parse(address) else {
+        return missing_reference_resolution(scope, address);
+    };
+    if let Ok(resolved) = resolve_in_scope(snapshot, scope, &target) {
+        let label = chip_label(&resolved);
+        return ReferenceChipResolution {
+            accessibility_label: format!("{} {label}", category_name(resolved.category())),
+            label,
+            preview: Some(reference_detail(&resolved)),
+            category: reference_category(resolved.category()),
+            state: ReferenceChipState::CurrentCanvas,
+            locate_scope: resolved.scope().clone(),
+        };
+    }
+    let computed;
+    let candidates = match canvas_candidates {
+        Some(candidates) => candidates,
+        None => {
+            computed = reference_canvas_candidates(snapshot, source);
+            computed.as_slice()
+        }
+    };
+    if candidates.is_empty() {
+        return missing_reference_resolution(scope, address);
+    }
+    if let [canvas] = candidates {
+        let canvas_scope = SymbolScope::Canvas(canvas.clone());
+        let Ok(resolved) = resolve_in_scope(snapshot, &canvas_scope, &target) else {
+            return missing_reference_resolution(scope, address);
+        };
+        let canvas_name = canvas.as_str();
+        let base_label = chip_label(&resolved);
+        let detail = reference_detail(&resolved);
+        return ReferenceChipResolution {
+            label: format!("{canvas_name} / {base_label}"),
+            accessibility_label: format!(
+                "{canvas_name} / {} {base_label}",
+                category_name(resolved.category())
+            ),
+            preview: Some(
+                t!(
+                    "agent.transcript.reference_canvas_preview",
+                    canvas = canvas_name,
+                    detail = detail
+                )
+                .into_owned(),
+            ),
+            category: reference_category(resolved.category()),
+            state: ReferenceChipState::OtherCanvas(canvas.clone()),
+            locate_scope: canvas_scope,
+        };
+    }
+    let canvases = candidates.to_vec();
+    let names = canvases
+        .iter()
+        .map(SymbolId::as_str)
+        .collect::<Vec<_>>()
+        .join(localized_list_separator());
+    let preview = t!(
+        "agent.transcript.reference_ambiguous_preview",
+        canvases = names
     )
+    .into_owned();
+    ReferenceChipResolution {
+        label: address.to_owned(),
+        accessibility_label: format!("{address} · {preview}"),
+        preview: Some(preview),
+        category: ReferenceCategory::Unknown,
+        state: ReferenceChipState::Ambiguous(canvases.clone()),
+        locate_scope: canvases
+            .first()
+            .map(|canvas| SymbolScope::Canvas(canvas.clone()))
+            .unwrap_or_else(|| scope.clone()),
+    }
 }
 
-struct ChipDisplay {
-    name: String,
-    category: ReferenceCategory,
-    accessibility: String,
+fn missing_reference_resolution(scope: &SymbolScope, address: &str) -> ReferenceChipResolution {
+    let preview = t!(
+        "agent.transcript.reference_missing_preview",
+        address = address
+    )
+    .into_owned();
+    ReferenceChipResolution {
+        label: address.to_owned(),
+        accessibility_label: invalid_reference_label(address),
+        preview: Some(preview),
+        category: ReferenceCategory::Unknown,
+        state: ReferenceChipState::Missing,
+        locate_scope: scope.clone(),
+    }
 }
 
-fn chip_display(snapshot: &project_model::SemanticSnapshot, source: &str) -> Option<ChipDisplay> {
-    let address = reference_source_address(source)?;
-    let target = Target::parse(address).ok()?;
-    let resolved = resolve(snapshot, &target).ok()?;
+fn chip_label(resolved: &ResolvedTarget) -> String {
     let mut name = resolved.display_path().to_owned();
     if let Some(selector) = resolved.selector_label() {
         let label = selector_label_text(selector);
@@ -2748,15 +2910,127 @@ fn chip_display(snapshot: &project_model::SemanticSnapshot, source: &str) -> Opt
             name = format!("{name} · {label}");
         }
     }
-    Some(ChipDisplay {
-        name,
-        category: reference_category(resolved.category()),
-        accessibility: accessibility_label(resolved.category(), resolved.display_path()),
-    })
+    name
+}
+
+fn reference_detail(resolved: &ResolvedTarget) -> String {
+    resolved
+        .summary()
+        .or_else(|| resolved.description())
+        .unwrap_or_else(|| resolved.address())
+        .to_owned()
+}
+
+type ReferenceClick = dyn Fn(&str, &SymbolScope, Option<&[SymbolId]>, &mut Window, &mut App);
+
+pub fn reference_chips(
+    id_prefix: &str,
+    sources: &[String],
+    snapshot: Option<&project_model::SemanticSnapshot>,
+    scope: &SymbolScope,
+    on_click: Option<Rc<ReferenceClick>>,
+) -> Option<AnyElement> {
+    reference_chips_with_canvas_candidates(id_prefix, sources, snapshot, scope, None, on_click)
+}
+
+pub(crate) fn reference_chips_with_canvas_candidates(
+    id_prefix: &str,
+    sources: &[String],
+    snapshot: Option<&project_model::SemanticSnapshot>,
+    scope: &SymbolScope,
+    canvas_candidates: Option<&[Vec<SymbolId>]>,
+    on_click: Option<Rc<ReferenceClick>>,
+) -> Option<AnyElement> {
+    if sources.is_empty() {
+        return None;
+    }
+    let mut occurrences: HashMap<&str, usize> = HashMap::new();
+    let chips = sources.iter().enumerate().map(|(index, source)| {
+        let address = reference_source_address(source).unwrap_or(source);
+        let resolved = snapshot.map(|snapshot| {
+            let cached = canvas_candidates
+                .and_then(|all| all.get(index))
+                .map(Vec::as_slice);
+            resolve_reference_chip_internal(snapshot, scope, source, cached)
+        });
+        let (label, category, accessibility, preview, invalid, warning, locate_scope, ambiguous) =
+            match resolved {
+                Some(resolution) => {
+                    let (invalid, warning, ambiguous) = match resolution.state {
+                        ReferenceChipState::Missing => (true, false, None),
+                        ReferenceChipState::Ambiguous(canvases) => (false, true, Some(canvases)),
+                        ReferenceChipState::CurrentCanvas
+                        | ReferenceChipState::OtherCanvas(_) => (false, false, None),
+                    };
+                    (
+                        resolution.label,
+                        resolution.category,
+                        resolution.accessibility_label,
+                        resolution.preview,
+                        invalid,
+                        warning,
+                        resolution.locate_scope,
+                        ambiguous,
+                    )
+                }
+                None => (
+                    address.to_owned(),
+                    ReferenceCategory::Unknown,
+                    invalid_reference_label(address),
+                    None,
+                    false,
+                    false,
+                    scope.clone(),
+                    None,
+                ),
+            };
+        let occurrence = occurrences.entry(address).or_default();
+        *occurrence += 1;
+        let identifier = if *occurrence == 1 {
+            format!("{id_prefix}-{address}")
+        } else {
+            format!("{id_prefix}-{address}-{occurrence}")
+        };
+        let chip = ReferenceChip::new(
+            ElementId::Name(identifier.into()),
+            label,
+            accessibility,
+            category,
+        )
+        .invalid(invalid)
+        .warning(warning)
+        .when_some(preview, |chip, preview| chip.preview(preview));
+        match on_click.clone() {
+            Some(handler) => {
+                let address = address.to_owned();
+                chip.on_click(move |_, window, cx| {
+                    (handler.as_ref())(
+                        &address,
+                        &locate_scope,
+                        ambiguous.as_deref(),
+                        window,
+                        cx,
+                    )
+                })
+                .into_any_element()
+            }
+            None => chip.into_any_element(),
+        }
+    });
+    Some(
+        h_flex()
+            .flex_wrap()
+            .min_w_0()
+            .gap_1()
+            .children(chips)
+            .into_any_element(),
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::sync::Arc;
 
     use gpui_kit::test::TestWindowExt as _;
@@ -2775,11 +3049,12 @@ mod tests {
 
     use super::{
         MENTION_LIMIT, MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionPicker,
-        MentionState, ReferenceChip, ReferenceSelectorMode, candidate_badge,
+        MentionState, ReferenceChip, ReferenceChipState, ReferenceSelectorMode, candidate_badge,
         candidate_group_label, completion, diagnostic_key, diagnostic_message, format_diagnostic,
         format_diagnostic_error, mention_hint_actions, reopen_closed_chip_for_refinement,
         reopen_closed_chip_for_refinement_in_scope, reference_addresses, reference_at_offset,
-        reference_catalog_for, reference_catalog_for_canvas, reference_display_name,
+        reference_catalog_for, reference_catalog_for_canvas, reference_chips,
+        reference_display_name, reference_preview, resolve_reference_chip,
         rewrite_reference_selector, with_description_only, without_document_references,
     };
 
@@ -4145,4 +4420,296 @@ mod tests {
             .expect("unlabeled display");
         assert_eq!(fallback.name, "image856e46abcdef.webp");
     }
+    const SCOPED_VIDEO_NODE: &str = r#"<video-gen id="ep01-shot02" name="镜头名">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>雨夜镜头</prompt>
+</video-gen>
+"#;
+
+    const SCOPED_POSTER_NODE: &str = r#"<image-gen id="poster" name="雨夜海报">
+  <params provider="studio" model="image-preview" />
+  <prompt>海报</prompt>
+</image-gen>
+"#;
+
+    const SCOPED_SHARED_NODE: &str = r#"<image-gen id="shared-shot" name="共用镜头">
+  <params provider="studio" model="image-preview" />
+  <prompt>共用</prompt>
+</image-gen>
+"#;
+
+    const SCOPED_LONG_ENTITY: &str = r#"<entity id="rainy-night-inn-keeper" kind="character" name="雨夜客栈老板娘年轻时的秘密手稿与旧照收藏档案">
+  <variant id="default" name="青年">
+    <desc>穿青色布衣，手持旧照。</desc>
+  </variant>
+</entity>
+"#;
+
+    fn scoped_canvas(name: &str) -> SymbolScope {
+        SymbolScope::Canvas(SymbolId::parse(name).expect("canvas id"))
+    }
+
+    fn scoped_reference_snapshot() -> SemanticSnapshot {
+        snapshot_with_sources(&[
+            ("entities/linxiao.xml", LINXIAO),
+            ("entities/rainy-night-inn-keeper.xml", SCOPED_LONG_ENTITY),
+            (
+                "canvases/ep01/nodes/ep01-shot02.xml",
+                SCOPED_VIDEO_NODE,
+            ),
+            (
+                "canvases/ep01/results/ep01-shot02.json",
+                r#"{"version":2,"node":"ep01-shot02","src":"media/outputs/ep01-shot02.mp4"}"#,
+            ),
+            ("canvases/scene01/nodes/poster.xml", SCOPED_POSTER_NODE),
+            ("canvases/a/nodes/shared-shot.xml", SCOPED_SHARED_NODE),
+            ("canvases/b/nodes/shared-shot.xml", SCOPED_SHARED_NODE),
+        ])
+    }
+
+    #[test]
+    fn reference_chips_resolve_current_other_ambiguous_and_missing_targets() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let snapshot = scoped_reference_snapshot();
+        let ep01 = scoped_canvas("ep01");
+
+        let current = resolve_reference_chip(&snapshot, &ep01, "@{ep01-shot02#at=95%}");
+        assert_eq!(current.state(), &ReferenceChipState::CurrentCanvas);
+        assert!(current.label().starts_with("镜头名 · "), "{}", current.label());
+        assert!(!current.label().starts_with("ep01 / "), "{}", current.label());
+        assert_eq!(current.locate_scope(), &ep01);
+        assert_eq!(current.category(), ReferenceCategory::Generation);
+        assert_eq!(
+            current.accessibility_label(),
+            format!("Generation {}", current.label())
+        );
+
+        let global = resolve_reference_chip(&snapshot, &ep01, "@{linxiao}");
+        assert_eq!(global.state(), &ReferenceChipState::CurrentCanvas);
+        assert_eq!(global.label(), "林霄");
+        assert_eq!(global.locate_scope(), &SymbolScope::Global);
+        assert_eq!(global.accessibility_label(), "Entity 林霄");
+
+        let other = resolve_reference_chip(&snapshot, &ep01, "@{poster}");
+        assert_eq!(
+            other.state(),
+            &ReferenceChipState::OtherCanvas(SymbolId::parse("scene01").expect("canvas"))
+        );
+        assert_eq!(other.label(), "scene01 / 雨夜海报");
+        assert_eq!(
+            other.accessibility_label(),
+            "scene01 / Generation 雨夜海报"
+        );
+        assert!(
+            other.preview().is_some_and(|preview| preview.contains("scene01")),
+            "{:?}",
+            other.preview()
+        );
+        assert_eq!(other.locate_scope(), &scoped_canvas("scene01"));
+        assert!(
+            reference_preview(&snapshot, &ep01, "@{poster}")
+                .is_some_and(|preview| preview.contains("scene01"))
+        );
+        let here = resolve_reference_chip(&snapshot, &scoped_canvas("scene01"), "@{poster}");
+        assert_eq!(here.state(), &ReferenceChipState::CurrentCanvas);
+        assert_eq!(here.label(), "雨夜海报");
+        assert_eq!(here.locate_scope(), &scoped_canvas("scene01"));
+
+        let ambiguous = resolve_reference_chip(&snapshot, &ep01, "@{shared-shot}");
+        assert_eq!(
+            ambiguous.state(),
+            &ReferenceChipState::Ambiguous(vec![
+                SymbolId::parse("a").expect("canvas"),
+                SymbolId::parse("b").expect("canvas"),
+            ])
+        );
+        assert_eq!(ambiguous.label(), "shared-shot");
+        assert_eq!(
+            ambiguous.preview(),
+            Some("Found on several canvases: a, b")
+        );
+        assert_eq!(
+            ambiguous.accessibility_label(),
+            "shared-shot · Found on several canvases: a, b"
+        );
+        assert_eq!(ambiguous.locate_scope(), &scoped_canvas("a"));
+
+        let missing = resolve_reference_chip(&snapshot, &ep01, "@{missing-shot}");
+        assert_eq!(missing.state(), &ReferenceChipState::Missing);
+        assert_eq!(missing.label(), "missing-shot");
+        assert!(
+            missing
+                .preview()
+                .is_some_and(|preview| preview.contains("Reference not found")),
+            "{:?}",
+            missing.preview()
+        );
+        assert!(missing.accessibility_label().contains("missing-shot"));
+        assert!(reference_preview(&snapshot, &ep01, "@{missing-shot}").is_none());
+
+        let warning = ReferenceChip::new(
+            "ambiguous-chip",
+            "shared-shot",
+            "Found on several canvases: a, b",
+            ReferenceCategory::Unknown,
+        )
+        .warning(true)
+        .preview("Found on several canvases: a, b");
+        assert!(warning.warning);
+        assert!(!warning.invalid);
+        assert_eq!(
+            warning.effective_preview().as_deref(),
+            Some("shared-shot · Found on several canvases: a, b")
+        );
+        let warning_fallback =
+            ReferenceChip::new("ambiguous-fallback", "shared-shot", "", ReferenceCategory::Unknown)
+                .warning(true);
+        assert_eq!(
+            warning_fallback.effective_accessibility_label(),
+            SharedString::from("shared-shot")
+        );
+        let long_tooltip = ReferenceChip::new(
+            "long-tooltip",
+            "rainy-night-inn-keeper",
+            "Entity rainy-night-inn-keeper",
+            ReferenceCategory::Entity,
+        )
+        .preview("雨夜客栈的旧日记录");
+        assert_eq!(
+            long_tooltip.effective_preview().as_deref(),
+            Some("rainy-night-inn-keeper · 雨夜客栈的旧日记录")
+        );
+    }
+
+    #[gpui_kit::test]
+    fn reference_chip_click_carries_resolved_scope_and_ambiguity(cx: &mut TestAppContext) {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        install_theme(cx);
+        let snapshot = scoped_reference_snapshot();
+        let captured = Rc::new(RefCell::new(Vec::<(
+            String,
+            SymbolScope,
+            Option<Vec<SymbolId>>,
+        )>::new()));
+        let host_captured = captured.clone();
+        let (_, window) = cx.add_window_view(move |_, _| {
+            struct ClickHost {
+                snapshot: SemanticSnapshot,
+                captured: Rc<RefCell<Vec<(String, SymbolScope, Option<Vec<SymbolId>>)>>>,
+            }
+            impl Render for ClickHost {
+                fn render(
+                    &mut self,
+                    _window: &mut Window,
+                    _cx: &mut Context<Self>,
+                ) -> impl IntoElement {
+                    let snapshot = self.snapshot.clone();
+                    let captured = self.captured.clone();
+                    let sources = vec!["@{poster}".to_owned(), "@{shared-shot}".to_owned()];
+                    div().w(px(420.)).child(
+                        reference_chips(
+                            "click-fixture",
+                            &sources,
+                            Some(&snapshot),
+                            &scoped_canvas("ep01"),
+                            Some(Rc::new(move |source, scope, ambiguous, _, _| {
+                                captured.borrow_mut().push((
+                                    source.to_owned(),
+                                    scope.clone(),
+                                    ambiguous.map(|canvases| canvases.to_vec()),
+                                ));
+                            })),
+                        )
+                        .unwrap_or_else(|| div().into_any_element()),
+                    )
+                }
+            }
+            ClickHost {
+                snapshot,
+                captured: host_captured,
+            }
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("click-fixture-poster", cx);
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("click-fixture-shared-shot", cx);
+        });
+        let captured = captured.borrow();
+        assert_eq!(captured.len(), 2, "{captured:?}");
+        assert_eq!(captured[0].0, "poster");
+        assert_eq!(captured[0].1, scoped_canvas("scene01"));
+        assert_eq!(captured[0].2, None);
+        assert_eq!(captured[1].0, "shared-shot");
+        assert_eq!(captured[1].1, scoped_canvas("a"));
+        assert_eq!(
+            captured[1].2,
+            Some(vec![
+                SymbolId::parse("a").expect("canvas"),
+                SymbolId::parse("b").expect("canvas"),
+            ])
+        );
+    }
+
+    #[gpui_kit::test]
+    fn long_reference_chip_keeps_a_readable_minimum_width(cx: &mut TestAppContext) {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        install_theme(cx);
+        let snapshot = scoped_reference_snapshot();
+        let (_, window) = cx.add_window_view(move |_, _| {
+            struct NarrowChips {
+                snapshot: SemanticSnapshot,
+            }
+            impl Render for NarrowChips {
+                fn render(
+                    &mut self,
+                    _window: &mut Window,
+                    _cx: &mut Context<Self>,
+                ) -> impl IntoElement {
+                    let sources = vec![
+                        "@{rainy-night-inn-keeper}".to_owned(),
+                        "@{ep01-shot02#at=95%}".to_owned(),
+                    ];
+                    div().w(px(220.)).child(
+                        reference_chips(
+                            "narrow",
+                            &sources,
+                            Some(&self.snapshot),
+                            &scoped_canvas("ep01"),
+                            None,
+                        )
+                        .unwrap_or_else(|| div().into_any_element()),
+                    )
+                }
+            }
+            NarrowChips { snapshot }
+        });
+        window.update(|window, cx| window.render_frame(cx));
+        window.update(|window, _| {
+            let long = window.find("narrow-rainy-night-inn-keeper");
+            let bounds = long.bounds();
+            assert!(
+                bounds.size.width >= px(48.),
+                "long reference chip collapsed: {:?}",
+                bounds.size.width
+            );
+            assert!(
+                bounds.size.width <= px(232.),
+                "long reference chip overflowed: {:?}",
+                bounds.size.width
+            );
+            let second = window
+                .try_find("narrow-ep01-shot02#at=95%")
+                .expect("the selector chip stays rendered");
+            assert!(
+                second.bounds().origin.y > bounds.origin.y,
+                "chips should wrap onto a second line: {:?} vs {:?}",
+                bounds,
+                second.bounds()
+            );
+        });
+    }
+
 }

@@ -449,9 +449,17 @@ impl AppState {
             .or_else(|| local_state_canvas(&self.handle))
     }
 
-    pub fn set_active_canvas(&mut self, canvas: Option<WorkspacePath>) {
+    pub fn set_active_canvas(
+        &mut self,
+        canvas: Option<WorkspacePath>,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        let changed = self.active_canvas != canvas;
         self.active_canvas = canvas;
         self.sync_plugin_canvas_state();
+        if changed {
+            cx.notify();
+        }
     }
 
     pub(crate) fn active_canvas_scope(&self) -> app::SymbolScope {

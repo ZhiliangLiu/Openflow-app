@@ -9,7 +9,7 @@ use app::{
 use gpui_kit::base::text::TextViewState;
 use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::*;
-use project_model::{SemanticSnapshot, SymbolScope, scan_references};
+use project_model::{SemanticSnapshot, SymbolId, SymbolScope, scan_references};
 use rust_i18n::t;
 
 use crate::agent::markdown_block::parse_markdown_blocks_cached;
@@ -20,7 +20,8 @@ use crate::agent::virtual_index::{
     split_detail_chunks,
 };
 use crate::design::mention_picker::{
-    reference_source_address, resolved_reference_name_in_scope,
+    reference_canvas_candidates, reference_source_address, resolved_reference_name,
+    resolved_reference_name_in_scope,
 };
 use crate::design::reference_addresses;
 use crate::perf::WorkloadCounters;
@@ -777,6 +778,7 @@ pub struct TranscriptModel {
     thinking_ticker: u64,
     skills: Vec<app::SkillEntry>,
     semantic_snapshot: Option<Arc<app::SemanticSnapshot>>,
+    reference_canvases: HashMap<SharedString, Vec<Vec<SymbolId>>>,
     reply_diagnostics: HashMap<SharedString, Vec<app::SemanticAgentDiagnostic>>,
     prompt_proposal_busy: HashSet<String>,
     _scroller_subscription: Subscription,
@@ -832,6 +834,7 @@ impl TranscriptModel {
             thinking_ticker: 0,
             skills: Vec::new(),
             semantic_snapshot: None,
+            reference_canvases: HashMap::new(),
             reply_diagnostics: HashMap::new(),
             prompt_proposal_busy: HashSet::new(),
             _scroller_subscription: subscription,
@@ -1060,7 +1063,39 @@ impl TranscriptModel {
                 scroller.remeasure_items(index..index + 1, cx);
             });
         }
+        self.rebuild_reference_canvases();
         cx.notify();
+    }
+
+    fn rebuild_reference_canvases(&mut self) {
+        self.reference_canvases.clear();
+        let Some(snapshot) = self.semantic_snapshot.as_deref() else {
+            return;
+        };
+        let core = snapshot.core();
+        for row in &self.rows {
+            let TranscriptRow::AssistantReferences {
+                message_id,
+                references,
+            } = row
+            else {
+                continue;
+            };
+            let candidates = references
+                .iter()
+                .map(|source| reference_canvas_candidates(core, source))
+                .collect();
+            self.reference_canvases.insert(message_id.clone(), candidates);
+        }
+    }
+
+    pub(crate) fn reference_canvas_candidates(
+        &self,
+        message_id: &str,
+    ) -> Option<&[Vec<SymbolId>]> {
+        self.reference_canvases
+            .get(message_id)
+            .map(Vec::as_slice)
     }
 
     pub fn set_skills(&mut self, skills: Vec<app::SkillEntry>, cx: &mut Context<Self>) {
@@ -1087,6 +1122,12 @@ impl TranscriptModel {
 
     pub fn semantic_snapshot(&self) -> Option<&app::SemanticSnapshot> {
         self.semantic_snapshot.as_deref()
+    }
+
+    pub fn semantic_snapshot_version(&self) -> Option<u64> {
+        self.semantic_snapshot
+            .as_deref()
+            .map(app::SemanticSnapshot::version)
     }
 
     pub fn set_reply_diagnostics(
@@ -1323,6 +1364,39 @@ impl TranscriptModel {
             });
         }
         self.install_prepared(prepared, Vec::new(), Vec::new(), generation, cx);
+    }
+
+    pub(crate) fn snapshot_show_references(
+        &mut self,
+        user: &str,
+        assistant: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let zh = rust_i18n::locale().starts_with("zh");
+        self.snapshot_show_conversation(user, assistant, cx);
+        let references = reference_addresses(assistant);
+        if !references.is_empty() {
+            self.rows.push(TranscriptRow::AssistantReferences {
+                message_id: SharedString::from("snapshot-assistant-1"),
+                references,
+            });
+            self.rebuild_indices();
+            self.rebuild_reference_canvases();
+            let count = self.rows.len();
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.reset(count, cx);
+                scroller.scroll_to_end(cx);
+            });
+        }
+        self.set_session_name(
+            Some(SharedString::from(if zh {
+                "引用解析检查"
+            } else {
+                "Reference Resolution Check"
+            })),
+            cx,
+        );
+        cx.notify();
     }
 
     pub(crate) fn snapshot_show_thinking_and_tools(&mut self, cx: &mut Context<Self>) {
@@ -1683,6 +1757,7 @@ impl TranscriptModel {
         }
         self.image_generation = self.image_generation.wrapping_add(1);
         self.rebuild_indices();
+        self.rebuild_reference_canvases();
         let count = self.rows.len();
         self.unread = 0;
         self.scroller.update(cx, |scroller, cx| {

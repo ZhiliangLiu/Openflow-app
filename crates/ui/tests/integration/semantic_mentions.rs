@@ -205,7 +205,7 @@ fn the_catalog_names_references_and_keeps_their_accessibility_labels() {
     assert_eq!(display.category, ReferenceCategory::Entity);
     assert!(display.accessibility_label.contains("林霄"));
     assert_eq!(
-        reference_preview(&snapshot, "@{linxiao}").as_deref(),
+        reference_preview(&snapshot, &SymbolScope::Global, "@{linxiao}").as_deref(),
         Some("主角，左眉尾有一道浅疤")
     );
 }
@@ -389,8 +389,14 @@ fn reference_chips_expose_labels_and_previews(cx: &mut TestAppContext) {
                 _window: &mut Window,
                 _cx: &mut gpui_kit::Context<Self>,
             ) -> impl IntoElement {
-                reference_chips("fixture", &self.references, Some(&self.snapshot), None)
-                    .unwrap_or_else(|| gpui_kit::div().into_any_element())
+                reference_chips(
+                    "fixture",
+                    &self.references,
+                    Some(&self.snapshot),
+                    &SymbolScope::Global,
+                    None,
+                )
+                .unwrap_or_else(|| gpui_kit::div().into_any_element())
             }
         }
         Chips {
