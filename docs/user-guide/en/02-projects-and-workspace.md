@@ -230,7 +230,7 @@ The panel header shows the item count and total size, for example `5 items · 12
 
 ### Restoring and Permanent Deletion
 
-- **Restore**: Restore one item from its card or restore all selected items with `Restore N`. A restored discarded candidate returns to its node's candidate strip with a fresh 7-day retention period and shows a `Restored to <node> candidates` toast with a `Show` action that centers the node on the canvas. If the candidate's generation node was deleted, it is restored to project assets under `media/outputs/` and shows `Node was deleted — restored to Assets (media/outputs/…)`. Other restored media returns to its original project path.
+- **Restore**: Restore one item from its card or restore all selected items with `Restore N`. A restored discarded candidate returns to its node's candidate strip with a fresh 7-day retention period and shows a `Back in <node>'s candidates` toast with a `Show` action that centers the node on the canvas. If the candidate's generation node was deleted, it is restored to project assets under `media/outputs/` and shows `Node was deleted — restored to Assets (media/outputs/…)` with a `Show` action that reveals the restored file in Files. Other restored media returns to its original project path and its toast also offers `Show` to reveal the file in Files.
 - **Restore feedback**: When several items are restored, Openflow shows one summary toast (`Restored N items`) and counts any failures; a failed restore shows a localized error message.
 - **Permanent deletion and `Empty trash`**: Both ask for confirmation in a destructive dialog that names the item count and total size and states `This can’t be undone`. Cancel closes the dialog without changing anything. Once deleted, the files are removed from the trash and their candidate records are dropped from the task record.
 - **Active-input protection**: Any file still referenced as an active input by an entity, node, or document is automatically protected and kept during `Empty trash`; the completion notice reports the freed space and how many items were kept (`N items were kept because they are still referenced.`).
@@ -241,7 +241,7 @@ While the first load runs, the panel shows a skeleton card grid. When the trash 
 
 ### Mid-panel restore from Inspector
 
-If an entity in the `Inspector` reports `Media file is missing.`, use its `Restore from trash` action to recover the file directly from the trash.
+If a bound media entry in the `Inspector` reports `The media file is missing.`, use its `Restore from trash` action to recover the file directly from the trash.
 
 ---
 

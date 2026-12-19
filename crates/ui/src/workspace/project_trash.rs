@@ -42,6 +42,7 @@ use crate::state::runtime::{run_task, runtime_unavailable};
 use crate::state::{AppState, AppStateEvent};
 
 const SECONDS_PER_DAY: i64 = 86_400;
+const TRASH_INTEREST_OVERSCAN_ROWS: usize = 1;
 const TRASH_THUMBNAIL_CACHE_BYTES: usize = 32 << 20;
 const THUMBNAIL_ASPECT: f32 = 4. / 3.;
 const SKELETON_IDS: [&str; 6] = [
@@ -151,6 +152,7 @@ struct TrashCardClick {
 }
 
 type FocusNodeHandler = dyn Fn(app::NodeKey, &mut Window, &mut App);
+type FocusPathHandler = dyn Fn(app::WorkspacePath, &mut Window, &mut App);
 
 pub struct ProjectTrashPanel {
     app_state: Entity<AppState>,
@@ -175,6 +177,7 @@ pub struct ProjectTrashPanel {
     grid_width: Pixels,
     grid_list: ListState,
     focus_node_handler: Option<Rc<FocusNodeHandler>>,
+    focus_path_handler: Option<Rc<FocusPathHandler>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -230,6 +233,7 @@ impl ProjectTrashPanel {
             grid_width: Pixels::ZERO,
             grid_list: ListState::new(0, ListAlignment::Top, px(0.)),
             focus_node_handler: None,
+            focus_path_handler: None,
             _subscriptions: vec![
                 subscription,
                 cache_observation,
@@ -254,6 +258,13 @@ impl ProjectTrashPanel {
         handler: impl Fn(app::NodeKey, &mut Window, &mut App) + 'static,
     ) {
         self.focus_node_handler = Some(Rc::new(handler));
+    }
+
+    pub fn set_focus_path_handler(
+        &mut self,
+        handler: impl Fn(app::WorkspacePath, &mut Window, &mut App) + 'static,
+    ) {
+        self.focus_path_handler = Some(Rc::new(handler));
     }
 
     pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -419,18 +430,13 @@ impl ProjectTrashPanel {
     }
 
     fn visible_ids(&self) -> Vec<TrashId> {
-        self.entries
-            .iter()
-            .filter(|entry| self.filter.includes(entry))
-            .map(|entry| entry.id().clone())
-            .collect()
+        ordered_visible_ids(&self.entries, self.filter, Local::now().date_naive())
     }
 
     fn selected_ids_in_order(&self) -> Vec<TrashId> {
-        self.entries
-            .iter()
-            .filter(|entry| self.selected.contains(entry.id()))
-            .map(|entry| entry.id().clone())
+        self.visible_ids()
+            .into_iter()
+            .filter(|id| self.selected.contains(id))
             .collect()
     }
 
@@ -468,28 +474,52 @@ impl ProjectTrashPanel {
         cx.notify();
     }
 
-    fn move_focus(&mut self, step: isize, cx: &mut Context<Self>) {
-        let visible = self.visible_ids();
-        if visible.is_empty() {
+    fn move_focus(&mut self, dx: isize, dy: isize, cx: &mut Context<Self>) {
+        let columns = self.columns(cx).max(1);
+        let today = Local::now().date_naive();
+        let rows = grid_focus_rows(&self.entries, self.filter, columns, today);
+        if rows.is_empty() {
             return;
         }
-        let current = self
-            .focused
-            .as_ref()
-            .and_then(|focused| visible.iter().position(|id| id == focused));
-        let next = match current {
-            Some(index) => {
-                (index as isize + step).clamp(0, visible.len() as isize - 1) as usize
+        let current = self.focused.as_ref().and_then(|focused| {
+            rows.iter().enumerate().find_map(|(row_index, row)| {
+                row.iter()
+                    .position(|id| id == focused)
+                    .map(|column| (row_index, column))
+            })
+        });
+        let target = match current {
+            Some((row_index, column)) if dy != 0 => {
+                let next_row =
+                    (row_index as isize + dy).clamp(0, rows.len() as isize - 1) as usize;
+                let next_column = column.min(rows[next_row].len().saturating_sub(1));
+                Some((next_row, next_column))
             }
-            None if step < 0 => visible.len() - 1,
-            None => 0,
+            Some((row_index, column)) => {
+                let next_column = column as isize + dx;
+                if next_column >= 0 && (next_column as usize) < rows[row_index].len() {
+                    Some((row_index, next_column as usize))
+                } else {
+                    None
+                }
+            }
+            None if dx < 0 || dy < 0 => {
+                let row_index = rows.len() - 1;
+                Some((row_index, rows[row_index].len().saturating_sub(1)))
+            }
+            None => Some((0, 0)),
         };
-        let Some(id) = visible.get(next).cloned() else {
+        let Some((row_index, column)) = target else {
+            return;
+        };
+        let Some(id) = rows
+            .get(row_index)
+            .and_then(|row| row.get(column))
+            .cloned()
+        else {
             return;
         };
         self.focused = Some(id.clone());
-        let columns = self.columns(cx);
-        let today = Local::now().date_naive();
         if let Some(row) = row_index_for(&self.entries, self.filter, &id, columns, today) {
             self.grid_list.scroll_to_reveal_item(row);
         }
@@ -518,23 +548,22 @@ impl ProjectTrashPanel {
         if event.keystroke.modifiers.modified() {
             return;
         }
-        let columns = self.columns(cx).max(1) as isize;
         match key {
             "left" => {
                 cx.stop_propagation();
-                self.move_focus(-1, cx);
+                self.move_focus(-1, 0, cx);
             }
             "right" => {
                 cx.stop_propagation();
-                self.move_focus(1, cx);
+                self.move_focus(1, 0, cx);
             }
             "up" => {
                 cx.stop_propagation();
-                self.move_focus(-columns, cx);
+                self.move_focus(0, -1, cx);
             }
             "down" => {
                 cx.stop_propagation();
-                self.move_focus(columns, cx);
+                self.move_focus(0, 1, cx);
             }
             "space" => {
                 if let Some(id) = self.focused.clone() {
@@ -574,6 +603,7 @@ impl ProjectTrashPanel {
         if !self.entries.iter().any(|entry| entry.id() == &id) {
             return;
         }
+        let previous_focus = self.focused.clone();
         self.focused = Some(id.clone());
         self.focus_handle.focus(window, cx);
         let double_click = click.click_count >= 2;
@@ -582,7 +612,7 @@ impl ProjectTrashPanel {
             let anchor = self
                 .anchor
                 .clone()
-                .or_else(|| self.focused.clone())
+                .or(previous_focus)
                 .unwrap_or_else(|| id.clone());
             if let (Some(anchor_index), Some(target_index)) = (
                 visible.iter().position(|visible_id| visible_id == &anchor),
@@ -597,6 +627,7 @@ impl ProjectTrashPanel {
             } else {
                 self.selected.clear();
                 self.selected.insert(id.clone());
+                self.anchor = Some(id.clone());
             }
         } else if click.modifiers.secondary(cx) {
             if !self.selected.remove(&id) {
@@ -730,10 +761,11 @@ impl ProjectTrashPanel {
         let project = self.project.clone();
         let window_handle = self.window_handle;
         let focus_node_handler = self.focus_node_handler.clone();
+        let focus_path_handler = self.focus_path_handler.clone();
         let known_candidates: HashMap<TrashId, bool> = self
             .entries
             .iter()
-            .map(|entry| (entry.id().clone(), is_candidate_entry(entry)))
+            .map(|entry| (entry.id().clone(), restores_as_candidate(entry)))
             .collect();
         let batch = ids.len() > 1;
         self.busy = true;
@@ -759,6 +791,7 @@ impl ProjectTrashPanel {
                             &known_candidates,
                             &snapshot,
                             &focus_node_handler,
+                            &focus_path_handler,
                         );
                         panel.refresh(cx);
                         report_toasts
@@ -942,6 +975,7 @@ fn restore_toasts(
     known_candidates: &HashMap<TrashId, bool>,
     snapshot: &Option<Arc<app::SemanticSnapshot>>,
     focus_node_handler: &Option<Rc<FocusNodeHandler>>,
+    focus_path_handler: &Option<Rc<FocusPathHandler>>,
 ) -> Vec<Toast> {
     if outcomes.is_empty() {
         return Vec::new();
@@ -980,19 +1014,18 @@ fn restore_toasts(
                     .unwrap_or_else(|| node.id().as_str().to_owned());
                 let message = t!("project_trash.restore.to_candidates", node = node_name)
                     .into_owned();
-                let mut toast = Toast::success(message);
-                if matches!(node.scope(), app::SymbolScope::Canvas(_))
-                    && let Some(handler) = focus_node_handler.clone()
-                {
-                    let target = node.clone();
-                    toast = toast.action(
+                let handler = focus_node_handler.clone();
+                let target = node.clone();
+                Some(
+                    Toast::success(message).action(
                         t!("project_trash.restore.show").into_owned(),
                         move |window: &mut Window, cx: &mut App| {
-                            handler(target.clone(), window, cx);
+                            if let Some(handler) = &handler {
+                                handler(target.clone(), window, cx);
+                            }
                         },
-                    );
-                }
-                Some(toast)
+                    ),
+                )
             }
             app::TrashRestoreOutcome::ToPath { entry, path } => {
                 let candidate = known_candidates.get(entry).copied().unwrap_or(false);
@@ -1005,7 +1038,18 @@ fn restore_toasts(
                 } else {
                     t!("project_trash.restored", path = path.as_str()).into_owned()
                 };
-                Some(Toast::success(message))
+                let handler = focus_path_handler.clone();
+                let target = path.clone();
+                Some(
+                    Toast::success(message).action(
+                        t!("project_trash.restore.show").into_owned(),
+                        move |window: &mut Window, cx: &mut App| {
+                            if let Some(handler) = &handler {
+                                handler(target.clone(), window, cx);
+                            }
+                        },
+                    ),
+                )
             }
             app::TrashRestoreOutcome::Failed { error, .. } => {
                 Some(Toast::error(localize_error(error).message))
@@ -1054,6 +1098,14 @@ fn is_candidate_entry(entry: &TrashEntry) -> bool {
     ) || entry.candidate().is_some()
 }
 
+fn restores_as_candidate(entry: &TrashEntry) -> bool {
+    matches!(
+        entry.reason(),
+        TrashReason::CandidateDiscarded | TrashReason::CandidateNotAdopted
+    ) && entry.node().is_some()
+        && entry.candidate_index().is_some()
+}
+
 fn trash_category(entry: &TrashEntry) -> TrashCategory {
     if is_candidate_entry(entry) {
         return TrashCategory::Candidates;
@@ -1078,6 +1130,50 @@ fn date_group(removed_at: DateTime<Utc>, today: NaiveDate) -> TrashDateGroup {
     } else {
         TrashDateGroup::Earlier
     }
+}
+
+fn ordered_visible_ids(
+    entries: &[TrashEntry],
+    filter: TrashFilter,
+    today: NaiveDate,
+) -> Vec<TrashId> {
+    let mut ids = Vec::new();
+    for group in TrashDateGroup::ALL {
+        ids.extend(
+            entries
+                .iter()
+                .filter(|entry| {
+                    filter.includes(entry) && date_group(entry.removed_at(), today) == group
+                })
+                .map(|entry| entry.id().clone()),
+        );
+    }
+    ids
+}
+
+fn grid_focus_rows(
+    entries: &[TrashEntry],
+    filter: TrashFilter,
+    columns: usize,
+    today: NaiveDate,
+) -> Vec<Vec<TrashId>> {
+    let columns = columns.max(1);
+    let mut rows = Vec::new();
+    for group in TrashDateGroup::ALL {
+        let mut row = Vec::new();
+        for entry in entries.iter().filter(|entry| {
+            filter.includes(entry) && date_group(entry.removed_at(), today) == group
+        }) {
+            row.push(entry.id().clone());
+            if row.len() == columns {
+                rows.push(std::mem::take(&mut row));
+            }
+        }
+        if !row.is_empty() {
+            rows.push(row);
+        }
+    }
+    rows
 }
 
 fn node_display_name(snapshot: &app::SemanticSnapshot, node: &str) -> Option<String> {
@@ -1437,6 +1533,97 @@ fn trash_card_element(
     .into_any_element()
 }
 
+fn visible_row_range_for_interest(
+    list: &ListState,
+    row_count: usize,
+) -> Option<std::ops::Range<usize>> {
+    if row_count == 0 || list.item_count() != row_count {
+        return None;
+    }
+    let viewport = list.viewport_bounds();
+    if viewport.size.width <= px(0.) || viewport.size.height <= px(0.) {
+        return None;
+    }
+    let start = list.logical_scroll_top().item_ix.min(row_count);
+    let mut visible_start = None;
+    let mut visible_end = None;
+    for row in start..row_count {
+        let Some(bounds) = list.bounds_for_item(row) else {
+            if visible_start.is_some() {
+                break;
+            }
+            continue;
+        };
+        if bounds.bottom() <= viewport.top() {
+            continue;
+        }
+        if bounds.top() >= viewport.bottom() {
+            break;
+        }
+        visible_start.get_or_insert(row);
+        visible_end = Some(row + 1);
+    }
+    let visible_start = visible_start?;
+    let visible_end = visible_end?;
+    Some(
+        visible_start.saturating_sub(TRASH_INTEREST_OVERSCAN_ROWS)
+            ..(visible_end + TRASH_INTEREST_OVERSCAN_ROWS).min(row_count),
+    )
+}
+
+fn trash_interest_requests(
+    rows: &[TrashGridRow],
+    models: &[TrashCardModel],
+    range: std::ops::Range<usize>,
+    card_width: Pixels,
+    scale: f32,
+) -> (Vec<ThumbnailRequest>, Vec<MediaItem>) {
+    let height = card_width / THUMBNAIL_ASPECT;
+    let mut image_requests = Vec::new();
+    let mut extraction_items = Vec::new();
+    let Some(rows) = rows.get(range) else {
+        return (image_requests, extraction_items);
+    };
+    for row in rows {
+        let TrashGridRow::Cards { start, end } = row else {
+            continue;
+        };
+        if *start >= models.len() {
+            continue;
+        }
+        let end = (*end).min(models.len());
+        for model in &models[*start..end] {
+            match model.asset_type {
+                AssetType::Image => {
+                    if let Some(item) = trash_media_item(&model.entry, model.title.clone()) {
+                        image_requests.push(ThumbnailRequest::new(
+                            item,
+                            GeometrySize {
+                                width: card_width,
+                                height,
+                            },
+                            scale,
+                            MediaFit::Cover,
+                            DecodeTier::Thumbnail,
+                        ));
+                    }
+                }
+                AssetType::Video | AssetType::Audio => {
+                    if let Some(item) = trash_media_item(&model.entry, model.title.clone()) {
+                        extraction_items.push(item);
+                    }
+                }
+                AssetType::Directory
+                | AssetType::Document
+                | AssetType::Model3d
+                | AssetType::Other => {}
+                _ => {}
+            }
+        }
+    }
+    (image_requests, extraction_items)
+}
+
 fn skeleton_grid(theme: &AppTheme, columns: usize, card_width: Pixels) -> AnyElement {
     let columns = columns.max(1);
     let gap = theme.style.layout.grid_gutter_compact;
@@ -1497,41 +1684,6 @@ impl Render for ProjectTrashPanel {
             snapshot.as_deref(),
             now,
         );
-        let scale = window.scale_factor();
-        let mut image_requests = Vec::new();
-        let mut extraction_items = Vec::new();
-        for model in models.iter() {
-            match model.asset_type {
-                AssetType::Image => {
-                    if let Some(item) = trash_media_item(&model.entry, model.title.clone()) {
-                        image_requests.push(ThumbnailRequest::new(
-                            item,
-                            GeometrySize {
-                                width: card_width,
-                                height: card_width / THUMBNAIL_ASPECT,
-                            },
-                            scale,
-                            MediaFit::Cover,
-                            DecodeTier::Thumbnail,
-                        ));
-                    }
-                }
-                AssetType::Video | AssetType::Audio => {
-                    if let Some(item) = trash_media_item(&model.entry, model.title.clone()) {
-                        extraction_items.push(item);
-                    }
-                }
-                AssetType::Directory
-                | AssetType::Document
-                | AssetType::Model3d
-                | AssetType::Other => {}
-                _ => {}
-            }
-        }
-        let extraction_ids = extraction_items
-            .iter()
-            .map(|item| item.id().clone())
-            .collect::<Vec<_>>();
         let all_count = entry_count;
         let candidate_count = self.filter_count(TrashFilter::Candidates);
         let media_count = self.filter_count(TrashFilter::Media);
@@ -1554,30 +1706,17 @@ impl Render for ProjectTrashPanel {
             busy,
             card_width,
         };
-        let rows = rows.clone();
         let rows_for_list = rows.clone();
+        let rows_for_interest = rows.clone();
         let models_for_list = models.clone();
+        let models_for_interest = models.clone();
         let context_for_list = context.clone();
-        let current_rows = self.grid_list.item_count();
-        if current_rows != rows.len() {
-            let panel = cx.entity().downgrade();
-            let list_state_deferred = self.grid_list.clone();
-            let target_rows = rows.len();
-            window.defer(cx, move |_, cx| {
-                let current = list_state_deferred.item_count();
-                if current != target_rows {
-                    list_state_deferred.splice(0..current, target_rows);
-                    if let Some(panel) = panel.upgrade()
-                        && let Err(error) = panel.update(cx, |_, cx| cx.notify())
-                    {
-                        logging::debug!(reason = %error, "trash grid count update dropped");
-                    }
-                }
-            });
-        }
+        let list_for_interest = self.grid_list.clone();
+        let list_for_layout = self.grid_list.clone();
+        let cache_for_interest = self.thumbnail_cache.clone();
+        let extraction_for_interest = self.extraction.clone();
         let root_weak = cx.entity().downgrade();
-        let cache_for_prepaint = self.thumbnail_cache.clone();
-        let extraction_for_prepaint = self.extraction.clone();
+        let target_rows = rows.len();
         let error = self.error.clone();
         let notice = self.notice.clone();
         let loading = self.loading;
@@ -1860,6 +1999,38 @@ impl Render for ProjectTrashPanel {
                 .w_full()
                 .flex_1()
                 .min_h_0()
+                .on_children_prepainted(move |_, window, cx| {
+                    let Some(range) = visible_row_range_for_interest(
+                        &list_for_interest,
+                        rows_for_interest.len(),
+                    ) else {
+                        return;
+                    };
+                    let (requests, items) = trash_interest_requests(
+                        rows_for_interest.as_slice(),
+                        models_for_interest.as_slice(),
+                        range,
+                        card_width,
+                        window.scale_factor(),
+                    );
+                    let ids = items
+                        .iter()
+                        .map(|item| item.id().clone())
+                        .collect::<Vec<_>>();
+                    let cache = cache_for_interest.clone();
+                    let extraction = extraction_for_interest.clone();
+                    window.defer(cx, move |window, cx| {
+                        if !cache.read(cx).matches_interest(&requests, &[]) {
+                            cache.update(cx, |cache, cx| {
+                                cache.replace_interest(requests, Vec::new(), window, cx);
+                            });
+                        }
+                        extraction.update(cx, |extraction, cx| {
+                            extraction.set_active("project-trash", ids, cx);
+                            extraction.request_items(&items, cx);
+                        });
+                    });
+                })
                 .child(grid.w_full().flex_1().min_h_0())
                 .into_any_element()
         };
@@ -1887,36 +2058,35 @@ impl Render for ProjectTrashPanel {
             .track_focus(&self.focus_handle)
             .on_prepaint(move |bounds, window, cx| {
                 let width = bounds.size.width;
-                if let Some(panel) = root_weak.upgrade()
-                    && panel.read(cx).grid_width != width
-                {
-                    let root_weak = root_weak.clone();
-                    window.defer(cx, move |_, cx| {
-                        if let Some(panel) = root_weak.upgrade()
-                            && let Err(error) = panel.update(cx, |panel, cx| {
-                                if panel.grid_width != width {
-                                    panel.grid_width = width;
-                                    cx.notify();
-                                }
-                            })
-                        {
-                            logging::debug!(reason = %error, "trash grid width update dropped");
-                        }
-                    });
+                let needs_update = list_for_layout.item_count() != target_rows
+                    || root_weak
+                        .upgrade()
+                        .is_some_and(|panel| panel.read(cx).grid_width != width);
+                if !needs_update {
+                    return;
                 }
-                let requests = image_requests.clone();
-                let items = extraction_items.clone();
-                let ids = extraction_ids.clone();
-                let cache = cache_for_prepaint.clone();
-                let extraction = extraction_for_prepaint.clone();
-                window.defer(cx, move |window, cx| {
-                    cache.update(cx, |cache, cx| {
-                        cache.replace_interest(requests, Vec::new(), window, cx)
-                    });
-                    extraction.update(cx, |extraction, cx| {
-                        extraction.set_active("project-trash", ids, cx);
-                        extraction.request_items(&items, cx);
-                    });
+                let root_weak = root_weak.clone();
+                let list_state = list_for_layout.clone();
+                window.defer(cx, move |_, cx| {
+                    if list_state.item_count() != target_rows {
+                        let current = list_state.item_count();
+                        list_state.splice(0..current, target_rows);
+                        if let Some(panel) = root_weak.upgrade()
+                            && let Err(error) = panel.update(cx, |_, cx| cx.notify())
+                        {
+                            logging::debug!(reason = %error, "trash grid count update dropped");
+                        }
+                    }
+                    if let Some(panel) = root_weak.upgrade()
+                        && let Err(error) = panel.update(cx, |panel, cx| {
+                            if panel.grid_width != width {
+                                panel.grid_width = width;
+                                cx.notify();
+                            }
+                        })
+                    {
+                        logging::debug!(reason = %error, "trash grid width update dropped");
+                    }
                 });
             })
             .on_key_down(cx.listener(Self::handle_key_down))
@@ -2074,6 +2244,7 @@ mod tests {
             SymbolId::parse("shot").expect("node"),
         );
         let handler: Rc<super::FocusNodeHandler> = Rc::new(|_, _, _| {});
+        let path_handler: Rc<super::FocusPathHandler> = Rc::new(|_, _, _| {});
         let candidate_outcome = TrashRestoreOutcome::ToCandidates {
             entry: id_a.clone(),
             node: node.clone(),
@@ -2084,9 +2255,10 @@ mod tests {
             &HashMap::new(),
             &None,
             &Some(handler.clone()),
+            &None,
         );
         assert_eq!(with_handler.len(), 1);
-        assert_eq!(with_handler[0].message_text(), "Restored to shot candidates");
+        assert_eq!(with_handler[0].message_text(), "Back in shot's candidates");
         assert_eq!(with_handler[0].action_labels(), vec!["Show".to_owned()]);
         let without_handler = restore_toasts(
             std::slice::from_ref(&candidate_outcome),
@@ -2094,8 +2266,9 @@ mod tests {
             &HashMap::new(),
             &None,
             &None,
+            &None,
         );
-        assert!(without_handler[0].action_labels().is_empty());
+        assert_eq!(without_handler[0].action_labels(), vec!["Show".to_owned()]);
 
         let orphan_path = WorkspacePath::parse("media/outputs/orphan.png").expect("path");
         let mut candidates = HashMap::new();
@@ -2109,11 +2282,13 @@ mod tests {
             &candidates,
             &None,
             &None,
+            &Some(path_handler.clone()),
         );
         assert_eq!(
             orphan[0].message_text(),
             "Node was deleted — restored to Assets (media/outputs/orphan.png)"
         );
+        assert_eq!(orphan[0].action_labels(), vec!["Show".to_owned()]);
 
         let normal_path = WorkspacePath::parse("media/imports/old.png").expect("path");
         let normal = restore_toasts(
@@ -2125,8 +2300,10 @@ mod tests {
             &candidates,
             &None,
             &None,
+            &Some(path_handler),
         );
         assert_eq!(normal[0].message_text(), "Restored “media/imports/old.png”");
+        assert_eq!(normal[0].action_labels(), vec!["Show".to_owned()]);
 
         let failed = restore_toasts(
             &[TrashRestoreOutcome::Failed {
@@ -2135,6 +2312,7 @@ mod tests {
             }],
             false,
             &candidates,
+            &None,
             &None,
             &None,
         );
@@ -2156,6 +2334,7 @@ mod tests {
             ],
             true,
             &candidates,
+            &None,
             &None,
             &None,
         );

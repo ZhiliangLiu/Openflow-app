@@ -134,7 +134,6 @@ const CENTER_WIDTH_MIN: f32 = 420.0;
 const COMPACT_INSPECTOR_WIDTH: f32 = 320.0;
 const HISTORY_PANEL_WIDTH: f32 = 440.0;
 const TRASH_PANEL_WIDTH: f32 = 560.0;
-const TRASH_COUNT_DEBOUNCE: Duration = Duration::from_millis(120);
 const STATUS_SEPARATOR: &str = " · ";
 
 const WORKSPACE_MODE_CONTROLS: [(CenterMode, &str); 3] = [
@@ -883,6 +882,7 @@ impl WorkspaceShell {
                 }
             }));
         let workspace = cx.weak_entity();
+        let workspace_path = workspace.clone();
         shell.trash.update(cx, |trash, cx| {
             trash.set_focus_node_handler(move |node, window, cx| {
                 if let Some(workspace) = workspace.upgrade() {
@@ -890,6 +890,15 @@ impl WorkspaceShell {
                         workspace.focus_restored_node(node.clone(), window, cx);
                     }) {
                         logging::warn!(reason = ?error, "trash focus node handler failed");
+                    }
+                }
+            });
+            trash.set_focus_path_handler(move |path, window, cx| {
+                if let Some(workspace) = workspace_path.upgrade() {
+                    if let Err(error) = workspace.update(cx, |workspace, cx| {
+                        workspace.focus_restored_path(path.clone(), window, cx);
+                    }) {
+                        logging::warn!(reason = ?error, "trash focus path handler failed");
                     }
                 }
             });
@@ -2192,7 +2201,11 @@ impl WorkspaceShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.trash_open = false;
+        self.deactivate_trash(cx);
         let app::SymbolScope::Canvas(canvas) = node.scope() else {
+            let address = node.qualified_address();
+            self.open_inspector(address, window, cx);
             return;
         };
         let Ok(path) = app::WorkspacePath::parse(&format!(
@@ -2204,9 +2217,33 @@ impl WorkspaceShell {
         let Ok(node_id) = app::NodeId::parse(node.id().as_str()) else {
             return;
         };
+        self.locate_canvas_node(path, node_id, window, cx);
+        cx.notify();
+    }
+
+    fn focus_restored_path(
+        &mut self,
+        path: app::WorkspacePath,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.trash_open = false;
         self.deactivate_trash(cx);
-        self.locate_canvas_node(path, node_id, window, cx);
+        self.history_open = false;
+        self.deactivate_history(cx);
+        self.library_overlay = false;
+        self.compact_left_overlay = false;
+        self.left_auto_collapsed = false;
+        if self.is_compact() {
+            self.compact_right_open = false;
+            self.compact_left_visible = true;
+        } else {
+            self.layout.left_collapsed = false;
+            self.persist_layout(cx);
+        }
+        self.left
+            .update(cx, |left, cx| left.select_in_tree(&path, window, cx));
+        self.reset_columns(cx);
         cx.notify();
     }
 
@@ -2222,9 +2259,14 @@ impl WorkspaceShell {
             return;
         }
         let handle = self.app_state.read(cx).handle().clone();
+        let debounce_delay = debounce.then(|| {
+            cx.try_global::<AppTheme>()
+                .map(|theme| theme.style.motion.fast)
+                .unwrap_or(Duration::ZERO)
+        });
         cx.spawn(async move |this, cx| {
-            if debounce {
-                cx.background_executor().timer(TRASH_COUNT_DEBOUNCE).await;
+            if let Some(delay) = debounce_delay {
+                cx.background_executor().timer(delay).await;
             }
             let active = this
                 .update(cx, |workspace, cx| {

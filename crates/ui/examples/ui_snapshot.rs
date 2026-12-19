@@ -358,6 +358,7 @@ enum FixtureState {
     SemanticMediaInspector,
     SemanticSceneInspector,
     SemanticCanvas,
+    CanvasCandidateStrip,
     SemanticGeneration,
     AssistantPanel,
     AssistantHistory,
@@ -403,6 +404,7 @@ fn is_semantic_fixture(fixture: FixtureState) -> bool {
             | FixtureState::SemanticMediaInspector
             | FixtureState::SemanticSceneInspector
             | FixtureState::SemanticCanvas
+            | FixtureState::CanvasCandidateStrip
             | FixtureState::SemanticGeneration
     )
 }
@@ -436,6 +438,7 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
         | FixtureState::SemanticMediaInspector
         | FixtureState::SemanticSceneInspector
         | FixtureState::SemanticCanvas
+        | FixtureState::CanvasCandidateStrip
         | FixtureState::SemanticGeneration
         | FixtureState::PluginsInstalled
         | FixtureState::MediaAddProvider => None,
@@ -698,6 +701,13 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
         slug: "semantic-canvas-25",
         aliases: &[],
         fixture: FixtureState::SemanticCanvas,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "canvas-candidate-strip",
+        aliases: &[],
+        fixture: FixtureState::CanvasCandidateStrip,
         window_height: None,
     },
     RouteSpec {
@@ -1378,6 +1388,64 @@ async fn prepare_semantic_canvas_sample(handle: &AppHandle) -> Result<(), AppErr
         .await?;
     handle.refresh_semantic_snapshot().await?;
     Ok(())
+}
+
+fn prepare_canvas_candidate_strip_fixture(
+    runtime: &tokio::runtime::Runtime,
+    handle: &AppHandle,
+    provider: &ScriptedMediaProvider,
+) -> Result<(), String> {
+    let canvas = app::SymbolId::parse("main").map_err(|error| format!("{error:?}"))?;
+    let symbol = app::SymbolId::parse("shot").map_err(|error| format!("{error:?}"))?;
+    let node = app::NodeKey::new(app::SymbolScope::Canvas(canvas), symbol);
+    let assets = [
+        [158_u8, 122, 92, 255],
+        [122, 158, 92, 255],
+        [92, 126, 158, 255],
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, color)| {
+        app::GeneratedMedia::new(
+            index,
+            app::MediaType::Image,
+            app::MediaSource::Bytes(fixture_png(color)),
+            "image/png",
+        )
+    })
+    .collect::<Vec<_>>();
+    provider.push_generation(Ok::<_, app::test_support::ProviderError>(assets));
+    let request = app::MediaRequest::Image(app::ImageRequest::new(
+        app::MediaSelection::new("snapshot-media", "snapshot-image"),
+        "雨夜客栈门口，灯笼映着湿漉漉的石阶。",
+    ));
+    runtime.block_on(async move {
+        let takes = handle
+            .semantic_generation_execute_media_for_test(
+                node.clone(),
+                app::TaskId::new(),
+                request,
+            )
+            .await
+            .map_err(|error| format!("{error:?}"))?;
+        if takes.len() < 3 {
+            return Err(format!(
+                "candidate strip fixture expected 3 takes, got {}",
+                takes.len()
+            ));
+        }
+        let epoch = handle
+            .project_epoch()
+            .map_err(|error| format!("{error:?}"))?;
+        handle
+            .adopt_semantic_take(
+                app::AdoptSemanticTake::new(epoch, node, takes[0].id().clone()),
+                Default::default(),
+            )
+            .await
+            .map_err(|error| format!("{error:?}"))?;
+        Ok(())
+    })
 }
 
 fn sample_media_descriptor() -> ProviderDescriptor {
@@ -2300,7 +2368,7 @@ fn capture_route_inner(
                             workspace.open_inspector("shot01", window, cx);
                         });
                     }
-                    FixtureState::SemanticCanvas => {
+                    FixtureState::SemanticCanvas | FixtureState::CanvasCandidateStrip => {
                         if let Ok(path) = WorkspacePath::parse("canvases/main/canvas.json") {
                             workspace.update(cx, |workspace, cx| {
                                 workspace.open_target(
@@ -2349,6 +2417,57 @@ fn capture_route_inner(
             })
             .map_err(|error| format!("window unavailable while scrolling inspector: {error}"))?;
         }
+        settle(cx, ROUTE_SETTLE_DELAY);
+        pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    }
+    if spec.fixture == FixtureState::CanvasCandidateStrip {
+        cx.update_window(window_handle, |_, window, cx| {
+            window.render_frame(cx);
+            if window.try_find("semantic-card-shot").is_none() {
+                return Err("missing semantic canvas card shot".to_owned());
+            }
+            window.click("semantic-card-shot", cx);
+            window.render_frame(cx);
+            Ok::<(), String>(())
+        })
+        .map_err(|error| {
+            format!("window unavailable while selecting the candidate strip node: {error}")
+        })??;
+        let mut ready = false;
+        for _ in 0..300 {
+            let count = cx.update(|cx| {
+                shell
+                    .read(cx)
+                    .workspace()
+                    .map(|workspace| {
+                        workspace
+                            .read(cx)
+                            .semantic_canvas_panel()
+                            .and_then(|panel| {
+                                panel.read(cx).candidate_strip().map(|strip| {
+                                    strip.read(cx).candidates().len()
+                                })
+                            })
+                            .unwrap_or(0)
+                    })
+                    .unwrap_or(0)
+            });
+            if count >= 3 {
+                ready = true;
+                break;
+            }
+            settle(cx, Duration::from_millis(10));
+            pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+        }
+        if !ready {
+            return Err("candidate strip fixture did not load three candidates".to_owned());
+        }
+        cx.update(|cx| {
+            if let Some(workspace) = shell.read(cx).workspace().cloned() {
+                workspace.update(cx, |workspace, cx| workspace.close_inspector(cx));
+            }
+            cx.refresh_windows();
+        });
         settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     }
@@ -3533,9 +3652,25 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             "off,app::snapshot_fixture=debug",
         ))
         .map_err(|error| format!("failed to start test harness: {error:?}"))?;
-    harness.install_media_provider(Arc::new(ScriptedMediaProvider::new(
-        sample_media_descriptor(),
-    )));
+    let candidate_strip_fixture = options
+        .routes
+        .iter()
+        .any(|route| route.fixture == FixtureState::CanvasCandidateStrip);
+    let media_provider = if candidate_strip_fixture {
+        ScriptedMediaProvider::new(sample_media_descriptor()).with_enum_parameter(
+            "snapshot-image",
+            app::MediaType::Image,
+            "resolution",
+            None,
+            &["1024x1024"],
+            Some("1024x1024"),
+            true,
+        )
+    } else {
+        ScriptedMediaProvider::new(sample_media_descriptor())
+    };
+    let media_provider = Arc::new(media_provider);
+    harness.install_media_provider(Arc::clone(&media_provider));
     harness
         .seed_snapshot_logs()
         .map_err(|error| format!("failed to seed snapshot logs: {error:?}"))?;
@@ -3584,7 +3719,12 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
     let semantic_canvas_fixture = options
         .routes
         .iter()
-        .any(|route| route.fixture == FixtureState::SemanticCanvas)
+        .any(|route| {
+            matches!(
+                route.fixture,
+                FixtureState::SemanticCanvas | FixtureState::CanvasCandidateStrip
+            )
+        })
         || options.overlays.iter().any(|overlay| {
             matches!(
                 overlay,
@@ -3602,6 +3742,9 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
         runtime
             .block_on(prepare_semantic_canvas_sample(&handle))
             .map_err(|error| format!("failed to prepare semantic canvas sample: {error:?}"))?;
+    }
+    if candidate_strip_fixture {
+        prepare_canvas_candidate_strip_fixture(&runtime, &handle, &media_provider)?;
     }
     let reference_directory = harness.data_directory().join(REFERENCE_PROJECT_DIRECTORY);
     std::fs::create_dir_all(&reference_directory).map_err(|error| {

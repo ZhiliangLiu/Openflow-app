@@ -315,8 +315,8 @@ project_trash.restored:
   en: 'Restored “%{path}”'
   zh-CN: '已恢复“%{path}”'
 project_trash.restore.to_candidates:
-  en: 'Restored to %{node} candidates'
-  zh-CN: '已恢复到「%{node}」的候选结果'
+  en: 'Back in %{node}''s candidates'
+  zh-CN: '已放回「%{node}」的候选结果'
 project_trash.restore.show:
   en: 'Show'
   zh-CN: '显示'

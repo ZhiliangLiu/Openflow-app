@@ -240,7 +240,7 @@ When at least one node failed, was blocked, was cancelled, or needs checking, `R
 
 ### Adopting Takes (`Candidate takes`)
 
-Every generation run stores its outputs in the node's **Candidate takes** strip (`CandidateStrip`). Image takes appear as cards with a thumbnail at the top that shows the full composition without cropping; the spec, timestamp, cost, trash expiry, and action buttons sit below the image. Video takes show a poster frame with a play icon and duration badge, audio takes show a media type placeholder, and text takes keep the compact text card.
+Every generation run stores its outputs in the node's **Candidate takes** strip (`CandidateStrip`). Image takes appear as cards with a thumbnail at the top that shows the full composition without cropping; the spec, timestamp, cost, auto-clean countdown, and action buttons sit below the image. Video takes show a poster frame with a play icon and duration badge, audio takes show a media type placeholder, and text takes keep the compact text card.
 
 While the node is generating, the strip switches to `Running` and shows `Generating new candidate results…` above any existing takes until the run finishes, then returns to `Awaiting your choice` when takes are available.
 

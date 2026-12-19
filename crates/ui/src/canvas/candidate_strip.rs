@@ -1880,6 +1880,7 @@ impl CandidateStrip {
                 .tooltip(tooltip)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
+                    this.focus_handle.focus(window, cx);
                     this.discard_take(index, window, cx);
                 }))
             })
@@ -2237,6 +2238,7 @@ impl Render for CandidateStrip {
                                     })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         cx.stop_propagation();
+                                        this.focus_handle.focus(window, cx);
                                         this.discard_other_candidates(window, cx);
                                     })),
                                 )

@@ -86,6 +86,7 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 | `↑` / `←` | Select previous candidate take |
 | `↓` / `→` | Select next candidate take |
 | `Enter` | Adopt selected candidate take |
+| `Space` | Preview the selected candidate take in the media viewer |
 | `Delete` / `Backspace` | Move the selected non-adopted candidate take to trash (adopted takes cannot be discarded) |
 
 ### Trash Panel
