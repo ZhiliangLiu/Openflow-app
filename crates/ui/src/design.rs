@@ -5,6 +5,7 @@ pub mod choice;
 pub mod controls;
 pub mod count_badge;
 pub mod dialog;
+pub mod diff_view;
 pub mod disclosure;
 pub mod drop_zone;
 pub mod empty_state;
@@ -53,6 +54,7 @@ pub use controls::{
 };
 pub use count_badge::CountBadge;
 pub use dialog::{AppDialog, DialogActions, DialogSize, DialogVariant};
+pub use diff_view::{DiffLine, DiffLineTone, DiffView};
 pub use disclosure::Disclosure;
 pub use drop_zone::DropZone;
 pub use empty_state::{EmptyState, EmptyStateVariant};

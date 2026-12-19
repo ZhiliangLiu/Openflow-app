@@ -160,6 +160,7 @@ SegmentedControl::new("projects-view", self.view)
 | SimpleTable | Toggle `mono` on the Kind column. Only the font family changes. Body size and line height stay aligned across columns. |
 | CountBadge | Enable RollingNumber and change the count from one digit to the capped value. The badge follows the current label width. |
 | Disclosure | Toggle `bordered`. The borderless summary sits flush with its container. |
+| DiffView | Toggle `Omitted lines` and `Binary file` to compare the footer and binary captions; switch size to check the code line height against the fixed-width gutter. Long lines wrap under the text column. |
 | ChoiceCard | Select either style with previews visible or hidden. The unselected option uses a sunken surface and 1 px hairline; the selected option uses a 2 px accent stroke without shifting content. |
 | HeroHeader | Toggle the subtitle and compare both variants. The subtitle uses Body at the theme’s default size. |
 | NavSection | Toggle the Recent title and collapse the sidebar. Expanded titles align with the row icons. |
@@ -443,6 +444,15 @@ Replaces: the text segmented control and accent color text buttons in `settings/
 | Purpose | Expandable rows or cards: log details, Agent tool calls, advanced groups, folders |
 | API | `Disclosure::new(id).bordered(bool).expanded(bool).summary(…).child(…).on_change(…)`. Enable `bordered(true)` for a subtle frame and panel padding around the summary and content. |
 | Motion | Expand/collapse pattern: chevron `Icon::rotate` + content opacity `motion.normal` + height `motion.emphasis` |
+
+#### DiffView
+
+| Item | Content |
+| --- | --- |
+| Purpose | Read-only line diffs with line numbers and change tinting, used by the Assistant file-change approval card |
+| API | `DiffView::new(id, lines).with_size(…).omitted_lines(usize).binary(bool)`; `DiffLine::new(DiffLineTone::{Context, Added, Removed, Gap}, Option<u32>, text, skipped)` and `DiffLine::gap(skipped)` |
+| Tokens | `TypographyRole::Code` for rows, `Caption` for gap and footer copy; `text.primary`, `text.muted`, `status.success`, `status.danger`; `surface_tint(status.success)` and `surface_tint(status.danger)`; `space.field_detail_gap`, `space.control_height`, `radius.xs` |
+| Behavior | One soft-wrapping row per line with a right-aligned muted line-number gutter, a `+` / `−` / space prefix, tinted added and removed rows, and no background on context rows. Gap rows show a centered muted `⋯ N unchanged lines` caption (`⋯` when `skipped` is 0). Binary content shows a muted binary caption; omitted lines show a muted footer caption. The component never scrolls; its host owns scrolling. |
 
 #### AppMenuItem
 

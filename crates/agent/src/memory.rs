@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 
 use crate::contracts::{
     AgentError, ApprovalDecision, ApprovalRequest, ExecutionMode, MemoryScope, MemoryStore,
-    MemorySummary, MemoryWrite, PatchApproval, PatchFileView, Tool, ToolAccess, ToolContext,
-    ToolDefinition, ToolError, ToolInvocation, ToolOutput, WorkspaceId,
+    MemorySummary, MemoryWrite, PatchApproval, PatchDiffLine, PatchDiffLineKind, PatchFileChange,
+    PatchFileView, Tool, ToolAccess, ToolContext, ToolDefinition, ToolError, ToolInvocation,
+    ToolOutput, WorkspaceId,
 };
 
 const MAX_INDEX_ENTRIES: usize = 40;
@@ -587,16 +588,27 @@ impl Tool for MemoryDeleteTool {
             } else {
                 entry.location.clone()
             };
-            let deletions = entry.content.lines().count().max(1);
+            let lines = entry
+                .content
+                .lines()
+                .map(|line| line.to_owned())
+                .collect::<Vec<_>>();
+            let deletions = lines.len().max(1);
+            let mut view = PatchFileView::new(location, 0, deletions);
+            view.change = PatchFileChange::Deleted;
+            view.diff = lines
+                .into_iter()
+                .enumerate()
+                .map(|(index, text)| PatchDiffLine {
+                    kind: PatchDiffLineKind::Removed,
+                    line: u32::try_from(index.saturating_add(1)).ok(),
+                    text,
+                    skipped: 0,
+                })
+                .collect();
+            crate::patch::cap_patch_views(std::slice::from_mut(&mut view));
             let request = ApprovalRequest::Patch(
-                PatchApproval::new(
-                    call.call_id.clone(),
-                    vec![PatchFileView {
-                        path: location,
-                        additions: 0,
-                        deletions,
-                    }],
-                )
+                PatchApproval::new(call.call_id.clone(), vec![view])
                 .with_reason(format!(
                     "删除{}记忆「{}」（{}，版本 {}）",
                     if scope == MemoryScope::Project {

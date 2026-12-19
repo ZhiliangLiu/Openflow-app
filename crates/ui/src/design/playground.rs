@@ -35,7 +35,8 @@ use super::toast::{Toast, ToastLayer};
 use super::{
     ActionState, AppDialog, AppMenu, AppMenuItem, AppSidebar, AppSplit, ArtTone, BrandBackdrop,
     Celebration, CelebrationGate, CheckboxField, ChoiceCard, ColorSwatch, ColumnWidth, CountBadge,
-    CoverArt, DialogActions, DialogSize, DialogVariant, Disclosure, DropZone, EmptyState,
+    CoverArt, DialogActions, DialogSize, DialogVariant, DiffLine, DiffLineTone, DiffView,
+    Disclosure, DropZone, EmptyState,
     EmptyStateVariant, FeatureRow, Field, FieldRow, FilterBar, FilterChip, FloatingToolbar,
     FormActions, FormSection, GenerativeArt, HeroHeader, HeroHeaderVariant, HoldToConfirmButton,
     HorizontalScroller, IconButton, IconButtonVariant, InlineAlert, InputField, MentionCandidate,
@@ -154,6 +155,7 @@ pub enum StoryId {
     RowAndListRow,
     SimpleTable,
     Disclosure,
+    DiffView,
     Status,
     CountAndTaskButton,
     RollingNumber,
@@ -435,6 +437,15 @@ pub const CATALOG: &[StoryEntry] = &[
         module_path: "design::disclosure::Disclosure",
         summary: "Expandable collapsible group with animated disclosure indicator.",
         icon: Concept::FolderOpen,
+    },
+    StoryEntry {
+        id: StoryId::DiffView,
+        name: "DiffView",
+        category: StoryCategory::Collections,
+        origin: ComponentOrigin::Custom,
+        module_path: "design::diff_view::{DiffView, DiffLine, DiffLineTone}",
+        summary: "Monospace diff rows with line numbers, tinted changes, gap captions and omission footers.",
+        icon: Concept::Document,
     },
     StoryEntry {
         id: StoryId::Status,
@@ -781,6 +792,8 @@ struct PlaygroundProps {
     table_empty: bool,
     table_selected: usize,
     disclosure_expanded: bool,
+    diff_omitted: bool,
+    diff_binary: bool,
     sidebar_collapsed: bool,
     status_tone: StatusTone,
     status_variant: StatusBadgeVariant,
@@ -902,6 +915,8 @@ impl Default for PlaygroundProps {
             table_empty: false,
             table_selected: 0,
             disclosure_expanded: true,
+            diff_omitted: false,
+            diff_binary: false,
             sidebar_collapsed: false,
             status_tone: StatusTone::Info,
             status_variant: StatusBadgeVariant::Dot,
@@ -2732,6 +2747,23 @@ impl ComponentGalleryView {
                         .child(caption("Seed: 42  |  Steps: 28  |  Guidance: 7.5", cx)),
                 )
                 .into_any_element(),
+            StoryId::DiffView => div()
+                .w_full()
+                .max_w(px(520.))
+                .child(
+                    Surface::new()
+                        .variant(SurfaceVariant::Inset)
+                        .padding(theme.style.space.control_gap)
+                        .w_full()
+                        .min_w_0()
+                        .child(
+                            DiffView::new("demo-diff-view", demo_diff_lines())
+                                .with_size(p.size)
+                                .omitted_lines(if p.diff_omitted { 12 } else { 0 })
+                                .binary(p.diff_binary),
+                        ),
+                )
+                .into_any_element(),
             StoryId::Status => h_flex()
                 .items_center()
                 .gap(theme.style.space.section_gap)
@@ -4026,6 +4058,27 @@ impl ComponentGalleryView {
                     p.disabled = v;
                 }),
             ],
+            StoryId::DiffView => vec![
+                self.size_control_row("prop-diff-size", cx),
+                self.bool_control_row(
+                    "Omitted lines",
+                    "prop-diff-omitted",
+                    p.diff_omitted,
+                    cx,
+                    |p, v| {
+                        p.diff_omitted = v;
+                    },
+                ),
+                self.bool_control_row(
+                    "Binary file",
+                    "prop-diff-binary",
+                    p.diff_binary,
+                    cx,
+                    |p, v| {
+                        p.diff_binary = v;
+                    },
+                ),
+            ],
             StoryId::Status => vec![
                 self.status_tone_row("prop-st-tone", cx),
                 SettingRow::new("TextStateSwap")
@@ -4676,6 +4729,44 @@ fn caption(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
     typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
         .text_color(theme.colors.text.muted)
         .child(text.into())
+}
+
+fn demo_diff_lines() -> Vec<DiffLine> {
+    vec![
+        DiffLine::new(
+            DiffLineTone::Context,
+            Some(14),
+            "let theme = cx.global::<AppTheme>();",
+            0,
+        ),
+        DiffLine::new(
+            DiffLineTone::Removed,
+            Some(15),
+            "let color = theme.colors.text.muted;",
+            0,
+        ),
+        DiffLine::new(
+            DiffLineTone::Added,
+            Some(15),
+            "let color = theme.colors.text.primary;",
+            0,
+        ),
+        DiffLine::new(
+            DiffLineTone::Context,
+            Some(16),
+            "element.text_color(color)",
+            0,
+        ),
+        DiffLine::gap(18),
+        DiffLine::new(DiffLineTone::Context, Some(35), "if reduced_motion {", 0),
+        DiffLine::new(
+            DiffLineTone::Added,
+            Some(36),
+            "    return element;",
+            0,
+        ),
+        DiffLine::new(DiffLineTone::Context, Some(37), "}", 0),
+    ]
 }
 
 fn demo_mention_candidates() -> Vec<MentionCandidate> {

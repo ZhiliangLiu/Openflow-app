@@ -14,6 +14,21 @@ design.selection.deselect:
 design.overlay.close:
   en: 'Close panel'
   zh-CN: '关闭面板'
+design.diff.gap:
+  en: '⋯ %{count} unchanged lines'
+  zh-CN: '⋯ %{count} 行未改动'
+design.diff.gap_one:
+  en: '⋯ 1 unchanged line'
+  zh-CN: '⋯ 1 行未改动'
+design.diff.omitted:
+  en: '%{count} more lines not shown'
+  zh-CN: '还有 %{count} 行未显示'
+design.diff.omitted_one:
+  en: '1 more line not shown'
+  zh-CN: '还有 1 行未显示'
+design.diff.binary:
+  en: 'Binary file, no preview'
+  zh-CN: '二进制文件，无预览'
 
 design.playground.rolling.summary:
   en: 'Compare digit-by-digit rolling and a short fade as counts change.'

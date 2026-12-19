@@ -1,10 +1,19 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::str;
+
+use similar::{ChangeTag, TextDiff};
 
 use crate::contracts::{
-    AgentError, ExecutionHost, ExecutionRequest, PatchFileView, WorkspaceFileEdit,
+    AgentError, ExecutionHost, ExecutionRequest, PatchDiffLine, PatchDiffLineKind, PatchFileChange,
+    PatchFileView, WorkspaceFileEdit,
 };
 use crate::execution::SandboxedFiles;
+
+const MAX_DIFF_LINES_PER_FILE: usize = 400;
+const MAX_DIFF_LINES_PER_APPROVAL: usize = 2000;
+const MAX_DIFF_LINE_CHARS: usize = 400;
+const DIFF_CONTEXT_LINES: usize = 3;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Patch {
@@ -111,50 +120,276 @@ impl From<PatchError> for AgentError {
     }
 }
 
+fn line_number(index: usize) -> Option<u32> {
+    u32::try_from(index.saturating_add(1)).ok()
+}
+
+fn gap_line(skipped: usize) -> PatchDiffLine {
+    PatchDiffLine {
+        kind: PatchDiffLineKind::Gap,
+        line: None,
+        text: String::new(),
+        skipped: u32::try_from(skipped).unwrap_or(u32::MAX),
+    }
+}
+
+fn strip_line_ending(line: &str) -> String {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    line.to_owned()
+}
+
+fn hunk_counts(hunks: &[Hunk]) -> (usize, usize) {
+    let mut additions = 0;
+    let mut deletions = 0;
+    for hunk in hunks {
+        for line in &hunk.lines {
+            match line {
+                HunkLine::Add(_) => additions += 1,
+                HunkLine::Remove(_) => deletions += 1,
+                HunkLine::Context(_) => {}
+            }
+        }
+    }
+    (additions, deletions)
+}
+
+fn fallback_hunk_diff(hunks: &[Hunk]) -> Vec<PatchDiffLine> {
+    let mut diff = Vec::new();
+    for (index, hunk) in hunks.iter().enumerate() {
+        if index > 0 {
+            diff.push(gap_line(0));
+        }
+        for line in &hunk.lines {
+            let (kind, text) = match line {
+                HunkLine::Context(text) => (PatchDiffLineKind::Context, text),
+                HunkLine::Add(text) => (PatchDiffLineKind::Added, text),
+                HunkLine::Remove(text) => (PatchDiffLineKind::Removed, text),
+            };
+            diff.push(PatchDiffLine {
+                kind,
+                line: None,
+                text: text.clone(),
+                skipped: 0,
+            });
+        }
+    }
+    diff
+}
+
+fn text_diff_lines(old: &str, new: &str) -> (Vec<PatchDiffLine>, usize, usize) {
+    let diff = TextDiff::from_lines(old, new);
+    let groups = diff.grouped_ops(DIFF_CONTEXT_LINES);
+    let mut lines = Vec::new();
+    let mut additions = 0;
+    let mut deletions = 0;
+    let mut previous_old_end = 0;
+    for group in &groups {
+        let group_old_start = group.first().map(|op| op.old_range().start).unwrap_or(0);
+        let group_old_end = group
+            .last()
+            .map(|op| op.old_range().end)
+            .unwrap_or(group_old_start);
+        let hidden = group_old_start.saturating_sub(previous_old_end);
+        if hidden > 0 {
+            lines.push(gap_line(hidden));
+        }
+        for op in group {
+            for change in diff.iter_changes(op) {
+                let text = strip_line_ending(change.value());
+                match change.tag() {
+                    ChangeTag::Equal => {
+                        lines.push(PatchDiffLine {
+                            kind: PatchDiffLineKind::Context,
+                            line: change.new_index().and_then(line_number),
+                            text,
+                            skipped: 0,
+                        });
+                    }
+                    ChangeTag::Delete => {
+                        deletions += 1;
+                        lines.push(PatchDiffLine {
+                            kind: PatchDiffLineKind::Removed,
+                            line: change.old_index().and_then(line_number),
+                            text,
+                            skipped: 0,
+                        });
+                    }
+                    ChangeTag::Insert => {
+                        additions += 1;
+                        lines.push(PatchDiffLine {
+                            kind: PatchDiffLineKind::Added,
+                            line: change.new_index().and_then(line_number),
+                            text,
+                            skipped: 0,
+                        });
+                    }
+                }
+            }
+        }
+        previous_old_end = group_old_end;
+    }
+    if !groups.is_empty() {
+        let hidden = diff.old_len().saturating_sub(previous_old_end);
+        if hidden > 0 {
+            lines.push(gap_line(hidden));
+        }
+    }
+    (lines, additions, deletions)
+}
+
+fn added_view(path: &Path, lines: &[String]) -> PatchFileView {
+    let mut view = PatchFileView::new(path.display().to_string(), lines.len(), 0);
+    view.change = PatchFileChange::Added;
+    view.diff = lines
+        .iter()
+        .enumerate()
+        .map(|(index, text)| PatchDiffLine {
+            kind: PatchDiffLineKind::Added,
+            line: line_number(index),
+            text: text.clone(),
+            skipped: 0,
+        })
+        .collect();
+    view
+}
+
+fn text_view(
+    path: &Path,
+    old: &str,
+    new: &str,
+    change: PatchFileChange,
+    moved_from: Option<String>,
+) -> PatchFileView {
+    let (diff, additions, deletions) = text_diff_lines(old, new);
+    let mut view = PatchFileView::new(path.display().to_string(), additions, deletions);
+    view.change = change;
+    view.moved_from = moved_from;
+    view.diff = diff;
+    view
+}
+
+fn deleted_view(path: &Path, bytes: &[u8]) -> PatchFileView {
+    match str::from_utf8(bytes) {
+        Ok(text) => {
+            let lines = split_text_lines(text);
+            let deletions = lines.len().max(1);
+            let mut view = PatchFileView::new(path.display().to_string(), 0, deletions);
+            view.change = PatchFileChange::Deleted;
+            view.diff = lines
+                .into_iter()
+                .enumerate()
+                .map(|(index, line)| PatchDiffLine {
+                    kind: PatchDiffLineKind::Removed,
+                    line: line_number(index),
+                    text: line.content,
+                    skipped: 0,
+                })
+                .collect();
+            view
+        }
+        Err(_) => {
+            let mut view = PatchFileView::new(path.display().to_string(), 0, 1);
+            view.change = PatchFileChange::Deleted;
+            view.binary = true;
+            view
+        }
+    }
+}
+
+fn clipped_diff_text(text: &str) -> String {
+    if text.chars().count() <= MAX_DIFF_LINE_CHARS {
+        return text.to_owned();
+    }
+    let mut clipped = text
+        .chars()
+        .take(MAX_DIFF_LINE_CHARS.saturating_sub(1))
+        .collect::<String>();
+    clipped.push('…');
+    clipped
+}
+
+pub(crate) fn cap_patch_views(views: &mut [PatchFileView]) {
+    let mut approval_remaining = MAX_DIFF_LINES_PER_APPROVAL;
+    for view in views {
+        let lines = std::mem::take(&mut view.diff);
+        let total = lines
+            .iter()
+            .filter(|line| line.kind != PatchDiffLineKind::Gap)
+            .count();
+        let keep_limit = MAX_DIFF_LINES_PER_FILE.min(approval_remaining);
+        let mut kept = Vec::new();
+        let mut kept_count = 0;
+        let mut omitted = 0;
+        if total <= keep_limit {
+            for mut line in lines {
+                if line.kind != PatchDiffLineKind::Gap {
+                    kept_count += 1;
+                    line.text = clipped_diff_text(&line.text);
+                }
+                kept.push(line);
+            }
+        } else {
+            let mut pending_gaps = Vec::new();
+            for mut line in lines {
+                if line.kind == PatchDiffLineKind::Gap {
+                    pending_gaps.push(line);
+                    continue;
+                }
+                if kept_count < keep_limit {
+                    kept.append(&mut pending_gaps);
+                    line.text = clipped_diff_text(&line.text);
+                    kept.push(line);
+                    kept_count += 1;
+                } else {
+                    omitted += 1;
+                }
+            }
+        }
+        approval_remaining = approval_remaining.saturating_sub(kept_count);
+        view.diff = kept;
+        view.omitted_lines = omitted;
+    }
+}
+
 impl Patch {
     pub(crate) fn views(&self) -> Vec<PatchFileView> {
-        self.files
+        let mut views = self
+            .files
             .iter()
-            .map(|file| {
-                let (path, additions, deletions) = match file {
-                    FilePatch::Add { path, lines } => (path.clone(), lines.len(), 0),
-                    FilePatch::Update { path, hunks } => {
-                        let mut additions = 0;
-                        let mut deletions = 0;
-                        for hunk in hunks {
-                            for line in &hunk.lines {
-                                match line {
-                                    HunkLine::Add(_) => additions += 1,
-                                    HunkLine::Remove(_) => deletions += 1,
-                                    HunkLine::Context(_) => {}
-                                }
-                            }
-                        }
-                        (path.clone(), additions, deletions)
-                    }
-                    FilePatch::Delete { path } => (path.clone(), 0, 1),
-                    FilePatch::Move { to, hunks, .. } => {
-                        let mut additions = 0;
-                        let mut deletions = 0;
-                        for hunk in hunks {
-                            for line in &hunk.lines {
-                                match line {
-                                    HunkLine::Add(_) => additions += 1,
-                                    HunkLine::Remove(_) => deletions += 1,
-                                    HunkLine::Context(_) => {}
-                                }
-                            }
-                        }
-                        (to.clone(), additions, deletions)
-                    }
-                };
-                PatchFileView {
-                    path: path.display().to_string(),
-                    additions,
-                    deletions,
+            .map(|file| match file {
+                FilePatch::Add { path, lines } => added_view(path, lines),
+                FilePatch::Update { path, hunks } => {
+                    let (additions, deletions) = hunk_counts(hunks);
+                    let mut view =
+                        PatchFileView::new(path.display().to_string(), additions, deletions);
+                    view.change = PatchFileChange::Updated;
+                    view.diff = fallback_hunk_diff(hunks);
+                    view
+                }
+                FilePatch::Delete { path } => {
+                    let mut view = PatchFileView::new(path.display().to_string(), 0, 1);
+                    view.change = PatchFileChange::Deleted;
+                    view
+                }
+                FilePatch::Move { from, to, hunks } => {
+                    let (additions, deletions) = hunk_counts(hunks);
+                    let moved = !same_patch_path(from, to);
+                    let mut view =
+                        PatchFileView::new(to.display().to_string(), additions, deletions);
+                    view.change = if moved {
+                        PatchFileChange::Moved
+                    } else {
+                        PatchFileChange::Updated
+                    };
+                    view.moved_from = moved.then(|| from.display().to_string());
+                    view.diff = fallback_hunk_diff(hunks);
+                    view
                 }
             })
-            .collect()
+            .collect::<Vec<_>>();
+        cap_patch_views(&mut views);
+        views
     }
 
     fn read_paths(&self) -> Vec<String> {
@@ -209,9 +444,11 @@ impl Patch {
             .map(|snapshot| (snapshot.path().to_owned(), snapshot))
             .collect::<HashMap<_, _>>();
         let mut edits = Vec::new();
+        let mut views = Vec::new();
         for file in &self.files {
             match file {
                 FilePatch::Add { path, lines } => {
+                    views.push(added_view(path, lines));
                     edits.push(WorkspaceFileEdit::Create {
                         path: path.display().to_string(),
                         bytes: added_bytes(lines),
@@ -223,6 +460,13 @@ impl Patch {
                     let edit_path = snapshot.path().to_owned();
                     let text = decoded(snapshot.bytes(), &error_path)?;
                     let updated = apply_hunks_preserving(&text, &error_path, hunks)?;
+                    views.push(text_view(
+                        path,
+                        &text,
+                        &updated,
+                        PatchFileChange::Updated,
+                        None,
+                    ));
                     edits.push(WorkspaceFileEdit::Replace {
                         path: edit_path,
                         base: snapshot.bytes().to_vec(),
@@ -232,6 +476,7 @@ impl Patch {
                 }
                 FilePatch::Delete { path } => {
                     let snapshot = take_snapshot(&mut snapshots, path)?;
+                    views.push(deleted_view(path, snapshot.bytes()));
                     edits.push(WorkspaceFileEdit::Delete {
                         path: snapshot.path().to_owned(),
                         base: snapshot.bytes().to_vec(),
@@ -244,6 +489,18 @@ impl Patch {
                     let edit_from = snapshot.path().to_owned();
                     let text = decoded(snapshot.bytes(), &error_path)?;
                     let updated = apply_hunks_preserving(&text, &error_path, hunks)?;
+                    let moved = !same_patch_path(from, to);
+                    views.push(text_view(
+                        to,
+                        &text,
+                        &updated,
+                        if moved {
+                            PatchFileChange::Moved
+                        } else {
+                            PatchFileChange::Updated
+                        },
+                        moved.then(|| from.display().to_string()),
+                    ));
                     if same_patch_path(from, to) {
                         edits.push(WorkspaceFileEdit::Replace {
                             path: edit_from,
@@ -263,10 +520,8 @@ impl Patch {
                 }
             }
         }
-        Ok(Some(PreparedPatch {
-            edits,
-            views: self.views(),
-        }))
+        cap_patch_views(&mut views);
+        Ok(Some(PreparedPatch { edits, views }))
     }
 
     pub(crate) async fn apply(&self, files: &SandboxedFiles) -> Result<(), PatchError> {
@@ -1602,6 +1857,14 @@ mod tests {
         }
     }
 
+    fn execution_request() -> ExecutionRequest {
+        ExecutionRequest::new(
+            crate::contracts::WorkspaceId::new(),
+            types::RunId::new(),
+            crate::contracts::ToolScope::Main,
+        )
+    }
+
     async fn prepared_bytes(host: &ManagedHost, patch: &Patch) -> Vec<u8> {
         let prepared = patch
             .prepare(
@@ -2253,5 +2516,320 @@ mod tests {
         };
         let updated = apply_hunks_preserving("first", "note.txt", hunks).expect("apply");
         assert_eq!(updated, "first\nsecond");
+    }
+
+    #[tokio::test]
+    async fn preparation_builds_update_diff_with_gap_and_line_numbers() {
+        let old = (1..=18)
+            .map(|index| format!("line{index}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let host = managed_host("a.txt", old.as_bytes());
+        let patch = parse(
+            "*** Begin Patch\n*** Update File: a.txt\n@@\n-line2\n+changed2\n@@\n-line15\n+changed15\n*** End Patch",
+        )
+        .expect("parse");
+        let prepared = patch
+            .prepare(&host, execution_request(), types::CancellationToken::new())
+            .await
+            .expect("prepare")
+            .expect("managed");
+        let view = &prepared.views[0];
+        assert_eq!(view.path, "a.txt");
+        assert_eq!(view.change, PatchFileChange::Updated);
+        assert_eq!(view.moved_from, None);
+        assert_eq!(view.additions, 2);
+        assert_eq!(view.deletions, 2);
+        assert_eq!(view.omitted_lines, 0);
+        assert!(!view.binary);
+        let actual = view
+            .diff
+            .iter()
+            .map(|line| (line.kind, line.line, line.text.as_str(), line.skipped))
+            .collect::<Vec<_>>();
+        let expected = vec![
+            (PatchDiffLineKind::Context, Some(1), "line1", 0),
+            (PatchDiffLineKind::Removed, Some(2), "line2", 0),
+            (PatchDiffLineKind::Added, Some(2), "changed2", 0),
+            (PatchDiffLineKind::Context, Some(3), "line3", 0),
+            (PatchDiffLineKind::Context, Some(4), "line4", 0),
+            (PatchDiffLineKind::Context, Some(5), "line5", 0),
+            (PatchDiffLineKind::Gap, None, "", 6),
+            (PatchDiffLineKind::Context, Some(12), "line12", 0),
+            (PatchDiffLineKind::Context, Some(13), "line13", 0),
+            (PatchDiffLineKind::Context, Some(14), "line14", 0),
+            (PatchDiffLineKind::Removed, Some(15), "line15", 0),
+            (PatchDiffLineKind::Added, Some(15), "changed15", 0),
+            (PatchDiffLineKind::Context, Some(16), "line16", 0),
+            (PatchDiffLineKind::Context, Some(17), "line17", 0),
+            (PatchDiffLineKind::Context, Some(18), "line18", 0),
+        ];
+        assert_eq!(actual, expected);
+    }
+
+    #[tokio::test]
+    async fn preparation_diff_gaps_span_file_without_trailing_newline() {
+        let old = (1..=12)
+            .map(|index| format!("line{index}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let host = managed_host("a.txt", old.as_bytes());
+        let patch = parse(
+            "*** Begin Patch\n*** Update File: a.txt\n@@\n line4\n-line5\n+changed5\n line6\n*** End Patch",
+        )
+        .expect("parse");
+        let prepared = patch
+            .prepare(&host, execution_request(), types::CancellationToken::new())
+            .await
+            .expect("prepare")
+            .expect("managed");
+        let view = &prepared.views[0];
+        assert_eq!(view.additions, 1);
+        assert_eq!(view.deletions, 1);
+        assert_eq!(
+            view.diff
+                .iter()
+                .map(|line| (line.kind, line.line, line.text.as_str(), line.skipped))
+                .collect::<Vec<_>>(),
+            vec![
+                (PatchDiffLineKind::Gap, None, "", 1),
+                (PatchDiffLineKind::Context, Some(2), "line2", 0),
+                (PatchDiffLineKind::Context, Some(3), "line3", 0),
+                (PatchDiffLineKind::Context, Some(4), "line4", 0),
+                (PatchDiffLineKind::Removed, Some(5), "line5", 0),
+                (PatchDiffLineKind::Added, Some(5), "changed5", 0),
+                (PatchDiffLineKind::Context, Some(6), "line6", 0),
+                (PatchDiffLineKind::Context, Some(7), "line7", 0),
+                (PatchDiffLineKind::Context, Some(8), "line8", 0),
+                (PatchDiffLineKind::Gap, None, "", 4),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn preparation_builds_added_diff_with_numbered_lines() {
+        let host = managed_host("unused.txt", b"");
+        let patch =
+            parse("*** Begin Patch\n*** Add File: notes/new.txt\n+one\n+  two\n*** End Patch")
+                .expect("parse");
+        let prepared = patch
+            .prepare(&host, execution_request(), types::CancellationToken::new())
+            .await
+            .expect("prepare")
+            .expect("managed");
+        let view = &prepared.views[0];
+        assert_eq!(view.path, "notes/new.txt");
+        assert_eq!(view.change, PatchFileChange::Added);
+        assert_eq!(view.additions, 2);
+        assert_eq!(view.deletions, 0);
+        assert!(view.moved_from.is_none());
+        assert_eq!(
+            view.diff
+                .iter()
+                .map(|line| (line.kind, line.line, line.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (PatchDiffLineKind::Added, Some(1), "one"),
+                (PatchDiffLineKind::Added, Some(2), "  two"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn preparation_builds_deleted_diff_from_base_text() {
+        let host = managed_host("notes.txt", b"one\n\ttwo\n");
+        let patch =
+            parse("*** Begin Patch\n*** Delete File: notes.txt\n*** End Patch").expect("parse");
+        let prepared = patch
+            .prepare(&host, execution_request(), types::CancellationToken::new())
+            .await
+            .expect("prepare")
+            .expect("managed");
+        let view = &prepared.views[0];
+        assert_eq!(view.change, PatchFileChange::Deleted);
+        assert_eq!(view.additions, 0);
+        assert_eq!(view.deletions, 2);
+        assert!(!view.binary);
+        assert_eq!(
+            view.diff
+                .iter()
+                .map(|line| (line.kind, line.line, line.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (PatchDiffLineKind::Removed, Some(1), "one"),
+                (PatchDiffLineKind::Removed, Some(2), "\ttwo"),
+            ]
+        );
+        let host = managed_host("empty.txt", b"");
+        let patch =
+            parse("*** Begin Patch\n*** Delete File: empty.txt\n*** End Patch").expect("parse");
+        let prepared = patch
+            .prepare(&host, execution_request(), types::CancellationToken::new())
+            .await
+            .expect("prepare")
+            .expect("managed");
+        let view = &prepared.views[0];
+        assert_eq!(view.additions, 0);
+        assert_eq!(view.deletions, 1);
+        assert!(view.diff.is_empty());
+    }
+
+    #[tokio::test]
+    async fn preparation_marks_moved_file_and_uses_real_diff() {
+        let host = managed_host("a.txt", b"one\ntwo\n");
+        let patch = parse(
+            "*** Begin Patch\n*** Update File: a.txt\n*** Move to: b.txt\n@@\n-one\n+changed\n*** End Patch",
+        )
+        .expect("parse");
+        let prepared = patch
+            .prepare(&host, execution_request(), types::CancellationToken::new())
+            .await
+            .expect("prepare")
+            .expect("managed");
+        let view = &prepared.views[0];
+        assert_eq!(view.path, "b.txt");
+        assert_eq!(view.change, PatchFileChange::Moved);
+        assert_eq!(view.moved_from.as_deref(), Some("a.txt"));
+        assert_eq!(view.additions, 1);
+        assert_eq!(view.deletions, 1);
+        assert_eq!(
+            view.diff
+                .iter()
+                .map(|line| (line.kind, line.line, line.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (PatchDiffLineKind::Removed, Some(1), "one"),
+                (PatchDiffLineKind::Added, Some(1), "changed"),
+                (PatchDiffLineKind::Context, Some(2), "two"),
+            ]
+        );
+        let host = managed_host("a.txt", b"one\ntwo\n");
+        let patch = parse(
+            "*** Begin Patch\n*** Update File: a.txt\n*** Move to: ./a.txt\n@@\n-one\n+changed\n*** End Patch",
+        )
+        .expect("parse");
+        let prepared = patch
+            .prepare(&host, execution_request(), types::CancellationToken::new())
+            .await
+            .expect("prepare")
+            .expect("managed");
+        let view = &prepared.views[0];
+        assert_eq!(view.change, PatchFileChange::Updated);
+        assert_eq!(view.moved_from, None);
+    }
+
+    #[tokio::test]
+    async fn preparation_caps_diff_lines_and_clips_long_lines() {
+        let long = "界".repeat(MAX_DIFF_LINE_CHARS + 25);
+        let host = managed_host("a.txt", b"old\n");
+        let patch = parse(&format!(
+            "*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n+{long}\n*** End Patch"
+        ))
+        .expect("parse");
+        let prepared = patch
+            .prepare(&host, execution_request(), types::CancellationToken::new())
+            .await
+            .expect("prepare")
+            .expect("managed");
+        let view = &prepared.views[0];
+        let added = view
+            .diff
+            .iter()
+            .find(|line| line.kind == PatchDiffLineKind::Added)
+            .expect("added line");
+        assert_eq!(added.text.chars().count(), MAX_DIFF_LINE_CHARS);
+        assert!(added.text.ends_with('…'));
+        assert_eq!(view.omitted_lines, 0);
+
+        let mut input = String::from("*** Begin Patch\n*** Add File: big.txt\n");
+        for index in 0..450 {
+            input.push_str(&format!("+line {index}\n"));
+        }
+        input.push_str("*** End Patch");
+        let patch = parse(&input).expect("parse");
+        let host = managed_host("unused.txt", b"");
+        let prepared = patch
+            .prepare(&host, execution_request(), types::CancellationToken::new())
+            .await
+            .expect("prepare")
+            .expect("managed");
+        let view = &prepared.views[0];
+        assert_eq!(view.additions, 450);
+        assert_eq!(view.diff.len(), MAX_DIFF_LINES_PER_FILE);
+        assert_eq!(view.omitted_lines, 50);
+    }
+
+    #[tokio::test]
+    async fn preparation_shares_line_cap_across_approval_files() {
+        let mut input = String::from("*** Begin Patch\n");
+        for file in 0..6 {
+            input.push_str(&format!("*** Add File: file{file}.txt\n"));
+            for line in 0..500 {
+                input.push_str(&format!("+file {file} line {line}\n"));
+            }
+        }
+        input.push_str("*** End Patch");
+        let patch = parse(&input).expect("parse");
+        let host = managed_host("unused.txt", b"");
+        let prepared = patch
+            .prepare(&host, execution_request(), types::CancellationToken::new())
+            .await
+            .expect("prepare")
+            .expect("managed");
+        assert_eq!(prepared.views.len(), 6);
+        for view in &prepared.views[..5] {
+            assert_eq!(view.diff.len(), MAX_DIFF_LINES_PER_FILE);
+            assert_eq!(view.omitted_lines, 100);
+        }
+        assert!(prepared.views[5].diff.is_empty());
+        assert_eq!(prepared.views[5].omitted_lines, 500);
+    }
+
+    #[tokio::test]
+    async fn preparation_marks_binary_delete_without_text_diff() {
+        let host = managed_host("bin.dat", &[0xff, 0xfe, 0x00]);
+        let patch =
+            parse("*** Begin Patch\n*** Delete File: bin.dat\n*** End Patch").expect("parse");
+        let prepared = patch
+            .prepare(&host, execution_request(), types::CancellationToken::new())
+            .await
+            .expect("prepare")
+            .expect("managed");
+        let view = &prepared.views[0];
+        assert!(view.binary);
+        assert!(view.diff.is_empty());
+        assert_eq!(view.change, PatchFileChange::Deleted);
+        assert_eq!(view.additions, 0);
+        assert_eq!(view.deletions, 1);
+        assert_eq!(view.omitted_lines, 0);
+    }
+
+    #[test]
+    fn hunk_views_use_unnumbered_lines_and_gaps_between_hunks() {
+        let patch = parse(
+            "*** Begin Patch\n*** Update File: note.txt\n@@\n one\n-two\n+three\n@@\n four\n+five\n*** End Patch",
+        )
+        .expect("parse");
+        let views = patch.views();
+        assert_eq!(views.len(), 1);
+        let view = &views[0];
+        assert_eq!(view.change, PatchFileChange::Updated);
+        assert_eq!(view.additions, 2);
+        assert_eq!(view.deletions, 1);
+        assert_eq!(
+            view.diff
+                .iter()
+                .map(|line| (line.kind, line.line, line.text.as_str(), line.skipped))
+                .collect::<Vec<_>>(),
+            vec![
+                (PatchDiffLineKind::Context, None, "one", 0),
+                (PatchDiffLineKind::Removed, None, "two", 0),
+                (PatchDiffLineKind::Added, None, "three", 0),
+                (PatchDiffLineKind::Gap, None, "", 0),
+                (PatchDiffLineKind::Context, None, "four", 0),
+                (PatchDiffLineKind::Added, None, "five", 0),
+            ]
+        );
     }
 }

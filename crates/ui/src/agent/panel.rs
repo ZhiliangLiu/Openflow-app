@@ -2011,26 +2011,233 @@ impl AgentPanel {
             transcript.set_semantic_snapshot(semantic.clone(), cx);
             transcript.snapshot_show_approval_and_question(cx);
         });
-        let patch_approval = app::PatchApproval::new(
-            "snapshot-call-patch",
-            vec![
-                app::PatchFileView {
-                    path: "nodes/shot.xml".to_owned(),
-                    additions: 12,
-                    deletions: 3,
-                },
-                app::PatchFileView {
-                    path: "docs/script.md".to_owned(),
-                    additions: 8,
-                    deletions: 2,
-                },
-            ],
-        )
-        .with_reason(if zh {
-            "更新雨夜分镜提示词并同步脚本文本"
-        } else {
-            "Update rainy night shot prompt and sync script text"
-        });
+        let localized = |zh_text: &str, en_text: &str| {
+            if zh {
+                zh_text.to_owned()
+            } else {
+                en_text.to_owned()
+            }
+        };
+        let mut shot = app::PatchFileView::new("nodes/shot.xml", 4, 2);
+        shot.change = app::PatchFileChange::Updated;
+        shot.diff = vec![
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Context,
+                line: Some(12),
+                text: "  <shot id=\"3\">".to_owned(),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Context,
+                line: Some(13),
+                text: "    <duration>6</duration>".to_owned(),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Context,
+                line: Some(14),
+                text: "    <prompt>".to_owned(),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Removed,
+                line: Some(15),
+                text: localized(
+                    "      雨夜街道，霓虹灯下，一名女子独自走过斑马线。",
+                    "      A woman walks alone across the crossing under neon lights in the rainy night.",
+                ),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Added,
+                line: Some(15),
+                text: localized(
+                    "      雨夜街道，霓虹灯在积水中倒映，一名撑黑伞的女子独自走过斑马线。",
+                    "      A woman under a black umbrella crosses the rainy street as neon lights reflect in the puddles.",
+                ),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Added,
+                line: Some(16),
+                text: localized(
+                    "      镜头放慢，雨丝清晰可见。",
+                    "      The camera slows, making every streak of rain visible.",
+                ),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Context,
+                line: Some(17),
+                text: "    </prompt>".to_owned(),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Context,
+                line: Some(18),
+                text: "    <camera>".to_owned(),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Context,
+                line: Some(19),
+                text: localized(
+                    "      <movement>缓推</movement>",
+                    "      <movement>slow push</movement>",
+                ),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Gap,
+                line: None,
+                text: String::new(),
+                skipped: 20,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Context,
+                line: Some(40),
+                text: "    <dialogue>".to_owned(),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Context,
+                line: Some(41),
+                text: localized(
+                    "      <line speaker=\"旁白\">雨声渐大</line>",
+                    "      <line speaker=\"voiceover\">The rain grows louder</line>",
+                ),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Context,
+                line: Some(42),
+                text: localized(
+                    "      <line speaker=\"旁白\">霓虹闪烁</line>",
+                    "      <line speaker=\"voiceover\">Neon flickers</line>",
+                ),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Removed,
+                line: Some(42),
+                text: localized("      （无）", "      (none)"),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Added,
+                line: Some(43),
+                text: localized(
+                    "      她说：“今晚的雨，像是为这场告别准备的。”",
+                    "      She says: \"Tonight's rain feels like it was saved for this goodbye.\"",
+                ),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Added,
+                line: Some(44),
+                text: localized(
+                    "      他把伞递了过去。",
+                    "      He holds out his umbrella.",
+                ),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Context,
+                line: Some(45),
+                text: "    </dialogue>".to_owned(),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Context,
+                line: Some(46),
+                text: "  </shot>".to_owned(),
+                skipped: 0,
+            },
+        ];
+        let mut script = app::PatchFileView::new("docs/script.md", 1, 1);
+        script.change = app::PatchFileChange::Updated;
+        script.diff = vec![
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Context,
+                line: Some(8),
+                text: localized("### 第三场 · 雨夜街头", "### Scene 3 · Rainy night street"),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Context,
+                line: Some(9),
+                text: String::new(),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Removed,
+                line: Some(10),
+                text: localized(
+                    "林夏冒雨穿过街道，头也不回。",
+                    "Lin Xiao crosses the street in the rain without looking back.",
+                ),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Added,
+                line: Some(10),
+                text: localized(
+                    "林夏撑起黑伞走进雨夜，在霓虹下缓缓回头。",
+                    "Lin Xiao opens a black umbrella, steps into the rainy night, and slowly turns back under the neon glow.",
+                ),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Context,
+                line: Some(11),
+                text: localized(
+                    "镜头跟随她的脚步，雨声渐强。",
+                    "The camera follows her steps as the rain builds.",
+                ),
+                skipped: 0,
+            },
+        ];
+        let mut notes = app::PatchFileView::new("docs/rain-night-notes.md", 4, 0);
+        notes.change = app::PatchFileChange::Added;
+        notes.diff = vec![
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Added,
+                line: Some(1),
+                text: localized("# 雨夜镜头备注", "# Rainy night shot notes"),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Added,
+                line: Some(2),
+                text: String::new(),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Added,
+                line: Some(3),
+                text: localized(
+                    "- 积水倒影需要保留霓虹色。",
+                    "- Keep neon colors in the puddle reflections.",
+                ),
+                skipped: 0,
+            },
+            app::PatchDiffLine {
+                kind: app::PatchDiffLineKind::Added,
+                line: Some(4),
+                text: localized(
+                    "- 对白保持克制，不要解释告别。",
+                    "- Keep the dialogue restrained; do not explain the goodbye.",
+                ),
+                skipped: 0,
+            },
+        ];
+        let patch_approval =
+            app::PatchApproval::new("snapshot-call-patch", vec![shot, script, notes]).with_reason(
+                localized(
+                    "更新雨夜分镜提示词并同步脚本文本",
+                    "Update rainy night shot prompt and sync script text",
+                ),
+            );
         let command_approval = app::CommandApproval::new(
             "snapshot-call-cmd",
             vec![
@@ -3911,6 +4118,7 @@ impl AgentPanel {
                     expired,
                     primary,
                     Some(&selection),
+                    window,
                     cx,
                     move |action, _, cx| {
                         let choice = match action {
