@@ -7,9 +7,9 @@ use agent::{
     SessionFile, SessionHandle, SessionMessageRole, SessionSnapshot, ToolStatus, UserMessage,
 };
 use project_model::{
-    CompileResult, Diagnostic, EntityKind, GenerationKind, MAX_PROMPT_CHARACTERS, ModelTask,
-    SlotSource, SymbolCategory, SymbolId, Target, escape_xml_attribute, escape_xml_text,
-    parse_generation_node, parse_target, resolve, scan_references,
+    CompileResult, Diagnostic, EntityKind, GenerationKind, MAX_PROMPT_CHARACTERS, MediaType,
+    ModelTask, SlotSource, SymbolCategory, SymbolId, Target, escape_xml_attribute,
+    escape_xml_text, parse_generation_node, parse_target, resolve, scan_references,
 };
 use serde_json::Value;
 use types::CancellationToken;
@@ -1472,11 +1472,17 @@ fn compile_preview_section(
 }
 
 #[derive(Clone, Debug)]
+struct StructuredInputMedia {
+    path: String,
+    media_type: MediaType,
+}
+
+#[derive(Clone, Debug)]
 struct StructuredInputSection {
     role: String,
     target: String,
     name: String,
-    media_path: Option<String>,
+    media: Option<StructuredInputMedia>,
 }
 
 fn render_structured_input_line(
@@ -1489,11 +1495,15 @@ fn render_structured_input_line(
         escape_attr(&input.target),
         escape_attr(&input.name)
     );
-    if let Some(path) = &input.media_path {
-        if let Some(image_id) = image_ids.get(path) {
+    if let Some(media) = &input.media {
+        if let Some(image_id) = image_ids.get(&media.path) {
             line.push_str(&format!(" image_id=\"{}\"", escape_attr(image_id)));
-        } else {
+        } else if media.media_type.is_image() {
             line.push_str(" lookup=\"view_reference\"");
+        } else if media.media_type.is_video() {
+            line.push_str(
+                " lookup=\"view_reference\" frame_selectors=\"#first #last #f=0 #t=2.5s #at=50%\"",
+            );
         }
     }
     line.push_str("/>\n");
@@ -1938,6 +1948,9 @@ pub(crate) async fn build_turn_context(
         .unwrap_or_default();
     let schema_available = schema.is_some();
     let node_id = node.as_str().to_owned();
+    let node_canvas_attr = crate::semantic_canvas::canvas_id(row.scope())
+        .map(|canvas| format!(" canvas=\"{}\"", escape_attr(canvas.as_str())))
+        .unwrap_or_default();
     let row_name = row.display_name().to_owned();
     let row_locked = row.generation_locked();
 
@@ -1953,16 +1966,19 @@ pub(crate) async fn build_turn_context(
                 .as_ref()
                 .map(|target| target.display_name().to_owned())
                 .unwrap_or_default();
-            let media_path = resolved
+            let media = resolved
                 .as_ref()
                 .and_then(|resolved| resolved.media())
-                .map(|media| media.path().to_owned());
-            if let Some(path) = &media_path
-                && let Some(mime_type) = image_mime_type(path)
+                .map(|media| StructuredInputMedia {
+                    path: media.path().to_owned(),
+                    media_type: media.media_type(),
+                });
+            if let Some(media) = &media
+                && let Some(mime_type) = image_mime_type(&media.path)
             {
                 add_image_candidate(
                     &mut candidates,
-                    path.clone(),
+                    media.path.clone(),
                     mime_type.to_owned(),
                     ImagePriority::InputSlot,
                     &mut order_counter,
@@ -1972,7 +1988,7 @@ pub(crate) async fn build_turn_context(
                 role: binding.role().to_owned(),
                 target: binding.target().to_owned(),
                 name,
-                media_path,
+                media,
             });
         }
     }
@@ -2060,7 +2076,6 @@ pub(crate) async fn build_turn_context(
                         &mut seen_references,
                         &mut reference_addresses,
                         Some(ImagePriority::MentionEntity),
-                        false,
                         &mut candidates,
                         &mut order_counter,
                     );
@@ -2291,8 +2306,9 @@ pub(crate) async fn build_turn_context(
     }
     let mut node_section = String::new();
     node_section.push_str(&format!(
-        "<node id=\"{}\" name=\"{}\" kind=\"{}\" provider=\"{}\" model=\"{}\" family=\"{}\" prompt_slot_syntax=\"{}\" aspect_ratio=\"{}\" resolution=\"{}\" fps=\"{}\" language=\"{}\" locked=\"{}\" schema_available=\"{}\">\n",
+        "<node id=\"{}\"{} name=\"{}\" kind=\"{}\" provider=\"{}\" model=\"{}\" family=\"{}\" prompt_slot_syntax=\"{}\" aspect_ratio=\"{}\" resolution=\"{}\" fps=\"{}\" language=\"{}\" locked=\"{}\" schema_available=\"{}\">\n",
         escape_attr(&node_id),
+        node_canvas_attr,
         escape_attr(&row_name),
         escape_attr(kind_name(kind)),
         escape_attr(&provider),
@@ -3514,16 +3530,20 @@ mod tests {
     }
 
     #[test]
-    fn structured_inputs_bind_actual_image_id_or_direct_view_reference_lookup() {
+    fn structured_inputs_bind_actual_image_id_or_visual_lookup_hints() {
         let mut image_ids = BTreeMap::new();
         image_ids.insert("media/selected.png".to_owned(), "hash-a\"<&".to_owned());
         let selected = StructuredInputSection {
             role: "reference-image".to_owned(),
-            target: "@{hero/default#image}".to_owned(),
+            target: "hero/default#image".to_owned(),
             name: "Hero".to_owned(),
-            media_path: Some("media/selected.png".to_owned()),
+            media: Some(StructuredInputMedia {
+                path: "media/selected.png".to_owned(),
+                media_type: MediaType::Image,
+            }),
         };
         let selected_line = render_structured_input_line(&selected, &image_ids);
+        assert!(selected_line.contains("target=\"hero/default#image\""));
         assert!(selected_line.contains("image_id=\"hash-a&quot;&lt;&amp;\""));
         assert!(!selected_line.contains("view_reference"));
 
@@ -3531,11 +3551,40 @@ mod tests {
             role: "first-frame".to_owned(),
             target: "shot07#at=50%".to_owned(),
             name: "Shot 07".to_owned(),
-            media_path: Some("media/not-selected.png".to_owned()),
+            media: Some(StructuredInputMedia {
+                path: "media/not-selected.png".to_owned(),
+                media_type: MediaType::Image,
+            }),
         };
         let unavailable_line = render_structured_input_line(&unavailable, &image_ids);
         assert!(unavailable_line.contains("lookup=\"view_reference\""));
         assert!(!unavailable_line.contains("image_id"));
+
+        let video = StructuredInputSection {
+            role: "reference-video".to_owned(),
+            target: "shot07".to_owned(),
+            name: "Shot 07".to_owned(),
+            media: Some(StructuredInputMedia {
+                path: "media/outputs/shot07.mp4".to_owned(),
+                media_type: MediaType::Video,
+            }),
+        };
+        let video_line = render_structured_input_line(&video, &image_ids);
+        assert!(video_line.contains("lookup=\"view_reference\""));
+        assert!(video_line.contains("frame_selectors=\"#first #last #f=0 #t=2.5s #at=50%\""));
+
+        let audio = StructuredInputSection {
+            role: "reference-audio".to_owned(),
+            target: "voice/hero".to_owned(),
+            name: "Hero Voice".to_owned(),
+            media: Some(StructuredInputMedia {
+                path: "media/imports/hero.wav".to_owned(),
+                media_type: MediaType::Audio,
+            }),
+        };
+        let audio_line = render_structured_input_line(&audio, &image_ids);
+        assert!(!audio_line.contains("lookup=\"view_reference\""));
+        assert!(!audio_line.contains("image_id"));
     }
 
     fn tool_call(

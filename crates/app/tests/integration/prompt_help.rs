@@ -405,6 +405,7 @@ async fn prompt_help_session_keying_rename_and_delete_detach() {
     assert!(decoded.contains("<prompt_help_context>"));
     assert!(decoded.contains("<current_prompt>@{linxiao}</current_prompt>"));
     assert!(decoded.contains("<project_language>"));
+    assert!(decoded.contains("<node id=\"shot\" canvas=\"main\""));
     assert!(decoded.contains("kind=\"image\""));
     assert!(decoded.contains("provider=\"studio\""));
     assert!(decoded.contains("model=\"image-preview\""));
@@ -1089,6 +1090,7 @@ async fn prompt_help_structured_inputs_match_frozen_image_labels() {
         .find(|line| line.contains("<input role=\"reference-image\""))
         .expect("structured input line");
     assert!(input_line.contains("target=\"linxiao/default\""));
+    assert!(!input_line.contains("@{"));
     let marker = "image_id=\"";
     let start = input_line.find(marker).expect("input image id") + marker.len();
     let end = input_line[start..].find('"').expect("end of input image id") + start;

@@ -533,5 +533,13 @@ mod tests {
             builtin_skill_description("video-analysis", ""),
             "检查既有片段的选定帧，推断动作变化与交接状态。"
         );
+        assert_eq!(
+            builtin_skill_description("environment-design", ""),
+            "建立地点、地标与可复用的场景布局。"
+        );
+        assert_eq!(
+            builtin_skill_description("narrative-continuity", ""),
+            "梳理前情，确认角色和道具在各场景中的状态。"
+        );
     }
 }

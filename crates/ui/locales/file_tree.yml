@@ -118,7 +118,7 @@ file_tree.skill.environment_design:
   zh-CN: "环境设计"
 file_tree.skill.environment_design.description:
   en: "Establish locations, landmarks and reusable scene geometry."
-  zh-CN: "建立地点、地标与可复用的场景几何。"
+  zh-CN: "建立地点、地标与可复用的场景布局。"
 file_tree.skill.prop_design:
   en: "Prop design"
   zh-CN: "道具设计"
@@ -190,7 +190,7 @@ file_tree.skill.narrative_continuity:
   zh-CN: "叙事连贯性"
 file_tree.skill.narrative_continuity.description:
   en: "Recover relevant story events, character and prop states across scenes before drafting shots."
-  zh-CN: "在起草镜头前，回收跨场次的相关故事事件、角色与道具状态。"
+  zh-CN: "梳理前情，确认角色和道具在各场景中的状态。"
 file_tree.skill.video_analysis:
   en: "Video analysis"
   zh-CN: "视频分析"
