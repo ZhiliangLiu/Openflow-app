@@ -44,7 +44,7 @@ pub mod test_support;
 pub use crate::adapters::plugin_http::PluginHttpCall;
 pub use contracts::*;
 pub use text_search::is_binary_extension;
-pub use creative_workflow::CreativeWorkflowService;
+pub use creative_workflow::{CreativeWorkflowService, FilmPreviewFile};
 pub use project_history::{
     CheckpointOrigin, HistoryEntry, HistoryPage, HistoryQuery, IDLE_CHECKPOINT_DELAY,
     RepositoryStatus, RestoreAction, RestoreChange, RestoreMedia, RestoreMediaStatus, RestorePlan,
@@ -149,6 +149,10 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "app.file_cache_record_is_invalid",
     "app.file_cache_write_failed",
     "app.file_revision_refresh_skipped",
+    "app.film_preview_cache_entry_ignored",
+    "app.film_preview_cache_entry_metadata_failed",
+    "app.film_preview_cache_entry_removal_failed",
+    "app.film_preview_cache_eviction_failed",
     "app.idle_checkpoint_failed",
     "app.initial_semantic_snapshot_watch_refresh_failed",
     "app.instructions_file_read_failed",
