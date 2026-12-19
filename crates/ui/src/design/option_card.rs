@@ -8,7 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Toggled, Window, div,
+    Styled as _, Toggled, Window, div, px,
 };
 use rust_i18n::t;
 use theme::{AppTheme, FocusRingPlacement, Interaction, TypographyRole};
@@ -18,6 +18,7 @@ use super::{scaled, typography};
 
 const MEDIA_ASPECT: f32 = 4. / 3.;
 const LEADING_MEDIA_FACTOR: f32 = 2.5;
+const COMPACT_MEDIA_WIDTH: f32 = 68.;
 
 type ClickHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
 type HoverHandler = dyn Fn(bool, &mut Window, &mut App);
@@ -30,11 +31,23 @@ pub enum OptionCardIndicator {
 }
 
 pub fn option_media_size(theme: &AppTheme, image_first: bool) -> (Pixels, Pixels) {
+    option_media_size_for(theme, image_first, false)
+}
+
+pub fn option_media_size_for(
+    theme: &AppTheme,
+    image_first: bool,
+    compact: bool,
+) -> (Pixels, Pixels) {
     if image_first {
         let height = theme.style.layout.candidate_thumbnail_height;
         (height * MEDIA_ASPECT, height)
     } else {
-        let width = theme.style.space.control_height * LEADING_MEDIA_FACTOR;
+        let width = if compact {
+            px(COMPACT_MEDIA_WIDTH)
+        } else {
+            theme.style.space.control_height * LEADING_MEDIA_FACTOR
+        };
         (width, width / MEDIA_ASPECT)
     }
 }
@@ -43,10 +56,13 @@ pub fn option_media_size(theme: &AppTheme, image_first: bool) -> (Pixels, Pixels
 pub struct OptionCard {
     id: ElementId,
     label: SharedString,
+    label_content: Option<AnyElement>,
     description: Option<SharedString>,
+    description_content: Option<AnyElement>,
     recommended: Option<SharedString>,
     media: Option<AnyElement>,
     media_missing: bool,
+    media_compact: bool,
     leading_icon: Option<Icon>,
     indicator: Option<OptionCardIndicator>,
     image_first: bool,
@@ -64,10 +80,13 @@ impl OptionCard {
         Self {
             id: id.into(),
             label: label.into(),
+            label_content: None,
             description: None,
+            description_content: None,
             recommended: None,
             media: None,
             media_missing: false,
+            media_compact: false,
             leading_icon: None,
             indicator: Some(OptionCardIndicator::Radio),
             image_first: false,
@@ -81,8 +100,23 @@ impl OptionCard {
         }
     }
 
+    pub fn label_content(mut self, content: impl IntoElement) -> Self {
+        self.label_content = Some(content.into_any_element());
+        self
+    }
+
     pub fn description(mut self, description: impl Into<SharedString>) -> Self {
         self.description = Some(description.into());
+        self
+    }
+
+    pub fn description_content(mut self, content: impl IntoElement) -> Self {
+        self.description_content = Some(content.into_any_element());
+        self
+    }
+
+    pub fn media_compact(mut self, compact: bool) -> Self {
+        self.media_compact = compact;
         self
     }
 
@@ -268,11 +302,12 @@ fn media_tile(
     media: Option<AnyElement>,
     missing: bool,
     image_first: bool,
+    compact: bool,
 ) -> Option<AnyElement> {
     if media.is_none() && !missing {
         return None;
     }
-    let (width, height) = option_media_size(theme, image_first);
+    let (width, height) = option_media_size_for(theme, image_first, compact);
     let tile = div()
         .flex_shrink_0()
         .overflow_hidden()
@@ -314,10 +349,13 @@ impl RenderOnce for OptionCard {
         let OptionCard {
             id,
             label,
+            label_content,
             description,
+            description_content,
             recommended,
             media,
             media_missing,
+            media_compact,
             leading_icon,
             indicator,
             image_first,
@@ -378,19 +416,23 @@ impl RenderOnce for OptionCard {
             media,
             media_missing,
             image_first,
+            media_compact,
         );
+        let label_element = match label_content {
+            Some(content) => content,
+            None => typography(div().min_w_0(), TypographyRole::Control, size, cx)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(label_color)
+                .child(label)
+                .into_any_element(),
+        };
         let label_row = h_flex()
             .w_full()
             .min_w_0()
             .flex_wrap()
             .items_center()
             .gap(theme.style.space.control_gap)
-            .child(
-                typography(div().min_w_0(), TypographyRole::Control, size, cx)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(label_color)
-                    .child(label),
-            )
+            .child(label_element)
             .when_some(recommended, |row, recommended| {
                 row.child(
                     typography(div().flex_shrink_0(), TypographyRole::Caption, size, cx)
@@ -402,6 +444,16 @@ impl RenderOnce for OptionCard {
                         .child(recommended),
                 )
             });
+        let description = match (description_content, description) {
+            (Some(content), _) => Some(content),
+            (None, Some(description)) => Some(
+                typography(div().min_w_0(), TypographyRole::Body, size, cx)
+                    .text_color(theme.colors.text.secondary)
+                    .child(description)
+                    .into_any_element(),
+            ),
+            (None, None) => None,
+        };
         let text = div()
             .flex_1()
             .min_w_0()
@@ -410,11 +462,7 @@ impl RenderOnce for OptionCard {
             .gap(theme.style.space.field_detail_gap)
             .child(label_row)
             .when_some(description, |column, description| {
-                column.child(
-                    typography(div().min_w_0(), TypographyRole::Body, size, cx)
-                        .text_color(theme.colors.text.secondary)
-                        .child(description),
-                )
+                column.child(description)
             });
         let main = if image_first {
             div()

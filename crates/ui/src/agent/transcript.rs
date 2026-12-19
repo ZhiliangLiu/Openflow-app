@@ -9,7 +9,7 @@ use app::{
 use gpui_kit::base::text::TextViewState;
 use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::*;
-use project_model::{SemanticSnapshot, scan_references};
+use project_model::{SemanticSnapshot, SymbolScope, scan_references};
 use rust_i18n::t;
 
 use crate::agent::markdown_block::parse_markdown_blocks_cached;
@@ -19,7 +19,9 @@ use crate::agent::virtual_index::{
     STREAM_SEAL_BYTES, TranscriptIndex, VIEWPORT_OVERSCAN_AFTER, VIEWPORT_OVERSCAN_BEFORE,
     split_detail_chunks,
 };
-use crate::design::mention_picker::{reference_source_address, resolved_reference_name};
+use crate::design::mention_picker::{
+    reference_source_address, resolved_reference_name_in_scope,
+};
 use crate::design::reference_addresses;
 use crate::perf::WorkloadCounters;
 
@@ -492,9 +494,19 @@ pub(crate) fn readable_references(
     snapshot: Option<&SemanticSnapshot>,
     markdown: bool,
 ) -> String {
-    let Some(snapshot) = snapshot else {
+    readable_references_in_scope(source, snapshot, &SymbolScope::Global, markdown, false)
+}
+
+fn readable_references_in_scope(
+    source: &str,
+    snapshot: Option<&SemanticSnapshot>,
+    scope: &SymbolScope,
+    markdown: bool,
+    address_fallback: bool,
+) -> String {
+    if snapshot.is_none() && !address_fallback {
         return source.to_owned();
-    };
+    }
     let code = code_ranges(source);
     let range = 0..source.len();
     let mut references = scan_references(source, std::slice::from_ref(&range))
@@ -515,21 +527,28 @@ pub(crate) fn readable_references(
             continue;
         };
         output.push_str(&source[cursor..span.start]);
-        if let Some(name) = resolved_reference_name(snapshot, reference.text()) {
-            if markdown {
-                output.push_str(&escape_markdown(&name));
+        if let Some(snapshot) = snapshot {
+            if let Some(name) = resolved_reference_name_in_scope(snapshot, scope, reference.text())
+            {
+                if markdown {
+                    output.push_str(&escape_markdown(&name));
+                } else {
+                    output.push_str(&name);
+                }
             } else {
-                output.push_str(&name);
+                let label = t!("doc.reference.invalid", address = address).into_owned();
+                if markdown {
+                    output.push_str("**");
+                    output.push_str(&escape_markdown(&label));
+                    output.push_str("**");
+                } else {
+                    output.push_str(&label);
+                }
             }
+        } else if markdown {
+            output.push_str(&escape_markdown(address));
         } else {
-            let label = t!("doc.reference.invalid", address = address).into_owned();
-            if markdown {
-                output.push_str("**");
-                output.push_str(&escape_markdown(&label));
-                output.push_str("**");
-            } else {
-                output.push_str(&label);
-            }
+            output.push_str(address);
         }
         cursor = span.end;
     }
@@ -542,6 +561,14 @@ pub(crate) fn readable_references_markdown(
     snapshot: Option<&SemanticSnapshot>,
 ) -> String {
     readable_references(source, snapshot, true)
+}
+
+pub(crate) fn readable_references_question_markdown(
+    source: &str,
+    snapshot: Option<&SemanticSnapshot>,
+    scope: &SymbolScope,
+) -> String {
+    readable_references_in_scope(source, snapshot, scope, true, true)
 }
 
 fn trim_blank_lines(source: &str) -> &str {
@@ -2599,7 +2626,8 @@ mod tests {
     use super::{
         FlushGate, PreparedContent, PreparedRow, TextStream, TranscriptModel, TranscriptRow,
         build_prepared_row, escape_markdown, markdown_seal_offset, prepare_rows,
-        readable_references_markdown, readable_references_text, split_markdown_chunks,
+        readable_references_markdown, readable_references_question_markdown,
+        readable_references_text, split_markdown_chunks,
     };
     use crate::perf::WorkloadCounters;
     const LINXIAO: &str = r#"<entity id="linxiao" kind="character" name="林霄">
@@ -2698,6 +2726,19 @@ mod tests {
     #[test]
     fn markdown_reference_names_escape_html_and_entities() {
         assert_eq!(escape_markdown("A<主角> & B"), "A\\<主角\\> \\& B");
+    }
+
+    #[test]
+    fn question_references_resolve_and_never_show_raw_syntax() {
+        let snapshot = reference_snapshot();
+        let scope = project_model::SymbolScope::Global;
+        let resolved =
+            readable_references_question_markdown("见 @{linxiao} 与 @{missing}", Some(&snapshot), &scope);
+        assert!(resolved.contains("林霄"));
+        assert!(resolved.contains("missing"));
+        assert!(!resolved.contains("@{"));
+        let fallback = readable_references_question_markdown("见 @{linxiao}", None, &scope);
+        assert_eq!(fallback, "见 linxiao");
     }
 
     #[gpui_kit::test]

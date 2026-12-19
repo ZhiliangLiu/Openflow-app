@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use app::{AgentApprovalPolicy, AppHandle, AssetType, ContextUsage, WorkspacePath};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
 use gpui_kit::Size as GeometrySize;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Copy, Escape, Input, InputState, TextareaState};
@@ -31,7 +31,10 @@ use crate::agent::prompt_help::{
     PromptProposalCardActions, composer_models, live_prompt_for_node, node_locked, node_missing,
     preferred_agent_model, proposal_node_name, render_prompt_proposal_card,
 };
-use crate::agent::transcript::{LIVE_ENTRY_ID, TranscriptEvent, TranscriptModel, TranscriptRow};
+use crate::agent::transcript::{
+    LIVE_ENTRY_ID, TranscriptEvent, TranscriptModel, TranscriptRow,
+    readable_references_question_markdown,
+};
 use crate::assets::{EmptyArtScene, empty_art_path};
 use crate::design::brand::{BrandBackdrop, card_media_radius};
 use crate::design::generative_art::art_fallback;
@@ -39,15 +42,19 @@ use crate::design::icon_button::empty_code_block_highlighter;
 use crate::design::icons::{Concept, concept, status};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource};
-use crate::design::mention_picker::reference_display_name;
+use crate::design::mention_picker::{
+    reference_display_name, reference_source_address, resolved_reference_name_in_scope,
+};
 use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, ArtTone, FilterChip, IconButton, InputField, OptionCard, ReferenceAnchor,
-    ReferenceDetails, ReferenceDetailsEvent, Row, StageProgress, StatusBadge, StatusBadgeVariant,
-    StatusDot, StatusTone, Surface, SurfaceVariant, SwitchField, TextareaField, action_button,
-    action_button_sized, apply_reference_edit, diagnostic_message, option_media_size,
-    reference_chips, typography,
+    ReferenceChip, ReferenceDetails, ReferenceDetailsEvent, Row, ScrollRegion, StageProgress,
+    StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, SwitchField,
+    TextareaField, action_button, action_button_sized, apply_reference_edit, diagnostic_message,
+    option_media_size_for, reference_chips, typography,
 };
+use project_model::scan_references;
+use rich_text::ReferenceCategory;
 use crate::i18n::localize_error;
 use crate::layout::WindowClass;
 use crate::perf::WorkloadCounters;
@@ -333,6 +340,213 @@ fn question_option_label(option: &app::QuestionOption) -> String {
     }
 }
 
+#[derive(Clone, Debug)]
+enum QuestionTextPiece {
+    Text(String),
+    InvalidReference(String),
+}
+
+#[derive(Clone, Debug)]
+struct QuestionResolvedText {
+    plain: String,
+    pieces: Vec<QuestionTextPiece>,
+    has_invalid: bool,
+}
+
+fn question_resolved_text(
+    source: &str,
+    snapshot: Option<&project_model::SemanticSnapshot>,
+    scope: &app::SymbolScope,
+) -> QuestionResolvedText {
+    let range = 0..source.len();
+    let mut references = scan_references(source, std::slice::from_ref(&range))
+        .filter(|reference| reference.is_braced())
+        .collect::<Vec<_>>();
+    if references.is_empty() {
+        return QuestionResolvedText {
+            plain: source.to_owned(),
+            pieces: vec![QuestionTextPiece::Text(source.to_owned())],
+            has_invalid: false,
+        };
+    }
+    references.sort_by_key(|reference| reference.span().start);
+    let mut plain = String::with_capacity(source.len());
+    let mut pieces = Vec::new();
+    let mut current_text = String::new();
+    let mut cursor = 0usize;
+    for reference in references {
+        let span = reference.span();
+        if span.start < cursor {
+            continue;
+        }
+        let Some(address) = reference_source_address(reference.text()) else {
+            continue;
+        };
+        current_text.push_str(&source[cursor..span.start]);
+        plain.push_str(&source[cursor..span.start]);
+        cursor = span.end;
+        match snapshot.and_then(|snapshot| {
+            resolved_reference_name_in_scope(snapshot, scope, reference.text())
+        }) {
+            Some(name) => {
+                current_text.push_str(&name);
+                plain.push_str(&name);
+            }
+            None if snapshot.is_some() => {
+                if !current_text.is_empty() {
+                    pieces.push(QuestionTextPiece::Text(std::mem::take(&mut current_text)));
+                }
+                pieces.push(QuestionTextPiece::InvalidReference(address.to_owned()));
+                plain.push_str(address);
+            }
+            None => {
+                current_text.push_str(address);
+                plain.push_str(address);
+            }
+        }
+    }
+    current_text.push_str(&source[cursor..]);
+    plain.push_str(&source[cursor..]);
+    if !current_text.is_empty() {
+        pieces.push(QuestionTextPiece::Text(current_text));
+    }
+    let has_invalid = pieces
+        .iter()
+        .any(|piece| matches!(piece, QuestionTextPiece::InvalidReference(_)));
+    QuestionResolvedText {
+        plain,
+        pieces,
+        has_invalid,
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Reference pieces keep their typography, colour, width, selection and element identity explicit."
+)]
+fn question_reference_pieces_row(
+    id_prefix: &str,
+    resolved: &QuestionResolvedText,
+    role: TypographyRole,
+    medium: bool,
+    color: Hsla,
+    size: Size,
+    fill_width: bool,
+    selection: Option<&ChatTextSelectionHandle>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let mut row = h_flex()
+        .min_w_0()
+        .flex_wrap()
+        .items_center()
+        .gap(theme.style.space.control_gap);
+    if fill_width {
+        row = row.w_full();
+    }
+    for (index, piece) in resolved.pieces.iter().enumerate() {
+        match piece {
+            QuestionTextPiece::Text(text) => {
+                if medium {
+                    row = row.child(
+                        typography(div().min_w_0(), role, size, cx)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(color)
+                            .child(SharedString::from(text.clone())),
+                    );
+                } else {
+                    row = row.child(styled_plain_text(
+                        ElementId::Name(format!("{id_prefix}-text-{index}").into()),
+                        SharedString::from(text.clone()),
+                        role,
+                        color,
+                        selection,
+                        cx,
+                    ));
+                }
+            }
+            QuestionTextPiece::InvalidReference(address) => {
+                let accessible = SharedString::from(
+                    t!("doc.reference.invalid", address = address).into_owned(),
+                );
+                row = row.child(
+                    ReferenceChip::new(
+                        ElementId::Name(format!("{id_prefix}-invalid-{index}").into()),
+                        SharedString::from(address.clone()),
+                        accessible,
+                        ReferenceCategory::Unknown,
+                    )
+                    .invalid(true),
+                );
+            }
+        }
+    }
+    row.into_any_element()
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Resolved reference text keeps its typography, colour, selection, scope and context explicit."
+)]
+fn render_question_reference_text(
+    id: ElementId,
+    source: &str,
+    role: TypographyRole,
+    color: Hsla,
+    selection: Option<&ChatTextSelectionHandle>,
+    snapshot: Option<&project_model::SemanticSnapshot>,
+    scope: &app::SymbolScope,
+    cx: &App,
+) -> AnyElement {
+    let resolved = question_resolved_text(source, snapshot, scope);
+    if !resolved.has_invalid {
+        return styled_plain_text(
+            id,
+            SharedString::from(resolved.plain),
+            role,
+            color,
+            selection,
+            cx,
+        )
+        .into_any_element();
+    }
+    let id_prefix = id.to_string();
+    let size = cx.global::<AppTheme>().style.default_size;
+    question_reference_pieces_row(
+        &id_prefix,
+        &resolved,
+        role,
+        false,
+        color,
+        size,
+        true,
+        selection,
+        cx,
+    )
+}
+
+fn render_question_reference_inline(
+    id_prefix: &str,
+    resolved: &QuestionResolvedText,
+    role: TypographyRole,
+    medium: bool,
+    color: Hsla,
+    size: Size,
+    cx: &App,
+) -> AnyElement {
+    question_reference_pieces_row(
+        id_prefix,
+        resolved,
+        role,
+        medium,
+        color,
+        size,
+        false,
+        None,
+        cx,
+    )
+}
+
 fn is_multi_step_question(request: &app::QuestionRequest) -> bool {
     (2..=4).contains(&request.fields.len())
         && request.fields.iter().all(|field| {
@@ -383,6 +597,52 @@ enum QuestionChoice {
 }
 
 struct QuestionGridWidth(Option<Pixels>);
+
+#[derive(Clone, Copy, Debug, Default)]
+struct QuestionDockLayout {
+    grown: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct PanelLayoutHeight(Option<Pixels>);
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ComposerLayoutHeight(Option<Pixels>);
+
+#[derive(Clone, Copy, Debug, Default)]
+struct QuestionCardMetrics {
+    header: Option<Pixels>,
+    body: Option<Pixels>,
+    footer: Option<Pixels>,
+    error: Option<Pixels>,
+}
+
+fn prepaint_height_recorder<T: 'static>(
+    state: Entity<T>,
+    panel: WeakEntity<AgentPanel>,
+    get: fn(&T) -> Option<Pixels>,
+    set: fn(&mut T, Pixels),
+) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+    move |bounds, window, cx| {
+        let height = bounds.size.height;
+        if get(&state.read(cx)) == Some(height) {
+            return;
+        }
+        let state = state.clone();
+        window.defer(cx, move |_, cx| {
+            state.update(cx, |state, _| set(state, height));
+            if let Some(panel) = panel.upgrade() {
+                panel.update(cx, |_, cx| cx.notify());
+            }
+        });
+    }
+}
+
+const INTERACTIONS_DOCK_MAX_FRACTION: f32 = 0.45;
+const QUESTION_DOCK_GROWN_MAX_FRACTION: f32 = 0.70;
+const INTERACTIONS_DOCK_BOTTOM_PADDING: f32 = 8.;
+const QUESTION_BODY_MIN_HEIGHT: f32 = 160.;
+const QUESTION_COMPACT_MEDIA_MAX_WIDTH: f32 = 420.;
 
 #[derive(Clone, Debug, Default)]
 struct QuestionDraft {
@@ -814,11 +1074,12 @@ fn option_media_item(
 fn option_media_request(
     item: &MediaItem,
     image_first: bool,
+    compact: bool,
     scale: f32,
     cx: &App,
 ) -> ThumbnailRequest {
     let theme = cx.global::<AppTheme>();
-    let (width, height) = option_media_size(theme, image_first);
+    let (width, height) = option_media_size_for(theme, image_first, compact);
     ThumbnailRequest::new(
         item.clone(),
         GeometrySize { width, height },
@@ -840,7 +1101,7 @@ fn question_media_requests(panel: &AgentPanel, scale: f32, cx: &App) -> Vec<Thum
             let image_first = option_layout_is_image_first(&options);
             for option in &options {
                 if let Some(item) = option_media_item(&id_text, &field.field, option) {
-                    requests.push(option_media_request(&item, image_first, scale, cx));
+                    requests.push(option_media_request(&item, image_first, false, scale, cx));
                 }
             }
         }
@@ -4746,16 +5007,65 @@ impl AgentPanel {
         if !has_questions && !has_approvals {
             return None;
         }
-        let theme = cx.global::<AppTheme>();
+        let theme = cx.global::<AppTheme>().clone();
         let gap = theme.style.space.control_gap;
         let padding = theme.style.space.panel_padding;
-        let max_height = window.viewport_size().height * 0.45;
+        let questions = self.visible_questions().cloned().collect::<Vec<_>>();
+        let dock_key = questions
+            .first()
+            .map(|question| question.id().to_string())
+            .unwrap_or_default();
+        let dock_layout = window.use_keyed_state(
+            ElementId::Name(format!("agent-question-dock-layout-{dock_key}").into()),
+            cx,
+            |_, _| QuestionDockLayout::default(),
+        );
+        let grown = has_questions && dock_layout.read(cx).grown;
+        let panel_height_state = window.use_keyed_state(
+            ElementId::Name("agent-panel-height".into()),
+            cx,
+            |_, _| PanelLayoutHeight(None),
+        );
+        let panel_height = panel_height_state
+            .read(cx)
+            .0
+            .unwrap_or_else(|| window.viewport_size().height);
+        let composer_height = window
+            .use_keyed_state(
+                ElementId::Name("agent-composer-height".into()),
+                cx,
+                |_, _| ComposerLayoutHeight(None),
+            )
+            .read(cx)
+            .0
+            .unwrap_or(Pixels::ZERO);
+        let max_height = (panel_height
+            * if grown {
+                QUESTION_DOCK_GROWN_MAX_FRACTION
+            } else {
+                INTERACTIONS_DOCK_MAX_FRACTION
+            })
+        .min(
+            (panel_height
+                - theme.style.layout.panel_header_height
+                - composer_height)
+                .max(Pixels::ZERO),
+        );
+        let card_max_height = (max_height - px(INTERACTIONS_DOCK_BOTTOM_PADDING)).max(px(0.));
         let next = self.next_approval().map(|approval| approval.id());
         let selection = self.viewport.read(cx).selection.clone();
-        let questions = self.visible_questions().cloned().collect::<Vec<_>>();
         let question_cards = questions
             .into_iter()
-            .map(|question| self.render_question_card(&question, &selection, window, cx))
+            .map(|question| {
+                self.render_question_card(
+                    &question,
+                    &selection,
+                    window,
+                    cx,
+                    dock_layout.clone(),
+                    card_max_height,
+                )
+            })
             .collect::<Vec<_>>();
         let approval_cards = self
             .visible_approvals()
@@ -4767,13 +5077,14 @@ impl AgentPanel {
                 let expired = self.approval_answers.expired(approval.id());
                 let primary = next == Some(approval.id());
                 let approval_id = approval.id().clone();
-                cards::render_approval(
+                cards::render_approval_with_max_height(
                     &approval,
                     expired,
                     primary,
                     Some(&selection),
                     window,
                     cx,
+                    Some(card_max_height),
                     move |action, _, cx| {
                         let choice = match action {
                             cards::ApprovalAction::Decide(decision) => {
@@ -4810,7 +5121,7 @@ impl AgentPanel {
                 .overflow_y_scroll()
                 .gap(gap)
                 .px(padding)
-                .pb_2()
+                .pb(px(INTERACTIONS_DOCK_BOTTOM_PADDING))
                 .children(question_cards)
                 .children(approval_cards)
                 .into_any_element(),
@@ -4823,12 +5134,23 @@ impl AgentPanel {
         selection: &ChatTextSelectionHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
+        dock_layout: Entity<QuestionDockLayout>,
+        card_max_height: Pixels,
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
+        let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
+        let scope = self.app_state.read(cx).active_canvas_scope();
+        let core_snapshot = semantic.as_deref().map(|snapshot| snapshot.core());
         let request = question.request();
         let question_id = question.id().clone();
         let id_text = question_id.to_string();
+        let card_metrics = window.use_keyed_state(
+            ElementId::Name(format!("agent-question-card-metrics-{id_text}").into()),
+            cx,
+            |_, _| QuestionCardMetrics::default(),
+        );
+        let metrics_panel = cx.weak_entity();
         let expired = self.question_answers.expired(&question_id);
         let draft = self
             .question_drafts
@@ -4955,7 +5277,7 @@ impl AgentPanel {
                 .enumerate()
                 .map(|(index, field)| {
                     let title = if !field.title.trim().is_empty() {
-                        field.title.clone()
+                        question_resolved_text(&field.title, core_snapshot, &scope).plain
                     } else {
                         t!(
                             "agent.question.step",
@@ -5241,6 +5563,7 @@ impl AgentPanel {
         let footer = v_flex()
             .w_full()
             .min_w_0()
+            .flex_shrink_0()
             .gap(theme.style.space.field_detail_gap)
             .child(
                 h_flex()
@@ -5260,79 +5583,173 @@ impl AgentPanel {
                         .text_color(theme.colors.text.muted)
                         .child(SharedString::from(hint)),
                 )
+            })
+            .when(expired, |footer| {
+                footer.child(
+                    typography(div().min_w_0(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(SharedString::from(t!("agent.question.expired").into_owned())),
+                )
+            })
+            .on_prepaint(prepaint_height_recorder(
+                card_metrics.clone(),
+                metrics_panel.clone(),
+                |metrics| metrics.footer,
+                |metrics, height| metrics.footer = Some(height),
+            ));
+        let question_markdown =
+            readable_references_question_markdown(&request.question, core_snapshot, &scope);
+        let question_source: Arc<str> = Arc::from(question_markdown);
+        let header = v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .gap(theme.style.space.control_gap)
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Icon::new(concept(Concept::Assistant))
+                            .with_size(Size::Small)
+                            .text_color(theme.colors.accent.text),
+                    )
+                    .child(
+                        typography(div().min_w_0(), TypographyRole::Control, size, cx)
+                            .truncate()
+                            .child(t!("agent.question.title").into_owned()),
+                    ),
+            )
+            .when(!request.title.trim().is_empty(), |header| {
+                header.child(
+                    render_question_reference_text(
+                        ElementId::Name(format!("agent-question-title-{id_text}").into()),
+                        &request.title,
+                        TypographyRole::FieldLabel,
+                        theme.colors.text.secondary,
+                        Some(selection),
+                        core_snapshot,
+                        &scope,
+                        cx,
+                    ),
+                )
+            })
+            .when(!request.question.trim().is_empty(), |header| {
+                header.child(render_markdown_block_with_selection(
+                    ElementId::Name(format!("agent-question-body-{id_text}").into()),
+                    &question_source,
+                    false,
+                    Some(selection),
+                    cx,
+                ))
+            })
+            .when_some(step_strip, |header, strip| header.child(strip))
+            .on_prepaint(prepaint_height_recorder(
+                card_metrics.clone(),
+                metrics_panel.clone(),
+                |metrics| metrics.header,
+                |metrics, height| metrics.header = Some(height),
+            ));
+        let body_content = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .child(fields_section)
+            .on_prepaint(prepaint_height_recorder(
+                card_metrics.clone(),
+                metrics_panel.clone(),
+                |metrics| metrics.body,
+                |metrics, height| metrics.body = Some(height),
+            ));
+        let body_scroll_id = format!("agent-question-body-scroll-{id_text}");
+        let body_probe = dock_layout.clone();
+        let panel_probe = cx.weak_entity();
+        let body = div()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .flex_auto()
+            .min_h_0()
+            .child(
+                ScrollRegion::new(body_scroll_id)
+                    .header_edge(true)
+                    .footer_edge(true)
+                    .child(body_content),
+            )
+            .on_children_prepainted(move |bounds, window, cx| {
+                let Some(bounds) = bounds.first() else {
+                    return;
+                };
+                if body_probe.read(cx).grown || bounds.size.height >= px(QUESTION_BODY_MIN_HEIGHT)
+                {
+                    return;
+                }
+                let body_probe = body_probe.clone();
+                let panel_probe = panel_probe.clone();
+                window.defer(cx, move |_, cx| {
+                    body_probe.update(cx, |state, _| state.grown = true);
+                    if let Some(panel) = panel_probe.upgrade() {
+                        panel.update(cx, |_, cx| cx.notify());
+                    }
+                });
             });
-        let question_source: Arc<str> = Arc::from(request.question.clone());
+        let error_caption = draft.error.clone().map(|error| {
+            div()
+                .flex_shrink_0()
+                .min_w_0()
+                .child(styled_plain_text(
+                    ElementId::Name(format!("agent-question-error-{id_text}").into()),
+                    error,
+                    TypographyRole::Caption,
+                    theme.colors.status.danger,
+                    Some(selection),
+                    cx,
+                ))
+                .on_prepaint(prepaint_height_recorder(
+                    card_metrics.clone(),
+                    metrics_panel.clone(),
+                    |metrics| metrics.error,
+                    |metrics, height| metrics.error = Some(height),
+                ))
+                .into_any_element()
+        });
+        let measured = *card_metrics.read(cx);
+        let error_height = if draft.error.is_some() {
+            measured.error
+        } else {
+            Some(Pixels::ZERO)
+        };
+        let natural_height = match (measured.header, measured.body, measured.footer, error_height) {
+            (Some(header), Some(body), Some(footer), Some(error)) => {
+                let children = if draft.error.is_some() { 4. } else { 3. };
+                Some(
+                    header
+                        + body
+                        + footer
+                        + error
+                        + theme.style.space.panel_padding * 2.
+                        + theme.style.space.control_gap * (children - 1.),
+                )
+            }
+            _ => None,
+        };
+        let card_height = natural_height.map_or(card_max_height, |height| height.min(card_max_height));
         let surface = Surface::new()
             .variant(SurfaceVariant::Raised)
             .flex_shrink_0()
+            .min_h_0()
+            .h(card_height)
+            .max_h(card_max_height)
             .padding(theme.style.space.panel_padding)
             .gap(theme.style.space.control_gap)
             .w_full()
             .min_w_0()
-            .child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap(theme.style.space.control_gap)
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                Icon::new(status(StatusTone::Warning))
-                                    .with_size(Size::Small)
-                                    .text_color(theme.colors.status.warning),
-                            )
-                            .child(
-                                typography(div().min_w_0(), TypographyRole::Control, size, cx)
-                                    .truncate()
-                                    .child(t!("agent.question.title").into_owned()),
-                            ),
-                    )
-                    .when(!request.title.trim().is_empty(), |card| {
-                        card.child(div().min_w_0().child(styled_plain_text(
-                            ElementId::Name(format!("agent-question-title-{id_text}").into()),
-                            SharedString::from(request.title.clone()),
-                            TypographyRole::Metadata,
-                            theme.colors.text.secondary,
-                            Some(selection),
-                            cx,
-                        )))
-                    })
-                    .when(!request.question.trim().is_empty(), |card| {
-                        card.child(render_markdown_block_with_selection(
-                            ElementId::Name(format!("agent-question-body-{id_text}").into()),
-                            &question_source,
-                            false,
-                            Some(selection),
-                            cx,
-                        ))
-                    })
-                    .when_some(step_strip, |card, strip| card.child(strip))
-                    .child(fields_section)
-                    .when_some(draft.error.clone(), |card, error| {
-                        card.child(div().min_w_0().child(styled_plain_text(
-                            ElementId::Name(format!("agent-question-error-{id_text}").into()),
-                            error,
-                            TypographyRole::Caption,
-                            theme.colors.status.danger,
-                            Some(selection),
-                            cx,
-                        )))
-                    })
-                    .child(footer)
-                    .when(expired, |card| {
-                        card.child(div().min_w_0().child(styled_plain_text(
-                            ElementId::Name(format!("agent-question-expired-{id_text}").into()),
-                            SharedString::from(t!("agent.question.expired").into_owned()),
-                            TypographyRole::Caption,
-                            theme.colors.text.muted,
-                            Some(selection),
-                            cx,
-                        )))
-                    }),
-            );
+            .child(header)
+            .child(body)
+            .when_some(error_caption, |card, error| card.child(error))
+            .child(footer);
         let key_panel = cx.weak_entity();
         let key_question = question.clone();
         let key_inputs = inputs.clone();
@@ -5388,6 +5805,9 @@ impl AgentPanel {
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
+        let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
+        let scope = self.app_state.read(cx).active_canvas_scope();
+        let core_snapshot = semantic.as_deref().map(|snapshot| snapshot.core());
         let question_id = question.id().clone();
         let id_text = question_id.to_string();
         let expired = self.question_answers.expired(&question_id);
@@ -5405,14 +5825,16 @@ impl AgentPanel {
             .map(str::to_owned);
         if QuestionDraft::is_switch(field) {
             if let Some(prompt) = prompt.as_deref() {
-                column = column.child(div().min_w_0().child(styled_plain_text(
+                column = column.child(render_question_reference_text(
                     ElementId::Name(format!("agent-question-prompt-{field_id}").into()),
-                    SharedString::from(prompt.to_owned()),
+                    prompt,
                     TypographyRole::Body,
                     theme.colors.text.primary,
                     Some(selection),
+                    core_snapshot,
+                    &scope,
                     cx,
-                )));
+                ));
             }
             let panel = cx.weak_entity();
             let field_key = field.field.clone();
@@ -5421,7 +5843,7 @@ impl AgentPanel {
                 ElementId::Name(format!("agent-question-switch-{field_id}").into()),
                 draft.switch(&field.field),
             )
-            .label(SharedString::from(field.title.clone()))
+            .label(SharedString::from(question_resolved_text(&field.title, core_snapshot, &scope).plain))
             .divider(false)
             .disabled(expired)
             .on_change(move |enabled, _, cx| {
@@ -5455,7 +5877,9 @@ impl AgentPanel {
                     .child(
                         typography(div(), TypographyRole::FieldLabel, size, cx)
                             .text_color(theme.colors.text.primary)
-                            .child(SharedString::from(field.title.clone())),
+                            .child(SharedString::from(
+                                question_resolved_text(&field.title, core_snapshot, &scope).plain,
+                            )),
                     )
                     .when(field.required, |row| {
                         row.child(
@@ -5467,14 +5891,16 @@ impl AgentPanel {
             );
         }
         if let Some(prompt) = prompt {
-            column = column.child(div().min_w_0().child(styled_plain_text(
+            column = column.child(render_question_reference_text(
                 ElementId::Name(format!("agent-question-prompt-{field_id}").into()),
-                SharedString::from(prompt),
+                &prompt,
                 TypographyRole::Body,
                 theme.colors.text.primary,
                 Some(selection),
+                core_snapshot,
+                &scope,
                 cx,
-            )));
+            ));
         }
         if !field_has_options(field) {
             let is_multiline = field_is_multiline(field);
@@ -5509,7 +5935,8 @@ impl AgentPanel {
         let options = question_options(field);
         let multi = QuestionDraft::is_multi(field);
         let image_first = option_layout_is_image_first(&options);
-        let grid = if image_first {
+        let options_have_media = options.iter().any(option_has_media);
+        let grid = if image_first || options_have_media {
             let measured = window.use_keyed_state(
                 ElementId::Name(
                     format!("agent-question-grid-width-{id_text}-{}", field.field).into(),
@@ -5542,12 +5969,16 @@ impl AgentPanel {
             .w_full()
             .h_0()
             .into_any_element();
-            Some((columns, probe))
+            Some((columns, width, probe))
         } else {
             None
         };
-        let columns = grid.as_ref().map_or(1, |(columns, _)| *columns);
-        let grid_probe = grid.map(|(_, probe)| probe);
+        let columns = grid.as_ref().map_or(1, |(columns, _, _)| *columns);
+        let measured_width = grid.as_ref().and_then(|(_, width, _)| *width);
+        let compact_media = options_have_media
+            && !image_first
+            && measured_width.map_or(true, |width| width < px(QUESTION_COMPACT_MEDIA_MAX_WIDTH));
+        let grid_probe = grid.map(|(_, _, probe)| probe);
         let selected_values = draft.selected_options(&field.field);
         let custom_key = question_custom_key(&field.field);
         let custom_text = text_values.get(&custom_key).cloned().unwrap_or_default();
@@ -5557,6 +5988,13 @@ impl AgentPanel {
         let mut option_cards = Vec::new();
         for (option_index, option) in options.iter().enumerate() {
             let label = question_option_label(option);
+            let label_resolved = question_resolved_text(&label, core_snapshot, &scope);
+            let description_resolved = option
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|description| !description.is_empty())
+                .map(|description| question_resolved_text(description, core_snapshot, &scope));
             let selected = selected_values.iter().any(|value| value == &option.value);
             let effective_selected = if multi { selected } else { selected && !custom_selected };
             let media_item = option_media_item(&id_text, &field.field, option);
@@ -5570,8 +6008,9 @@ impl AgentPanel {
                     )
                     .into(),
                 ),
-                label,
+                SharedString::from(label_resolved.plain.clone()),
             )
+            .media_compact(compact_media)
             .multiple(multi)
             .selected(effective_selected)
             .disabled(expired)
@@ -5579,18 +6018,50 @@ impl AgentPanel {
             .focused(
                 keyboard_focused && active_option_field && focused_index == option_index,
             );
-            if let Some(description) = option
-                .description
-                .clone()
-                .filter(|description| !description.trim().is_empty())
-            {
-                card = card.description(description);
+            if label_resolved.has_invalid {
+                let label_color = if effective_selected {
+                    theme.colors.accent.text
+                } else {
+                    theme.colors.text.primary
+                };
+                let prefix = format!(
+                    "agent-question-option-label-{id_text}-{}-{}",
+                    field.field, option.value
+                );
+                card = card.label_content(render_question_reference_inline(
+                    &prefix,
+                    &label_resolved,
+                    TypographyRole::Control,
+                    true,
+                    label_color,
+                    size,
+                    cx,
+                ));
+            }
+            if let Some(description) = description_resolved {
+                if description.has_invalid {
+                    let prefix = format!(
+                        "agent-question-option-desc-{id_text}-{}-{}",
+                        field.field, option.value
+                    );
+                    card = card.description_content(render_question_reference_inline(
+                        &prefix,
+                        &description,
+                        TypographyRole::Body,
+                        false,
+                        theme.colors.text.secondary,
+                        size,
+                        cx,
+                    ));
+                } else {
+                    card = card.description(SharedString::from(description.plain));
+                }
             }
             if option.recommended {
                 card = card.recommended(t!("agent.question.recommended").into_owned());
             }
             if let Some(item) = media_item {
-                let request = option_media_request(&item, image_first, scale, cx);
+                let request = option_media_request(&item, image_first, compact_media, scale, cx);
                 let presentation = self
                     .viewport
                     .read(cx)
@@ -5821,31 +6292,39 @@ impl AgentPanel {
                 let field_name = field.field.clone();
                 let inputs_clone = inputs.clone();
                 column = column.child(
-                    action_button(
-                        ElementId::Name(
-                            format!("agent-question-note-add-{id_text}-{}", field.field).into(),
-                        ),
-                        !expired,
-                        cx,
-                    )
-                    .ghost()
-                    .label(t!("agent.question.add_note").into_owned())
-                    .on_click(move |_, window, cx| {
-                        if let Err(error) = panel.update(cx, |panel, cx| {
-                            panel.toggle_question_note(
-                                &question_id,
-                                &field_name,
-                                inputs_clone.as_ref(),
-                                window,
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .justify_start()
+                        .child(
+                            action_button(
+                                ElementId::Name(
+                                    format!("agent-question-note-add-{id_text}-{}", field.field)
+                                        .into(),
+                                ),
+                                !expired,
                                 cx,
-                            );
-                        }) {
-                            logging::warn!(
-                                reason = ?error,
-                                "agent panel released before question note"
-                            );
-                        }
-                    }),
+                            )
+                            .ghost()
+                            .icon(Icon::new(concept(Concept::Add)))
+                            .label(t!("agent.question.add_note").into_owned())
+                            .on_click(move |_, window, cx| {
+                                if let Err(error) = panel.update(cx, |panel, cx| {
+                                    panel.toggle_question_note(
+                                        &question_id,
+                                        &field_name,
+                                        inputs_clone.as_ref(),
+                                        window,
+                                        cx,
+                                    );
+                                }) {
+                                    logging::warn!(
+                                        reason = ?error,
+                                        "agent panel released before question note"
+                                    );
+                                }
+                            }),
+                        ),
                 );
             }
         }
@@ -5885,11 +6364,15 @@ impl AgentPanel {
         if let Some((preview_index, preview_source)) = active_preview
             && let Some(preview_option) = options.get(preview_index)
         {
-            let option_label = question_option_label(preview_option);
+            let option_label =
+                question_resolved_text(&question_option_label(preview_option), core_snapshot, &scope)
+                    .plain;
             let preview_value = preview_option.value.as_str();
             let preview_key = format!("{}:{preview_value}", field.field);
             let expanded = draft.preview_expanded.as_deref() == Some(preview_key.as_str());
-            let needs_clip = preview_needs_clip(preview_source);
+            let preview_source =
+                readable_references_question_markdown(preview_source, core_snapshot, &scope);
+            let needs_clip = preview_needs_clip(&preview_source);
             let max_height = theme.style.space.control_height * 5.;
             let source: Arc<str> = Arc::from(preview_source);
             let markdown = render_markdown_block(
@@ -7749,6 +8232,16 @@ impl Render for AgentPanel {
                 .child(self.history.clone())
                 .into_any_element();
         }
+        let panel_height = window.use_keyed_state(
+            ElementId::Name("agent-panel-height".into()),
+            cx,
+            |_, _| PanelLayoutHeight(None),
+        );
+        let composer_height = window.use_keyed_state(
+            ElementId::Name("agent-composer-height".into()),
+            cx,
+            |_, _| ComposerLayoutHeight(None),
+        );
         let error = self.render_error(cx);
         let queue = self.render_queue(cx);
 
@@ -7759,12 +8252,39 @@ impl Render for AgentPanel {
             .bg(surface)
             .key_context("AgentPanel")
             .on_action(cx.listener(|panel, _: &NewChat, window, cx| panel.new_chat(window, cx)))
+            .on_prepaint(move |bounds, window, cx| {
+                let height = bounds.size.height;
+                if panel_height.read(cx).0 == Some(height) {
+                    return;
+                }
+                let panel_height = panel_height.clone();
+                window.defer(cx, move |window, cx| {
+                    panel_height.update(cx, |state, _| state.0 = Some(height));
+                    window.refresh();
+                });
+            })
             .child(self.render_header(cx))
             .child(self.viewport.clone())
             .children(self.render_interactions(window, cx))
             .children(error)
             .children(queue)
-            .child(self.composer.clone())
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .on_prepaint(move |bounds, window, cx| {
+                        let height = bounds.size.height;
+                        if composer_height.read(cx).0 == Some(height) {
+                            return;
+                        }
+                        let composer_height = composer_height.clone();
+                        window.defer(cx, move |window, cx| {
+                            composer_height.update(cx, |state, _| state.0 = Some(height));
+                            window.refresh();
+                        });
+                    })
+                    .child(self.composer.clone()),
+            )
             .child(self.reference_details.clone())
             .into_any_element()
     }

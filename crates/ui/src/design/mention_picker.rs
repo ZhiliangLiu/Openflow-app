@@ -1483,6 +1483,16 @@ pub fn resolved_reference_name(
     resolved_display(snapshot, source).map(|display| display.name)
 }
 
+pub fn resolved_reference_name_in_scope(
+    snapshot: &project_model::SemanticSnapshot,
+    scope: &SymbolScope,
+    source: &str,
+) -> Option<String> {
+    reference_source_address(source)?;
+    resolved_display_with_canvas(snapshot, scope, source, &HashMap::new())
+        .map(|display| display.name)
+}
+
 fn accessibility_label(category: SymbolCategory, name: &str) -> String {
     format!("{} {name}", category_name(category))
 }

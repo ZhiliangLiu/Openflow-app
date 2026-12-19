@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use app::{AppHandle, AssetType, WorkspacePath};
 use gpui_kit::Size as GeometrySize;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::{TextView, TextViewStyle};
@@ -29,9 +30,9 @@ use crate::design::media::cache::{
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use crate::design::{
-    DiffLine, DiffLineTone, DiffView, Disclosure, IconButton, StatusBadge, StatusBadgeVariant,
-    StatusDot, StatusTone, Surface, SurfaceVariant, action_button, action_button_sized,
-    contain_vertical_scroll, persistent_scroll_handle, scaled, typography,
+    DiffLine, DiffLineTone, DiffView, Disclosure, IconButton, ScrollRegion, StatusBadge,
+    StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, action_button,
+    action_button_sized, contain_vertical_scroll, persistent_scroll_handle, scaled, typography,
 };
 
 pub const COMMAND_OUTPUT_MAX_LINES: usize = 200;
@@ -1171,6 +1172,31 @@ pub fn render_command_output(
         .into_any_element()
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct ApprovalCardMetrics {
+    header: Option<Pixels>,
+    body: Option<Pixels>,
+    footer: Option<Pixels>,
+}
+
+fn approval_height_recorder<T: 'static>(
+    state: Entity<T>,
+    get: fn(&T) -> Option<Pixels>,
+    set: fn(&mut T, Pixels),
+) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+    move |bounds, window, cx| {
+        let height = bounds.size.height;
+        if get(&state.read(cx)) == Some(height) {
+            return;
+        }
+        let state = state.clone();
+        window.defer(cx, move |window, cx| {
+            state.update(cx, |state, _| set(state, height));
+            window.refresh();
+        });
+    }
+}
+
 pub fn render_approval(
     approval: &app::PendingApproval,
     expired: bool,
@@ -1180,12 +1206,43 @@ pub fn render_approval(
     cx: &mut App,
     on_action: impl Fn(ApprovalAction, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    render_approval_with_max_height(
+        approval,
+        expired,
+        primary,
+        selection,
+        window,
+        cx,
+        None,
+        on_action,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Approval cards keep approval state, selection, window, height bound and action handler explicit."
+)]
+pub fn render_approval_with_max_height(
+    approval: &app::PendingApproval,
+    expired: bool,
+    primary: bool,
+    selection: Option<&ChatTextSelectionHandle>,
+    window: &mut Window,
+    cx: &mut App,
+    max_height: Option<Pixels>,
+    on_action: impl Fn(ApprovalAction, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     let on_action = Rc::new(on_action);
     let theme = cx.global::<AppTheme>().clone();
     let size = theme.style.default_size;
     let warning = theme.colors.status.warning;
     let muted = theme.colors.text.muted;
     let approval_id = approval.id().clone();
+    let card_metrics = window.use_keyed_state(
+        ElementId::Name(format!("agent-approval-card-metrics-{approval_id}").into()),
+        cx,
+        |_, _| ApprovalCardMetrics::default(),
+    );
     let (icon, title, detail) = match approval.request() {
         app::ApprovalRequest::AgentCommand { approval } => {
             let reason = approval.reason.clone();
@@ -1297,108 +1354,178 @@ pub fn render_approval(
     );
     let allow_all_available = allow_all_sandboxed_available(approval.request()) && !expired;
     let id = &approval_id;
-    Surface::new()
-        .variant(SurfaceVariant::Raised)
+    let header = h_flex()
         .flex_shrink_0()
-        .padding(theme.style.space.panel_padding)
+        .gap_2()
+        .items_center()
         .w_full()
         .min_w_0()
         .child(
-            v_flex()
-                .gap(theme.style.space.control_gap)
+            Icon::new(concept(icon))
+                .with_size(Size::Small)
+                .text_color(warning),
+        )
+        .child(
+            typography(div().flex_1().min_w_0(), TypographyRole::Control, size, cx)
+                .truncate()
+                .child(SharedString::from(title)),
+        )
+        .when(unsandboxed, |row| {
+            row.child(
+                StatusBadge::new(
+                    StatusTone::Warning,
+                    t!("agent.approval.unsandboxed").into_owned(),
+                )
+                .variant(StatusBadgeVariant::Soft),
+            )
+        })
+        .on_prepaint(approval_height_recorder(
+            card_metrics.clone(),
+            |metrics| metrics.header,
+            |metrics, height| metrics.header = Some(height),
+        ));
+    let footer = v_flex()
+        .flex_shrink_0()
+        .gap(theme.style.space.field_detail_gap)
+        .w_full()
+        .min_w_0()
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .w_full()
+                .flex_wrap()
+                .child(
+                    action_button(format!("agent-approval-abort-{id}"), !expired, cx)
+                        .ghost()
+                        .label(t!("agent.approval.abort").into_owned())
+                        .tooltip(t!("agent.approval.abort_hint").into_owned())
+                        .on_click(abort),
+                )
+                .child(div().flex_1())
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .justify_end()
+                        .child(
+                            action_button(
+                                format!("agent-approval-reject-{id}"),
+                                !expired,
+                                cx,
+                            )
+                            .ghost()
+                            .label(t!("agent.approval.deny").into_owned())
+                            .on_click(deny),
+                        )
+                        .when(allow_all_available, |row| {
+                            row.child(
+                                action_button(
+                                    format!("agent-approval-allow-all-{id}"),
+                                    true,
+                                    cx,
+                                )
+                                .label(t!("agent.approval.allow_all").into_owned())
+                                .on_click(allow_all),
+                            )
+                        })
+                        .child(
+                            action_button(
+                                format!("agent-approval-approve-{id}"),
+                                !expired,
+                                cx,
+                            )
+                            .when(primary, |button| button.primary())
+                            .label(t!("agent.approval.approve").into_owned())
+                            .on_click(approve),
+                        ),
+                ),
+        )
+        .when(expired, |footer| {
+            footer.child(div().min_w_0().child(styled_plain_text(
+                ElementId::Name(format!("agent-approval-expired-{id}").into()),
+                SharedString::from(t!("agent.approval.expired").into_owned()),
+                TypographyRole::Caption,
+                muted,
+                selection,
+                cx,
+            )))
+        })
+        .on_prepaint(approval_height_recorder(
+            card_metrics.clone(),
+            |metrics| metrics.footer,
+            |metrics, height| metrics.footer = Some(height),
+        ));
+    let has_detail = detail.is_some();
+    let detail = detail.map(|detail| {
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .child(detail)
+            .on_prepaint(approval_height_recorder(
+                card_metrics.clone(),
+                |metrics| metrics.body,
+                |metrics, height| metrics.body = Some(height),
+            ))
+            .into_any_element()
+    });
+    let measured = *card_metrics.read(cx);
+    let body_height = if has_detail {
+        measured.body
+    } else {
+        Some(Pixels::ZERO)
+    };
+    let natural_height = match (measured.header, body_height, measured.footer) {
+        (Some(header), Some(body), Some(footer)) => {
+            let children = if has_detail { 3. } else { 2. };
+            Some(
+                header
+                    + body
+                    + footer
+                    + theme.style.space.panel_padding * 2.
+                    + theme.style.space.control_gap * (children - 1.),
+            )
+        }
+        _ => None,
+    };
+    let card_height = match (max_height, natural_height) {
+        (Some(max_height), Some(natural)) => Some(natural.min(max_height)),
+        (Some(max_height), None) => Some(max_height),
+        (None, Some(natural)) => Some(natural),
+        (None, None) => None,
+    };
+    let mut card = Surface::new()
+        .variant(SurfaceVariant::Raised)
+        .flex_shrink_0()
+        .min_h_0()
+        .padding(theme.style.space.panel_padding)
+        .gap(theme.style.space.control_gap)
+        .w_full()
+        .min_w_0()
+        .child(header);
+    if let Some(height) = card_height {
+        card = card.h(height);
+    }
+    if let Some(max_height) = max_height {
+        card = card.max_h(max_height);
+    }
+    if let Some(detail) = detail {
+        card = card.child(
+            div()
                 .w_full()
                 .min_w_0()
+                .flex_auto()
+                .min_h_0()
                 .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .w_full()
-                        .min_w_0()
-                        .child(
-                            Icon::new(concept(icon))
-                                .with_size(Size::Small)
-                                .text_color(warning),
-                        )
-                        .child(
-                            typography(div().flex_1().min_w_0(), TypographyRole::Control, size, cx)
-                                .truncate()
-                                .child(SharedString::from(title)),
-                        )
-                        .when(unsandboxed, |row| {
-                            row.child(
-                                StatusBadge::new(
-                                    StatusTone::Warning,
-                                    t!("agent.approval.unsandboxed").into_owned(),
-                                )
-                                .variant(StatusBadgeVariant::Soft),
-                            )
-                        }),
-                )
-                .when_some(detail, |card, detail| card.child(detail))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .w_full()
-                        .flex_wrap()
-                        .child(
-                            action_button(format!("agent-approval-abort-{id}"), !expired, cx)
-                                .ghost()
-                                .label(t!("agent.approval.abort").into_owned())
-                                .tooltip(t!("agent.approval.abort_hint").into_owned())
-                                .on_click(abort),
-                        )
-                        .child(div().flex_1())
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .flex_wrap()
-                                .justify_end()
-                                .child(
-                                    action_button(
-                                        format!("agent-approval-reject-{id}"),
-                                        !expired,
-                                        cx,
-                                    )
-                                    .ghost()
-                                    .label(t!("agent.approval.deny").into_owned())
-                                    .on_click(deny),
-                                )
-                                .when(allow_all_available, |row| {
-                                    row.child(
-                                        action_button(
-                                            format!("agent-approval-allow-all-{id}"),
-                                            true,
-                                            cx,
-                                        )
-                                        .label(t!("agent.approval.allow_all").into_owned())
-                                        .on_click(allow_all),
-                                    )
-                                })
-                                .child(
-                                    action_button(
-                                        format!("agent-approval-approve-{id}"),
-                                        !expired,
-                                        cx,
-                                    )
-                                    .when(primary, |button| button.primary())
-                                    .label(t!("agent.approval.approve").into_owned())
-                                    .on_click(approve),
-                                ),
-                        ),
-                )
-                .when(expired, |card| {
-                    card.child(div().min_w_0().child(styled_plain_text(
-                        ElementId::Name(format!("agent-approval-expired-{id}").into()),
-                        SharedString::from(t!("agent.approval.expired").into_owned()),
-                        TypographyRole::Caption,
-                        muted,
-                        selection,
-                        cx,
-                    )))
-                }),
-        )
-        .into_any_element()
+                    ScrollRegion::new(format!("agent-approval-body-scroll-{id}"))
+                        .header_edge(true)
+                        .footer_edge(true)
+                        .child(detail),
+                ),
+        );
+    }
+    card.child(footer).into_any_element()
 }
 
 const APPROVAL_DIFF_PREVIEW_LINES: usize = 20;

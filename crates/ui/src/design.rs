@@ -83,7 +83,7 @@ pub use mention_picker::{
     without_document_references,
 };
 pub use menu::{AppMenu, AppMenuItem};
-pub use option_card::{OptionCard, OptionCardIndicator, option_media_size};
+pub use option_card::{OptionCard, OptionCardIndicator, option_media_size, option_media_size_for};
 pub use overlay_panel::{OverlayHeader, OverlayPanel};
 pub use page::{FloatingToolbar, PageScaffold, PageWidth, SectionHeader, ToolbarSeparator};
 pub use reference_details::{
