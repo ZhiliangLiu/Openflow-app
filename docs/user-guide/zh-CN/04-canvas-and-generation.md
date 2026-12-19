@@ -136,10 +136,11 @@ Openflow 的`画布`是可视化编排镜头、组织资产参考与驱动多模
 
 ### 视频→视频连线交互
 
-将上游视频卡片拖到下游 `<video-gen>` 节点的输入端口时，角色选择器会按组展示视频帧选项：
+将上游视频卡片拖到下游 `<video-gen>` 节点的输入端口时，角色选择器会按组展示视频帧选项。切镜或换机位、允许开场画面重新生成时默认选择 `参考图`；只有同机位无缝续拍才选择 `首帧`：
 
 - **画面 / 媒体关联**：
-  - `首帧 ← 上一镜尾帧（#last）`——推荐项；绑定 `role="first-frame" target="<upstream>#last"`，锁定第 0 帧实现无缝一镜到底续接。
+  - `参考图 ← 上一镜尾帧（#last）· 切镜时用`——绑定 `role="reference-image" target="<upstream>#last"`；切到允许轻微漂移的新镜头或新机位时，默认把上一镜尾帧作为普通参考图使用。
+  - `首帧 ← 上一镜尾帧（#last）· 同机位无缝续拍`——绑定 `role="first-frame" target="<upstream>#last"`，锁定第 0 帧实现同机位无缝一镜到底续接。
   - `首帧 ← 上一镜首帧（#first）`——绑定 `role="first-frame" target="<upstream>#first"`。
   - `首帧 ← 指定时间/帧…`——先绑定 `role="first-frame" target="<upstream>#last"`，并打开检查器的「输入槽位」面板定位到该绑定行的帧选择器，便于切换指定时间或帧。
   - `尾帧 ← 上一镜首帧（#first）` / `尾帧 ← 上一镜尾帧（#last）`——绑定 `role="last-frame"` 及对应选择器。
