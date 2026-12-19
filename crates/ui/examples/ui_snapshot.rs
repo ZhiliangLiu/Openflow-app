@@ -2799,6 +2799,18 @@ fn capture_route_inner(
             settle(cx, Duration::from_millis(10));
             pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
         }
+        if spec.fixture == FixtureState::AssembleFilm {
+            cx.update_window(window_handle, |_, window, cx| {
+                let Some(workspace) = shell.read(cx).workspace().cloned() else {
+                    return;
+                };
+                let panel = workspace.read(cx).assemble_film_panel().clone();
+                panel.update(cx, |panel, cx| {
+                    panel.snapshot_preview_preparing(0.42, window, cx);
+                });
+            })
+            .map_err(|error| format!("window unavailable for assembling film preview: {error}"))?;
+        }
         settle(cx, ROUTE_SETTLE_DELAY);
         cx.update(|cx| cx.refresh_windows());
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;

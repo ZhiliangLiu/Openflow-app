@@ -1,7 +1,8 @@
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -44,6 +45,13 @@ impl std::error::Error for MediaProbeError {}
 pub enum ConcatAudio {
     Silence,
     Source,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AssembledFilmProfile {
+    Export,
+    Preview,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,7 +151,9 @@ impl FfmpegRenderer {
         height: u32,
         fps: u32,
         output_path: &Path,
+        profile: AssembledFilmProfile,
         cancel: &CancellationToken,
+        progress: Arc<dyn Fn(f32) + Send + Sync>,
     ) -> Result<PathBuf, MediaProbeError> {
         if segments.is_empty() {
             return Err(MediaProbeError::CommandFailed {
@@ -164,13 +174,29 @@ impl FfmpegRenderer {
         if cancel.is_cancelled() {
             return Err(MediaProbeError::Cancelled);
         }
-        let args = build_assembled_film_ffmpeg_args(&resolved, width, height, fps, output_path);
+        let total_ms = resolved
+            .iter()
+            .map(|segment| segment.duration_ms.max(100))
+            .fold(0u64, u64::saturating_add);
+        let args = build_assembled_film_ffmpeg_args(
+            &resolved,
+            width,
+            height,
+            fps,
+            output_path,
+            profile,
+        );
+        let preview = matches!(profile, AssembledFilmProfile::Preview);
         let started = Instant::now();
         let existed_before = output_path.exists();
         let mut child = Command::new(&self.ffmpeg)
             .args(&args)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(if preview {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|error| {
@@ -186,6 +212,15 @@ impl FfmpegRenderer {
             .stderr
             .take()
             .map(|pipe| thread::spawn(move || read_bounded(pipe, MAX_STDERR_BYTES)));
+        let progress_reader = if preview {
+            let progress = progress.clone();
+            child
+                .stdout
+                .take()
+                .map(|pipe| thread::spawn(move || read_render_progress(pipe, total_ms, progress)))
+        } else {
+            None
+        };
         let wait_result = wait_for_render(&mut child, cancel, started);
         let stderr_bytes = match reader {
             Some(reader) => match reader.join() {
@@ -200,6 +235,14 @@ impl FfmpegRenderer {
             },
             None => Vec::new(),
         };
+        if let Some(reader) = progress_reader
+            && reader.join().is_err()
+        {
+            logging::debug!(
+                state = "degraded",
+                "assembled film progress reader terminated unexpectedly"
+            );
+        }
         let status = match wait_result {
             Ok(status) => status,
             Err(error) => {
@@ -269,6 +312,9 @@ impl FfmpegRenderer {
             duration_ms = started.elapsed().as_millis() as u64,
             "media.render_assembled_film_completed"
         );
+        if preview {
+            progress(1.0);
+        }
         Ok(output_path.to_path_buf())
     }
 
@@ -297,7 +343,9 @@ pub fn build_assembled_film_ffmpeg_args(
     height: u32,
     fps: u32,
     output_path: &Path,
+    profile: AssembledFilmProfile,
 ) -> Vec<OsString> {
+    let preview = matches!(profile, AssembledFilmProfile::Preview);
     let mut args: Vec<OsString> = vec![
         OsString::from("-hide_banner"),
         OsString::from("-nostdin"),
@@ -306,8 +354,16 @@ pub fn build_assembled_film_ffmpeg_args(
         OsString::from("error"),
         OsString::from("-n"),
     ];
-    let safe_width = (width.max(2).saturating_add(1)) & !1;
-    let safe_height = (height.max(2).saturating_add(1)) & !1;
+    if preview {
+        args.extend([OsString::from("-progress"), OsString::from("pipe:1")]);
+    }
+    let (safe_width, safe_height) = match profile {
+        AssembledFilmProfile::Export => (
+            (width.max(2).saturating_add(1)) & !1,
+            (height.max(2).saturating_add(1)) & !1,
+        ),
+        AssembledFilmProfile::Preview => preview_dimensions(width, height),
+    };
     let safe_fps = fps.max(1);
     let mut audio_inputs: Vec<Option<usize>> = Vec::with_capacity(segments.len());
 
@@ -366,20 +422,106 @@ pub fn build_assembled_film_ffmpeg_args(
         ]);
         args.extend([OsString::from("-map"), OsString::from("[vout]")]);
         args.extend([OsString::from("-map"), OsString::from("[aout]")]);
-        args.extend([
-            OsString::from("-c:v"),
-            OsString::from("libx264"),
-            OsString::from("-pix_fmt"),
-            OsString::from("yuv420p"),
-            OsString::from("-c:a"),
-            OsString::from("aac"),
-            OsString::from("-b:a"),
-            OsString::from("192k"),
-        ]);
+        match profile {
+            AssembledFilmProfile::Export => args.extend([
+                OsString::from("-c:v"),
+                OsString::from("libx264"),
+                OsString::from("-pix_fmt"),
+                OsString::from("yuv420p"),
+                OsString::from("-c:a"),
+                OsString::from("aac"),
+                OsString::from("-b:a"),
+                OsString::from("192k"),
+            ]),
+            AssembledFilmProfile::Preview => args.extend([
+                OsString::from("-c:v"),
+                OsString::from("libx264"),
+                OsString::from("-preset"),
+                OsString::from("ultrafast"),
+                OsString::from("-crf"),
+                OsString::from("28"),
+                OsString::from("-pix_fmt"),
+                OsString::from("yuv420p"),
+                OsString::from("-c:a"),
+                OsString::from("aac"),
+                OsString::from("-b:a"),
+                OsString::from("128k"),
+                OsString::from("-movflags"),
+                OsString::from("+faststart"),
+            ]),
+        }
     }
     args.push(output_path.as_os_str().to_os_string());
 
     args
+}
+
+fn preview_dimensions(width: u32, height: u32) -> (u32, u32) {
+    let width = width.max(1);
+    let height = height.max(1);
+    let scale = (1280.0 / f64::from(width))
+        .min(720.0 / f64::from(height))
+        .min(1.0);
+    let even = |value: f64| -> u32 {
+        let rounded = value.round().max(2.0) as u32;
+        rounded + (rounded % 2)
+    };
+    (
+        even(f64::from(width) * scale),
+        even(f64::from(height) * scale),
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RenderProgressLine {
+    Time(u64),
+    End,
+}
+
+fn parse_render_progress_line(line: &str) -> Option<RenderProgressLine> {
+    let (key, value) = line.trim().split_once('=')?;
+    match key {
+        "out_time_us" | "out_time_ms" => value
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .map(RenderProgressLine::Time),
+        "progress" if value.trim() == "end" => Some(RenderProgressLine::End),
+        _ => None,
+    }
+}
+
+fn read_render_progress(
+    pipe: impl Read,
+    total_ms: u64,
+    progress: Arc<dyn Fn(f32) + Send + Sync>,
+) {
+    let total_us = total_ms.saturating_mul(1000).max(1);
+    let mut last_fraction = -1.0f32;
+    for line in BufReader::new(pipe).lines() {
+        let line = match line {
+            Ok(line) => line,
+            Err(error) => {
+                logging::debug!(
+                    state = "degraded",
+                    reason = %error,
+                    "assembled film progress read failed"
+                );
+                break;
+            }
+        };
+        let fraction = match parse_render_progress_line(&line) {
+            Some(RenderProgressLine::Time(time_us)) => {
+                (time_us as f64 / total_us as f64).clamp(0.0, 1.0) as f32
+            }
+            Some(RenderProgressLine::End) => 1.0,
+            None => continue,
+        };
+        if fraction > last_fraction {
+            last_fraction = fraction;
+            progress(fraction);
+        }
+    }
 }
 
 fn segment_with_audio(segment: &ConcatSegment, audio: ConcatAudio) -> ConcatSegment {
@@ -635,6 +777,7 @@ mod tests {
             1080,
             24,
             Path::new("film.mp4"),
+            AssembledFilmProfile::Export,
         );
         assert_eq!(
             args.iter().filter(|arg| arg.to_str() == Some("-i")).count(),
@@ -664,6 +807,187 @@ mod tests {
     }
 
     #[test]
+    fn preview_args_use_low_resolution_fast_profile_and_progress_pipe() {
+        let args = build_assembled_film_ffmpeg_args(
+            &[
+                video_segment("shot_01.mp4", 3000, ConcatAudio::Source),
+                video_segment("shot_02.mp4", 2000, ConcatAudio::Silence),
+            ],
+            1920,
+            1080,
+            24,
+            Path::new("preview.mp4"),
+            AssembledFilmProfile::Preview,
+        );
+        assert!(args.iter().any(|arg| {
+            arg.to_str()
+                .is_some_and(|value| value.contains("scale=1280:720"))
+        }));
+        for expected in [
+            "-progress",
+            "pipe:1",
+            "-preset",
+            "ultrafast",
+            "-crf",
+            "28",
+            "-b:a",
+            "128k",
+            "-movflags",
+            "+faststart",
+        ] {
+            assert!(
+                args.iter().any(|arg| arg == expected),
+                "missing preview argument {expected}"
+            );
+        }
+        assert!(!args.iter().any(|arg| arg == "192k"));
+    }
+
+    #[test]
+    fn preview_dimensions_fit_within_720p_keep_aspect_and_stay_even() {
+        assert_eq!(preview_dimensions(1920, 1080), (1280, 720));
+        assert_eq!(preview_dimensions(1080, 1920), (406, 720));
+        assert_eq!(preview_dimensions(640, 360), (640, 360));
+        let (width, height) = preview_dimensions(1081, 721);
+        assert!(width <= 1280 && height <= 720);
+        assert_eq!(width % 2, 0);
+        assert_eq!(height % 2, 0);
+    }
+
+    #[test]
+    fn parses_ffmpeg_progress_time_lines_in_microseconds() {
+        assert_eq!(
+            parse_render_progress_line("out_time_us=1500000"),
+            Some(RenderProgressLine::Time(1_500_000))
+        );
+        assert_eq!(
+            parse_render_progress_line("out_time_ms=750000"),
+            Some(RenderProgressLine::Time(750_000))
+        );
+        assert_eq!(parse_render_progress_line("out_time_us=N/A"), None);
+        assert_eq!(
+            parse_render_progress_line("progress=end"),
+            Some(RenderProgressLine::End)
+        );
+        assert_eq!(parse_render_progress_line("progress=continue"), None);
+        assert_eq!(parse_render_progress_line("frame=42"), None);
+    }
+
+    #[test]
+    fn preview_progress_reaches_completion_on_end_line() {
+        let reported = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorder = reported.clone();
+        let progress: Arc<dyn Fn(f32) + Send + Sync> = Arc::new(move |fraction| {
+            recorder
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .push(fraction);
+        });
+        read_render_progress(
+            b"out_time_us=500000\nprogress=continue\nprogress=end\n".as_slice(),
+            1000,
+            progress,
+        );
+        let reported = reported
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        assert_eq!(reported.first().copied(), Some(0.5));
+        assert_eq!(reported.last().copied(), Some(1.0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelled_preview_render_stops_the_child_and_removes_partial_output() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let script = temp.path().join("fake-ffmpeg.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nfor arg in \"$@\"; do out=\"$arg\"; done\nprintf 'out_time_us=500000\\nprogress=continue\\n'\nprintf 'partial' > \"$out\"\nexec sleep 30\n",
+        )
+        .expect("script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("permissions");
+        let output = temp.path().join("preview.mp4");
+        let cancel = CancellationToken::new();
+        let cancel_thread = cancel.clone();
+        let renderer = FfmpegRenderer::new(script, temp.path().join("missing-ffprobe"));
+        let output_thread = output.clone();
+        let render = thread::spawn(move || {
+            renderer.render_assembled_film(
+                &[video_segment("shot_01.mp4", 1000, ConcatAudio::Silence)],
+                1280,
+                720,
+                24,
+                &output_thread,
+                AssembledFilmProfile::Preview,
+                &cancel_thread,
+                Arc::new(|_: f32| {}),
+            )
+        });
+        let started = Instant::now();
+        while !output.exists() && started.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(output.exists(), "fake ffmpeg did not create partial output");
+        thread::sleep(Duration::from_millis(100));
+        cancel.cancel();
+        let result = render.join().expect("render thread");
+        assert_eq!(
+            result.expect_err("cancelled render"),
+            MediaProbeError::Cancelled
+        );
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn export_args_stay_unchanged() {
+        let args = build_assembled_film_ffmpeg_args(
+            &[video_segment("shot_01.mp4", 1000, ConcatAudio::Silence)],
+            1280,
+            720,
+            24,
+            Path::new("out.mp4"),
+            AssembledFilmProfile::Export,
+        );
+        let expected = vec![
+            "-hide_banner",
+            "-nostdin",
+            "-nostats",
+            "-loglevel",
+            "error",
+            "-n",
+            "-protocol_whitelist",
+            "file",
+            "-t",
+            "1.000",
+            "-i",
+            "shot_01.mp4",
+            "-filter_complex",
+            "[0:v]scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,fps=24,tpad=stop_mode=clone:stop_duration=1.000,trim=duration=1.000,setpts=PTS-STARTPTS,setsar=1[v0];[v0]concat=n=1:v=1:a=0[vout];aevalsrc=0|0:d=1.000:s=48000:c=stereo,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[a0];[a0]concat=n=1:v=0:a=1[aout]",
+            "-map",
+            "[vout]",
+            "-map",
+            "[aout]",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "out.mp4",
+        ];
+        assert_eq!(
+            args,
+            expected.into_iter().map(OsString::from).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
     fn source_audio_uses_the_video_input_instead_of_an_extra_audio_input() {
         let args = build_assembled_film_ffmpeg_args(
             &[
@@ -674,6 +998,7 @@ mod tests {
             720,
             24,
             Path::new("out.mp4"),
+            AssembledFilmProfile::Export,
         );
         assert!(args.iter().any(|arg| {
             arg.to_str()
@@ -697,6 +1022,7 @@ mod tests {
             721,
             24,
             Path::new("out.mp4"),
+            AssembledFilmProfile::Export,
         );
         assert!(
             args.iter()
@@ -723,7 +1049,9 @@ mod tests {
                 720,
                 24,
                 Path::new("out.mp4"),
+                AssembledFilmProfile::Export,
                 &cancel,
+                Arc::new(|_: f32| {}),
             )
             .expect_err("cancelled render");
         assert_eq!(error, MediaProbeError::Cancelled);
@@ -746,6 +1074,7 @@ mod tests {
             720,
             24,
             &raw_output,
+            AssembledFilmProfile::Export,
         );
         assert!(args.iter().any(|arg| arg == raw_visual.as_os_str()));
         assert_eq!(

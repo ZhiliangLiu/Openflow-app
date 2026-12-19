@@ -13,10 +13,11 @@ use gpui::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui::component::{Icon, Sizable as _, Size as ControlSize};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ObjectFit, ParentElement as _,
-    Render, RenderImage, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledImage as _, Subscription, Task, WeakEntity, Window, WindowVisibility, div, img, px,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, ElementId, Entity,
+    FocusHandle, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ObjectFit, ParentElement as _, Render, RenderImage, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task,
+    WeakEntity, Window, WindowVisibility, canvas, div, fill, img, point, px,
 };
 use rust_i18n::t;
 use theme::{AppTheme, MediaBackdrop, ResolvedMode, TypographyRole};
@@ -94,6 +95,7 @@ pub struct VideoPlayer {
     play_on_ready: bool,
     autoplay_done: bool,
     loop_override: Option<bool>,
+    markers: Vec<Duration>,
     return_applied: bool,
     on_return: Option<Rc<Handler>>,
     on_retry: Option<Rc<Handler>>,
@@ -186,6 +188,7 @@ impl VideoPlayer {
             play_on_ready: false,
             autoplay_done: false,
             loop_override: None,
+            markers: Vec::new(),
             return_applied: false,
             on_return: None,
             on_retry: None,
@@ -223,9 +226,38 @@ impl VideoPlayer {
         self.toggle_play(cx);
     }
 
+    pub fn seek(&mut self, position: Duration, cx: &mut Context<Self>) {
+        let Some(session) = self.session else {
+            return;
+        };
+        let duration = self
+            .snapshot
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.duration);
+        let target = clamp_duration(position, duration);
+        self.runtime.update(cx, |runtime, cx| {
+            runtime.seek(session, target, SeekMode::Accurate, cx)
+        });
+        self.reveal_controls(cx);
+        cx.notify();
+    }
+
     pub fn loop_(mut self, looping: bool) -> Self {
         self.loop_override = Some(looping);
         self
+    }
+
+    pub fn markers(mut self, markers: Vec<Duration>) -> Self {
+        self.markers = markers;
+        self
+    }
+
+    pub(crate) fn set_markers(&mut self, markers: Vec<Duration>, cx: &mut Context<Self>) {
+        if self.markers != markers {
+            self.markers = markers;
+            cx.notify();
+        }
     }
 
     pub fn poster(mut self, poster: Arc<RenderImage>) -> Self {
@@ -880,19 +912,13 @@ impl VideoPlayer {
     }
 
     fn seek_by(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let Some(session) = self.session else {
-            return;
-        };
         let duration = self
             .snapshot
             .metadata
             .as_ref()
             .and_then(|metadata| metadata.duration);
         let target = seek_target(self.snapshot.position, FRAME_SEEK, forward, duration);
-        self.runtime.update(cx, |runtime, cx| {
-            runtime.seek(session, target, SeekMode::Accurate, cx)
-        });
-        self.reveal_controls(cx);
+        self.seek(target, cx);
     }
 
     fn step_frame(&mut self, next: bool, cx: &mut Context<Self>) {
@@ -1103,15 +1129,26 @@ impl VideoPlayer {
             .flex_shrink_0()
             .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx)));
         let timeline_label: SharedString = t!("media.player.timeline").into_owned().into();
+        let marker_positions = duration
+            .map(|duration| marker_fractions(duration, &self.markers))
+            .unwrap_or_default();
+        let marker_ticks = (!marker_positions.is_empty())
+            .then(|| render_marker_ticks(marker_positions, theme.border_strong()));
         let slider = Slider::new(&self.slider)
             .accessibility_label(timeline_label)
             .w_full()
             .flex_shrink_0();
+        let slider_area = div()
+            .relative()
+            .w(px(TIMELINE_TRACK_WIDTH))
+            .flex_shrink_0()
+            .child(slider)
+            .when_some(marker_ticks, |area, ticks| area.child(ticks));
         let track = div()
             .flex_shrink_0()
             .w(px(TIMELINE_WIDTH))
             .px(px(TIMELINE_THUMB_RADIUS))
-            .child(slider);
+            .child(slider_area);
         let looping = self.snapshot.looping;
         let loop_label: SharedString = t!("media.player.loop").into_owned().into();
         let loop_button = selected_control(
@@ -1357,6 +1394,58 @@ pub(crate) fn controls_should_hide(
 
 fn fraction_of(value: SliderValue) -> f32 {
     value.end().clamp(0., 1.)
+}
+
+fn marker_fractions(duration: Duration, markers: &[Duration]) -> Vec<f32> {
+    let total = duration.as_secs_f64();
+    if !total.is_finite() || total <= 0. {
+        return Vec::new();
+    }
+    let mut fractions = markers
+        .iter()
+        .filter_map(|marker| {
+            let fraction = marker.as_secs_f64() / total;
+            (fraction.is_finite() && (0. ..=1.).contains(&fraction)).then_some(fraction as f32)
+        })
+        .collect::<Vec<_>>();
+    fractions.sort_by(|left, right| left.total_cmp(right));
+    fractions.dedup_by(|left, right| (*left - *right).abs() < 1e-4);
+    fractions
+}
+
+fn render_marker_ticks(fractions: Vec<f32>, color: Hsla) -> AnyElement {
+    canvas(
+        move |_bounds, _window, _cx| {},
+        move |bounds, _, window, _cx| {
+            let width = bounds.size.width.as_f32();
+            let height = bounds.size.height.as_f32();
+            if !width.is_finite() || !height.is_finite() || width <= 0. || height <= 0. {
+                return;
+            }
+            let radius = TIMELINE_THUMB_RADIUS.min(width / 2.);
+            let tick_width = px(2.).min(bounds.size.width);
+            let tick_height = px(10.).min(bounds.size.height);
+            let tick_y = bounds.origin.y + px((height - tick_height.as_f32()) / 2.);
+            for fraction in fractions {
+                let center = radius + fraction * (width - radius * 2.);
+                let x = (center - tick_width.as_f32() / 2.)
+                    .clamp(0., (width - tick_width.as_f32()).max(0.));
+                window.paint_quad(fill(
+                    Bounds::new(
+                        point(bounds.origin.x + px(x), tick_y),
+                        gpui::Size {
+                            width: tick_width,
+                            height: tick_height,
+                        },
+                    ),
+                    color,
+                ));
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
 }
 
 fn child_id(base: &ElementId, name: &'static str) -> ElementId {
@@ -1897,6 +1986,40 @@ mod tests {
         assert_eq!(timeline_thumb_span(f32::NAN, 0.5), (0., 0.));
         assert_eq!(timeline_thumb_span(0., 0.5), (0., 0.));
         assert_eq!(timeline_thumb_span(10., 0.5), (0., 10.));
+    }
+
+    #[test]
+    fn marker_fractions_are_sorted_clamped_and_hidden_without_duration() {
+        let duration = Duration::from_secs(10);
+        let fractions = marker_fractions(
+            duration,
+            &[
+                Duration::from_secs(8),
+                Duration::from_secs(20),
+                Duration::from_secs(2),
+                Duration::from_secs(2),
+            ],
+        );
+        assert_eq!(fractions, vec![0.2, 0.8]);
+        assert!(marker_fractions(Duration::ZERO, &[Duration::from_secs(1)]).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn video_seek_jumps_to_position_and_clamps_to_duration(cx: &mut TestAppContext) {
+        let (_runtime, fake) = install(cx);
+        let (window, host) = open_window(cx);
+        let player = spawn_video(window, &host, source(PlaybackOrigin::Viewer));
+        ready_video(window, &player, &fake, Some(Duration::new(10, 0)));
+        window.update(|_, cx| {
+            player.update(cx, |player, cx| player.seek(Duration::from_secs(4), cx));
+        });
+        window.run_until_parked();
+        assert_eq!(snapshot(window, &player).position, Duration::from_secs(4));
+        window.update(|_, cx| {
+            player.update(cx, |player, cx| player.seek(Duration::from_secs(30), cx));
+        });
+        window.run_until_parked();
+        assert_eq!(snapshot(window, &player).position, Duration::from_secs(10));
     }
 
     #[test]
