@@ -1401,7 +1401,6 @@ impl SemanticInspector {
         self.last_saved_variant_name.clear();
         self.media_title_saving = false;
         self.media_title_generation = self.media_title_generation.wrapping_add(1);
-        self.sync_generation_ticker(cx);
         self.name_input.update(cx, |input, cx| {
             input.set_value("", window, cx);
         });
@@ -1451,6 +1450,7 @@ impl SemanticInspector {
             }
             SemanticInspectorTarget::Address(_) => return,
         }
+        self.sync_generation_ticker(cx);
         cx.notify();
     }
 
@@ -10596,7 +10596,7 @@ impl SemanticInspector {
     }
 
     fn earliest_generation_start(&self, cx: &App) -> Option<Instant> {
-        if !self.window_active {
+        if !self.window_active || self.canvas_card.is_some() || self.selected.is_none() {
             return None;
         }
         let now = cx.background_executor().now();
@@ -10611,7 +10611,8 @@ impl SemanticInspector {
             .chain(scratch_node)
             .filter_map(|node| {
                 let snapshot = state.active_generation_task(&node)?;
-                Some(now.checked_sub(snapshot.elapsed(now)).unwrap_or(now))
+                matches!(snapshot.state(), app::TaskState::Running)
+                    .then(|| now.checked_sub(snapshot.elapsed(now)).unwrap_or(now))
             })
             .min()
     }

@@ -246,6 +246,7 @@ pub struct TaskCenterPopover {
     prune_task: Option<Task<()>>,
     elapsed_ticker: SecondTicker,
     _subscription: Subscription,
+    _release_subscription: Subscription,
 }
 
 impl TaskCenterPopover {
@@ -259,6 +260,7 @@ impl TaskCenterPopover {
                 cx.notify();
             }
         });
+        let release_subscription = cx.on_release(|this, _| this.elapsed_ticker.stop());
         let mut this = Self {
             app_state,
             open: false,
@@ -271,6 +273,7 @@ impl TaskCenterPopover {
             prune_task: None,
             elapsed_ticker: SecondTicker::new(),
             _subscription: subscription,
+            _release_subscription: release_subscription,
         };
         this.sync_tasks(cx);
         this
@@ -358,7 +361,7 @@ impl TaskCenterPopover {
         }
         self.visible_tasks(cx)
             .iter()
-            .filter(|task| is_active(task.state()))
+            .filter(|task| matches!(task.state(), TaskState::Running))
             .filter_map(|task| now.checked_sub(task.elapsed(now)))
             .min()
     }

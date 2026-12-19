@@ -2827,7 +2827,8 @@ impl SemanticCanvasPanel {
                     .address()
                     .and_then(|address| SymbolId::parse(address).ok())?;
                 let snapshot = state.active_generation_task(&symbol)?;
-                Some(now.checked_sub(snapshot.elapsed(now)).unwrap_or(now))
+                matches!(snapshot.state(), app::TaskState::Running)
+                    .then(|| now.checked_sub(snapshot.elapsed(now)).unwrap_or(now))
             })
             .min()
     }
