@@ -123,7 +123,7 @@ Global entities referenced by a generation node are not stored as cards; their p
 When you wire an upstream video card into a downstream `<video-gen>` node's input port, the role picker opens grouped video-frame options:
 
 - **Frame / Media link**:
-  - `First frame ← Previous last frame (#last)` — recommended; binds `role="first-frame" target="<upstream>#last"` and locks frame 0 for a seamless one-take.
+  - `First frame ← Previous last frame (#last) · Recommended` — binds `role="first-frame" target="<upstream>#last"` and locks frame 0; use it only for a continuous take whose inspected handover frame passes the conditions in `long-video-chaining`. By default a previous tail frame is an ordinary reference image, not frame 0.
   - `First frame ← Previous first frame (#first)` — binds `role="first-frame" target="<upstream>#first"`.
   - `First frame ← Specific time/frame…` — binds `role="first-frame" target="<upstream>#last"` and opens the Inspector Inputs panel focused on that binding's frame selector so you can switch to a time or frame.
   - `Last frame ← Previous first frame (#first)` / `Last frame ← Previous last frame (#last)` — binds `role="last-frame"` with the chosen selector.

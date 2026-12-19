@@ -66,7 +66,7 @@ Saving a generated result back to an entity is always an explicit user action (S
 </video-gen>
 ```
 
-For reference-sheet nodes, use `@{<entity>#desc}` (or `@{<entity>/<variant>#desc}`) in `<prompt>` instead of copying description text. For multi-segment chaining, clean handover frames, image re-anchoring, and `sequence` versus `first-frame` topologies, read [long-video-chaining](../../long-video-chaining/SKILL.md).
+For reference-sheet nodes, use `@{<entity>#desc}` (or `@{<entity>/<variant>#desc}`) in `<prompt>` instead of copying description text. For multi-segment chaining, per-clip opening-role decisions, clean handover frames, image re-anchoring, and `sequence` versus `first-frame` topologies, read [long-video-chaining](../../long-video-chaining/SKILL.md): a previous tail frame is `reference-image` by default and becomes `first-frame` only under its continuous-take, face-inventory and frame-quality conditions, while a composed verified opening still is the normal `first-frame`.
 
 ## Common errors
 
