@@ -2527,12 +2527,10 @@ impl SemanticInspector {
             strip.set_scratch_entity_target(target, cx);
             strip.set_open_trash_handler(
                 move |_, cx| {
-                    if let Some(inspector) = inspector_weak.upgrade()
-                        && let Err(error) = inspector.update(cx, |_, cx| {
+                    if let Some(inspector) = inspector_weak.upgrade() {
+                        inspector.update(cx, |_, cx| {
                             cx.emit(SemanticInspectorEvent::OpenTrash);
-                        })
-                    {
-                        logging::warn!(reason = ?error, "inspector open trash event dropped");
+                        });
                     }
                 },
                 cx,
@@ -3370,7 +3368,13 @@ impl SemanticInspector {
         self.app_state
             .read(cx)
             .semantic_snapshot()
-            .map(|snapshot| snapshot.creative_defaults().aspect_ratio().to_owned())
+            .map(|snapshot| {
+                snapshot
+                    .manifest()
+                    .creative_defaults()
+                    .aspect_ratio()
+                    .to_owned()
+            })
             .filter(|value| !value.trim().is_empty())
             .unwrap_or_else(|| "16:9".to_owned())
     }
@@ -15964,6 +15968,7 @@ impl SemanticInspector {
             .disabled(!enabled)
             .accessibility_label(title_card_field_label(key))
             .label(SharedString::from(title_card_option_label(key, &current)))
+            .w_full()
             .dropdown_menu(move |menu, _, cx| {
                 let key = key_for_menu.clone();
                 options.iter().fold(menu, |menu, value| {
@@ -15998,7 +16003,7 @@ impl SemanticInspector {
                 .test_support()
                 .w_full()
                 .min_w_0()
-                .child(control.w_full())
+                .child(control)
                 .into_any_element(),
         )
     }

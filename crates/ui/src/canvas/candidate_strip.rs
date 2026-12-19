@@ -1448,7 +1448,7 @@ impl CandidateStrip {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             if let Some(this) = this.upgrade() {
-                if let Err(error) = this.update(cx, |strip, cx| {
+                this.update(cx, |strip, cx| {
                     for id in &incoming {
                         if let Some(position) = strip
                             .departing
@@ -1470,9 +1470,7 @@ impl CandidateStrip {
                         strip.phase = CandidateStripPhase::Idle;
                     }
                     cx.notify();
-                }) {
-                    logging::warn!(reason = ?error, "candidate departure cleanup failed");
-                }
+                });
             }
         })
         .detach();
@@ -1586,15 +1584,8 @@ impl CandidateStrip {
                                     cx.update(|cx| {
                                         if refresh
                                             && let Some(strip) = strip_weak.upgrade()
-                                            && let Err(error) = strip.update(
-                                                cx,
-                                                |strip, cx| strip.refresh(cx),
-                                            )
                                         {
-                                            logging::warn!(
-                                                reason = ?error,
-                                                "candidate restore refresh dropped"
-                                            );
+                                            strip.update(cx, |strip, cx| strip.refresh(cx));
                                         }
                                         if let Some(message) = failure
                                             && let Err(error) = window_handle.update(

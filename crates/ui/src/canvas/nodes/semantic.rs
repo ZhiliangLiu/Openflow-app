@@ -3172,7 +3172,7 @@ impl SemanticCanvasPanel {
                     .render_title_card_preview(node_key, seconds, job_cancel)
                     .await;
                 if let Some(this) = this.upgrade() {
-                    if let Err(error) = this.update(cx, |panel, cx| {
+                    this.update(cx, |panel, cx| {
                         if panel.title_card_preview_signatures.get(&job_id) != Some(&signature) {
                             return;
                         }
@@ -3208,9 +3208,7 @@ impl SemanticCanvasPanel {
                         }
                         panel.remeasure_stale_nodes(cx);
                         cx.notify();
-                    }) {
-                        logging::debug!(reason = ?error, "canvas title card preview update dropped");
-                    }
+                    });
                 }
             });
             self.title_card_preview_jobs
@@ -3801,12 +3799,10 @@ impl SemanticCanvasPanel {
             );
             bar.set_open_trash_handler(
                 move |_, cx| {
-                    if let Some(panel) = open_trash_panel.upgrade()
-                        && let Err(error) = panel.update(cx, |_, cx| {
+                    if let Some(panel) = open_trash_panel.upgrade() {
+                        panel.update(cx, |_, cx| {
                             cx.emit(SemanticCanvasEvent::OpenTrash);
-                        })
-                    {
-                        logging::warn!(reason = ?error, "run bar open trash event dropped");
+                        });
                     }
                 },
                 cx,
@@ -4338,15 +4334,10 @@ impl SemanticCanvasPanel {
                 strip.update(cx, |strip, cx| {
                     strip.set_open_trash_handler(
                         move |_, cx| {
-                            if let Some(panel) = panel_weak.upgrade()
-                                && let Err(error) = panel.update(cx, |_, cx| {
+                            if let Some(panel) = panel_weak.upgrade() {
+                                panel.update(cx, |_, cx| {
                                     cx.emit(SemanticCanvasEvent::OpenTrash);
-                                })
-                            {
-                                logging::warn!(
-                                    reason = ?error,
-                                    "canvas open trash event dropped"
-                                );
+                                });
                             }
                         },
                         cx,

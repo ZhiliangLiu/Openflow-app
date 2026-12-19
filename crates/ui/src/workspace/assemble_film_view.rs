@@ -1452,7 +1452,7 @@ impl AssembleFilmPanel {
                                                 ))
                                                 .small()
                                                 .loading(false)
-                                                .value(f32::from(percent))
+                                                .value(percent as f32)
                                                 .accessibility_label(progress_label),
                                             ),
                                         )

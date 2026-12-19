@@ -14,7 +14,7 @@ use chrono::Local;
 use chrono::NaiveDate;
 use chrono::Utc;
 use gpui_kit::Size as GeometrySize;
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
 use gpui_kit::{ListAlignment, ListState};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _, Size};
@@ -633,11 +633,11 @@ impl ProjectTrashPanel {
             if !self.selected.remove(&id) {
                 self.selected.insert(id.clone());
             }
-            self.anchor = Some(id);
+            self.anchor = Some(id.clone());
         } else {
             self.selected.clear();
             self.selected.insert(id.clone());
-            self.anchor = Some(id);
+            self.anchor = Some(id.clone());
         }
         if double_click {
             self.preview_entry(id, window, cx);
@@ -1460,12 +1460,10 @@ fn trash_card_element(
                 click_count: event.click_count(),
                 modifiers: event.modifiers(),
             };
-            if let Some(panel) = panel.upgrade()
-                && let Err(error) = panel.update(cx, |panel, cx| {
+            if let Some(panel) = panel.upgrade() {
+                panel.update(cx, |panel, cx| {
                     panel.handle_card_click(id.clone(), click, window, cx);
-                })
-            {
-                logging::warn!(reason = ?error, "trash card click update failed");
+                });
             }
         }
     };
@@ -1474,12 +1472,10 @@ fn trash_card_element(
         let id = entry_id.clone();
         move |_: &ClickEvent, _window: &mut Window, cx: &mut App| {
             cx.stop_propagation();
-            if let Some(panel) = panel.upgrade()
-                && let Err(error) = panel.update(cx, |panel, cx| {
+            if let Some(panel) = panel.upgrade() {
+                panel.update(cx, |panel, cx| {
                     panel.restore_entry(id.clone(), cx);
-                })
-            {
-                logging::warn!(reason = ?error, "trash restore action update failed");
+                });
             }
         }
     };
@@ -1488,12 +1484,10 @@ fn trash_card_element(
         let id = entry_id.clone();
         move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             cx.stop_propagation();
-            if let Some(panel) = panel.upgrade()
-                && let Err(error) = panel.update(cx, |panel, cx| {
+            if let Some(panel) = panel.upgrade() {
+                panel.update(cx, |panel, cx| {
                     panel.preview_entry(id.clone(), window, cx);
-                })
-            {
-                logging::warn!(reason = ?error, "trash preview action update failed");
+                });
             }
         }
     };
@@ -1501,12 +1495,10 @@ fn trash_card_element(
         let panel = context.panel.clone();
         move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
             cx.stop_propagation();
-            if let Some(panel) = panel.upgrade()
-                && let Err(error) = panel.update(cx, |panel, cx| {
+            if let Some(panel) = panel.upgrade() {
+                panel.update(cx, |panel, cx| {
                     panel.confirm_purge_entries(vec![entry_id.clone()], window, cx);
-                })
-            {
-                logging::warn!(reason = ?error, "trash delete action update failed");
+                });
             }
         }
     };
@@ -1995,7 +1987,6 @@ impl Render for ProjectTrashPanel {
                 }
             });
             v_flex()
-                .id("project-trash-grid")
                 .w_full()
                 .flex_1()
                 .min_h_0()
@@ -2031,6 +2022,7 @@ impl Render for ProjectTrashPanel {
                         });
                     });
                 })
+                .id("project-trash-grid")
                 .child(grid.w_full().flex_1().min_h_0())
                 .into_any_element()
         };
@@ -2071,21 +2063,17 @@ impl Render for ProjectTrashPanel {
                     if list_state.item_count() != target_rows {
                         let current = list_state.item_count();
                         list_state.splice(0..current, target_rows);
-                        if let Some(panel) = root_weak.upgrade()
-                            && let Err(error) = panel.update(cx, |_, cx| cx.notify())
-                        {
-                            logging::debug!(reason = %error, "trash grid count update dropped");
+                        if let Some(panel) = root_weak.upgrade() {
+                            panel.update(cx, |_, cx| cx.notify());
                         }
                     }
-                    if let Some(panel) = root_weak.upgrade()
-                        && let Err(error) = panel.update(cx, |panel, cx| {
+                    if let Some(panel) = root_weak.upgrade() {
+                        panel.update(cx, |panel, cx| {
                             if panel.grid_width != width {
                                 panel.grid_width = width;
                                 cx.notify();
                             }
-                        })
-                    {
-                        logging::debug!(reason = %error, "trash grid width update dropped");
+                        });
                     }
                 });
             })

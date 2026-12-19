@@ -902,20 +902,16 @@ impl WorkspaceShell {
         shell.trash.update(cx, |trash, cx| {
             trash.set_focus_node_handler(move |node, window, cx| {
                 if let Some(workspace) = workspace.upgrade() {
-                    if let Err(error) = workspace.update(cx, |workspace, cx| {
+                    workspace.update(cx, |workspace, cx| {
                         workspace.focus_restored_node(node.clone(), window, cx);
-                    }) {
-                        logging::warn!(reason = ?error, "trash focus node handler failed");
-                    }
+                    });
                 }
             });
             trash.set_focus_path_handler(move |path, window, cx| {
                 if let Some(workspace) = workspace_path.upgrade() {
-                    if let Err(error) = workspace.update(cx, |workspace, cx| {
+                    workspace.update(cx, |workspace, cx| {
                         workspace.focus_restored_path(path.clone(), window, cx);
-                    }) {
-                        logging::warn!(reason = ?error, "trash focus path handler failed");
-                    }
+                    });
                 }
             });
             cx.notify();
@@ -2394,7 +2390,7 @@ impl WorkspaceShell {
             let Some(this) = this.upgrade() else {
                 return;
             };
-            if let Err(error) = this.update(cx, |workspace, cx| {
+            this.update(cx, |workspace, cx| {
                 if workspace.trash_count_generation != generation
                     || workspace.project_key(cx) != project
                 {
@@ -2415,9 +2411,7 @@ impl WorkspaceShell {
                         );
                     }
                 }
-            }) {
-                logging::debug!(reason = ?error, "trash count update dropped");
-            }
+            });
         })
         .detach();
     }
@@ -4523,8 +4517,8 @@ impl WorkspaceShell {
             let Some(text) = snapshot.text(row.file()) else {
                 continue;
             };
-            let Some(node) = project_model::parse_generation_node(text, row.revision()).value()
-            else {
+            let parsed = project_model::parse_generation_node(text, row.revision());
+            let Some(node) = parsed.value() else {
                 continue;
             };
             let old_target = node
