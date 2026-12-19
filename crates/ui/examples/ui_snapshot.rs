@@ -1581,7 +1581,7 @@ async fn prepare_spine_sample(handle: &AppHandle, directory: &Path) -> Result<()
             )
             .await?;
     }
-    let score_xml = "<audio-gen id=\"score\" name=\"Score cue\">\n  <params provider=\"studio\" model=\"audio-preview\" />\n  <prompt>@{shot-08} score cue</prompt>\n</audio-gen>\n";
+    let score_xml = "<audio-gen id=\"score\" name=\"Score cue\">\n  <params provider=\"studio\" model=\"audio-preview\" mode=\"music\" />\n  <prompt>@{shot-08} score cue</prompt>\n</audio-gen>\n";
     handle
         .write_project_file(
             &WorkspacePath::parse("canvases/main/nodes/score.xml")?,
