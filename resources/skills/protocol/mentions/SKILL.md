@@ -19,7 +19,7 @@ metadata:
 
 | Selector | Meaning |
 | --- | --- |
-| `#name` | Display name; for Character entities in image/video prompts use only in text prompts or quoted dialogue (outside quotes warns) |
+| `#name` | Display name; in image/video prompts a Character's `#name` is only for quoted dialogue (text prompts allow it; outside quotes warns) |
 | `#summary` | Entity or document summary |
 | `#desc` | Entity or variant description |
 | `#image` | Primary image of an entity, variant, entity media, or video |
