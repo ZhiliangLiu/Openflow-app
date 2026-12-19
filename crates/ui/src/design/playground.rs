@@ -1769,15 +1769,11 @@ impl ComponentGalleryView {
                                 cx.notify();
                             })),
                     );
-                let mut frame = ComposerFrame::new("demo-composer-frame")
+                let frame = ComposerFrame::new("demo-composer-frame")
                     .focused(focused)
-                    .child(content);
-                if tray_enabled {
-                    frame = frame.tray(tray);
-                }
-                if toolbar_enabled {
-                    frame = frame.toolbar(toolbar);
-                }
+                    .child(content)
+                    .when(tray_enabled, |frame| frame.tray(tray))
+                    .when(toolbar_enabled, |frame| frame.toolbar(toolbar));
                 div()
                     .w(px(if narrow { 320. } else { 400. }))
                     .child(frame)

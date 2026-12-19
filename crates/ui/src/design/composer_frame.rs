@@ -1,8 +1,8 @@
 use gpui_kit::base::v_flex;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, Styled as _, TestSupportExt as _, Window, div,
+    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement, RenderOnce,
+    Styled as _, TestSupportExt as _, Window, div,
 };
 use theme::AppTheme;
 

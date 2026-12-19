@@ -2335,7 +2335,8 @@ impl Composer {
                 .is_some_and(|usage| usage.tokens > 0);
         let composer = cx.entity().downgrade();
         let tooltip_summary = summary.clone();
-        let mut button = Button::new("agent-context-usage")
+        let percent_label = summary.percent.clone();
+        let button = Button::new("agent-context-usage")
             .ghost()
             .compact()
             .with_size(Size::Small)
@@ -2346,15 +2347,14 @@ impl Composer {
                     .value(percent_value as f32)
                     .color(readout_color)
                     .accessibility_label(progress_accessibility_label),
-            );
-        if show_percent {
-            button = button.child(
-                typography(div(), TypographyRole::Metadata, size, cx)
-                    .text_color(readout_color)
-                    .child(summary.percent.clone()),
-            );
-        }
-        let button = button
+            )
+            .when(show_percent, |button| {
+                button.child(
+                    typography(div(), TypographyRole::Metadata, size, cx)
+                        .text_color(readout_color)
+                        .child(percent_label),
+                )
+            })
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, window, cx| {
                 let composer = composer.clone();
                 let model_max_available = model_max_context_available(model_window);
@@ -2597,8 +2597,11 @@ impl Composer {
                 .when_some(context_usage, |row, usage| row.child(usage))
                 .child(action)
                 .into_any_element(),
-            ComposerToolbarLayout::Compact | ComposerToolbarLayout::Labeled => {
-                let top_row = (model_selector.is_some() || reasoning_selector.is_some()).then(|| {
+            ComposerToolbarLayout::Compact | ComposerToolbarLayout::Labeled => v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(gap)
+                .child(
                     h_flex()
                         .w_full()
                         .min_w_0()
@@ -2606,24 +2609,18 @@ impl Composer {
                         .gap(gap)
                         .when_some(model_selector, |row, model| row.child(model))
                         .when_some(reasoning_selector, |row, reasoning| row.child(reasoning))
-                });
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap(gap)
-                    .when_some(top_row, |column, row| column.child(row))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .items_center()
-                            .gap(gap)
-                            .child(permission_selector)
-                            .when_some(context_usage, |row, usage| row.child(usage))
-                            .child(action),
-                    )
-                    .into_any_element()
-            }
+                        .child(permission_selector),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap(gap)
+                        .when_some(context_usage, |row, usage| row.child(usage))
+                        .child(action),
+                )
+                .into_any_element(),
         };
         v_flex()
             .relative()
@@ -4759,22 +4756,28 @@ mod tests {
             (style.border.width, style.space.field_detail_gap)
         });
         assert!(
-            narrow_reasoning.bottom() <= narrow_permission.top(),
-            "narrow controls wrap into two deliberate rows: {narrow_reasoning:?} vs {narrow_permission:?}"
+            narrow_reasoning.bottom() <= narrow_action.top(),
+            "narrow controls wrap into two deliberate rows: {narrow_reasoning:?} vs {narrow_action:?}"
         );
         assert_eq!(narrow_model.top(), narrow_reasoning.top());
+        assert_eq!(narrow_model.top(), narrow_permission.top());
+        assert!(
+            narrow_reasoning.left() >= narrow_model.right()
+                && narrow_permission.left() >= narrow_reasoning.right(),
+            "the choice row keeps model, reasoning and permission in order"
+        );
         assert!(
             (narrow_frame.right() - border - frame_padding - narrow_action.right()).abs() <= px(1.),
             "the action slot stays anchored at the trailing edge: {narrow_action:?} inside {narrow_frame:?}"
         );
         assert!(
-            narrow_readout.left() >= narrow_permission.right()
+            narrow_readout.left() >= narrow_frame.left() + border
                 && narrow_action.left() >= narrow_readout.right(),
-            "the bottom row keeps permission, usage and action in order"
+            "the bottom row keeps usage and action in order"
         );
         assert!(
-            narrow_action.right() <= narrow_frame.right()
-                && narrow_action.left() >= narrow_frame.left()
+            narrow_action.left() >= narrow_frame.left() + border
+                && narrow_action.right() <= narrow_frame.right() - border
                 && narrow_action.size.width > Pixels::ZERO,
             "the action slot is never truncated"
         );
@@ -4817,6 +4820,48 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn composer_compact_busy_toolbar_fits_a_narrow_panel_at_large_text(cx: &mut TestAppContext) {
+        let _chinese = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        install_test_theme(cx);
+        cx.update(|cx| {
+            gpui_kit::component::Theme::update(cx, |theme| theme.font_size = px(17.5));
+        });
+        let (composer, window) = composer_at_width(cx, px(320.));
+        configure_toolbar_models(&composer, window);
+        composer.update_in(window, |composer, _window, cx| {
+            composer.set_running(true, cx);
+            composer.set_stopping(true, cx);
+        });
+        settle(window);
+        let frame = bounds_of(window, "agent-composer-frame");
+        let model = bounds_of(window, "agent-composer-model-slot");
+        let reasoning = bounds_of(window, "agent-composer-reasoning-slot");
+        let permission = bounds_of(window, "agent-composer-permission-slot");
+        let readout = bounds_of(window, "agent-context-usage");
+        let action = bounds_of(window, "agent-composer-action-slot");
+        let (border, frame_padding) = window.update(|_, cx| {
+            let style = &cx.global::<AppTheme>().style;
+            (style.border.width, style.space.field_detail_gap)
+        });
+        let inner_left = frame.left() + border;
+        let inner_right = frame.right() - border;
+        assert_eq!(model.top(), reasoning.top());
+        assert_eq!(model.top(), permission.top());
+        assert!(reasoning.left() >= model.right());
+        assert!(permission.left() >= reasoning.right());
+        assert!(action.top() >= reasoning.bottom());
+        assert!((model.left() - (inner_left + frame_padding)).abs() <= px(1.));
+        assert!((permission.right() - (inner_right - frame_padding)).abs() <= px(1.));
+        assert!((readout.left() - (inner_left + frame_padding)).abs() <= px(1.));
+        assert!(action.left() >= readout.right());
+        assert!((action.right() - (inner_right - frame_padding)).abs() <= px(1.));
+        assert!(action.size.width > Pixels::ZERO);
+        assert!(permission.size.width > Pixels::ZERO);
+        assert!(readout.size.width > Pixels::ZERO);
+        assert!(action.bottom() <= frame.bottom() - border - frame_padding + px(1.));
+    }
+
+    #[gpui_kit::test]
     fn pending_reference_tray_shares_the_composer_frame(cx: &mut TestAppContext) {
         let (composer, window) = composer_at_width(cx, px(360.));
         composer.update_in(window, |composer, _, cx| {
@@ -4838,6 +4883,36 @@ mod tests {
             chip.left() >= frame.left() && chip.right() <= frame.right(),
             "the tray shares the frame insets instead of drawing a second field"
         );
+    }
+
+    #[gpui_kit::test]
+    fn mention_picker_stays_anchored_below_a_tall_narrow_composer(cx: &mut TestAppContext) {
+        install_test_theme(cx);
+        let (composer, window) = composer_at_width(cx, px(320.));
+        composer.update_in(window, |composer, window, cx| {
+            composer.seed_default_mention("@{linxiao}", "林霄", cx);
+            composer.set_value("line\n".repeat(12), window, cx);
+        });
+        settle(window);
+        composer.update_in(window, |composer, _window, cx| {
+            composer.mention.refresh(
+                vec![MentionCandidate::symbol_fixture("Hero", "entity/hero")],
+                0..2,
+            );
+            composer.mention_context = Some(MentionContext::Trigger(AtTrigger {
+                kind: AtTriggerKind::Unified,
+                query: "a".to_owned(),
+                range: 0..2,
+            }));
+            cx.notify();
+        });
+        settle(window);
+        let frame = bounds_of(window, "agent-composer-frame");
+        let picker = bounds_of(window, "agent-composer-mention");
+        let gap = window.update(|_, cx| cx.global::<AppTheme>().style.space.control_gap);
+        assert!((picker.top() - (frame.bottom() + gap)).abs() <= px(1.));
+        assert!((picker.left() - frame.left()).abs() <= px(1.));
+        assert!((picker.right() - frame.right()).abs() <= px(1.));
     }
 
     #[gpui_kit::test]
