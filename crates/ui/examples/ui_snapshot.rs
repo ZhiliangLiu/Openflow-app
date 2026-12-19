@@ -3828,10 +3828,6 @@ fn prepare_history_sample(
     }
     std::fs::create_dir_all(directory)
         .map_err(|error| format!("failed to create history sample directory: {error}"))?;
-    std::fs::create_dir_all(directory.join("media/imports"))
-        .map_err(|error| format!("failed to create history media directory: {error}"))?;
-    std::fs::create_dir_all(directory.join("media/outputs"))
-        .map_err(|error| format!("failed to create history outputs directory: {error}"))?;
     runtime.block_on(async {
         handle
             .create_semantic_project(
@@ -3840,6 +3836,10 @@ fn prepare_history_sample(
             )
             .await
             .map_err(|error| format!("{error:?}"))?;
+        std::fs::create_dir_all(directory.join("media/imports"))
+            .map_err(|error| format!("failed to create history media directory: {error}"))?;
+        std::fs::create_dir_all(directory.join("media/outputs"))
+            .map_err(|error| format!("failed to create history outputs directory: {error}"))?;
         for (path, text) in [
             ("docs/one.md", "# One\n"),
             ("docs/two.md", "# Two\n"),
