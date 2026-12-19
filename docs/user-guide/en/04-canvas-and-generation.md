@@ -216,6 +216,50 @@ Select a generation node and click `AI help` next to `Save recipe` and `Preview 
 - **Keyboard**: `Enter` sends the turn unless the mention picker is open; `Shift+Enter` inserts a new line; `Esc` closes the mention picker first and then closes the bar while keeping an undecided proposal in the session; `Cmd/Ctrl+Enter` accepts a valid pending proposal while the diff or proposal action row has focus. While the prompt editor itself has focus, `Cmd/Ctrl+Enter` remains `Save recipe`. During a run the send button becomes `Stop`, then `Stopping…` and `Stopped` when cancelled, keeping partial text; a failed turn shows an error alert with `Retry` when retryable. With no text model configured, the bar shows an explanation and disables sending.
 - **Open in Assistant**: Click `Open in Assistant` to switch the right panel to the Assistant on the same session file; the conversation and proposal card appear there with `Apply` and `Discard`, and applying writes the same node prompt and updates the Inspector. Reopening the node restores the conversation. Changing the node display name keeps the conversation, changing the node ID moves it, and deleting the node leaves the conversation in Assistant history so a new node with the same ID starts fresh. The inline bar disables its actions with a reason if the node becomes locked or is deleted while open.
 
+## Local Title Cards
+
+`Openflow Local` → `Title card` is a free, local video model that turns a still image (or a solid color) plus optional overlay text into a video clip with FFmpeg. It needs no API key or network connection and appears in the `Model` dropdown alongside the other video models. Use it for intertitles and chapter titles, time or place stamps, photo memories with slow motion, freeze-frame captions, and end cards. Its output is a normal video take with a silent audio track, so Assemble Film joins it with other clips without breaking audio continuity.
+
+A title card is a regular `<video-gen>` node whose asset is the node's `Text on screen` field plus an optional background image:
+
+- **`Text on screen`**: The exact text drawn on screen, line breaks included. It is literal text: `@{...}` references are not expanded for this model, and writing them is rejected by the compiler. Leave it empty to draw no text. The placeholder shows `Twenty years earlier`.
+- **Background image**: The `Picture` group's single background image slot binds `<ref role="first-frame" target="..." />`, so it accepts an entity image, a keyframe node, imported media, or a frame of a video node; for a video target, the frame selector offers `Last frame`, `First frame`, `Specific time`, and `Specific frame`. With no background image, the card uses the solid `Background color`.
+- **Font**: Optional font family override; leave it empty for automatic selection. Chinese text requires a CJK-capable font and an FFmpeg build with the `drawtext` filter.
+
+Selecting a title-card node opens a focused layout in the `Inspector`:
+
+- **Preview frame**: A live preview at the node's aspect ratio renders the first second (or the middle of shorter clips). When no explicit `Aspect ratio` is set, the node uses the project canvas aspect ratio. It refreshes after changes to the text, parameters, or background image. While rendering, the previous frame stays visible dimmed with a small spinner; superseded requests are cancelled. If FFmpeg or a required font or filter is unavailable, the frame explains the problem, offers `Retry`, and adds `Open Settings` when FFmpeg or font settings may resolve it.
+- **Grouped parameters**: Instead of one flat schema list, title-card settings are grouped as `Text`, `Picture`, `Timing`, and `Output`. Short choices use segmented controls, colors use swatches with a hex field, and seconds use compact number fields with an `s` suffix.
+
+| Group | Control | Options or default |
+| :--- | :--- | :--- |
+| `Text` | `Text on screen` | Literal overlay text, line breaks preserved |
+| `Text` | `Layout` | `Center` (default), `Lower`, `Top left`, `Bottom left`, `None` |
+| `Text` | `Font size` | `Small`, `Medium`, `Large` (default), `Extra large` |
+| `Text` | `Text color` | Hex color with color swatches; default `#FFFFFF` |
+| `Text` | `Text style` | `Plain`, `Shadow` (default), `Box` |
+| `Text` | `Text fade` | On by default; text fades in shortly after the clip starts |
+| `Text` | `Font` | Optional font family override; empty selects automatically |
+| `Picture` | `Background image` | One `first-frame` slot; `Choose image` opens the input picker |
+| `Picture` | `Fit` | `Cover` (default), `Contain` |
+| `Picture` | `Look` | `Original` (default), `Dim`, `Mono`, `Sepia`, `Blur` |
+| `Picture` | `Background color` | Solid color when no background image is bound; default `#000000` |
+| `Picture` | `Motion` | `Still` (default), `Push in`, `Pull out`, `Pan left`, `Pan right` |
+| `Timing` | `Duration` | `5` s default, 0.5–60 s |
+| `Timing` | `Fade in` / `Fade out` | `0.5` s each by default, 0–3 s |
+| `Output` | `Aspect ratio` | Canvas aspect ratio when unset (fallback `16:9`), `9:16`, `1:1`, `4:3`, `21:9` |
+| `Output` | `Resolution` | `720p`, `1080p` (default), `4K` |
+| `Output` | `Frame rate` | `24 fps` (default), `25 fps`, `30 fps` |
+
+Title-card edits save automatically after a short pause so the preview follows what you type or select; `Save recipe` and `Cmd/Ctrl+Enter` save immediately. The footer's main button reads `Render` instead of `Generate Video`: it is local and free, so no cost estimate is shown. Rendered takes enter the node's candidate takes strip, where you adopt one as usual.
+
+Typical uses:
+
+- **Time-jump title over an old photo**: bind an old portrait or location image as `Background image`, write `Text on screen` `二十年前`, set `Look` to `Sepia` and `Motion` to `Push in`, keep `Text style` `Shadow` and `Layout` `Center`, choose `Duration` `5` s, then click `Render`.
+- **Place and time stamp**: use `Layout` `Lower`, `Font size` `Small`, `Text style` `Box`, and text such as `1937 · Shanghai` over a location image.
+- **Chapter card**: leave `Background image` empty, set `Background color` to a dark tone and `Text color` to a warm light tone, and write a two-line chapter title.
+- **Freeze-frame end card**: bind a video node's `Last frame` as `Background image`, add `Look` `Dim` for readability, and write a caption such as `The End`.
+
 ## Run Bar and Candidate Takes
 
 The **Generation run** bar coordinates layered planning, pricing, execution, and take selection for multi-node runs across upstream and downstream dependencies. The bar stays hidden while idle so the bottom-left of the canvas remains clear; click `Run` in the top bar to open it with a plan for the selected generation nodes (or every generation node on the canvas when nothing is selected). Generating a single node from the Inspector does not open this bar.

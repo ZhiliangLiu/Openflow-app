@@ -28,8 +28,9 @@ use crate::design::media::frame::{
 use crate::design::media::playback::{PlaybackOrigin, PlaybackSource, resolve_source_path};
 use crate::design::media::video::VideoPlayer;
 use crate::design::{
-    CheckboxField, EmptyState, EmptyStateVariant, IconButton, InlineAlert, Row, ScrollRegion,
-    StatusTone, Surface, SurfaceVariant, action_button, action_button_sized, typography,
+    AppMenu, AppMenuItem, CheckboxField, EmptyState, EmptyStateVariant, IconButton, InlineAlert, Row,
+    ScrollRegion, StatusTone, Surface, SurfaceVariant, action_button, action_button_sized,
+    typography,
 };
 use crate::format;
 use crate::i18n::localize_error;
@@ -45,6 +46,8 @@ const THUMBNAIL_CACHE_BYTES: usize = 64 << 20;
 pub enum AssembleFilmEvent {
     ClosePanel,
     LocateNode(String),
+    InsertTitleCardAfter(String),
+    RenderNode(String),
     StartRender,
     CancelRender,
 }
@@ -1162,7 +1165,7 @@ impl AssembleFilmPanel {
             _ => None,
         };
         let mut rows = Vec::with_capacity(timeline.clips.len());
-        for clip in &timeline.clips {
+        for (index, clip) in timeline.clips.iter().enumerate() {
             let selected = self.state.is_clip_selected(&clip.node_id);
             let current = current_node_id.as_deref() == Some(clip.node_id.as_str());
             let seek_start_ms = selected
@@ -1187,6 +1190,39 @@ impl AssembleFilmPanel {
             };
             let node_id = clip.node_id.clone();
             let check_node_id = clip.node_id.clone();
+            let insert_label =
+                SharedString::from(t!("assemble_film.action.insert_title_card").into_owned());
+            let menu_node_id = clip.node_id.clone();
+            let menu_panel = cx.weak_entity();
+            let menu_label = insert_label.clone();
+            let clip_menu = IconButton::new(
+                SharedString::from(format!("assemble-film-clip-menu-{}", clip.node_id)),
+                concept(Concept::More),
+                t!("assemble_film.clip.more").to_string(),
+            )
+            .with_size(ControlSize::Small)
+            .tooltip(t!("assemble_film.clip.more").to_string())
+            .dropdown_menu(move |menu, window, cx| {
+                let panel = menu_panel.clone();
+                let node_id = menu_node_id.clone();
+                let label = menu_label.clone();
+                AppMenu::new()
+                    .item(
+                        AppMenuItem::new(label.clone())
+                            .concept(Concept::Add)
+                            .accessibility_label(label)
+                            .on_select(move |_, _, cx| {
+                                if let Some(panel) = panel.upgrade() {
+                                    panel.update(cx, |_, cx| {
+                                        cx.emit(AssembleFilmEvent::InsertTitleCardAfter(
+                                            node_id.clone(),
+                                        ));
+                                    });
+                                }
+                            }),
+                    )
+                    .build_in(menu, window, cx)
+            });
             let checkbox = CheckboxField::new(
                 SharedString::from(format!("assemble-film-clip-check-{}", clip.node_id)),
                 selected,
@@ -1232,6 +1268,7 @@ impl AssembleFilmPanel {
                             )),
                     ),
             )
+            .trailing_actions(clip_menu)
             .trailing(
                 typography(
                     div().whitespace_nowrap().child(duration_label),
@@ -1263,7 +1300,38 @@ impl AssembleFilmPanel {
                     .child(clip.title.clone()),
                 );
             }
-            rows.push(row.into_any_element());
+            let group_id =
+                SharedString::from(format!("assemble-film-insert-group-{}", clip.node_id));
+            let mut group = v_flex()
+                .w_full()
+                .min_w_0()
+                .group(group_id.clone())
+                .child(row);
+            if index + 1 < timeline.clips.len() {
+                let plus_node_id = clip.node_id.clone();
+                let plus = IconButton::new(
+                    SharedString::from(format!("assemble-film-insert-after-{}", clip.node_id)),
+                    concept(Concept::Add),
+                    insert_label.clone(),
+                )
+                .with_size(ControlSize::Small)
+                .tooltip(insert_label)
+                .reveal_on_hover(group_id.clone())
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(AssembleFilmEvent::InsertTitleCardAfter(
+                        plus_node_id.clone(),
+                    ));
+                }));
+                group = group.child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .justify_center()
+                        .py(space.field_detail_gap)
+                        .child(plus),
+                );
+            }
+            rows.push(group.into_any_element());
         }
         rows
     }
@@ -1530,7 +1598,8 @@ impl AssembleFilmPanel {
         let space = theme.style.space.clone();
         let mut rows = v_flex().w_full().gap(space.field_detail_gap);
         for shot in &timeline.missing_video {
-            let node_id = shot.node_id.clone();
+            let locate_node_id = shot.node_id.clone();
+            let render_node_id = shot.node_id.clone();
             rows = rows.child(
                 Row::new(SharedString::from(format!(
                     "assemble-film-missing-{}",
@@ -1539,18 +1608,57 @@ impl AssembleFilmPanel {
                 .label(shot.title.clone())
                 .with_size(ControlSize::Small)
                 .trailing(
-                    action_button_sized(
-                        SharedString::from(format!("assemble-film-locate-{}", shot.node_id)),
-                        true,
-                        ControlSize::Small,
-                        cx,
-                    )
-                    .label(t!("assemble_film.locate").to_string())
-                    .icon(concept(Concept::Focus))
-                    .ghost()
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(AssembleFilmEvent::LocateNode(node_id.clone()));
-                    })),
+                    h_flex()
+                        .min_w_0()
+                        .items_center()
+                        .gap(space.control_gap)
+                        .child(
+                            typography(
+                                div().whitespace_nowrap(),
+                                TypographyRole::Caption,
+                                ControlSize::Small,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.muted)
+                            .child(t!("assemble_film.missing.not_rendered")),
+                        )
+                        .child(
+                            action_button_sized(
+                                SharedString::from(format!(
+                                    "assemble-film-missing-render-{}",
+                                    shot.node_id
+                                )),
+                                true,
+                                ControlSize::Small,
+                                cx,
+                            )
+                            .label(t!("assemble_film.action.render").to_string())
+                            .primary()
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(AssembleFilmEvent::RenderNode(
+                                    render_node_id.clone(),
+                                ));
+                            })),
+                        )
+                        .child(
+                            action_button_sized(
+                                SharedString::from(format!(
+                                    "assemble-film-locate-{}",
+                                    shot.node_id
+                                )),
+                                true,
+                                ControlSize::Small,
+                                cx,
+                            )
+                            .label(t!("assemble_film.locate").to_string())
+                            .icon(concept(Concept::Focus))
+                            .ghost()
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(AssembleFilmEvent::LocateNode(
+                                    locate_node_id.clone(),
+                                ));
+                            })),
+                        ),
                 ),
             );
         }

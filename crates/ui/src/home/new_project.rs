@@ -1761,13 +1761,21 @@ fn task_model_choices(
                     continue;
                 }
                 let provider = entry.descriptor().id.clone();
-                let label = entry.descriptor().label.clone();
+                let label = crate::i18n::provider_display_name(
+                    &provider,
+                    &entry.descriptor().label,
+                );
                 for model in &entry.descriptor().models {
                     if model.model_type != model_type {
                         continue;
                     }
+                    let model_label = crate::i18n::model_display_name(
+                        &provider,
+                        &model.id,
+                        &model.label,
+                    );
                     choices.push(SettingsChoice::new(
-                        format!("{label} · {}", model.label),
+                        format!("{label} · {model_label}"),
                         Some(ModelChoice::new(provider.clone(), model.id.clone())),
                     ));
                 }

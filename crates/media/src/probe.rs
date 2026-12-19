@@ -1,8 +1,10 @@
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Read};
+use std::fs::OpenOptions;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -20,6 +22,7 @@ pub enum MediaProbeError {
     ToolUnavailable(String),
     IoFailure(String),
     CommandFailed { tool: String, stderr: String },
+    InvalidSpec(String),
     Cancelled,
     TimedOut,
 }
@@ -32,6 +35,7 @@ impl std::fmt::Display for MediaProbeError {
             Self::CommandFailed { tool, stderr } => {
                 write!(formatter, "{tool} failed: {}", stderr.trim())
             }
+            Self::InvalidSpec(message) => write!(formatter, "invalid title card spec: {message}"),
             Self::Cancelled => write!(formatter, "media probe command cancelled"),
             Self::TimedOut => write!(formatter, "media probe command timed out"),
         }
@@ -61,6 +65,324 @@ pub struct ConcatSegment {
     pub audio: ConcatAudio,
 }
 
+const TITLE_CARD_DURATION_MIN: f64 = 0.5;
+const TITLE_CARD_DURATION_MAX: f64 = 60.0;
+const TITLE_CARD_FADE_MAX: f64 = 3.0;
+const TITLE_CARD_TEXT_FADE_SECONDS: f64 = 0.6;
+const TITLE_CARD_MAX_ZOOM: f64 = 0.12;
+const TITLE_CARD_TEXT_SHADOW_OFFSET: u32 = 2;
+
+static TITLE_CARD_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TitleCardLayout {
+    #[default]
+    Center,
+    LowerThird,
+    TopLeft,
+    BottomLeft,
+    None,
+}
+
+impl TitleCardLayout {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "center" => Some(Self::Center),
+            "lower-third" => Some(Self::LowerThird),
+            "top-left" => Some(Self::TopLeft),
+            "bottom-left" => Some(Self::BottomLeft),
+            "none" => Some(Self::None),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Center => "center",
+            Self::LowerThird => "lower-third",
+            Self::TopLeft => "top-left",
+            Self::BottomLeft => "bottom-left",
+            Self::None => "none",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TitleCardFontSize {
+    Small,
+    Medium,
+    #[default]
+    Large,
+    XLarge,
+}
+
+impl TitleCardFontSize {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "small" => Some(Self::Small),
+            "medium" => Some(Self::Medium),
+            "large" => Some(Self::Large),
+            "xlarge" => Some(Self::XLarge),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Small => "small",
+            Self::Medium => "medium",
+            Self::Large => "large",
+            Self::XLarge => "xlarge",
+        }
+    }
+
+    fn height_fraction(self) -> f64 {
+        match self {
+            Self::Small => 0.045,
+            Self::Medium => 0.065,
+            Self::Large => 0.085,
+            Self::XLarge => 0.12,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TitleCardTextStyle {
+    Plain,
+    #[default]
+    Shadow,
+    Box,
+}
+
+impl TitleCardTextStyle {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "plain" => Some(Self::Plain),
+            "shadow" => Some(Self::Shadow),
+            "box" => Some(Self::Box),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Shadow => "shadow",
+            Self::Box => "box",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TitleCardFit {
+    #[default]
+    Cover,
+    Contain,
+}
+
+impl TitleCardFit {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "cover" => Some(Self::Cover),
+            "contain" => Some(Self::Contain),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cover => "cover",
+            Self::Contain => "contain",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TitleCardMotion {
+    #[default]
+    Static,
+    PushIn,
+    PullOut,
+    PanLeft,
+    PanRight,
+}
+
+impl TitleCardMotion {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "static" => Some(Self::Static),
+            "push-in" => Some(Self::PushIn),
+            "pull-out" => Some(Self::PullOut),
+            "pan-left" => Some(Self::PanLeft),
+            "pan-right" => Some(Self::PanRight),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Static => "static",
+            Self::PushIn => "push-in",
+            Self::PullOut => "pull-out",
+            Self::PanLeft => "pan-left",
+            Self::PanRight => "pan-right",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TitleCardLook {
+    #[default]
+    None,
+    Dim,
+    Mono,
+    Sepia,
+    Blur,
+}
+
+impl TitleCardLook {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "none" => Some(Self::None),
+            "dim" => Some(Self::Dim),
+            "mono" => Some(Self::Mono),
+            "sepia" => Some(Self::Sepia),
+            "blur" => Some(Self::Blur),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Dim => "dim",
+            Self::Mono => "mono",
+            Self::Sepia => "sepia",
+            Self::Blur => "blur",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TitleCardSpec {
+    pub text: String,
+    pub text_file: Option<PathBuf>,
+    pub duration_seconds: f64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub background_image: Option<PathBuf>,
+    pub background_color: String,
+    pub layout: TitleCardLayout,
+    pub font_size: TitleCardFontSize,
+    pub text_color: String,
+    pub text_style: TitleCardTextStyle,
+    pub fit: TitleCardFit,
+    pub motion: TitleCardMotion,
+    pub look: TitleCardLook,
+    pub fade_in_seconds: f64,
+    pub fade_out_seconds: f64,
+    pub text_fade: bool,
+    pub font_file: PathBuf,
+}
+
+impl Default for TitleCardSpec {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            text_file: None,
+            duration_seconds: 5.0,
+            width: 1920,
+            height: 1080,
+            fps: 24,
+            background_image: None,
+            background_color: "#000000".to_owned(),
+            layout: TitleCardLayout::Center,
+            font_size: TitleCardFontSize::Large,
+            text_color: "#FFFFFF".to_owned(),
+            text_style: TitleCardTextStyle::Shadow,
+            fit: TitleCardFit::Cover,
+            motion: TitleCardMotion::Static,
+            look: TitleCardLook::None,
+            fade_in_seconds: 0.5,
+            fade_out_seconds: 0.5,
+            text_fade: true,
+            font_file: PathBuf::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TitleCardMode {
+    Video { output: PathBuf },
+    Frame { at_seconds: f64, output: PathBuf },
+}
+
+struct TemporaryTextFile {
+    path: PathBuf,
+}
+
+impl TemporaryTextFile {
+    fn create(contents: &str) -> Result<Self, MediaProbeError> {
+        for _ in 0..16 {
+            let sequence = TITLE_CARD_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "openflow-title-card-text-{}-{sequence}.txt",
+                std::process::id()
+            ));
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&path) {
+                Ok(mut file) => {
+                    if let Err(error) = file.write_all(contents.as_bytes()) {
+                        drop(file);
+                        match std::fs::remove_file(&path) {
+                            Ok(()) => {}
+                            Err(remove_error)
+                                if remove_error.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(remove_error) => {
+                                logging::debug!(
+                                    state = "degraded",
+                                    reason = %remove_error,
+                                    "media.title_card_temporary_cleanup_failed"
+                                );
+                            }
+                        }
+                        return Err(MediaProbeError::IoFailure(error.to_string()));
+                    }
+                    return Ok(Self { path });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(MediaProbeError::IoFailure(error.to_string())),
+            }
+        }
+        Err(MediaProbeError::IoFailure(
+            "could not create a temporary title card text file".to_owned(),
+        ))
+    }
+}
+
+impl Drop for TemporaryTextFile {
+    fn drop(&mut self) {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                logging::debug!(
+                    state = "degraded",
+                    reason = %error,
+                    "media.title_card_temporary_cleanup_failed"
+                );
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct FfmpegRenderer {
     ffmpeg: PathBuf,
@@ -70,6 +392,199 @@ pub struct FfmpegRenderer {
 impl FfmpegRenderer {
     pub fn new(ffmpeg: PathBuf, ffprobe: PathBuf) -> Self {
         Self { ffmpeg, ffprobe }
+    }
+
+    pub fn supports_drawtext(&self) -> Result<bool, MediaProbeError> {
+        let mut command = Command::new(&self.ffmpeg);
+        command.args(["-hide_banner", "-filters"]);
+        let output = run_bounded_command(
+            &mut command,
+            PROBE_MAX_RUNTIME,
+            MAX_PROBE_STDOUT_BYTES,
+            MAX_STDERR_BYTES,
+        )?;
+        if !output.status.success() {
+            return Err(MediaProbeError::CommandFailed {
+                tool: "ffmpeg".into(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            });
+        }
+        Ok(parse_drawtext_filter_support(&String::from_utf8_lossy(
+            &output.stdout,
+        )))
+    }
+
+    pub fn render_title_card(
+        &self,
+        spec: &TitleCardSpec,
+        output_path: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<PathBuf, MediaProbeError> {
+        self.render_title_card_with_mode(
+            spec,
+            &TitleCardMode::Video {
+                output: output_path.to_path_buf(),
+            },
+            output_path,
+            cancel,
+        )
+    }
+
+    pub fn render_title_card_frame(
+        &self,
+        spec: &TitleCardSpec,
+        at_seconds: f64,
+        output_png: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<PathBuf, MediaProbeError> {
+        self.render_title_card_with_mode(
+            spec,
+            &TitleCardMode::Frame {
+                at_seconds,
+                output: output_png.to_path_buf(),
+            },
+            output_png,
+            cancel,
+        )
+    }
+
+    fn render_title_card_with_mode(
+        &self,
+        spec: &TitleCardSpec,
+        mode: &TitleCardMode,
+        output_path: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<PathBuf, MediaProbeError> {
+        if cancel.is_cancelled() {
+            return Err(MediaProbeError::Cancelled);
+        }
+        let needs_text_file = !spec.text.trim().is_empty() && spec.layout != TitleCardLayout::None;
+        let staged_text_file = spec
+            .text_file
+            .as_ref()
+            .filter(|path| !path.as_os_str().is_empty() && path.is_file());
+        let temporary = if needs_text_file && staged_text_file.is_none() {
+            Some(TemporaryTextFile::create(&spec.text)?)
+        } else {
+            None
+        };
+        let mut prepared = spec.clone();
+        if let Some(file) = &temporary {
+            prepared.text_file = Some(file.path.clone());
+        }
+        let args = build_title_card_ffmpeg_args(&prepared, mode)?;
+        if cancel.is_cancelled() {
+            return Err(MediaProbeError::Cancelled);
+        }
+        let started = Instant::now();
+        let existed_before = output_path.exists();
+        let mut child = Command::new(&self.ffmpeg)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| {
+                logging::warn!(
+                    operation = "render_title_card",
+                    error.code = "media.encode_failed",
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "media.render_title_card_failed"
+                );
+                match error.kind() {
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
+                        MediaProbeError::ToolUnavailable("ffmpeg".to_owned())
+                    }
+                    _ => MediaProbeError::IoFailure(error.to_string()),
+                }
+            })?;
+        let reader = child
+            .stderr
+            .take()
+            .map(|pipe| thread::spawn(move || read_bounded(pipe, MAX_STDERR_BYTES)));
+        let wait_result = wait_for_render(&mut child, cancel, started);
+        let stderr_bytes = match reader {
+            Some(reader) => match reader.join() {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    logging::debug!(
+                        state = "degraded",
+                        "title card stderr reader terminated unexpectedly"
+                    );
+                    Vec::new()
+                }
+            },
+            None => Vec::new(),
+        };
+        let status = match wait_result {
+            Ok(status) => status,
+            Err(error) => {
+                if !existed_before {
+                    remove_partial_output(output_path);
+                }
+                if !matches!(error, MediaProbeError::Cancelled) {
+                    logging::warn!(
+                        operation = "render_title_card",
+                        error.code = "media.encode_failed",
+                        duration_ms = started.elapsed().as_millis() as u64,
+                        "media.render_title_card_failed"
+                    );
+                }
+                return Err(error);
+            }
+        };
+        if !status.success() {
+            if !existed_before {
+                remove_partial_output(output_path);
+            }
+            logging::warn!(
+                operation = "render_title_card",
+                error.code = "media.encode_failed",
+                duration_ms = started.elapsed().as_millis() as u64,
+                "media.render_title_card_failed"
+            );
+            return Err(MediaProbeError::CommandFailed {
+                tool: "ffmpeg".into(),
+                stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
+            });
+        }
+        let metadata = match std::fs::metadata(output_path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                if !existed_before {
+                    remove_partial_output(output_path);
+                }
+                logging::warn!(
+                    operation = "render_title_card",
+                    error.code = "media.encode_failed",
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "media.render_title_card_failed"
+                );
+                return Err(MediaProbeError::IoFailure(error.to_string()));
+            }
+        };
+        if metadata.len() == 0 {
+            if !existed_before {
+                remove_partial_output(output_path);
+            }
+            logging::warn!(
+                operation = "render_title_card",
+                error.code = "media.encode_failed",
+                duration_ms = started.elapsed().as_millis() as u64,
+                "media.render_title_card_failed"
+            );
+            return Err(MediaProbeError::CommandFailed {
+                tool: "ffmpeg".into(),
+                stderr: "title card render produced an empty file".into(),
+            });
+        }
+        logging::info!(
+            operation = "render_title_card",
+            bytes = metadata.len(),
+            duration_ms = started.elapsed().as_millis() as u64,
+            "media.render_title_card_completed"
+        );
+        Ok(output_path.to_path_buf())
     }
 
     pub fn probe_duration_ms(&self, path: &Path) -> Result<u64, MediaProbeError> {
@@ -522,6 +1037,366 @@ fn read_render_progress(
             progress(fraction);
         }
     }
+}
+
+pub fn parse_drawtext_filter_support(output: &str) -> bool {
+    output.lines().any(|line| {
+        let mut tokens = line.split_whitespace();
+        let first = tokens.next();
+        let second = tokens.next();
+        let third = tokens.next();
+        first == Some("drawtext")
+            || (second == Some("drawtext") && third.is_some_and(|token| token.contains("->")))
+    })
+}
+
+pub fn build_title_card_ffmpeg_args(
+    spec: &TitleCardSpec,
+    mode: &TitleCardMode,
+) -> Result<Vec<OsString>, MediaProbeError> {
+    let duration = normalized_duration(spec.duration_seconds);
+    let width = even_dimension(spec.width);
+    let height = even_dimension(spec.height);
+    let fps = normalized_fps(spec.fps);
+    let background_color = normalized_hex_color(&spec.background_color)?;
+    let text_color = normalized_hex_color(&spec.text_color)?;
+    let fade_in = normalized_fade(spec.fade_in_seconds).min(duration);
+    let fade_out = normalized_fade(spec.fade_out_seconds).min(duration);
+    let text_fade_seconds = TITLE_CARD_TEXT_FADE_SECONDS.min(duration);
+    let draw_text = !spec.text.trim().is_empty() && spec.layout != TitleCardLayout::None;
+    if draw_text && spec.font_file.as_os_str().is_empty() {
+        return Err(MediaProbeError::InvalidSpec(
+            "a font file is required for overlay text".to_owned(),
+        ));
+    }
+    let text_file = if draw_text {
+        Some(spec.text_file.as_ref().ok_or_else(|| {
+            MediaProbeError::InvalidSpec(
+                "a text file is required for overlay text".to_owned(),
+            )
+        })?)
+    } else {
+        None
+    };
+    if let Some(image) = &spec.background_image
+        && image.as_os_str().is_empty()
+    {
+        return Err(MediaProbeError::InvalidSpec(
+            "a background image path is required".to_owned(),
+        ));
+    }
+    let background_ffmpeg = ffmpeg_color(&background_color);
+    let text_ffmpeg = ffmpeg_color(&text_color);
+    let total_frames = ((duration * f64::from(fps)).round() as u64).max(1);
+    let mut args: Vec<OsString> = vec![
+        OsString::from("-hide_banner"),
+        OsString::from("-nostdin"),
+        OsString::from("-nostats"),
+        OsString::from("-loglevel"),
+        OsString::from("error"),
+        OsString::from("-n"),
+    ];
+    match &spec.background_image {
+        Some(image) => {
+            args.extend([
+                OsString::from("-loop"),
+                OsString::from("1"),
+                OsString::from("-framerate"),
+                OsString::from(fps.to_string()),
+                OsString::from("-t"),
+                OsString::from(format!("{duration:.3}")),
+                OsString::from("-protocol_whitelist"),
+                OsString::from("file"),
+                OsString::from("-i"),
+            ]);
+            args.push(image.as_os_str().to_os_string());
+        }
+        None => {
+            args.extend([
+                OsString::from("-f"),
+                OsString::from("lavfi"),
+                OsString::from("-i"),
+                OsString::from(format!(
+                    "color=c={background_ffmpeg}:s={width}x{height}:r={fps}:d={duration:.3}"
+                )),
+            ]);
+        }
+    }
+    let audio_mode = matches!(mode, TitleCardMode::Video { .. });
+    if audio_mode {
+        args.extend([
+            OsString::from("-f"),
+            OsString::from("lavfi"),
+            OsString::from("-t"),
+            OsString::from(format!("{duration:.3}")),
+            OsString::from("-i"),
+            OsString::from("anullsrc=r=48000:cl=stereo"),
+        ]);
+    }
+    let mut video_filters = format!("[0:v]");
+    match spec.fit {
+        TitleCardFit::Cover => {
+            video_filters.push_str(&format!(
+                "scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}"
+            ));
+        }
+        TitleCardFit::Contain => {
+            video_filters.push_str(&format!(
+                "scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color={background_ffmpeg}"
+            ));
+        }
+    }
+    video_filters.push_str(&format!(",setsar=1,fps={fps}"));
+    match spec.motion {
+        TitleCardMotion::Static => {}
+        TitleCardMotion::PushIn => {
+            video_filters.push_str(&format!(
+                ",zoompan=z='1+{TITLE_CARD_MAX_ZOOM}*in/{total_frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={width}x{height}:fps={fps}"
+            ));
+        }
+        TitleCardMotion::PullOut => {
+            video_filters.push_str(&format!(
+                ",zoompan=z='{}-{TITLE_CARD_MAX_ZOOM}*in/{total_frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={width}x{height}:fps={fps}",
+                1.0 + TITLE_CARD_MAX_ZOOM
+            ));
+        }
+        TitleCardMotion::PanLeft => {
+            video_filters.push_str(&format!(
+                ",zoompan=z='{}':x='(iw-iw/zoom)*(1-in/{total_frames})':y='(ih-ih/zoom)/2':d=1:s={width}x{height}:fps={fps}",
+                1.0 + TITLE_CARD_MAX_ZOOM
+            ));
+        }
+        TitleCardMotion::PanRight => {
+            video_filters.push_str(&format!(
+                ",zoompan=z='{}':x='(iw-iw/zoom)*in/{total_frames}':y='(ih-ih/zoom)/2':d=1:s={width}x{height}:fps={fps}",
+                1.0 + TITLE_CARD_MAX_ZOOM
+            ));
+        }
+    }
+    match spec.look {
+        TitleCardLook::None => {}
+        TitleCardLook::Dim => video_filters.push_str(",eq=brightness=-0.18:contrast=0.82"),
+        TitleCardLook::Mono => video_filters.push_str(",hue=s=0"),
+        TitleCardLook::Sepia => video_filters
+            .push_str(",colorchannelmixer=rr=0.393:rg=0.769:rb=0.189:gr=0.349:gg=0.686:gb=0.168:br=0.272:bg=0.534:bb=0.131"),
+        TitleCardLook::Blur => video_filters.push_str(",gblur=sigma=12"),
+    }
+    if let Some(text_file) = text_file {
+        video_filters.push_str(&format!(
+            ",{}",
+            drawtext_filter(
+                spec,
+                &text_ffmpeg,
+                text_file,
+                width,
+                height,
+                text_fade_seconds,
+            )
+        ));
+    }
+    if fade_in > 0.0 {
+        video_filters.push_str(&format!(",fade=t=in:st=0:d={fade_in:.3}"));
+    }
+    if fade_out > 0.0 {
+        let start = (duration - fade_out).max(0.0);
+        video_filters.push_str(&format!(",fade=t=out:st={start:.3}:d={fade_out:.3}"));
+    }
+    video_filters.push_str("[vout]");
+    let mut filter_parts = vec![video_filters];
+    if audio_mode {
+        let mut audio = format!(
+            "[1:a]atrim=duration={duration:.3},asetpts=PTS-STARTPTS"
+        );
+        if fade_in > 0.0 {
+            audio.push_str(&format!(",afade=t=in:st=0:d={fade_in:.3}"));
+        }
+        if fade_out > 0.0 {
+            let start = (duration - fade_out).max(0.0);
+            audio.push_str(&format!(",afade=t=out:st={start:.3}:d={fade_out:.3}"));
+        }
+        audio.push_str(",aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[aout]");
+        filter_parts.push(audio);
+    }
+    args.extend([
+        OsString::from("-filter_complex"),
+        OsString::from(filter_parts.join(";")),
+        OsString::from("-map"),
+        OsString::from("[vout]"),
+    ]);
+    match mode {
+        TitleCardMode::Video { .. } => {
+            args.extend([
+                OsString::from("-map"),
+                OsString::from("[aout]"),
+                OsString::from("-c:v"),
+                OsString::from("libx264"),
+                OsString::from("-preset"),
+                OsString::from("veryfast"),
+                OsString::from("-crf"),
+                OsString::from("20"),
+                OsString::from("-pix_fmt"),
+                OsString::from("yuv420p"),
+                OsString::from("-c:a"),
+                OsString::from("aac"),
+                OsString::from("-b:a"),
+                OsString::from("128k"),
+                OsString::from("-movflags"),
+                OsString::from("+faststart"),
+                OsString::from("-t"),
+                OsString::from(format!("{duration:.3}")),
+            ]);
+        }
+        TitleCardMode::Frame { at_seconds, .. } => {
+            let at = clamped_frame_time(*at_seconds, duration, fps);
+            args.extend([
+                OsString::from("-an"),
+                OsString::from("-ss"),
+                OsString::from(format!("{at:.3}")),
+                OsString::from("-frames:v"),
+                OsString::from("1"),
+                OsString::from("-c:v"),
+                OsString::from("png"),
+                OsString::from("-f"),
+                OsString::from("image2"),
+            ]);
+        }
+    }
+    match mode {
+        TitleCardMode::Video { output } | TitleCardMode::Frame { output, .. } => {
+            args.push(output.as_os_str().to_os_string());
+        }
+    }
+    Ok(args)
+}
+
+fn drawtext_filter(
+    spec: &TitleCardSpec,
+    text_color: &str,
+    text_file: &Path,
+    width: u32,
+    height: u32,
+    text_fade_seconds: f64,
+) -> String {
+    let margin = ((f64::from(height) * 0.05).round() as u32).max(2);
+    let font_size = ((f64::from(height) * spec.font_size.height_fraction()).round() as u32).max(8);
+    let line_spacing = (font_size / 4).max(0);
+    let box_border = (font_size / 4).max(4);
+    let mut options = vec![
+        format!(
+            "fontfile={}",
+            escape_filter_value(&spec.font_file.to_string_lossy())
+        ),
+        format!(
+            "textfile={}",
+            escape_filter_value(&text_file.to_string_lossy())
+        ),
+        format!("fontcolor={text_color}"),
+        format!("fontsize={font_size}"),
+        format!("line_spacing={line_spacing}"),
+    ];
+    match spec.text_style {
+        TitleCardTextStyle::Plain => {}
+        TitleCardTextStyle::Shadow => {
+            options.push("shadowcolor=black@0.6".to_owned());
+            options.push(format!("shadowx={TITLE_CARD_TEXT_SHADOW_OFFSET}"));
+            options.push(format!("shadowy={TITLE_CARD_TEXT_SHADOW_OFFSET}"));
+        }
+        TitleCardTextStyle::Box => {
+            options.push("box=1".to_owned());
+            options.push("boxcolor=black@0.45".to_owned());
+            options.push(format!("boxborderw={box_border}"));
+        }
+    }
+    let (x, y) = match spec.layout {
+        TitleCardLayout::Center => ("(w-text_w)/2".to_owned(), "(h-text_h)/2".to_owned()),
+        TitleCardLayout::LowerThird => (
+            "(w-text_w)/2".to_owned(),
+            format!("h-text_h-{margin}"),
+        ),
+        TitleCardLayout::TopLeft => (margin.to_string(), margin.to_string()),
+        TitleCardLayout::BottomLeft => (margin.to_string(), format!("h-text_h-{margin}")),
+        TitleCardLayout::None => (
+            ((width / 2) as i64).to_string(),
+            ((height / 2) as i64).to_string(),
+        ),
+    };
+    options.push(format!("x={x}"));
+    options.push(format!("y={y}"));
+    if spec.text_fade {
+        options.push(format!("alpha='min(t/{text_fade_seconds},1)'"));
+    }
+    format!("drawtext={}", options.join(":"))
+}
+
+fn escape_filter_value(value: &str) -> String {
+    let mut option_escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '\\' | '\'' | ':' => option_escaped.push('\\'),
+            _ => {}
+        }
+        option_escaped.push(character);
+    }
+    let mut filter_escaped = String::with_capacity(option_escaped.len());
+    for character in option_escaped.chars() {
+        match character {
+            '\\' | '\'' | '[' | ']' | ',' | ';' => filter_escaped.push('\\'),
+            _ => {}
+        }
+        filter_escaped.push(character);
+    }
+    filter_escaped
+}
+
+fn normalized_duration(value: f64) -> f64 {
+    if !value.is_finite() {
+        return 5.0;
+    }
+    value.clamp(TITLE_CARD_DURATION_MIN, TITLE_CARD_DURATION_MAX)
+}
+
+fn normalized_fade(value: f64) -> f64 {
+    if !value.is_finite() {
+        return 0.0;
+    }
+    value.clamp(0.0, TITLE_CARD_FADE_MAX)
+}
+
+fn even_dimension(value: u32) -> u32 {
+    let base = value.max(2);
+    (base + 1) & !1
+}
+
+fn normalized_fps(value: u32) -> u32 {
+    match value {
+        24 | 25 | 30 => value,
+        _ => 24,
+    }
+}
+
+fn normalized_hex_color(value: &str) -> Result<String, MediaProbeError> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 7
+        || bytes[0] != b'#'
+        || !bytes[1..].iter().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(MediaProbeError::InvalidSpec(
+            "colors must use #RRGGBB".to_owned(),
+        ));
+    }
+    Ok(value.to_ascii_uppercase())
+}
+
+fn ffmpeg_color(normalized: &str) -> String {
+    format!("0x{}", normalized.trim_start_matches('#'))
+}
+
+fn clamped_frame_time(at_seconds: f64, duration: f64, fps: u32) -> f64 {
+    if !at_seconds.is_finite() {
+        return 0.0;
+    }
+    let last_frame = (duration - 1.0 / f64::from(fps)).max(0.0);
+    at_seconds.clamp(0.0, last_frame)
 }
 
 fn segment_with_audio(segment: &ConcatSegment, audio: ConcatAudio) -> ConcatSegment {
@@ -1128,4 +2003,446 @@ mod tests {
             Some(path_executable)
         );
     }
+    fn title_card_args(spec: &TitleCardSpec, mode: TitleCardMode) -> Vec<String> {
+        build_title_card_ffmpeg_args(spec, &mode)
+            .expect("valid title card args")
+            .into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn filter_arg(args: &[String]) -> String {
+        args.iter()
+            .filter_map(|arg| {
+                if arg.contains("[vout]") {
+                    Some(arg.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn title_card_color_background_center_text_args() {
+        let spec = TitleCardSpec {
+            text: "STOP THE PRESSES".to_owned(),
+            text_file: Some(PathBuf::from("/tmp/title-text.txt")),
+            duration_seconds: 5.0,
+            width: 1920,
+            height: 1080,
+            fps: 24,
+            background_image: None,
+            background_color: "#000000".to_owned(),
+            layout: TitleCardLayout::Center,
+            font_size: TitleCardFontSize::Large,
+            text_color: "#FFFFFF".to_owned(),
+            text_style: TitleCardTextStyle::Shadow,
+            fit: TitleCardFit::Cover,
+            motion: TitleCardMotion::Static,
+            look: TitleCardLook::None,
+            fade_in_seconds: 0.5,
+            fade_out_seconds: 0.5,
+            text_fade: true,
+            font_file: PathBuf::from("/tmp/font.ttc"),
+        };
+        let args = title_card_args(
+            &spec,
+            TitleCardMode::Video {
+                output: PathBuf::from("/tmp/out.mp4"),
+            },
+        );
+        assert!(args.iter().any(|arg| arg.contains("color=c=0x000000:s=1920x1080:r=24:d=5.000")));
+        assert!(args.iter().any(|arg| arg.contains("anullsrc=r=48000:cl=stereo")));
+        let filter = filter_arg(&args);
+        assert!(filter.contains("drawtext=fontfile=/tmp/font.ttc:textfile=/tmp/title-text.txt"));
+        assert!(filter.contains("fontcolor=0xFFFFFF"));
+        assert!(filter.contains("fontsize=92"));
+        assert!(filter.contains("shadowcolor=black@0.6"));
+        assert!(filter.contains("x=(w-text_w)/2:y=(h-text_h)/2"));
+        assert!(filter.contains("alpha='min(t/0.6,1)'"));
+        assert!(filter.contains("fade=t=in:st=0:d=0.500"));
+        assert!(filter.contains("fade=t=out:st=4.500:d=0.500"));
+        assert!(filter.contains("afade=t=in:st=0:d=0.500"));
+        assert!(filter.contains("afade=t=out:st=4.500:d=0.500"));
+        assert!(!args.iter().any(|arg| arg.contains("STOP THE PRESSES")));
+        assert!(args.iter().any(|arg| arg == "libx264"));
+        assert!(args.iter().any(|arg| arg == "veryfast"));
+        assert!(args.iter().any(|arg| arg == "20"));
+        assert!(args.iter().any(|arg| arg == "yuv420p"));
+        assert!(args.iter().any(|arg| arg == "aac"));
+        assert!(args.iter().any(|arg| arg == "128k"));
+        assert!(args.iter().any(|arg| arg == "+faststart"));
+        assert_eq!(args.last().map(String::as_str), Some("/tmp/out.mp4"));
+    }
+
+    #[test]
+    fn title_card_image_cover_push_in_sepia_box_text_args() {
+        let spec = TitleCardSpec {
+            text: "CHAPTER ONE".to_owned(),
+            text_file: Some(PathBuf::from("/tmp/card-text.txt")),
+            duration_seconds: 6.0,
+            width: 1080,
+            height: 1920,
+            fps: 30,
+            background_image: Some(PathBuf::from("/tmp/bg.png")),
+            background_color: "#112233".to_owned(),
+            layout: TitleCardLayout::LowerThird,
+            font_size: TitleCardFontSize::XLarge,
+            text_color: "#FF00AA".to_owned(),
+            text_style: TitleCardTextStyle::Box,
+            fit: TitleCardFit::Cover,
+            motion: TitleCardMotion::PushIn,
+            look: TitleCardLook::Sepia,
+            fade_in_seconds: 0.0,
+            fade_out_seconds: 0.0,
+            text_fade: false,
+            font_file: PathBuf::from("/tmp/font.ttf"),
+        };
+        let args = title_card_args(
+            &spec,
+            TitleCardMode::Video {
+                output: PathBuf::from("/tmp/out.mp4"),
+            },
+        );
+        assert!(args.iter().any(|arg| arg == "-loop"));
+        assert!(args.iter().any(|arg| arg == "/tmp/bg.png"));
+        let filter = filter_arg(&args);
+        assert!(filter.contains("scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920"));
+        assert!(filter.contains("zoompan=z='1+0.12*in/180'"));
+        assert!(filter.contains("d=1:s=1080x1920:fps=30"));
+        assert!(filter.contains("colorchannelmixer=rr=0.393"));
+        assert!(filter.contains("box=1:boxcolor=black@0.45"));
+        assert!(filter.contains("fontcolor=0xFF00AA"));
+        assert!(filter.contains("x=(w-text_w)/2:y=h-text_h-96"));
+        assert!(!filter.contains("alpha="));
+        assert!(!filter.contains("fade=t="));
+        assert!(!args.iter().any(|arg| arg.contains("CHAPTER ONE")));
+        assert!(filter.contains("textfile=/tmp/card-text.txt"));
+    }
+
+    #[test]
+    fn title_card_contain_pads_with_background_color() {
+        let spec = TitleCardSpec {
+            background_color: "#AABBCC".to_owned(),
+            fit: TitleCardFit::Contain,
+            text: String::new(),
+            ..TitleCardSpec::default()
+        };
+        let args = title_card_args(
+            &spec,
+            TitleCardMode::Video {
+                output: PathBuf::from("/tmp/out.mp4"),
+            },
+        );
+        assert!(args.iter().any(|arg| arg.contains(
+            "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=0xAABBCC"
+        )));
+        assert!(!args.iter().any(|arg| arg.contains("drawtext=")));
+    }
+
+    #[test]
+    fn title_card_no_text_does_not_require_font_or_drawtext() {
+        let spec = TitleCardSpec {
+            text: String::new(),
+            font_file: PathBuf::new(),
+            layout: TitleCardLayout::Center,
+            ..TitleCardSpec::default()
+        };
+        let args = title_card_args(
+            &spec,
+            TitleCardMode::Video {
+                output: PathBuf::from("/tmp/out.mp4"),
+            },
+        );
+        assert!(!args.iter().any(|arg| arg.contains("drawtext")));
+        assert!(!args.iter().any(|arg| arg.contains("fontfile")));
+        let frame_args = title_card_args(
+            &spec,
+            TitleCardMode::Frame {
+                at_seconds: 2.5,
+                output: PathBuf::from("/tmp/frame.png"),
+            },
+        );
+        assert!(frame_args.iter().any(|arg| arg == "-frames:v"));
+        assert!(frame_args.iter().any(|arg| arg == "png"));
+        assert!(frame_args.iter().any(|arg| arg == "2.500"));
+        assert!(!frame_args.iter().any(|arg| arg.contains("anullsrc")));
+        assert!(!frame_args.iter().any(|arg| arg.contains("aac")));
+        assert_eq!(frame_args.last().map(String::as_str), Some("/tmp/frame.png"));
+    }
+
+    #[test]
+    fn title_card_clamps_numbers_and_rejects_invalid_colors() {
+        let spec = TitleCardSpec {
+            duration_seconds: 999.0,
+            fade_in_seconds: 12.0,
+            fade_out_seconds: -2.0,
+            width: 1921,
+            height: 1081,
+            fps: 99,
+            background_color: "#010203".to_owned(),
+            ..TitleCardSpec::default()
+        };
+        let args = title_card_args(
+            &spec,
+            TitleCardMode::Video {
+                output: PathBuf::from("/tmp/out.mp4"),
+            },
+        );
+        assert!(args.iter().any(|arg| arg.contains("s=1922x1082:r=24:d=60.000")));
+        assert!(args.iter().any(|arg| arg.contains("fade=t=in:st=0:d=3.000")));
+        assert!(!args.iter().any(|arg| arg.contains("fade=t=out")));
+
+        let short = TitleCardSpec {
+            duration_seconds: 0.5,
+            text: "hi".to_owned(),
+            text_file: Some(PathBuf::from("/tmp/t.txt")),
+            font_file: PathBuf::from("/tmp/f.ttf"),
+            ..TitleCardSpec::default()
+        };
+        let short_args = title_card_args(
+            &short,
+            TitleCardMode::Video {
+                output: PathBuf::from("/tmp/out.mp4"),
+            },
+        );
+        assert!(
+            filter_arg(&short_args).contains("alpha='min(t/0.5,1)'")
+        );
+
+        for color in ["red", "#FFF", "#GGGGGG", "FFFFFF", "#FFFFFFFF"] {
+            let mut bad = TitleCardSpec::default();
+            bad.background_color = color.to_owned();
+            assert!(matches!(
+                build_title_card_ffmpeg_args(
+                    &bad,
+                    &TitleCardMode::Video {
+                        output: PathBuf::from("/tmp/out.mp4"),
+                    },
+                ),
+                Err(MediaProbeError::InvalidSpec(_))
+            ));
+            let mut bad_text = TitleCardSpec {
+                text: "hi".to_owned(),
+                text_file: Some(PathBuf::from("/tmp/t.txt")),
+                font_file: PathBuf::from("/tmp/f.ttf"),
+                ..TitleCardSpec::default()
+            };
+            bad_text.text_color = color.to_owned();
+            assert!(matches!(
+                build_title_card_ffmpeg_args(
+                    &bad_text,
+                    &TitleCardMode::Video {
+                        output: PathBuf::from("/tmp/out.mp4"),
+                    },
+                ),
+                Err(MediaProbeError::InvalidSpec(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn title_card_filters_cover_each_layout_font_size_motion_and_look() {
+        let base = TitleCardSpec {
+            text: "TEXT".to_owned(),
+            text_file: Some(PathBuf::from("/tmp/title-text.txt")),
+            font_file: PathBuf::from("/tmp/font.ttc"),
+            ..TitleCardSpec::default()
+        };
+        let layouts = [
+            (
+                TitleCardLayout::Center,
+                "x=(w-text_w)/2:y=(h-text_h)/2",
+            ),
+            (
+                TitleCardLayout::LowerThird,
+                "x=(w-text_w)/2:y=h-text_h-54",
+            ),
+            (TitleCardLayout::TopLeft, "x=54:y=54"),
+            (
+                TitleCardLayout::BottomLeft,
+                "x=54:y=h-text_h-54",
+            ),
+        ];
+        for (layout, expected) in layouts {
+            let spec = TitleCardSpec {
+                layout,
+                ..base.clone()
+            };
+            let args = title_card_args(
+                &spec,
+                TitleCardMode::Video {
+                    output: PathBuf::from("/tmp/out.mp4"),
+                },
+            );
+            assert!(filter_arg(&args).contains(expected));
+        }
+        let none_spec = TitleCardSpec {
+            layout: TitleCardLayout::None,
+            ..base.clone()
+        };
+        let none_args = title_card_args(
+            &none_spec,
+            TitleCardMode::Video {
+                output: PathBuf::from("/tmp/out.mp4"),
+            },
+        );
+        assert!(!none_args.iter().any(|arg| arg.contains("drawtext")));
+
+        for (size, expected) in [
+            (TitleCardFontSize::Small, "fontsize=49"),
+            (TitleCardFontSize::Medium, "fontsize=70"),
+            (TitleCardFontSize::Large, "fontsize=92"),
+            (TitleCardFontSize::XLarge, "fontsize=130"),
+        ] {
+            let spec = TitleCardSpec {
+                font_size: size,
+                ..base.clone()
+            };
+            let args = title_card_args(
+                &spec,
+                TitleCardMode::Video {
+                    output: PathBuf::from("/tmp/out.mp4"),
+                },
+            );
+            assert!(filter_arg(&args).contains(expected));
+        }
+        let plain_spec = TitleCardSpec {
+            text_style: TitleCardTextStyle::Plain,
+            ..base.clone()
+        };
+        let plain_args = title_card_args(
+            &plain_spec,
+            TitleCardMode::Video {
+                output: PathBuf::from("/tmp/out.mp4"),
+            },
+        );
+        let plain_filter = filter_arg(&plain_args);
+        assert!(!plain_filter.contains("shadowcolor"));
+        assert!(!plain_filter.contains("box=1"));
+
+        let motion_cases = [
+            (TitleCardMotion::Static, None),
+            (
+                TitleCardMotion::PushIn,
+                Some("zoompan=z='1+0.12*in/120'"),
+            ),
+            (
+                TitleCardMotion::PullOut,
+                Some("zoompan=z='1.12-0.12*in/120'"),
+            ),
+            (
+                TitleCardMotion::PanLeft,
+                Some("zoompan=z='1.12':x='(iw-iw/zoom)*(1-in/120)'"),
+            ),
+            (
+                TitleCardMotion::PanRight,
+                Some("zoompan=z='1.12':x='(iw-iw/zoom)*in/120'"),
+            ),
+        ];
+        let motion_base = TitleCardSpec {
+            text: String::new(),
+            ..TitleCardSpec::default()
+        };
+        for (motion, expected) in motion_cases {
+            let spec = TitleCardSpec {
+                motion,
+                ..motion_base.clone()
+            };
+            let args = title_card_args(
+                &spec,
+                TitleCardMode::Video {
+                    output: PathBuf::from("/tmp/out.mp4"),
+                },
+            );
+            let filter = filter_arg(&args);
+            match expected {
+                Some(expected) => assert!(filter.contains(expected), "{motion:?}: {filter}"),
+                None => assert!(!filter.contains("zoompan")),
+            }
+        }
+
+        let look_cases = [
+            (TitleCardLook::None, None),
+            (TitleCardLook::Dim, Some("eq=brightness=-0.18:contrast=0.82")),
+            (TitleCardLook::Mono, Some("hue=s=0")),
+            (TitleCardLook::Sepia, Some("colorchannelmixer=rr=0.393")),
+            (TitleCardLook::Blur, Some("gblur=sigma=12")),
+        ];
+        for (look, expected) in look_cases {
+            let spec = TitleCardSpec {
+                look,
+                ..motion_base.clone()
+            };
+            let args = title_card_args(
+                &spec,
+                TitleCardMode::Video {
+                    output: PathBuf::from("/tmp/out.mp4"),
+                },
+            );
+            let filter = filter_arg(&args);
+            match expected {
+                Some(expected) => assert!(filter.contains(expected), "{look:?}: {filter}"),
+                None => assert!(
+                    !filter.contains("eq=brightness")
+                        && !filter.contains("hue=s=0")
+                        && !filter.contains("colorchannelmixer")
+                        && !filter.contains("gblur")
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn title_card_escapes_colon_quote_and_backslash_in_filter_paths() {
+        assert_eq!(escape_filter_value("/tmp/a:b"), "/tmp/a\\\\:b");
+        assert_eq!(escape_filter_value("/tmp/a'b"), "/tmp/a\\\\\\'b");
+        assert_eq!(escape_filter_value("/tmp/a\\b"), "/tmp/a\\\\\\\\b");
+        let text_file = PathBuf::from("/tmp/t:e'x\\t.txt");
+        let font_file = PathBuf::from("/tmp/f:o'n\\t.ttf");
+        let spec = TitleCardSpec {
+            text: "TEXT".to_owned(),
+            text_file: Some(text_file.clone()),
+            font_file: font_file.clone(),
+            ..TitleCardSpec::default()
+        };
+        let args = title_card_args(
+            &spec,
+            TitleCardMode::Frame {
+                at_seconds: 0.0,
+                output: PathBuf::from("/tmp/out.png"),
+            },
+        );
+        let filter = filter_arg(&args);
+        let escaped_text = escape_filter_value(&text_file.to_string_lossy());
+        let escaped_font = escape_filter_value(&font_file.to_string_lossy());
+        assert!(escaped_text.contains("\\\\:"));
+        assert!(escaped_text.contains("\\\\\\'"));
+        assert!(escaped_text.contains("\\\\\\\\"));
+        assert!(filter.contains(&format!("fontfile={escaped_font}")));
+        assert!(filter.contains(&format!("textfile={escaped_text}")));
+        assert!(!args.iter().any(|arg| arg.contains("TEXT")));
+    }
+
+    #[test]
+    fn drawtext_support_parsing_checks_filter_token() {
+        assert!(parse_drawtext_filter_support(
+            " T.. = Timeline support\n ... drawtext            V->V       Draw text on top of video frames.\n"
+        ));
+        assert!(parse_drawtext_filter_support(
+            " ... drawtext            V->V       Draw text on top of video frames.\r\n"
+        ));
+        assert!(!parse_drawtext_filter_support(
+            " ... drawbox             V->V       Draw a colored box on the input image.\n"
+        ));
+        assert!(!parse_drawtext_filter_support(
+            " ... drawtextx           V->V       Not drawtext.\n"
+        ));
+        assert!(!parse_drawtext_filter_support(
+            " ... subtitles           V->V       Does not use the drawtext filter.\n"
+        ));
+    }
+
 }

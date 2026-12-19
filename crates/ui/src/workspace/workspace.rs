@@ -50,10 +50,12 @@ use crate::home::new_project::{
 };
 use crate::i18n::localize_count;
 use crate::layout::WindowClass;
-use crate::shell::root::{Navigate, Route};
+use crate::shell::root::{Navigate, Route, SettingsSection};
 use crate::snapshot::{SnapshotFixture, SnapshotOverlay};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences, WorkspaceLayoutState};
-use crate::workspace::assemble_film::AssembleFilmState;
+use crate::workspace::assemble_film::{
+    AssembleFilmState, order_shot_symbols, title_card_placement,
+};
 use crate::workspace::assemble_film_view::{AssembleFilmEvent, AssembleFilmPanel};
 use crate::workspace::file_tree::{
     DeleteEntry, FileTreeEvent, LeftSidebarPanel, RenameEntry, is_canvas_path,
@@ -771,6 +773,9 @@ impl WorkspaceShell {
                     this.sync_assemble_film_left_collapse(cx);
                     this.reset_columns(cx);
                     cx.notify();
+                }
+                SemanticInspectorEvent::OpenFfmpegSettings => {
+                    cx.emit(Navigate(Route::Settings(SettingsSection::Plugins)));
                 }
             },
         );
@@ -4165,6 +4170,15 @@ impl WorkspaceShell {
                 }
                 cx.notify();
             }
+            AssembleFilmEvent::InsertTitleCardAfter(node_id) => {
+                self.insert_title_card_after(node_id.clone(), window, cx);
+            }
+            AssembleFilmEvent::RenderNode(node_id) => {
+                self.open_inspector(node_id.clone(), window, cx);
+                self.inspector.update(cx, |inspector, cx| {
+                    inspector.render_selected_generation(window, cx);
+                });
+            }
             AssembleFilmEvent::StartRender => {
                 let Some(timeline) = self.assemble_film.read(cx).state().selected_timeline() else {
                     return;
@@ -4338,6 +4352,10 @@ impl WorkspaceShell {
         &self.assemble_film
     }
 
+    pub fn inspector_panel(&self) -> &Entity<SemanticInspector> {
+        &self.inspector
+    }
+
     pub fn open_assemble_film_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.assemble_film
             .update(cx, |panel, cx| panel.open_panel(cx));
@@ -4429,26 +4447,209 @@ impl WorkspaceShell {
                     (source != target).then_some((source, target))
                 })
                 .collect::<Vec<_>>();
-            if sequence_edges.is_empty() {
-                ordered = symbols;
-            } else {
-                let mut remaining = symbols;
-                while !remaining.is_empty() {
-                    let next = remaining.iter().enumerate().find_map(|(index, symbol)| {
-                        let blocked = sequence_edges
-                            .iter()
-                            .any(|(source, target)| target == symbol && remaining.contains(source));
-                        (!blocked).then_some(index)
-                    });
-                    let Some(index) = next else {
-                        ordered.extend(remaining.drain(..));
-                        break;
-                    };
-                    ordered.push(remaining.remove(index));
-                }
-            }
+            ordered = order_shot_symbols(symbols, &sequence_edges);
         }
         ordered
+    }
+
+    fn insert_title_card_after(
+        &mut self,
+        clip_node_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(canvas_path) = self.canvas_path.clone() else {
+            Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
+                .push(window, cx);
+            return;
+        };
+        let Some(canvas_panel) = self.semantic_canvas.clone() else {
+            Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
+                .push(window, cx);
+            return;
+        };
+        let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
+            Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
+                .push(window, cx);
+            return;
+        };
+        let Ok(clip_id) = app::NodeId::parse(&clip_node_id) else {
+            Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
+                .push(window, cx);
+            return;
+        };
+        let projection = canvas_panel.read(cx).projection().clone();
+        let Some(clip_card) = projection.card(&clip_id) else {
+            Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
+                .push(window, cx);
+            return;
+        };
+        let Some(clip_address) = clip_card.address().map(str::to_owned) else {
+            Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
+                .push(window, cx);
+            return;
+        };
+        let position = clip_card.position();
+        let clip_size = clip_card.size().map_or((320.0, 240.0), |size| {
+            (f64::from(size.width), f64::from(size.height))
+        });
+        let obstacles = projection
+            .cards()
+            .iter()
+            .map(|card| {
+                let position = card.position();
+                let (width, height) = card.size().map_or((320.0, 240.0), |size| {
+                    (f64::from(size.width), f64::from(size.height))
+                });
+                (position.x(), position.y(), width, height)
+            })
+            .collect::<Vec<_>>();
+        let Ok(clip_symbol) = app::SymbolId::parse(&clip_address) else {
+            Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
+                .push(window, cx);
+            return;
+        };
+        let Some(clip_scope) = crate::state::app_state::canvas_scope_for_path(&canvas_path)
+        else {
+            Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
+                .push(window, cx);
+            return;
+        };
+        let mut successors: Vec<(app::NodeKey, String)> = Vec::new();
+        for row in snapshot.core().generation_nodes() {
+            if row.scope() != &clip_scope || row.root() == &clip_symbol {
+                continue;
+            }
+            let Some(text) = snapshot.text(row.file()) else {
+                continue;
+            };
+            let Some(node) = project_model::parse_generation_node(text, row.revision()).value()
+            else {
+                continue;
+            };
+            let old_target = node
+                .inputs()
+                .iter()
+                .find(|binding| {
+                    binding.role() == "sequence"
+                        && app::Target::parse(binding.target())
+                            .ok()
+                            .is_some_and(|target| target.as_str() == clip_address.as_str())
+                })
+                .map(|binding| binding.target().to_owned());
+            let Some(old_target) = old_target else {
+                continue;
+            };
+            let key = app::NodeKey::new(row.scope().clone(), row.root().clone());
+            if successors.iter().any(|(existing, _)| existing == &key) {
+                continue;
+            }
+            successors.push((key, old_target));
+        }
+        let placement = title_card_placement(
+            (position.x(), position.y()),
+            clip_size,
+            &obstacles,
+        );
+        let Ok(epoch) = self.app_state.read(cx).handle().project_epoch() else {
+            Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
+                .push(window, cx);
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let app_state = self.app_state.clone();
+        let expected_project = self.active_project_key.clone();
+        let name = t!("title_card.node_name").into_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(position) = app::Point::new(placement.0, placement.1).ok() else {
+                if let Err(error) = cx.update(|window, cx| {
+                    Toast::error(t!("assemble_film.insert_title_card.failed").into_owned())
+                        .push(window, cx);
+                }) {
+                    logging::warn!(reason = ?error, "assemble film insert toast dropped");
+                }
+                return;
+            };
+            let request = app::SemanticGenerationNodeRequest::new(
+                epoch,
+                name,
+                app::GenerationKind::Video,
+            )
+            .with_model(app::SemanticGenerationModel::explicit(
+                "openflow-local",
+                "title-card",
+            ))
+            .with_input(app::InputBinding::new("sequence", clip_address.clone()));
+            let receipt = match handle
+                .create_generation_node(
+                    request,
+                    app::SemanticNodeTarget::canvas(canvas_path.clone()),
+                    Some(app::SemanticCanvasMount::new(canvas_path.clone(), position)),
+                    Default::default(),
+                )
+                .await
+            {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    logging::debug!(
+                        error.code = %error.code().as_str(),
+                        "assemble film insert title card failed"
+                    );
+                    if let Err(report) = cx.update(|window, cx| {
+                        Toast::error(crate::i18n::localize_error(&error).message)
+                            .push(window, cx);
+                    }) {
+                        logging::warn!(reason = ?report, "assemble film insert toast dropped");
+                    }
+                    return;
+                }
+            };
+            let new_address = receipt.id().as_str().to_owned();
+            let relink_error = if successors.is_empty() {
+                None
+            } else {
+                crate::workspace::assemble_film::relink_sequence_successors(
+                    &handle,
+                    &successors,
+                    &new_address,
+                )
+                .await
+                .err()
+            };
+            let reloaded = handle.open_semantic_canvas(&canvas_path).await.ok();
+            if let Err(report) = this.update_in(cx, |workspace, window, cx| {
+                if workspace.active_project_key != expected_project {
+                    return;
+                }
+                app_state.update(cx, |state, cx| state.resync(cx));
+                if let Some(view) = reloaded
+                    && workspace.canvas_path.as_ref() == Some(&canvas_path)
+                {
+                    workspace.install_canvas_view(canvas_path.clone(), view, false, cx);
+                }
+                if workspace.mode != CenterMode::Canvas {
+                    workspace.set_mode(CenterMode::Canvas, cx);
+                }
+                workspace.refresh_assemble_film(cx);
+                if let Ok(node_id) = app::NodeId::parse(new_address.as_str())
+                    && let Some(canvas) = workspace.semantic_canvas.clone()
+                {
+                    canvas.update(cx, |panel, cx| panel.focus_node(&node_id, window, cx));
+                }
+                workspace.open_inspector(new_address.clone(), window, cx);
+                workspace.inspector.update(cx, |inspector, cx| {
+                    inspector.request_prompt_focus(new_address.clone(), window, cx);
+                });
+                if let Some(error) = relink_error {
+                    Toast::error(crate::i18n::localize_error(&error).message)
+                        .push(window, cx);
+                }
+                cx.notify();
+            }) {
+                logging::warn!(reason = ?report, "assemble film insert update failed");
+            }
+        })
+        .detach();
     }
 
     fn refresh_assemble_film(&mut self, cx: &mut Context<Self>) {

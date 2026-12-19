@@ -12,5 +12,8 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "media.probe_failed",
     "media.render_assembled_film_completed",
     "media.render_assembled_film_failed",
+    "media.render_title_card_completed",
+    "media.render_title_card_failed",
+    "media.title_card_temporary_cleanup_failed",
 ])
 .with_numeric_fields(&["sample_rate", "channels", "width", "height"]);

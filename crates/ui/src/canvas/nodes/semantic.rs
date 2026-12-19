@@ -458,6 +458,10 @@ pub struct SemanticCard {
     media_empty: bool,
     thumbnail: Option<String>,
     derived: bool,
+    local_title_card: bool,
+    local_preview_seconds: f64,
+    local_preview_signature: u64,
+    local_preview: Option<PathBuf>,
     position: Point,
     size: Option<node_graph::Size>,
 }
@@ -564,6 +568,22 @@ impl SemanticCard {
 
     pub fn derived(&self) -> bool {
         self.derived
+    }
+
+    pub fn local_title_card(&self) -> bool {
+        self.local_title_card
+    }
+
+    fn local_preview_seconds(&self) -> f64 {
+        self.local_preview_seconds
+    }
+
+    fn local_preview_signature(&self) -> u64 {
+        self.local_preview_signature
+    }
+
+    fn local_preview(&self) -> Option<&Path> {
+        self.local_preview.as_deref()
     }
 
     pub fn output(&self) -> Option<&str> {
@@ -683,6 +703,28 @@ fn generation_card(
         .core()
         .output_media_in(&key)
         .map(|(path, _)| path.to_owned());
+    let local_title_card = row.generation_params().is_some_and(|params| {
+        params.provider().is_some_and(|provider| provider.trim() == "openflow-local")
+            && params.model().is_some_and(|model| model.trim() == "title-card")
+    });
+    let local_preview_seconds = if local_title_card {
+        let duration = row
+            .generation_params()
+            .and_then(|params| params.get("duration"))
+            .and_then(|value| value.trim().parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .unwrap_or(5.0);
+        (duration / 2.0).min(1.0)
+    } else {
+        1.0
+    };
+    let local_preview_signature = if local_title_card {
+        let mut hasher = DefaultHasher::new();
+        snapshot.text(row.file()).unwrap_or_default().hash(&mut hasher);
+        hasher.finish()
+    } else {
+        0
+    };
     SemanticCard {
         id: NodeId::parse(row.root().as_str()).unwrap_or_default(),
         card_type: SemanticCardType::Reference,
@@ -700,6 +742,10 @@ fn generation_card(
         media_empty: false,
         thumbnail: None,
         derived: false,
+        local_title_card,
+        local_preview_seconds,
+        local_preview_signature,
+        local_preview: None,
         position,
         size,
     }
@@ -929,6 +975,10 @@ fn rail_card(
         media_empty: false,
         thumbnail: entity_thumbnail_source(snapshot, row),
         derived: true,
+        local_title_card: false,
+        local_preview_seconds: 1.0,
+        local_preview_signature: 0,
+        local_preview: None,
         position,
         size: None,
     })
@@ -1044,6 +1094,10 @@ fn card_for_node(
                 media_empty,
                 thumbnail: None,
                 derived: false,
+                local_title_card: false,
+                local_preview_seconds: 1.0,
+                local_preview_signature: 0,
+                local_preview: None,
                 position,
                 size: card_size(node),
             }
@@ -1065,6 +1119,10 @@ fn card_for_node(
             media_empty: false,
             thumbnail: None,
             derived: false,
+            local_title_card: false,
+            local_preview_seconds: 1.0,
+            local_preview_signature: 0,
+            local_preview: None,
             position,
             size: card_size(node),
         },
@@ -1090,6 +1148,10 @@ fn card_for_node(
             media_empty: false,
             thumbnail: None,
             derived: false,
+            local_title_card: false,
+            local_preview_seconds: 1.0,
+            local_preview_signature: 0,
+            local_preview: None,
             position,
             size: card_size(node),
         },
@@ -1110,6 +1172,10 @@ fn card_for_node(
             media_empty: false,
             thumbnail: None,
             derived: false,
+            local_title_card: false,
+            local_preview_seconds: 1.0,
+            local_preview_signature: 0,
+            local_preview: None,
             position,
             size: card_size(node),
         },
@@ -1564,7 +1630,22 @@ fn apply_output_revisions(
     }
 }
 
+fn local_title_card_preview_item(card: &SemanticCard, path: &Path) -> MediaItem {
+    MediaItem::new(
+        ElementId::Name(format!("canvas-title-card-preview-{}", card.id().as_str()).into()),
+        card.title().clone(),
+        app::AssetType::Image,
+        MediaSource::LocalFile(path.to_path_buf()),
+    )
+}
+
 fn card_preview_media(card: &SemanticCard) -> Option<MediaItem> {
+    if card.local_title_card()
+        && card.output().is_none()
+        && let Some(path) = card.local_preview()
+    {
+        return Some(local_title_card_preview_item(card, path));
+    }
     if let Some(item) = card_thumbnail_item(card) {
         return Some(item);
     }
@@ -1576,6 +1657,9 @@ fn card_preview_media(card: &SemanticCard) -> Option<MediaItem> {
 
 fn card_has_thumbnail(card: &SemanticCard, generating: bool) -> bool {
     if card.card_type() == SemanticCardType::Media {
+        return true;
+    }
+    if card.local_title_card() && card.output().is_none() && card.local_preview().is_some() {
         return true;
     }
     if card_thumbnail_item(card).is_some() {
@@ -2539,6 +2623,9 @@ pub struct SemanticCanvasPanel {
     card_layouts: CardLayouts,
     card_fingerprints: HashMap<NodeId, u64>,
     card_focus: HashMap<NodeId, FocusHandle>,
+    title_card_preview_paths: HashMap<NodeId, PathBuf>,
+    title_card_preview_jobs: HashMap<NodeId, (u64, app::CancellationToken, Task<()>)>,
+    title_card_preview_signatures: HashMap<NodeId, u64>,
     perf: Rc<CanvasPerf>,
     viewport_flush_active: bool,
     graph_built: bool,
@@ -2728,6 +2815,9 @@ impl SemanticCanvasPanel {
             card_layouts: CardLayouts::default(),
             card_fingerprints: HashMap::new(),
             card_focus: HashMap::new(),
+            title_card_preview_paths: HashMap::new(),
+            title_card_preview_jobs: HashMap::new(),
+            title_card_preview_signatures: HashMap::new(),
             perf,
             viewport_flush_active: false,
             graph_built: false,
@@ -3012,6 +3102,120 @@ impl SemanticCanvasPanel {
         self.install_projection(projection, timer.elapsed());
         self.rebuild_graph(cx);
         self.sync_elapsed_ticker(cx);
+        self.refresh_title_card_previews(cx);
+    }
+
+    fn refresh_title_card_previews(&mut self, cx: &mut Context<Self>) {
+        let wanted = self
+            .projection
+            .cards()
+            .iter()
+            .filter_map(|card| {
+                if !card.local_title_card() || card.output().is_some() {
+                    return None;
+                }
+                let symbol = app::SymbolId::parse(card.address()?).ok()?;
+                Some((
+                    card.id().clone(),
+                    symbol,
+                    card.local_preview_signature(),
+                    card.local_preview_seconds(),
+                ))
+            })
+            .collect::<Vec<_>>();
+        let wanted_ids = wanted
+            .iter()
+            .map(|(id, _, _, _)| id.clone())
+            .collect::<HashSet<_>>();
+        self.title_card_preview_paths
+            .retain(|id, _| wanted_ids.contains(id));
+        self.title_card_preview_signatures
+            .retain(|id, _| wanted_ids.contains(id));
+        let stale_jobs = self
+            .title_card_preview_jobs
+            .keys()
+            .filter(|id| !wanted_ids.contains(*id))
+            .cloned()
+            .collect::<Vec<_>>();
+        for id in stale_jobs {
+            if let Some((_, cancel, _)) = self.title_card_preview_jobs.remove(&id) {
+                cancel.cancel();
+            }
+        }
+        {
+            let paths = &self.title_card_preview_paths;
+            for card in &mut self.projection.cards {
+                let show_preview = card.local_title_card() && card.output().is_none();
+                card.local_preview = if show_preview {
+                    paths.get(card.id()).cloned()
+                } else {
+                    None
+                };
+            }
+        }
+        for (node_id, symbol, signature, seconds) in wanted {
+            if self.title_card_preview_signatures.get(&node_id) == Some(&signature) {
+                continue;
+            }
+            if let Some((_, cancel, _)) = self.title_card_preview_jobs.remove(&node_id) {
+                cancel.cancel();
+            }
+            self.title_card_preview_signatures
+                .insert(node_id.clone(), signature);
+            let cancel = app::CancellationToken::new();
+            let job_cancel = cancel.clone();
+            let node_key = self.app_state.read(cx).node_key(&symbol);
+            let handle = self.app_state.read(cx).handle().clone();
+            let job_id = node_id.clone();
+            let task = cx.spawn(async move |this, cx| {
+                let result = handle
+                    .render_title_card_preview(node_key, seconds, job_cancel)
+                    .await;
+                if let Some(this) = this.upgrade() {
+                    if let Err(error) = this.update(cx, |panel, cx| {
+                        if panel.title_card_preview_signatures.get(&job_id) != Some(&signature) {
+                            return;
+                        }
+                        match result {
+                            Ok(path) => {
+                                panel.title_card_preview_paths.insert(job_id.clone(), path.clone());
+                                if let Some(card) = panel
+                                    .projection
+                                    .cards
+                                    .iter_mut()
+                                    .find(|card| card.id() == &job_id && card.output().is_none())
+                                {
+                                    card.local_preview = Some(path);
+                                }
+                            }
+                            Err(error) => {
+                                if error.code().as_str() != "app.cancelled" {
+                                    panel.title_card_preview_paths.remove(&job_id);
+                                    if let Some(card) = panel
+                                        .projection
+                                        .cards
+                                        .iter_mut()
+                                        .find(|card| card.id() == &job_id)
+                                    {
+                                        card.local_preview = None;
+                                    }
+                                    logging::debug!(
+                                        error.code = %error.code().as_str(),
+                                        "canvas title card preview unavailable"
+                                    );
+                                }
+                            }
+                        }
+                        panel.remeasure_stale_nodes(cx);
+                        cx.notify();
+                    }) {
+                        logging::debug!(reason = ?error, "canvas title card preview update dropped");
+                    }
+                }
+            });
+            self.title_card_preview_jobs
+                .insert(node_id, (signature, cancel, task));
+        }
     }
 
     fn output_file_changed(&mut self, path: &WorkspacePath, cx: &mut Context<Self>) {
@@ -3209,6 +3413,9 @@ impl SemanticCanvasPanel {
             card_layouts: CardLayouts::default(),
             card_fingerprints: HashMap::new(),
             card_focus: HashMap::new(),
+            title_card_preview_paths: HashMap::new(),
+            title_card_preview_jobs: HashMap::new(),
+            title_card_preview_signatures: HashMap::new(),
             perf,
             viewport_flush_active: false,
             graph_built: false,
@@ -3246,6 +3453,7 @@ impl SemanticCanvasPanel {
         panel.bind_keys(cx);
         panel.wire_run_bar(cx);
         panel.rebuild_graph(cx);
+        panel.refresh_title_card_previews(cx);
         panel.refresh_plugin_statuses(cx);
         panel.document_project = panel.project_identity(cx);
         panel
@@ -6679,7 +6887,10 @@ impl SemanticCanvasPanel {
             };
             let layout = panel.upgrade().and_then(|panel| {
                 panel.read_with(cx, |panel, cx| {
-                    let card = panel.projection.card(&node_id).cloned()?;
+                    let mut card = panel.projection.card(&node_id).cloned()?;
+                    if card.local_title_card() && card.output().is_none() {
+                        card.local_preview = panel.title_card_preview_paths.get(&node_id).cloned();
+                    }
                     let active_generation = panel.active_generation(&card, cx);
                     let generating = active_generation.is_some();
                     let theme = cx.global::<AppTheme>();
@@ -7485,6 +7696,24 @@ fn semantic_card_thumbnail(
             cx,
         ));
     }
+    if card.local_title_card()
+        && card.output().is_none()
+        && let Some(path) = card.local_preview()
+    {
+        let item = local_title_card_preview_item(card, path);
+        return Some(semantic_thumbnail(
+            card.id().clone(),
+            item,
+            MediaFit::Contain,
+            aspect,
+            corner_radius,
+            cache,
+            measured,
+            perf,
+            window,
+            cx,
+        ));
+    }
     let output = card_output_media_item(card);
     let preview = generation_preview(
         card.generation(),
@@ -7987,6 +8216,8 @@ fn card_fingerprint(card: &SemanticCard) -> u64 {
         .map(|kind| kind.as_str())
         .hash(&mut hasher);
     card.media_empty().hash(&mut hasher);
+    card.local_title_card().hash(&mut hasher);
+    card.local_preview().hash(&mut hasher);
     card.size()
         .map(|size| (size.width.to_bits(), size.height.to_bits()))
         .hash(&mut hasher);
@@ -8138,6 +8369,14 @@ fn card_title_row(
                 .text_color(color),
         )
         .child(title_element)
+        .when(card.local_title_card(), |row| {
+            row.child(
+                Tag::new()
+                    .outline()
+                    .with_size(Size::XSmall)
+                    .child(SharedString::from(t!("title_card.local_badge").into_owned())),
+            )
+        })
         .when_some(text_running, |row, generation| {
             row.child(
                 StatusBadge::new(StatusTone::Running, generation.status_label())
@@ -9076,6 +9315,7 @@ fn card_size_signature_with_aspect(
         .hash(&mut hasher);
     card.media_empty().hash(&mut hasher);
     generating.hash(&mut hasher);
+    card.local_title_card().hash(&mut hasher);
     card_has_thumbnail(card, generating).hash(&mut hasher);
     aspect
         .filter(|aspect| aspect.is_finite() && *aspect > 0.0)
@@ -9919,6 +10159,10 @@ mod tests {
             media_empty: false,
             thumbnail: None,
             derived: false,
+            local_title_card: false,
+            local_preview_seconds: 1.0,
+            local_preview_signature: 0,
+            local_preview: None,
             position: Point::new(0.0, 0.0).expect("point"),
             size: None,
         }
@@ -9947,6 +10191,10 @@ mod tests {
             media_empty: false,
             thumbnail: None,
             derived: false,
+            local_title_card: false,
+            local_preview_seconds: 1.0,
+            local_preview_signature: 0,
+            local_preview: None,
             position: Point::new(0.0, 0.0).expect("point"),
             size: None,
         }

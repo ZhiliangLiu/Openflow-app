@@ -479,7 +479,7 @@ async fn plugin_fixture_installs_selects_and_configures_without_exposing_the_sec
         Some(FIXTURE_SECRET.to_owned()),
     )
     .await;
-    assert_eq!(applied.providers().len(), 1);
+    assert_eq!(applied.providers().len(), 2);
     let entry = applied
         .providers()
         .iter()
@@ -944,7 +944,7 @@ async fn malformed_catalog_and_unknown_staging_leave_stable_failures() {
     };
     assert_eq!(error.code().as_str(), "providers.invalid_config");
     let settings = handle.media_provider_settings().await.expect("settings");
-    assert_eq!(settings.providers().len(), 1);
+    assert_eq!(settings.providers().len(), 2);
     let entry = settings
         .providers()
         .iter()
