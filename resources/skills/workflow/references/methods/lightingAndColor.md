@@ -16,7 +16,7 @@ Define base color first, then read the current time of day and real light source
 
 ## 2. Write the viewing task first, then choose the means
 
-"Cinematic", "oppressive", and "warm" are directions; rewrite them as viewing tasks ("first see her clench the envelope, then realize there is someone behind the door"). Plot facts (time, weather, the event of turning on a light, character recognition colors, spatial structure) must not be rewritten by style words. Choose the light/color relationship to the beat—support it, contrast hidden turbulence with ordinary brightness (the family eats in a bright kitchen while someone hides a dropout notice), stay neutral, or enter subjective feeling—without applying a filter per emotion or changing tone with every line. Close each choice with one verifiable sentence: "the edges of tools in the dark are discernible, the warm bright area on the cabinet surface is preserved, the red packaging in the background is made less prominent". When adding midtone thickness, grain, or softening, first confirm it will not cover action, on-screen text, or material differences. The full craft method is in `lighting-and-color`.
+"Cinematic", "oppressive", and "warm" are directions; rewrite them as viewing tasks ("first see her clench the envelope, then realize there is someone behind the door"). Plot facts (time, weather, the event of turning on a light, character recognition colors, spatial structure) must not be rewritten by style words. Choose the light/color relationship to the beat—support it, contrast hidden turbulence with ordinary brightness (the family eats in a bright kitchen while someone hides a dropout notice), stay neutral, or enter subjective feeling—without applying a filter per emotion or changing tone with every line. Close each choice with one verifiable sentence: "the edges of tools in the dark are discernible, the warm bright area on the cabinet surface is preserved, the red packaging in the background is made less prominent". When adding midtone thickness, grain, or softening, first confirm it will not cover action, on-screen text, or material differences. The craft checklist is in `lighting-and-color`.
 
 ## 3. Six steps for using light
 
@@ -24,7 +24,7 @@ The craft sequence—find the light basis in the space, define the viewing focus
 
 ## 4. The lighting contract: eight items that go into the prompt
 
-Write all eight items in the lighting block of a video prompt: key light source; direction and elevation; which side the camera is on; the subject's lit and shadowed sides; background brightness; exposure priority; allowed highlights; lighting ratio. The wording templates, color-temperature targets, backlight/low-light locks, and the model's fill-light prior are in `lighting-and-color`. The eight-item list is also a required Seedance block in [seedance](formatRules/seedance.md). Still write light/dark as target ratios and give color temperature per named source; "high contrast" or "dusk, backlit, very warm" alone equals writing nothing. Write lighting failures as positive states, and keep one spatial light direction per scene, recalculating frame left/right lit sides for reverse shots from landmarks. Static asset images may anchor texture with camera/lens/film-stock names; video prompts use visible value, color temperature, falloff, and highlight results, with grain and texture in one line only.
+Write all eight items in the lighting block of a video prompt: key light source; direction and elevation; which side the camera is on; the subject's lit and shadowed sides; background brightness; exposure priority; allowed highlights; lighting ratio. Color-temperature targets, the model's fill-light prior and the backlight/low-light exposure rule are in `lighting-and-color`. The eight-item list is also a required Seedance block in [seedance](formatRules/seedance.md). Still write light/dark as target ratios and give color temperature per named source; "high contrast" or "dusk, backlit, very warm" alone equals writing nothing. Write lighting failures as positive states, and keep one spatial light direction per scene, recalculating frame left/right lit sides for reverse shots from landmarks. Static asset images may anchor texture with camera/lens/film-stock names; video prompts use visible value, color temperature, falloff, and highlight results, with grain and texture in one line only.
 
 ## 5. Color ratio and palette
 
@@ -32,7 +32,7 @@ Write the palette as proportion plus real color names ("60% warm ochre, 30% deep
 
 ## 6. Change the control target by medium
 
-Prioritize what each medium can control: for 2D flat/cel, character main colors, line art, stable shadow color-block shapes and edges, and value hierarchy, without adding realistic scattering or plastic 3D gloss; for 2D watercolor/painting, color-block blending, edge hardness, and consistent paper/brushwork; for 3D, volume, light-source relationships, bounce color, roughness/highlights, and translucent materials only where justified; for live-action footage, exposure relationships, believable sources, skin-tone variation, costume recognition, and highlight roll-off without smoothed or uniformly toned skin. The full medium table and misuse lists are in `lighting-and-color`.
+Prioritize what each medium can control: for 2D flat/cel, character main colors, line art, stable shadow color-block shapes and edges, and value hierarchy, without adding realistic scattering or plastic 3D gloss; for 2D watercolor/painting, color-block blending, edge hardness, and consistent paper/brushwork; for 3D, volume, light-source relationships, bounce color, roughness/highlights, and translucent materials only where justified; for live-action footage, exposure relationships, believable sources, skin-tone variation, costume recognition, and highlight roll-off without smoothed or uniformly toned skin. Medium distinctions and common misuses are summarized in `lighting-and-color`.
 
 ## 7. Stable within a scene, changing between scenes with a basis
 
@@ -40,7 +40,7 @@ Fix the shared base first (medium texture, overall color relationship, value ran
 
 ## 8. When something goes wrong, locate the layer first
 
-Base color wrong → return to asset design (`character-design`, `prop-design`, or `environment-design` for the affected surface); direction wrong → check space and lit surfaces; overall color cast wrong → adjust the style block (`visual-style`). Do not redo all three layers at once. The symptom/cause/fix table is in `lighting-and-color`.
+Base color wrong → return to asset design (`character-design`, `prop-design`, or `environment-design` for the affected surface); direction wrong → check space and lit surfaces; overall color cast wrong → adjust the style block (`visual-style`). Do not redo all three layers at once. The common failures are listed in `lighting-and-color`.
 
 ## 9. When numbers can be written
 

@@ -19,7 +19,7 @@ One XML file is one generation node and one canvas card. Canvas nodes live under
   1. Optional `<alias>...</alias>` elements (repeatable).
   2. Required `<params ... />`:
      - Write both `provider` and `model` on the node or omit both to inherit the manifest's model defaults for the node type.
-     - Use lowercase ASCII attribute names. Common creative overrides are `aspect-ratio`, `resolution`, `fps`, and `language`; the model schema declares the remaining keys, ranges, enums, and defaults.
+     - Use lowercase ASCII attribute names as the model schema declares them; hyphens and underscores are both allowed (for example `aspect-ratio`, `image_size`). Common creative overrides are `aspect-ratio`, `resolution`, `fps`, and `language`; the model schema declares the remaining keys, ranges, enums, and defaults.
      - Audio nodes require `mode` (`tts`, `music`, or `sfx`). Text nodes accept booleans `vision` and `doc-glossary` (default false).
      - Unknown keys, invalid combinations, and models without a schema block generation.
   3. Optional `<inputs>` containing `<ref role="<role>" target="<address>" />`.
@@ -76,9 +76,9 @@ Saving a generated result back to an entity is always an explicit user action (S
 </video-gen>
 ```
 
-Local title cards (`openflow-local` / `title-card`) are always available free of charge, use literal `<prompt>` text with no `@{...}` references (an empty prompt draws no text), and accept at most one `first-frame` background image. Their parameter keys keep underscores (`font_size`, `text_color`, `text_style`, `background_color`, `fade_in`, `fade_out`, `text_fade`); `ratio` defaults to the canvas aspect ratio when unset. See [video-prompting · Local title cards](../../video-prompting/SKILL.md#local-title-cards) for all parameter keys, defaults, and examples.
+Local title cards (`openflow-local` / `title-card`) are always available free of charge, use literal `<prompt>` text with no `@{...}` references (an empty prompt draws no text), and accept at most one `first-frame` background image. Their parameter keys keep schema-style underscores (`font_size`, `text_color`, `text_style`, `background_color`, `fade_in`, `fade_out`, `text_fade`), and `ratio` defaults to the project `creative_defaults.aspect_ratio` when unset (fallback `16:9`). See [video-prompting · Local title cards](../../video-prompting/SKILL.md#local-title-cards) for all parameter keys, defaults, and examples.
 
-For reference-sheet nodes, use `@{<entity>#desc}` (or `@{<entity>/<variant>#desc}`) in `<prompt>` instead of copying description text. For multi-segment chaining, per-clip opening-role decisions, clean handover frames, image re-anchoring, and `sequence` versus `first-frame` topologies, read [long-video-chaining](../../long-video-chaining/SKILL.md): a previous tail frame is `reference-image` by default and becomes `first-frame` only under its continuous-take, face-inventory and frame-quality conditions, while a composed verified opening still is the normal `first-frame`.
+For reference-sheet nodes, use `@{<entity>#desc}` (or `@{<entity>/<variant>#desc}`) in `<prompt>` instead of copying description text. For multi-segment chaining and the per-clip `first-frame` versus `reference-image` decision, read [long-video-chaining](../../long-video-chaining/SKILL.md).
 
 ## Common errors
 

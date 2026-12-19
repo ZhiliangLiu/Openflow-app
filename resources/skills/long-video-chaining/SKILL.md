@@ -36,17 +36,17 @@ For chapter titles, time/place stamps, photo push-ins and freeze-frame captions 
 2. **Face inventory.** List every face identifiable anywhere in the new clip. Inspect the chosen handover frame with `view_reference`; only faces frontal or 3/4, sharp and large enough in that frame count as already present. Turned away, occluded, tiny or blurred faces count as new faces.
 3. **Frame quality.** Is the handover frame sharp, with no heavy motion blur, smear, morphing or compression damage? If the exact last frame fails, pick the nearest clean frame near the end or fall back to reference. Request `#last` before judging the tail; never claim it is blurred without requesting it, and sparse samples do not prove smoothness.
 4. **All three pass** → bind the handover frame as `first-frame` (Topology A). Otherwise continue.
-5. **New face (condition 2 fails)?** Default: no `first-frame`. Bind the tail frame as an ordinary reference plus the new character's canonical portrait, plus portraits of characters already present if slots allow. Plan a cut, or an occlusion/entrance, at the seam. Only two exceptions keep a `first-frame`, both gated on the selected model's actual input roles (read its schema; never assume):
+5. **New face (condition 2 fails)?** Default: no `first-frame`. Bind the tail frame as an ordinary `reference-image` (usable as a layout reference) plus the new character's canonical portrait, plus portraits of characters already present if slots allow. Plan a cut, or an occlusion/entrance, at the seam. If the new face is visible from frame 0, prefer the composed opening still in step 6 over forcing the tail frame as `first-frame`. Only two exceptions keep a `first-frame`, both gated on the selected model's actual input roles (read its schema; never assume):
    - a. The model explicitly accepts `first-frame` together with reference images, and the new face's portrait is bound as a reference.
    - b. The new face ends the clip clearly visible and the model supports `last-frame`; use a pre-composed, verified end still as `last-frame`.
-6. **New face in frame from frame 0 and strict consistency needed** → compose an opening still containing everyone (bridge `<image-gen>` from canonical portraits plus the tail frame as layout reference), inspect with `view_reference`, and use that still as `first-frame` (Topology B). This is the generated-keyframe case, not the tail-frame case.
+6. **New face in frame from frame 0** → compose an opening still containing everyone (bridge `<image-gen>` from canonical portraits plus the tail frame as layout reference), inspect with `view_reference`, and use that still as `first-frame` (Topology B). This is the generated-keyframe case, not the tail-frame case.
 7. **Cut or bad frame quality** → tail frame is an ordinary reference; use a composed opening keyframe as `first-frame` if the shot needs a controlled opening (Topology B/C).
 
 **Quality and duration:** prefer the higher-quality tier exposed by the active schema. If a longer per-generation cap is allowed and fewer splices matter more, one longer generation can replace two seams (verify the actual cap). Check the schema and capability strip for roles, limits, quality tiers and mutual-exclusion rules; current UI or docs override.
 
 ## 3. Three Action-Agnostic Chaining Topologies
 
-Use these skeletons only as topology references; follow [protocol/gen-node](../protocol/gen-node/SKILL.md) and [protocol/mentions](../protocol/mentions/SKILL.md) for complete syntax. Keep character names only inside quoted spoken dialogue; describe characters by stable visual role or appearance in prompts.
+Use these skeletons only as topology references; follow [protocol/gen-node](../protocol/gen-node/SKILL.md) and [protocol/mentions](../protocol/mentions/SKILL.md) for complete syntax. Keep character names only inside quoted spoken dialogue; describe characters by a fixed visual anchor phrase and stable visual role in prompts (rules in `promptWriting`).
 
 ### Topology A — Seamless One-Take (`first-frame` Clean Handover Frame)
 
@@ -70,7 +70,7 @@ The fixed camera and action continue without cut or time jump, the existing face
 
 ### Topology B — Generated Opening Still / Re-Anchor Bridge (Image-Gen → `first-frame`)
 
-- Use for a controlled composed opening: new face in frame from frame 0 with strict consistency, a cut/angle needing a new view, identity drift after several generations, or a back-to-front turn/new-character entrance needing re-anchoring. A composed still is what frame 0 should look like, not the previous clip's tail frame.
+- Use for a controlled composed opening: a new face visible from frame 0 (especially with strict consistency), a cut/angle needing a new view, identity drift after several generations, or a back-to-front turn/new-character entrance needing re-anchoring. A composed still is what frame 0 should look like, not the previous clip's tail frame.
 - Insert an `<image-gen>` bridge combining canonical entity portraits (`@{linxiao/default#image}` and others) with the upstream handover/tail frame (`@{shot01#...}`) used only as layout reference when useful; for a new face from frame 0 include everyone who opens the clip. Ask the bridge to keep upstream framing, lighting and pose while restoring canonical face, hairstyle and costume, or composite an entering character from its portrait. Inspect the bridge with `view_reference` before use; it may not preserve every pixel/framing detail, so repair only the failed dimension under normal retry and compute-approval rules.
 - Feed the approved bridge into the next `<video-gen>` as `first-frame` (FL2V); do not put both bridge and reference-media roles on one node when the schema forbids mixing (check the active schema and capability strip first).
 

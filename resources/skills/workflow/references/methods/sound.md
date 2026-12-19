@@ -11,7 +11,7 @@ The project `AGENTS.md` production preferences turn on same-pass audio for video
 A sound paragraph must be tickable item by item:
 
 - **Room tone is a list of sources**: fluorescent tube hum, room low frequency, rain on the roof. Only named sources let the model fill it; "quiet" yields emptiness.
-- **Several sound events with seconds**, each at a specific moment, one audible event per item, in time order.
+- **At least three sound events with seconds**, each at a specific moment, one audible event per item, separated by semicolons, in time order.
 - **Three distance layers**: footsteps down the corridor far away, a chair creaking at mid distance, breathing close to the body. With only one layer the sound sits on the viewer's face.
 - **The whole film has only one "loudest moment"**, landing on the second where the action is.
 - **The ending states how sound recedes**: "all sound recedes to nothing but rain and breathing".
