@@ -38,7 +38,7 @@ use crate::design::generative_art::art_fallback;
 use crate::design::icon_button::empty_code_block_highlighter;
 use crate::design::icons::{Concept, concept, status};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
-use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
+use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource};
 use crate::design::mention_picker::reference_display_name;
 use crate::design::toast::Toast;
 use crate::design::{
@@ -349,7 +349,10 @@ fn field_has_options(field: &app::QuestionField) -> bool {
 }
 
 fn is_note_field(field: &app::QuestionField) -> bool {
-    matches!(field.field_type.as_str(), "radio" | "checkbox" | "confirm")
+    matches!(
+        field.field_type.as_str(),
+        "radio" | "checkbox" | "confirm" | "select" | "multiselect" | "multiSelect"
+    )
 }
 
 fn field_is_multiline(field: &app::QuestionField) -> bool {
@@ -378,6 +381,8 @@ enum QuestionChoice {
     Option(usize),
     Other,
 }
+
+struct QuestionGridWidth(Option<Pixels>);
 
 #[derive(Clone, Debug, Default)]
 struct QuestionDraft {
@@ -784,9 +789,7 @@ fn clear_question_input(
 
 fn option_media_item(
     question_id_text: &str,
-    field_index: usize,
     field_name: &str,
-    option_index: usize,
     option: &app::QuestionOption,
 ) -> Option<MediaItem> {
     if option.media_missing {
@@ -797,12 +800,9 @@ fn option_media_item(
         return None;
     }
     let id = ElementId::Name(
-        format!("agent-question-media-{question_id_text}-{field_index}-{field_name}-{option_index}")
-            .into(),
+        format!("agent-question-media-{question_id_text}-{field_name}-{}", option.value).into(),
     );
-    let source = WorkspacePath::parse(path)
-        .map(MediaSource::ProjectFile)
-        .unwrap_or(MediaSource::Placeholder(MediaState::Missing));
+    let source = WorkspacePath::parse(path).ok().map(MediaSource::ProjectFile)?;
     Some(MediaItem::new(
         id,
         question_option_label(option),
@@ -832,20 +832,14 @@ fn question_media_requests(panel: &AgentPanel, scale: f32, cx: &App) -> Vec<Thum
     let mut requests = Vec::new();
     for question in panel.visible_questions() {
         let id_text = question.id().to_string();
-        for (field_index, field) in question.request().fields.iter().enumerate() {
+        for field in &question.request().fields {
             if !field_has_options(field) {
                 continue;
             }
             let options = question_options(field);
             let image_first = option_layout_is_image_first(&options);
-            for (option_index, option) in options.iter().enumerate() {
-                if let Some(item) = option_media_item(
-                    &id_text,
-                    field_index,
-                    &field.field,
-                    option_index,
-                    option,
-                ) {
+            for option in &options {
+                if let Some(item) = option_media_item(&id_text, &field.field, option) {
                     requests.push(option_media_request(&item, image_first, scale, cx));
                 }
             }
@@ -855,6 +849,9 @@ fn question_media_requests(panel: &AgentPanel, scale: f32, cx: &App) -> Vec<Thum
 }
 
 fn reveal_opacity(id: ElementId, window: &mut Window, cx: &mut App) -> f32 {
+    if !window.is_window_active() {
+        return 1.;
+    }
     let policy = crate::motion::transition_policy(
         crate::motion::MotionDuration::Normal,
         crate::motion::MotionEasing::Enter,
@@ -868,6 +865,43 @@ fn reveal_opacity(id: ElementId, window: &mut Window, cx: &mut App) -> f32 {
         .clamp(0., 1.)
 }
 
+fn question_reveal(
+    id: impl Into<gpui_kit::base::motion::TransitionId>,
+    visible: bool,
+    channel: crate::motion::MotionChannel,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    if !window.is_window_active() {
+        return if visible { 1. } else { 0. };
+    }
+    crate::motion::transition(
+        id,
+        if visible { 1.0_f32 } else { 0.0 },
+        crate::motion::MotionDuration::Normal,
+        if visible {
+            crate::motion::MotionEasing::Enter
+        } else {
+            crate::motion::MotionEasing::Exit
+        },
+        channel,
+        window,
+        cx,
+    )
+    .clamp(0., 1.)
+}
+
+fn option_grid_columns(width: Option<Pixels>, window_compact: bool) -> u16 {
+    if width.map_or(!window_compact, |width| {
+        width >= px(QUESTION_GRID_MIN_WIDTH)
+    }) {
+        2
+    } else {
+        1
+    }
+}
+
+const QUESTION_GRID_MIN_WIDTH: f32 = 300.;
 const PREVIEW_CLIP_LINES: usize = 6;
 const PREVIEW_CLIP_BYTES: usize = 320;
 
@@ -4703,7 +4737,9 @@ impl AgentPanel {
                     let is_invalid = invalid_fields.contains(&field.field);
                     let answered = draft.field_has_answer(field, &text_values);
                     let mut chip = FilterChip::new(
-                        ElementId::Name(format!("agent-question-step-{id_text}-{index}").into()),
+                        ElementId::Name(
+                            format!("agent-question-step-{id_text}-{}", field.field).into(),
+                        ),
                         SharedString::from(title),
                     )
                     .selected(is_current)
@@ -4744,7 +4780,7 @@ impl AgentPanel {
                 .min_w_0()
                 .flex_wrap()
                 .items_center()
-                .gap_2()
+                .gap(theme.style.space.control_gap)
                 .children(chips)
                 .into_any_element()
         });
@@ -4782,7 +4818,6 @@ impl AgentPanel {
             field_elements.push(self.render_question_field(
                 question,
                 field,
-                current_step,
                 true,
                 &draft,
                 &inputs,
@@ -4802,7 +4837,6 @@ impl AgentPanel {
                 field_elements.push(self.render_question_field(
                     question,
                     field,
-                    index,
                     false,
                     &draft,
                     &inputs,
@@ -4817,8 +4851,15 @@ impl AgentPanel {
             }
         }
         let step_opacity = if multi_step {
+            let current_field_name = request
+                .fields
+                .get(current_step)
+                .map(|field| field.field.as_str())
+                .unwrap_or_default();
             reveal_opacity(
-                ElementId::Name(format!("agent-question-step-{id_text}-{current_step}").into()),
+                ElementId::Name(
+                    format!("agent-question-step-reveal-{id_text}-{current_field_name}").into(),
+                ),
                 window,
                 cx,
             )
@@ -4913,9 +4954,25 @@ impl AgentPanel {
         let current_has_options = current_field.is_some_and(|field| {
             field_has_options(field) || QuestionDraft::custom_allowed(field)
         });
+        let current_is_text = multi_step
+            && current_field.is_some_and(|field| {
+                !field_has_options(field) && !QuestionDraft::custom_allowed(field)
+            });
+        let current_custom_selected = current_field.is_some_and(|field| {
+            QuestionDraft::custom_allowed(field)
+                && draft.custom_selected(
+                    field,
+                    text_values
+                        .get(&question_custom_key(&field.field))
+                        .map(String::as_str)
+                        .unwrap_or_default(),
+                )
+        });
+        let current_text_entry = current_is_text || current_custom_selected;
         let mut hint_parts = Vec::new();
         if let Some(field) = current_field
             && current_has_options
+            && !current_text_entry
         {
             let option_count = question_options(field).len();
             if option_count > 0 {
@@ -4931,13 +4988,21 @@ impl AgentPanel {
             }
         }
         if multi_step {
-            if last_step {
-                hint_parts.push(t!("agent.question.hint.enter_submit").into_owned());
+            if current_text_entry {
+                if last_step {
+                    hint_parts.push(t!("agent.question.hint.text_submit").into_owned());
+                } else {
+                    hint_parts.push(t!("agent.question.hint.text_next").into_owned());
+                }
             } else {
-                hint_parts.push(t!("agent.question.hint.enter_next").into_owned());
+                if last_step {
+                    hint_parts.push(t!("agent.question.hint.enter_submit").into_owned());
+                } else {
+                    hint_parts.push(t!("agent.question.hint.enter_next").into_owned());
+                }
+                hint_parts.push(t!("agent.question.hint.switch_question").into_owned());
             }
-            hint_parts.push(t!("agent.question.hint.switch_question").into_owned());
-        } else if current_has_options {
+        } else if current_has_options && !current_text_entry {
             hint_parts.push(t!("agent.question.hint.enter_submit").into_owned());
         } else {
             hint_parts.push(t!("agent.question.hint.text_submit").into_owned());
@@ -5080,7 +5145,6 @@ impl AgentPanel {
         &self,
         question: &app::PendingQuestion,
         field: &app::QuestionField,
-        field_index: usize,
         multi_step: bool,
         draft: &QuestionDraft,
         inputs: &Rc<HashMap<String, QuestionInput>>,
@@ -5215,8 +5279,45 @@ impl AgentPanel {
         let options = question_options(field);
         let multi = QuestionDraft::is_multi(field);
         let image_first = option_layout_is_image_first(&options);
-        let narrow = WindowClass::from_width(window.viewport_size().width) == WindowClass::Compact;
-        let columns = if image_first && !narrow { 2u16 } else { 1u16 };
+        let grid = if image_first {
+            let measured = window.use_keyed_state(
+                ElementId::Name(
+                    format!("agent-question-grid-width-{id_text}-{}", field.field).into(),
+                ),
+                cx,
+                |_, _| QuestionGridWidth(None),
+            );
+            let width = measured.read(cx).0;
+            let window_compact =
+                WindowClass::from_width(window.viewport_size().width) == WindowClass::Compact;
+            let columns = option_grid_columns(width, window_compact);
+            let probe_state = measured.clone();
+            let probe = container_query(move |size, window, cx| {
+                if probe_state.read(cx).0 != Some(size.width) {
+                    let width = size.width;
+                    window.defer(cx, move |_, cx| {
+                        probe_state.update(cx, |state, cx| {
+                            if state.0 != Some(width) {
+                                state.0 = Some(width);
+                                cx.notify();
+                            }
+                        });
+                    });
+                }
+                div()
+            })
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_0()
+            .into_any_element();
+            Some((columns, probe))
+        } else {
+            None
+        };
+        let columns = grid.as_ref().map_or(1, |(columns, _)| *columns);
+        let grid_probe = grid.map(|(_, probe)| probe);
         let selected_values = draft.selected_options(&field.field);
         let custom_key = question_custom_key(&field.field);
         let custom_text = text_values.get(&custom_key).cloned().unwrap_or_default();
@@ -5228,14 +5329,16 @@ impl AgentPanel {
             let label = question_option_label(option);
             let selected = selected_values.iter().any(|value| value == &option.value);
             let effective_selected = if multi { selected } else { selected && !custom_selected };
-            let media_item =
-                option_media_item(&id_text, field_index, &field.field, option_index, option);
+            let media_item = option_media_item(&id_text, &field.field, option);
             let has_any_media = option_has_media(option);
             let media_missing = option.media_missing || (has_any_media && media_item.is_none());
             let mut card = OptionCard::new(
                 ElementId::Name(
-                    format!("agent-question-option-{id_text}-{}-{option_index}", field.field)
-                        .into(),
+                    format!(
+                        "agent-question-option-{id_text}-{}-choice-{}",
+                        field.field, option.value
+                    )
+                    .into(),
                 ),
                 label,
             )
@@ -5267,8 +5370,8 @@ impl AgentPanel {
                 let frame = MediaFrame::new(
                     ElementId::Name(
                         format!(
-                            "agent-question-media-frame-{id_text}-{field_index}-{}-{option_index}",
-                            field.field
+                            "agent-question-media-frame-{id_text}-{}-{}",
+                            field.field, option.value
                         )
                         .into(),
                     ),
@@ -5323,7 +5426,7 @@ impl AgentPanel {
             });
             option_cards.push(card.into_any_element());
         }
-        let options_container = if image_first && columns > 1 {
+        let options_body = if image_first && columns > 1 {
             div()
                 .w_full()
                 .min_w_0()
@@ -5340,10 +5443,38 @@ impl AgentPanel {
                 .children(option_cards)
                 .into_any_element()
         };
-        column = column.child(options_container);
+        let mut option_group = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .min_w_0()
+                    .child(options_body)
+                    .when_some(grid_probe, |wrapper, probe| wrapper.child(probe)),
+            );
         if QuestionDraft::custom_allowed(field) {
             let other_index = options.len();
             let other_label = t!("agent.question.other").into_owned();
+            let reveal_id = ElementId::Name(
+                format!("agent-question-other-reveal-{id_text}-{}", field.field).into(),
+            );
+            let reveal_height = question_reveal(
+                (reveal_id.clone(), "height"),
+                custom_selected,
+                crate::motion::MotionChannel::Spatial,
+                window,
+                cx,
+            );
+            let reveal_fade = question_reveal(
+                (reveal_id, "fade"),
+                custom_selected,
+                crate::motion::MotionChannel::Opacity,
+                window,
+                cx,
+            );
             let mut other = OptionCard::new(
                 ElementId::Name(
                     format!("agent-question-option-{id_text}-{}-other", field.field).into(),
@@ -5357,21 +5488,33 @@ impl AgentPanel {
             .focused(
                 keyboard_focused && active_option_field && focused_index == other_index,
             );
-            if custom_selected
+            if (custom_selected || reveal_height > 0.0)
                 && let Some(QuestionInput::Single(state)) = inputs.get(&custom_key)
             {
                 let input = InputField::new(state)
                     .aria_label(SharedString::from(other_label.clone()))
-                    .disabled(expired)
+                    .disabled(expired || !custom_selected)
                     .invalid(live_error.is_some());
-                let opacity = reveal_opacity(
+                let input = gpui_kit::base::MotionReveal::new(
                     ElementId::Name(
-                        format!("agent-question-other-reveal-{id_text}-{}", field.field).into(),
+                        format!("agent-question-other-clip-{id_text}-{}", field.field).into(),
                     ),
-                    window,
-                    cx,
+                    reveal_height,
+                    input.into_any_element(),
                 );
-                other = other.child(div().w_full().min_w_0().opacity(opacity).child(input));
+                other = other.child(
+                    div()
+                        .id(ElementId::Name(
+                            format!("agent-question-other-input-{id_text}-{}", field.field)
+                                .into(),
+                        ))
+                        .w_full()
+                        .min_w_0()
+                        .opacity(reveal_fade)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(input),
+                );
             }
             let panel = cx.weak_entity();
             let question_id = question_id.clone();
@@ -5409,8 +5552,9 @@ impl AgentPanel {
                     logging::warn!(reason = ?error, "agent panel released before question hover");
                 }
             });
-            column = column.child(other);
+            option_group = option_group.child(other);
         }
+        column = column.child(option_group);
         if let Some(error) = live_error {
             column = column.child(question_error_caption(
                 format!("agent-question-field-error-{field_id}"),
@@ -5447,12 +5591,11 @@ impl AgentPanel {
                 let field_name = field.field.clone();
                 let inputs_clone = inputs.clone();
                 column = column.child(
-                    action_button_sized(
+                    action_button(
                         ElementId::Name(
                             format!("agent-question-note-add-{id_text}-{}", field.field).into(),
                         ),
                         !expired,
-                        Size::Small,
                         cx,
                     )
                     .ghost()
@@ -5509,9 +5652,12 @@ impl AgentPanel {
                 }
             })
             .or_else(|| hovered_index.and_then(|index| option_preview(&options, index)));
-        if let Some((preview_index, preview_source)) = active_preview {
-            let option_label = question_option_label(&options[preview_index]);
-            let preview_key = format!("{}:{preview_index}", field.field);
+        if let Some((preview_index, preview_source)) = active_preview
+            && let Some(preview_option) = options.get(preview_index)
+        {
+            let option_label = question_option_label(preview_option);
+            let preview_value = preview_option.value.as_str();
+            let preview_key = format!("{}:{preview_value}", field.field);
             let expanded = draft.preview_expanded.as_deref() == Some(preview_key.as_str());
             let needs_clip = preview_needs_clip(preview_source);
             let max_height = theme.style.space.control_height * 5.;
@@ -5519,7 +5665,7 @@ impl AgentPanel {
             let markdown = render_markdown_block(
                 ElementId::Name(
                     format!(
-                        "agent-question-preview-md-{id_text}-{}-{preview_index}",
+                        "agent-question-preview-md-{id_text}-{}-{preview_value}",
                         field.field
                     )
                     .into(),
@@ -5558,7 +5704,7 @@ impl AgentPanel {
                     action_button_sized(
                         ElementId::Name(
                             format!(
-                                "agent-question-preview-toggle-{id_text}-{}-{preview_index}",
+                                "agent-question-preview-toggle-{id_text}-{}-{preview_value}",
                                 field.field
                             )
                             .into(),
@@ -5597,7 +5743,7 @@ impl AgentPanel {
             let opacity = reveal_opacity(
                 ElementId::Name(
                     format!(
-                        "agent-question-preview-reveal-{id_text}-{}-{preview_index}",
+                        "agent-question-preview-reveal-{id_text}-{}-{preview_value}",
                         field.field
                     )
                     .into(),
@@ -7429,10 +7575,10 @@ mod tests {
     use theme::{AppTheme, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry};
 
     use super::{
-        AgentPanel, ApprovalAnswers, ApprovalChoice, QUESTION_FREE_TEXT_FIELD, QuestionAnswers,
-        QuestionDraft, QueueAction, QueueTarget, TranscriptRow, banner_scrim, error_tone,
-        header_title, retry_seconds, single_line_queue_preview, suggestion_affordance,
-        tick_retry_remaining,
+        AgentPanel, ApprovalAnswers, ApprovalChoice, QUESTION_FREE_TEXT_FIELD,
+        QUESTION_GRID_MIN_WIDTH, QuestionAnswers, QuestionDraft, QueueAction, QueueTarget,
+        TranscriptRow, banner_scrim, error_tone, header_title, option_grid_columns, retry_seconds,
+        single_line_queue_preview, suggestion_affordance, tick_retry_remaining,
     };
     use crate::agent::history_and_auto::{can_delete, can_fork};
     use crate::design::StatusTone;
@@ -9792,6 +9938,20 @@ mod tests {
             });
         }
         runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[test]
+    fn image_option_grid_falls_back_to_one_column_when_narrow() {
+        assert_eq!(option_grid_columns(None, true), 1);
+        assert_eq!(option_grid_columns(None, false), 2);
+        assert_eq!(
+            option_grid_columns(Some(px(QUESTION_GRID_MIN_WIDTH)), false),
+            2
+        );
+        assert_eq!(
+            option_grid_columns(Some(px(QUESTION_GRID_MIN_WIDTH - 1.)), false),
+            1
+        );
     }
 
     #[test]

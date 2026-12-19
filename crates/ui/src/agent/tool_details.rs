@@ -91,6 +91,7 @@ pub(crate) struct SkillRead {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AskedQuestion {
+    pub id: Option<String>,
     pub header: Option<String>,
     pub question: String,
     pub selected: Vec<String>,
@@ -579,6 +580,7 @@ fn request_input_presentation(tool: &ToolCallView) -> Option<ToolPresentation> {
                     })
                     .unwrap_or_default();
                 questions.push(AskedQuestion {
+                    id: id.map(str::to_owned),
                     header,
                     question,
                     selected,
@@ -605,6 +607,7 @@ fn request_input_presentation(tool: &ToolCallView) -> Option<ToolPresentation> {
             let mut questions = arguments
                 .iter()
                 .map(|argument| AskedQuestion {
+                    id: argument.id.clone(),
                     header: argument.header.clone(),
                     question: argument.question.clone(),
                     selected: Vec::new(),
@@ -616,6 +619,7 @@ fn request_input_presentation(tool: &ToolCallView) -> Option<ToolPresentation> {
                 .collect::<Vec<_>>();
             if questions.is_empty() {
                 questions.push(AskedQuestion {
+                    id: None,
                     header: None,
                     question: String::new(),
                     selected: Vec::new(),
@@ -625,8 +629,11 @@ fn request_input_presentation(tool: &ToolCallView) -> Option<ToolPresentation> {
                     skipped: true,
                 });
             }
-            let summary = if let Some(question) = legacy_question.as_deref() {
-                truncate_question(question, LEGACY_QUESTION_SUMMARY_CHARS)
+            let summary = if legacy {
+                legacy_question
+                    .as_deref()
+                    .map(|question| truncate_question(question, LEGACY_QUESTION_SUMMARY_CHARS))
+                    .unwrap_or_else(|| asked_questions_summary(questions.len()))
             } else if questions.len() == 1 && questions[0].question.is_empty() {
                 t!("agent.question.summary.skipped").into_owned()
             } else {

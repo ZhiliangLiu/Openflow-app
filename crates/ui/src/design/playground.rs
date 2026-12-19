@@ -756,6 +756,7 @@ struct PlaygroundProps {
     option_recommended: bool,
     option_description: bool,
     option_media: bool,
+    option_image_first: bool,
     option_missing_media: bool,
     option_multi: bool,
     surface_clip: bool,
@@ -882,6 +883,7 @@ impl Default for PlaygroundProps {
             option_recommended: true,
             option_description: true,
             option_media: true,
+            option_image_first: true,
             option_missing_media: false,
             option_multi: false,
             surface_clip: true,
@@ -2034,7 +2036,7 @@ impl ComponentGalleryView {
                     .selected(p.selected)
                     .disabled(p.disabled)
                     .media_missing(p.option_missing_media)
-                    .image_first(p.option_media)
+                    .image_first(p.option_image_first)
                     .focused(p.selected);
                 if p.option_recommended {
                     first = first.recommended(
@@ -2058,7 +2060,7 @@ impl ComponentGalleryView {
                     .selected(false)
                     .disabled(p.disabled)
                     .media_missing(p.option_missing_media)
-                    .image_first(p.option_media);
+                    .image_first(p.option_image_first);
                 if p.option_description {
                     second = second.description(
                         "Keeps the cyan linen continuity established in the earlier shots.",
@@ -2076,7 +2078,7 @@ impl ComponentGalleryView {
                     .w_full()
                     .min_w_0()
                     .grid()
-                    .grid_cols(if p.option_media { 2 } else { 1 })
+                    .grid_cols(if p.option_media && p.option_image_first { 2 } else { 1 })
                     .gap(theme.style.space.control_gap)
                     .child(first)
                     .child(second)
@@ -3781,6 +3783,13 @@ impl ComponentGalleryView {
                     p.option_media,
                     cx,
                     |p, v| p.option_media = v,
+                ),
+                self.bool_control_row(
+                    "Image first",
+                    "prop-option-image-first",
+                    p.option_image_first,
+                    cx,
+                    |p, v| p.option_image_first = v,
                 ),
                 self.bool_control_row(
                     "Missing media",

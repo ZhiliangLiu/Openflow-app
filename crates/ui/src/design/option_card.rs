@@ -213,7 +213,7 @@ fn render_indicator(
                 .border_color(if selected {
                     theme.colors.accent.default
                 } else {
-                    theme.colors.border.default
+                    theme.border_control()
                 })
                 .bg(theme.colors.surface.raised)
                 .when(selected, |ring| {
@@ -239,7 +239,7 @@ fn render_indicator(
                 .border_color(if selected {
                     theme.colors.accent.default
                 } else {
-                    theme.colors.border.default
+                    theme.border_control()
                 })
                 .bg(if selected {
                     theme.colors.accent.default
@@ -281,6 +281,7 @@ fn media_tile(
         .when(!image_first, |tile| tile.w(width).h(height));
     if missing {
         let tooltip = SharedString::from(t!("design.option_card.media_missing").into_owned());
+        let accessible_label = tooltip.clone();
         Some(
             tile.id(id)
                 .flex()
@@ -290,6 +291,8 @@ fn media_tile(
                 .border(theme.style.border.width)
                 .border_dashed()
                 .border_color(theme.colors.border.default)
+                .role(Role::Image)
+                .aria_label(accessible_label)
                 .child(
                     Icon::new(IconName::ImageOff)
                         .with_size(Size::Small)
@@ -446,6 +449,7 @@ impl RenderOnce for OptionCard {
             Role::RadioButton
         };
         let click = on_click.filter(|_| !disabled);
+        let hover = on_hover_change.filter(|_| !disabled);
         let card = div()
             .id(id)
             .flex()
@@ -484,7 +488,7 @@ impl RenderOnce for OptionCard {
             .when_some(click, |card, handler| {
                 card.on_click(move |event, window, cx| handler.as_ref()(event, window, cx))
             })
-            .when_some(on_hover_change, |card, handler| {
+            .when_some(hover, |card, handler| {
                 card.on_hover(move |hovered, window, cx| {
                     handler.as_ref()(*hovered, window, cx)
                 })

@@ -735,6 +735,10 @@ fn render_asked_questions(
                 .iter()
                 .enumerate()
                 .map(|(index, question)| {
+                    let question_key = question
+                        .id
+                        .clone()
+                        .unwrap_or_else(|| question.question.clone());
                     let mut card = v_flex()
                         .w_full()
                         .min_w_0()
@@ -768,7 +772,7 @@ fn render_asked_questions(
                     if !question.question.trim().is_empty() {
                         card = card.child(div().min_w_0().child(styled_plain_text(
                             ElementId::Name(
-                                format!("agent-asked-question-{tool_id}-{index}").into(),
+                                format!("agent-asked-question-{tool_id}-{question_key}").into(),
                             ),
                             SharedString::from(question.question.clone()),
                             TypographyRole::Body,
@@ -777,38 +781,41 @@ fn render_asked_questions(
                             cx,
                         )));
                     }
-                    let mut answers = Vec::new();
+                    let mut answers: Vec<(&'static str, String)> = Vec::new();
                     if !question.selected.is_empty() {
-                        answers.push(
+                        answers.push((
+                            "selected",
                             question
                                 .selected
                                 .iter()
                                 .map(|label| localized_answer_label(label))
                                 .collect::<Vec<_>>()
                                 .join(", "),
-                        );
+                        ));
                     }
                     if let Some(text) = question.text.as_deref() {
-                        answers.push(text.to_owned());
+                        answers.push(("text", text.to_owned()));
                     }
                     if let Some(custom) = question.custom.as_deref() {
-                        answers.push(
+                        answers.push((
+                            "custom",
                             t!("agent.question.summary.other", value = custom).into_owned(),
-                        );
+                        ));
                     }
                     if let Some(note) = question.note.as_deref() {
-                        answers.push(
+                        answers.push((
+                            "note",
                             t!("agent.question.summary.note", value = note).into_owned(),
-                        );
+                        ));
                     }
                     if question.skipped {
-                        answers.push(t!("agent.question.summary.skipped").into_owned());
+                        answers.push(("skipped", t!("agent.question.summary.skipped").into_owned()));
                     }
-                    for (answer_index, answer) in answers.into_iter().enumerate() {
+                    for (answer_kind, answer) in answers {
                         card = card.child(div().min_w_0().child(styled_plain_text(
                             ElementId::Name(
                                 format!(
-                                    "agent-asked-answer-{tool_id}-{index}-{answer_index}"
+                                    "agent-asked-answer-{tool_id}-{question_key}-{answer_kind}"
                                 )
                                 .into(),
                             ),
