@@ -27,7 +27,7 @@ One XML file is one generation node and one canvas card. Canvas nodes live under
      - `target` is a semantic address without `@{...}`, for example `shot01#last`, `linxiao/default`, or `media:imports/a.mp4#first`. It resolves in the node's canvas scope (same-canvas nodes first, then Global).
      - `<inputs>` is for structured slots. `sequence` is ordering only: it passes no media slot or prompt text, creates no execution dependency, conflicts with no model role rule, and drives storyboard/canvas order. Narrative references stay inline in `<prompt>` instead of being duplicated in `<inputs>`.
      - Models with mutually exclusive role groups (for example MiniMax H3 with separate first/last-frame and reference modes, Seedance 2.5, Google Gemini Omni 1.2) reject `first-frame`/`last-frame` combined with `reference-image`/`reference-video`/`audio-reference` on the same node.
-  4. Required `<prompt>...</prompt>` with semantic `@{...}` references only; never hand-write model-native markers. Escape `&` as `&amp;` and `<` as `&lt;`.
+  4. Required `<prompt>...</prompt>` with semantic `@{...}` references only; never hand-write model-native markers. Escape `&` as `&amp;` and `<` as `&lt;`. The one literal-text exception is the local title-card model: with `<params provider="openflow-local" model="title-card" />`, `<prompt>` is the exact on-screen text and must not contain `@{...}` references.
   5. Optional `<markers>` on `<video-gen>` and `<audio-gen>` only.
      - Point marker: `<marker id="<id>" name="<label>" t="3800ms" />`.
      - Interval marker: `<marker id="<id>" name="<label>" start="500ms" end="2000ms" />`; `start` and `end` are paired and `start < end`.
@@ -65,6 +65,18 @@ Saving a generated result back to an entity is always an explicit user action (S
   </markers>
 </video-gen>
 ```
+
+```xml
+<video-gen id="title-card-01" name="Title card">
+  <params provider="openflow-local" model="title-card" duration="4" layout="center" />
+  <inputs>
+    <ref role="first-frame" target="shot01#last" />
+  </inputs>
+  <prompt>Twenty years earlier</prompt>
+</video-gen>
+```
+
+Local title cards (`openflow-local` / `title-card`) are always available free of charge, use literal `<prompt>` text with no `@{...}` references (the prompt may be empty to draw no text), and accept at most one `first-frame` background image. Their parameter keys keep underscores (`font_size`, `text_color`, `text_style`, `background_color`, `fade_in`, `fade_out`, `text_fade`); `ratio` defaults to the canvas aspect ratio when unset. See [video-prompting · Local title cards](../../video-prompting/SKILL.md#local-title-cards) for all parameter keys, defaults, and examples.
 
 For reference-sheet nodes, use `@{<entity>#desc}` (or `@{<entity>/<variant>#desc}`) in `<prompt>` instead of copying description text. For multi-segment chaining, per-clip opening-role decisions, clean handover frames, image re-anchoring, and `sequence` versus `first-frame` topologies, read [long-video-chaining](../../long-video-chaining/SKILL.md): a previous tail frame is `reference-image` by default and becomes `first-frame` only under its continuous-take, face-inventory and frame-quality conditions, while a composed verified opening still is the normal `first-frame`.
 
