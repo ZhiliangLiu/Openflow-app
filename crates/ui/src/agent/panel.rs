@@ -18,7 +18,7 @@ use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _,
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, FocusRingPlacement, ResolvedMode, TypographyRole};
+use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
 use crate::agent::cards;
 use crate::agent::composer::{Composer, ComposerEvent, PendingMention};
@@ -36,7 +36,7 @@ use crate::agent::transcript::{
     readable_references_question_markdown,
 };
 use crate::assets::{EmptyArtScene, empty_art_path};
-use crate::design::brand::{BrandBackdrop, card_media_radius};
+use crate::design::brand::BrandBackdrop;
 use crate::design::generative_art::art_fallback;
 use crate::design::icon_button::empty_code_block_highlighter;
 use crate::design::icons::{Concept, concept, status};
@@ -69,7 +69,7 @@ actions!(openflow_agent, [NewChat]);
 
 const MESSAGE_IMAGE_CACHE_BYTES: usize = 16_777_216;
 const RETRY_TICK: Duration = Duration::from_secs(1);
-const AGENT_BANNER_ART_SEED: u64 = 0x0f10_2029;
+const AGENT_BRAND_ART_SEED: u64 = 0x0f10_2029;
 
 #[derive(Clone)]
 struct LastMessage {
@@ -656,7 +656,6 @@ fn prepaint_height_recorder<T: 'static>(
 
 const INTERACTIONS_DOCK_MAX_FRACTION: f32 = 0.45;
 const QUESTION_DOCK_GROWN_MAX_FRACTION: f32 = 0.70;
-const INTERACTIONS_DOCK_BOTTOM_PADDING: f32 = 8.;
 const QUESTION_BODY_MIN_HEIGHT: f32 = 160.;
 const QUESTION_COMPACT_MEDIA_MAX_WIDTH: f32 = 420.;
 
@@ -4988,7 +4987,7 @@ impl AgentPanel {
                             div()
                                 .id("agent-header-rename")
                                 .test_support()
-                                .w_full()
+                                .flex_1()
                                 .min_w_0()
                                 .on_action(cx.listener(|panel, _: &Escape, window, cx| {
                                     panel.history.update(cx, |history, cx| {
@@ -5020,11 +5019,22 @@ impl AgentPanel {
                                 ),
                         ),
                         None => row.when_some(name, |row, name| {
+                            let tooltip_title = name.clone();
                             row.child(
-                                typography(div(), TypographyRole::PanelTitle, size, cx)
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(name),
+                                typography(
+                                    div()
+                                        .id("agent-header-title")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(tooltip_title.clone()).build(window, cx)
+                                        }),
+                                    TypographyRole::PanelTitle,
+                                    size,
+                                    cx,
+                                )
+                                .child(name),
                             )
                         }),
                     }),
@@ -5033,7 +5043,7 @@ impl AgentPanel {
                 h_flex()
                     .flex_shrink_0()
                     .items_center()
-                    .gap_1()
+                    .gap(theme.style.space.field_detail_gap)
                     .child(
                         IconButton::new(
                             "agent-new-chat",
@@ -5161,7 +5171,7 @@ impl AgentPanel {
                 - composer_height)
                 .max(Pixels::ZERO),
         );
-        let card_max_height = (max_height - px(INTERACTIONS_DOCK_BOTTOM_PADDING)).max(px(0.));
+        let card_max_height = (max_height - gap).max(Pixels::ZERO);
         let next = self.next_approval().map(|approval| approval.id());
         let selection = self.viewport.read(cx).selection.clone();
         let question_cards = questions
@@ -5231,7 +5241,7 @@ impl AgentPanel {
                 .overflow_y_scroll()
                 .gap(gap)
                 .px(padding)
-                .pb(px(INTERACTIONS_DOCK_BOTTOM_PADDING))
+                .pb(gap)
                 .children(question_cards)
                 .children(approval_cards)
                 .into_any_element(),
@@ -5561,6 +5571,7 @@ impl AgentPanel {
                 !expired,
                 cx,
             )
+            .ghost()
             .label(t!("agent.question.back").into_owned())
             .on_click(move |_, window, cx| {
                 if let Err(error) = panel.update(cx, |panel, cx| {
@@ -5720,15 +5731,15 @@ impl AgentPanel {
                     .w_full()
                     .min_w_0()
                     .items_center()
-                    .gap_2()
+                    .gap(theme.style.space.control_gap)
                     .child(
                         Icon::new(concept(Concept::Assistant))
                             .with_size(Size::Small)
-                            .text_color(theme.colors.accent.text),
+                            .text_color(theme.colors.text.secondary),
                     )
                     .child(
-                        typography(div().min_w_0(), TypographyRole::Control, size, cx)
-                            .truncate()
+                        typography(div().flex_1().min_w_0(), TypographyRole::Caption, size, cx)
+                            .text_color(theme.colors.text.secondary)
                             .child(t!("agent.question.title").into_owned()),
                     ),
             )
@@ -5737,8 +5748,8 @@ impl AgentPanel {
                     render_question_reference_text(
                         ElementId::Name(format!("agent-question-title-{id_text}").into()),
                         &request.title,
-                        TypographyRole::FieldLabel,
-                        theme.colors.text.secondary,
+                        TypographyRole::SectionTitle,
+                        theme.colors.text.primary,
                         Some(selection),
                         core_snapshot,
                         &scope,
@@ -7362,8 +7373,8 @@ fn surface_inset(cx: &App) -> Surface {
 fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
-    let banner_path = empty_art_path(EmptyArtScene::Agent, theme.mode);
-    let banner_radius = card_media_radius(theme);
+    let brand_size = theme.style.space.control_height + theme.style.space.control_gap;
+    let brand_radius = theme.style.radius.md;
     let title = SharedString::from(t!("agent.welcome").into_owned());
     let description = SharedString::from(t!("agent.empty.description").into_owned());
     let suggestions = [
@@ -7371,97 +7382,125 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
         ("agent.empty.suggestion.scene", Concept::Scene),
         ("agent.empty.suggestion.review", Concept::Document),
     ];
-    let banner = div()
-        .w_full()
-        .h(px(124.))
-        .relative()
-        .rounded(theme.style.radius.card)
-        .border_1()
+    let brand_art = div()
+        .flex_shrink_0()
+        .size(brand_size)
+        .rounded(brand_radius)
+        .border(theme.style.border.width)
         .border_color(theme.colors.border.subtle)
         .overflow_hidden()
         .child(
-            img(banner_path)
+            img(empty_art_path(EmptyArtScene::Agent, theme.mode))
                 .object_fit(ObjectFit::Cover)
                 .size_full()
-                .rounded(banner_radius)
+                .rounded(brand_radius)
                 .with_loading(move || {
-                    art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft, banner_radius)
+                    art_fallback(AGENT_BRAND_ART_SEED, ArtTone::Soft, brand_radius)
                 })
                 .with_fallback(move || {
-                    art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft, banner_radius)
+                    art_fallback(AGENT_BRAND_ART_SEED, ArtTone::Soft, brand_radius)
                 })
                 .id("agent-welcome-banner"),
-        )
-        .when_some(banner_scrim(theme), |banner, scrim| {
-            banner.child(
+        );
+    let mut suggestion_rows = Vec::new();
+    for (index, (key, icon)) in suggestions.into_iter().enumerate() {
+        if index > 0 {
+            suggestion_rows.push(
                 div()
-                    .id("agent-welcome-scrim")
-                    .absolute()
-                    .inset_0()
-                    .rounded(banner_radius)
-                    .bg(scrim),
-            )
-        });
-    let body = v_flex()
-        .w_full()
-        .min_w_0()
-        .p(theme.style.space.panel_padding)
-        .gap_3()
-        .child(banner)
-        .child(typography(div(), TypographyRole::SectionTitle, size, cx).child(title))
-        .child(
-            typography(div(), TypographyRole::Body, size, cx)
-                .text_color(theme.colors.text.secondary)
-                .child(description),
-        )
-        .children(suggestions.into_iter().map(|(key, icon)| {
-            let prompt = t!(key).into_owned();
-            let composer = composer.clone();
-            let label = SharedString::from(prompt.clone());
-            Surface::new()
-                .variant(SurfaceVariant::Card)
-                .padding(theme.style.space.control_gap)
-                .interactive(ElementId::Name(format!("agent-suggestion-{key}").into()))
-                .gap_2()
+                    .w_full()
+                    .h(theme.style.border.width)
+                    .bg(theme.border_hairline())
+                    .into_any_element(),
+            );
+        }
+        let prompt = t!(key).into_owned();
+        let composer = composer.clone();
+        let label = SharedString::from(prompt.clone());
+        let tooltip_label = label.clone();
+        suggestion_rows.push(
+            Row::new(ElementId::Name(format!("agent-suggestion-{key}").into()))
+                .leading(
+                    Icon::new(concept(icon))
+                        .with_size(Size::Small)
+                        .text_color(theme.colors.text.secondary),
+                )
+                .trailing(
+                    Icon::new(suggestion_affordance())
+                        .with_size(Size::Small)
+                        .text_color(theme.colors.text.muted),
+                )
                 .on_click(move |_, window, cx| {
                     composer.update(cx, |composer, cx| {
                         composer.insert_text(&prompt, window, cx);
                     });
                 })
                 .child(
+                    typography(
+                        div()
+                            .id(ElementId::Name(
+                                format!("agent-suggestion-label-{key}").into(),
+                            ))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(tooltip_label.clone()).build(window, cx)
+                            }),
+                        TypographyRole::Control,
+                        size,
+                        cx,
+                    )
+                    .child(label),
+                )
+                .into_any_element(),
+        );
+    }
+    let body = v_flex()
+        .w_full()
+        .min_w_0()
+        .p(theme.style.space.panel_padding)
+        .gap(theme.style.space.panel_padding)
+        .child(
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap)
+                .child(
                     h_flex()
                         .w_full()
-                        .gap_2()
+                        .min_w_0()
                         .items_center()
+                        .gap(theme.style.space.control_gap)
+                        .child(brand_art)
                         .child(
-                            Icon::new(concept(icon))
-                                .with_size(Size::Small)
-                                .text_color(theme.colors.text.secondary),
-                        )
-                        .child(
-                            typography(div().flex_1().min_w_0(), TypographyRole::Control, size, cx)
-                                .child(label),
-                        )
-                        .child(
-                            Icon::new(suggestion_affordance())
-                                .with_size(Size::Small)
-                                .text_color(theme.colors.text.muted),
+                            typography(
+                                div().flex_1().min_w_0(),
+                                TypographyRole::SectionTitle,
+                                size,
+                                cx,
+                            )
+                            .child(title),
                         ),
                 )
-                .into_any_element()
-        }));
+                .child(
+                    typography(div(), TypographyRole::Body, size, cx)
+                        .text_color(theme.colors.text.secondary)
+                        .child(description),
+                ),
+        )
+        .child(
+            Surface::new()
+                .variant(SurfaceVariant::Inset)
+                .padding(Pixels::ZERO)
+                .w_full()
+                .min_w_0()
+                .children(suggestion_rows),
+        );
     BrandBackdrop::new().child(body).into_any_element()
 }
 
 fn suggestion_affordance() -> IconName {
     concept(Concept::Expand)
-}
-
-fn banner_scrim(theme: &AppTheme) -> Option<Hsla> {
-    match theme.mode {
-        ResolvedMode::Light => None,
-        ResolvedMode::Dark => Some(theme.colors.surface.scrim),
-    }
 }
 
 fn plan_progress(
@@ -8457,12 +8496,12 @@ mod tests {
     use gpui_kit::{
         AppContext as _, ElementId, SharedString, TestAppContext, VisualTestContext, px,
     };
-    use theme::{AppTheme, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry};
+    use theme::{ThemePreference, ThemeRegistry};
 
     use super::{
         AgentPanel, ApprovalAnswers, ApprovalChoice, QUESTION_FREE_TEXT_FIELD,
         QUESTION_GRID_MIN_WIDTH, QuestionAnswers, QuestionDraft, QueueAction, QueueTarget,
-        TranscriptRow, banner_scrim, error_tone, header_title, option_grid_columns, retry_seconds,
+        TranscriptRow, error_tone, header_title, option_grid_columns, retry_seconds,
         single_line_queue_preview, suggestion_affordance, tick_retry_remaining,
     };
     use crate::agent::history_and_auto::{can_delete, can_fork};
@@ -10760,16 +10799,33 @@ mod tests {
         assert!(suggestion_affordance() == concept(Concept::Expand));
     }
 
-    #[test]
-    fn banner_scrim_uses_the_dark_surface_token_only_in_dark_mode() {
-        let registry = ThemeRegistry::with_builtins();
-        for palette in registry.palettes() {
-            let light =
-                AppTheme::resolve(StyleTheme::Precision, palette, ResolvedMode::Light, None);
-            assert_eq!(banner_scrim(&light), None);
-            let dark = AppTheme::resolve(StyleTheme::Precision, palette, ResolvedMode::Dark, None);
-            assert_eq!(banner_scrim(&dark), Some(dark.colors.surface.scrim));
-        }
+    #[gpui_kit::test]
+    fn empty_conversation_suggestions_insert_into_the_composer(cx: &mut TestAppContext) {
+        let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        wait_for_current_session(&runtime, window, &panel);
+        wait_until(&runtime, window, "the empty conversation", |window| {
+            window.update(|_, cx| {
+                matches!(panel.read(cx).transcript.read(cx).rows(), [TranscriptRow::Welcome])
+            })
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.update(|window, cx| {
+            window.click("agent-suggestion-agent.empty.suggestion.script", cx);
+        });
+        let text = window.update(|_, cx| panel.read(cx).composer.read(cx).text(cx));
+        assert!(
+            text.contains("Write the opening shot for the current scene"),
+            "the suggestion fills the composer: {text:?}"
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
     #[gpui_kit::test]
