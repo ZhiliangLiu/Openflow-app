@@ -339,6 +339,10 @@ impl ScriptedTextStep {
 enum ScriptedMediaGeneration {
     Complete(Result<Vec<GeneratedMedia>, ProviderError>),
     Accepted(String),
+    Gated {
+        release: Arc<tokio::sync::Notify>,
+        outcome: Result<Vec<GeneratedMedia>, ProviderError>,
+    },
 }
 
 pub struct ScriptedMediaProvider {
@@ -387,6 +391,18 @@ impl ScriptedMediaProvider {
             .schema
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(schema);
+        self
+    }
+
+    pub fn with_empty_schema(self, model_id: &str, media_type: MediaType) -> Self {
+        let provider_id = self.descriptor.id.clone();
+        let mut schema =
+            providers::ModelParameterSchema::new(provider_id, model_id, "scripted", media_type);
+        schema.allow_unknown_parameters = true;
+        self.schemas
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(model_id.to_owned(), schema);
         self
     }
 
@@ -455,6 +471,17 @@ impl ScriptedMediaProvider {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .push_back(ScriptedMediaGeneration::Accepted(remote_id.into()));
+    }
+
+    pub fn push_gated_generation(
+        &self,
+        release: Arc<tokio::sync::Notify>,
+        outcome: Result<Vec<GeneratedMedia>, ProviderError>,
+    ) {
+        self.generations
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push_back(ScriptedMediaGeneration::Gated { release, outcome });
     }
 
     pub fn set_resume_pending(&self, pending: bool) {
@@ -560,6 +587,10 @@ impl MediaProviderPlugin for ScriptedMediaProvider {
                 }
                 ScriptedMediaGeneration::Accepted(remote_id) => {
                     Ok(MediaSubmission::Accepted(ProviderTaskData::new(remote_id)))
+                }
+                ScriptedMediaGeneration::Gated { release, outcome } => {
+                    release.notified().await;
+                    outcome.map(MediaSubmission::Complete)
                 }
             }
         })

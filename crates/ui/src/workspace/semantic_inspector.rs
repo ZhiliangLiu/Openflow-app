@@ -182,7 +182,7 @@ struct SceneCardSelection {
     src: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct MediaGenerationSource {
     provider: Option<String>,
     model: Option<String>,
@@ -910,6 +910,7 @@ impl SemanticInspector {
                 }
                 crate::state::AppStateEvent::TasksUpdated => {
                     this.sync_generation_ticker(cx);
+                    this.refresh_selected_media_generation(cx);
                     cx.notify();
                 }
                 crate::state::AppStateEvent::ProjectsListChanged
@@ -1623,14 +1624,10 @@ impl SemanticInspector {
     }
 
     fn refresh_media_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_selected_media_generation(cx);
         let Some(CanvasCardSelection::Media(card)) = &mut self.canvas_card else {
             return;
         };
-        let app_state = self.app_state.clone();
-        card.generation = card
-            .workspace_path
-            .as_ref()
-            .and_then(|path| generation_source_for_media(app_state.read(cx), path));
         let Some(path) = card.workspace_path.clone() else {
             cx.notify();
             return;
@@ -1638,6 +1635,20 @@ impl SemanticInspector {
         let cached = card.details.clone();
         self.load_media_details(path, cached, window, cx);
         cx.notify();
+    }
+
+    fn refresh_selected_media_generation(&mut self, cx: &mut Context<Self>) {
+        let Some(CanvasCardSelection::Media(card)) = &mut self.canvas_card else {
+            return;
+        };
+        let Some(path) = card.workspace_path.as_ref() else {
+            return;
+        };
+        let next = generation_source_for_media(self.app_state.read(cx), path);
+        if card.generation != next {
+            card.generation = next;
+            cx.notify();
+        }
     }
 
     fn load_media_details(
@@ -2875,7 +2886,7 @@ impl SemanticInspector {
         let Ok(node_id) = SymbolId::parse(&node_address) else {
             return;
         };
-        let node_key = self.app_state.read(cx).node_key(&node_id);
+        let node_key = self.generation_node_key(&node_id, cx);
         if snapshot.core().output_media_in(&node_key).is_none() {
             return;
         }
@@ -5317,7 +5328,7 @@ impl SemanticInspector {
         let Some(row) = self.selected_row(cx) else {
             return;
         };
-        let symbol = self.app_state.read(cx).node_key(row.root());
+        let symbol = app::NodeKey::new(row.scope().clone(), row.root().clone());
         let cascade_delete = self
             .app_state
             .read(cx)
@@ -9766,7 +9777,7 @@ impl SemanticInspector {
         if old_role == new_role && canonical_target(&old_target) == canonical_target(&new_target) {
             return;
         }
-        let node = self.app_state.read(cx).node_key(&node);
+        let node = self.generation_node_key(&node, cx);
         let handle = self.app_state.read(cx).handle().clone();
         self.saving = true;
         self.inputs_error = None;
@@ -9829,7 +9840,7 @@ impl SemanticInspector {
         let Some(node) = self.generation_node_id() else {
             return;
         };
-        let node = self.app_state.read(cx).node_key(&node);
+        let node = self.generation_node_key(&node, cx);
         let mut unique_targets: Vec<String> = Vec::with_capacity(targets.len());
         for target in targets {
             let canonical = canonical_target(&target);
@@ -9891,7 +9902,7 @@ impl SemanticInspector {
         let Some(node) = self.generation_node_id() else {
             return;
         };
-        let node = self.app_state.read(cx).node_key(&node);
+        let node = self.generation_node_key(&node, cx);
         let base = target_base_address(&target);
         self.close_inputs_frame_editor(&base);
         let handle = self.app_state.read(cx).handle().clone();
@@ -10162,7 +10173,7 @@ impl SemanticInspector {
             self._generation_param_subscriptions.clear();
             self.incompatible_params.clear();
         }
-        let node_key = self.app_state.read(cx).node_key(&node);
+        let node_key = self.generation_node_key(&node, cx);
         let handle = self.app_state.read(cx).handle().clone();
         self.generation_schema_loading = true;
         self.generation_schema_error = None;
@@ -10544,7 +10555,7 @@ impl SemanticInspector {
             return;
         };
         let node_address = self.generation_node.clone();
-        let node_key = self.app_state.read(cx).node_key(&node);
+        let node_key = self.generation_node_key(&node, cx);
         let handle = self.app_state.read(cx).handle().clone();
         self.generation_schema = None;
         self.generation_schema_error = None;
@@ -10811,7 +10822,7 @@ impl SemanticInspector {
     ) -> Option<PendingGenerationRecipeSave> {
         let current = self.generation_recipe.clone()?;
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned()?;
-        let node_key = self.app_state.read(cx).node_key(node);
+        let node_key = self.generation_node_key(node, cx);
         let row = snapshot
             .core()
             .row_in_scope(node_key.scope(), node_key.id().as_str())?;
@@ -10982,7 +10993,7 @@ impl SemanticInspector {
         cx: &mut Context<Self>,
     ) {
         let handle = self.app_state.read(cx).handle().clone();
-        let node_key = self.app_state.read(cx).node_key(&node);
+        let node_key = self.generation_node_key(&node, cx);
         cx.spawn_in(window, async move |this, cx| {
             let quote = crate::state::runtime::run_task(handle.plan_semantic_node(node_key.clone()))
                 .await
@@ -11305,6 +11316,21 @@ impl SemanticInspector {
             .and_then(|node| app::SymbolId::parse(node).ok())
     }
 
+    fn generation_node_key(&self, node: &app::SymbolId, cx: &App) -> app::NodeKey {
+        if let Some(state) = self.scratch_generation.as_ref()
+            && state.node_key.id() == node
+        {
+            return state.node_key.clone();
+        }
+        if let Some(row) = self.selected_row(cx)
+            && row.root() == node
+            && row.category() == app::SymbolCategory::GenerationNode
+        {
+            return app::NodeKey::new(row.scope().clone(), node.clone());
+        }
+        self.app_state.read(cx).node_key(node)
+    }
+
     fn generation_recipe_dirty(&self, cx: &App) -> bool {
         let Some(recipe) = self.generation_recipe.as_ref() else {
             return false;
@@ -11404,7 +11430,7 @@ impl SemanticInspector {
             cx.notify();
             return;
         };
-        let node_key = self.app_state.read(cx).node_key(&node);
+        let node_key = self.generation_node_key(&node, cx);
         let Some(row) = snapshot
             .core()
             .row_in_scope(node_key.scope(), node_key.id().as_str())
@@ -11493,7 +11519,7 @@ impl SemanticInspector {
         let Ok(node) = app::SymbolId::parse(&node_address) else {
             return;
         };
-        let node_key = self.app_state.read(cx).node_key(&node);
+        let node_key = self.generation_node_key(&node, cx);
         let project_id = self
             .app_state
             .read(cx)
@@ -11656,7 +11682,7 @@ impl SemanticInspector {
             return selected;
         }
         self.generation_node_id()
-            .map(|node| self.app_state.read(cx).node_scope(&node))
+            .map(|node| self.generation_node_key(&node, cx).scope().clone())
             .unwrap_or(app::SymbolScope::Global)
     }
 

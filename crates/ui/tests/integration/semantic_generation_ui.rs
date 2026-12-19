@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,15 +14,21 @@ use app::{
     ProviderDescriptor, ProviderModel, ProviderModelType, SemanticCanvasEdit, NodeKey, SymbolId,
     SymbolScope, TextProviderChange, ViewPatch, WorkspacePath,
 };
+use gpui_kit::base::h_flex;
+use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, TestAppContext, px, size};
+use gpui_kit::{
+    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+    TestAppContext, Window, div, px, size,
+};
 use theme::{ThemePreference, ThemeRegistry};
 
 use ui::canvas::candidate_strip::{
     CandidateStrip, CandidateStripPhase, candidate_cost, remaining_days,
 };
 use ui::canvas::nodes::semantic::{
-    ProjectionPurpose, SemanticCanvasActions, SemanticCardStatus, project_semantic_canvas,
+    ProjectionPurpose, SemanticCanvasActions, SemanticCanvasPanel, SemanticCardStatus,
+    project_semantic_canvas,
 };
 use ui::canvas::run_bar::{RunBar, RunBarPhase, RunBarReason};
 use ui::state::{AppState, UiPreferences};
@@ -105,6 +113,43 @@ fn app_state(handle: &AppHandle, cx: &mut TestAppContext) -> Entity<AppState> {
 }
 
 const WAIT_DEADLINE: Duration = Duration::from_secs(120);
+
+struct InspectorCanvasHost {
+    inspector: Entity<SemanticInspector>,
+    canvas: Entity<SemanticCanvasPanel>,
+}
+
+impl Render for InspectorCanvasHost {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .size_full()
+            .child(
+                div()
+                    .w(px(420.))
+                    .h_full()
+                    .min_w_0()
+                    .child(self.inspector.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .min_w_0()
+                    .child(self.canvas.clone()),
+            )
+    }
+}
+
+fn visible_texts(window: &mut gpui_kit::VisualTestContext) -> Vec<String> {
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        texts(window)
+            .into_iter()
+            .filter(|text| text.visible())
+            .map(|text| text.text().to_owned())
+            .collect()
+    })
+}
 
 fn wait_until(
     runtime: &tokio::runtime::Runtime,
@@ -1321,5 +1366,259 @@ fn unconfirmed_generation_cancellation_surfaces_result_unknown(cx: &mut TestAppC
     assert_eq!(provider.resume_calls(), 1);
     assert_eq!(provider.cancel_calls(), 1);
     assert!(!provider.cancel_context_was_cancelled());
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn inspector_generation_runs_with_elapsed_and_shows_result_without_reselection(
+    cx: &mut TestAppContext,
+) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    let mut descriptor = ProviderDescriptor::new("studio", "Studio", "1.0.0");
+    descriptor.requires_secret = false;
+    descriptor.models = vec![ProviderModel::new(
+        "video-preview",
+        "Video Preview",
+        ProviderModelType::Video,
+    )];
+    let provider = Arc::new(
+        ScriptedMediaProvider::new(descriptor).with_empty_schema("video-preview", MediaType::Video),
+    );
+    let release = Arc::new(tokio::sync::Notify::new());
+    provider.push_gated_generation(
+        release.clone(),
+        Ok(vec![GeneratedMedia::new(
+            0,
+            MediaType::Video,
+            MediaSource::Bytes(b"scripted-video".to_vec()),
+            "video/mp4",
+        )]),
+    );
+    harness.install_media_provider(provider.clone());
+    write_file(
+        &handle,
+        &runtime,
+        "canvases/main/nodes/clip.xml",
+        r#"<video-gen id="clip" name="Clip">
+  <params provider="studio" model="video-preview" />
+  <prompt>animate a doorway</prompt>
+</video-gen>
+"#,
+    );
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let canvas_path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
+    let view = runtime
+        .block_on(handle.open_semantic_canvas(&canvas_path))
+        .expect("canvas view");
+    let state = app_state(&handle, cx);
+    cx.update(|cx| {
+        state.update(cx, |state, _| {
+            state.set_active_canvas(Some(canvas_path.clone()));
+        });
+    });
+    let inspector_slot = Rc::new(RefCell::new(None));
+    let canvas_slot = Rc::new(RefCell::new(None));
+    let inspector_output = inspector_slot.clone();
+    let canvas_output = canvas_slot.clone();
+    let state_for_view = state.clone();
+    let (_host, window) = cx.add_window_view(move |window, cx| {
+        let inspector = cx.new(|cx| SemanticInspector::new(state_for_view.clone(), window, cx));
+        let canvas =
+            cx.new(|cx| SemanticCanvasPanel::from_view(state_for_view.clone(), view.clone(), cx));
+        *inspector_output.borrow_mut() = Some(inspector.clone());
+        *canvas_output.borrow_mut() = Some(canvas.clone());
+        InspectorCanvasHost { inspector, canvas }
+    });
+    let inspector = inspector_slot.borrow_mut().take().expect("inspector view");
+    let canvas = canvas_slot.borrow_mut().take().expect("canvas view");
+    window.simulate_resize(size(px(1440.), px(1200.)));
+    window.update(|window, cx| {
+        window.activate_window();
+        canvas.update(cx, |canvas, cx| {
+            canvas.focus_node_on_layout(&NodeId::parse("clip").expect("node id"), cx);
+        });
+        inspector.update(cx, |inspector, cx| inspector.select("clip", window, cx));
+    });
+    wait_until(&runtime, window, "video generation schema", |window| {
+        window.update(|_, cx| {
+            inspector
+                .read(cx)
+                .generation_schema()
+                .is_some_and(|schema| schema.model() == "video-preview")
+                && !inspector.read(cx).is_saving()
+                && canvas.read(cx).candidate_strip().is_some()
+        })
+    });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.click("generation-generate", cx);
+    });
+    let node = SymbolId::parse("clip").expect("node");
+    wait_until(&runtime, window, "generation running", |window| {
+        window.update(|_, cx| {
+            provider.recorded_requests().len() == 1
+                && state
+                    .read(cx)
+                    .active_generation_task(&node)
+                    .is_some_and(|task| matches!(task.state(), app::TaskState::Running))
+        })
+    });
+    let strip = window.update(|_, cx| {
+        canvas
+            .read(cx)
+            .candidate_strip()
+            .cloned()
+            .expect("candidate strip")
+    });
+    let media_running = ui::i18n::localize_key("media.generation.running");
+    let inspector_running = ui::i18n::localize_key("workspace.inspector.generation.running");
+    let media_queued = ui::i18n::localize_key("media.generation.queued");
+    let inspector_queued = ui::i18n::localize_key("workspace.inspector.generation.queued");
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+    });
+    window.run_until_parked();
+    window
+        .background_executor
+        .advance_clock(Duration::from_secs(1));
+    window.run_until_parked();
+    let before_elapsed = window.update(|_, cx| {
+        state
+            .read(cx)
+            .active_generation_task(&node)
+            .expect("active task")
+            .elapsed(cx.background_executor().now())
+    });
+    let before_label = ui::format::elapsed(before_elapsed);
+    let before_texts = visible_texts(window);
+    assert!(before_texts.iter().any(|text| text.contains(&media_running)));
+    assert!(before_texts.iter().any(|text| text.contains(&inspector_running)));
+    assert!(
+        before_texts
+            .iter()
+            .all(|text| !text.contains(&media_queued) && !text.contains(&inspector_queued)),
+        "{before_texts:?}"
+    );
+    assert!(
+        before_texts
+            .iter()
+            .filter(|text| text.contains(&before_label))
+            .count()
+            >= 2,
+        "{before_texts:?}"
+    );
+    window
+        .background_executor
+        .advance_clock(Duration::from_secs(1));
+    window.run_until_parked();
+    let after_elapsed = window.update(|_, cx| {
+        state
+            .read(cx)
+            .active_generation_task(&node)
+            .expect("active task")
+            .elapsed(cx.background_executor().now())
+    });
+    let after_label = ui::format::elapsed(after_elapsed);
+    assert_ne!(before_label, after_label);
+    let after_texts = visible_texts(window);
+    assert!(
+        after_texts.iter().any(|text| text.contains(&after_label)),
+        "{after_texts:?}"
+    );
+    release.notify_one();
+    wait_until(&runtime, window, "generation finished", |window| {
+        window.update(|_, cx| {
+            provider.recorded_requests().len() == 1
+                && state.read(cx).active_generation_task(&node).is_none()
+                && !state.read(cx).node_is_generating(&node)
+                && strip.read(cx).candidates().len() == 1
+                && strip.read(cx).phase() == CandidateStripPhase::AwaitingChoice
+        })
+    });
+    window.update(|window, cx| {
+        strip.update(cx, |strip, cx| strip.adopt_selected(window, cx));
+    });
+    wait_until(&runtime, window, "adopted output appears", |window| {
+        window.update(|_, cx| {
+            let snapshot_has_output = state.read(cx).semantic_snapshot().is_some_and(|snapshot| {
+                snapshot.core().output_media_in(&canvas_node("clip")).is_some()
+            });
+            let card_has_output = canvas
+                .read(cx)
+                .projection()
+                .cards()
+                .iter()
+                .any(|card| card.id().as_str() == "clip" && card.output().is_some());
+            snapshot_has_output && card_has_output
+        })
+    });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(window.try_find("semantic-generation-output").is_some());
+        let card = canvas
+            .read(cx)
+            .projection()
+            .cards()
+            .iter()
+            .find(|card| card.id().as_str() == "clip")
+            .cloned()
+            .expect("canvas card");
+        assert!(
+            card.output().is_some(),
+            "the canvas card should carry the adopted output"
+        );
+    });
+    let finished_texts = visible_texts(window);
+    assert!(
+        finished_texts.iter().all(|text| {
+            !text.contains(&media_running)
+                && !text.contains(&inspector_running)
+                && !text.contains(&media_queued)
+                && !text.contains(&inspector_queued)
+        }),
+        "{finished_texts:?}"
+    );
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn a_missing_tracked_generation_task_clears_when_tasks_update(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    let _provider = install_image_provider(&harness, 1);
+    write_file(&handle, &runtime, "canvases/main/nodes/shot01.xml", IMAGE_NODE);
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let node = SymbolId::parse("shot01").expect("node");
+    let missing_task = app::TaskId::new();
+    cx.update(|cx| {
+        state.update(cx, |state, cx| {
+            state.register_generation_task(node.clone(), missing_task, cx);
+        });
+    });
+    assert!(cx.update(|cx| state.read(cx).node_is_generating(&node)));
+    let task = handle
+        .plan_semantic_node(canvas_node("shot01"))
+        .expect("plan task");
+    assert!(runtime.block_on(task.result()).is_ok());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        if cx.update(|cx| !state.read(cx).node_is_generating(&node)) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "missing tracked task was not pruned");
+        pump(&runtime);
+    }
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
