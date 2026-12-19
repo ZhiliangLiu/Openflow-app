@@ -11,7 +11,7 @@ metadata:
 
 ## Rule sources
 
-The format rules have one owner each. Read the matching file before writing and do not keep a second summary in this skill:
+The format rules have one owner each. Read the matching workflow-owned file before writing (load `workflow` with its relative `reference`, for example `references/methods/formatRules/seedance.md`) and do not keep a second summary in this skill:
 
 | Model | Rule file | Covers |
 |---|---|---|
@@ -20,15 +20,44 @@ The format rules have one owner each. Read the matching file before writing and 
 
 Use one format per film; read the matching rule file before writing. The [H3 conversion table](../workflow/references/methods/formatRules/minimaxH3.md#1-when-to-choose-h3) covers what a switch loses.
 
+## Writing a prompt for a dependent shot
+
+Prompt syntax is the last step. Do the few reads and visual checks the shot actually depends on, then write the sealed prompt:
+
+1. **Recover the story the shot depends on.** For a dependent shot, find the prior story, the current and next beats, and the last relevant appearance even when it is nonadjacent. Use `getCanvas` to see same-canvas nodes, `semantic_query` to find IDs for the script, storyboard, entities, and nodes, and `read` to open the relevant files. Example: `shot12` shows Alice unlocking a drawer; `getCanvas` lists an intervening cafe-window B-roll insert `shot11`, but `semantic_query` and `read` lead back to an earlier `shot08` where Alice slipped the key into her coat pocket. The last relevant appearance is `shot08`, not the adjacent B-roll, so `shot12` opens with her right hand already in her coat pocket. When persistent or temporary states, flashbacks, or approved changes affect the shot, use the `narrative-continuity` skill; route through it for S4–S5 drafting too, not only at final review.
+2. **Inspect the actual visual state.** Look at selected frames from one or more relevant adopted clips plus the actual adopted opening still for this shot with `view_reference`, as described in the `video-analysis` skill. Reuse labelled images already current in context and request only missing, stale, or ambiguous frames; never claim visual inspection from text or metadata. Match what is visible: contacts and grip, direction and velocity of motion, camera framing/axis/move, gaze and emotion, and the ending state that the next shot or continuation must assume.
+3. **Reconcile intent with actual footage.** Write from a valid realized state; if adopted footage differs from the storyboard, record the actual-versus-intent conflict and decide with the user whether to match the actual state or repair it with approved compute. Do not auto-adopt a clear identity drift, extra prop, or plot mistake as canon; flag it and choose a clean handover frame or approved repair per the `shot-continuity` and `narrative-continuity` skills.
+4. **Write the sealed prompt in the active format.** Restate the needed state, action, contacts, camera, light, and sound; never point at documents or document sections, and never use "continue from previous clip" or "same as above". Follow the matching format file for block or key order, limits, and fixed sentences.
+
+Mechanical edits — a typo, spacing, label, or reordering a required block without changing content — skip story recovery and frame inspection. Any change to state, action, contact, camera, or shot meaning does the reads above.
+
+Prompt-only edits and prompt-help proposals change only prompt text: they never rewrite the storyboard, create a new node, generate media, or retry a generation. Saving a node, generating, and retrying remain separate actions under explicit compute authorization.
+
 ## Source versus compiled examples
 
-Inside a generation node XML file under `canvases/<canvas>/nodes/<id>.xml`, write semantic `@{...}` references in `<prompt>`, and write plain **unbraced** semantic addresses in `<inputs>` `target` attributes (for example `<ref role="first-frame" target="shot01#t=4.2s" />`). Never put `@{...}` braces inside a `<inputs>` target, and never hand-write model-native markers such as Seedance `{{ref N}}` or MiniMax H3 `<Picture N>` / `<Video N>` / `<Audio N>` in the XML source. The protocol owns exact target syntax; load `read_skill reference-binding` when choosing references, selectors, and input roles for a prompt.
+Inside a generation node XML file under `canvases/<canvas>/nodes/<id>.xml`, write semantic `@{...}` references in `<prompt>`, and write plain **unbraced** semantic addresses in `<inputs>` `target` attributes (for example `<ref role="first-frame" target="shot01#t=4.2s" />`). Never put `@{...}` braces inside a `<inputs>` target, and never hand-write model-native markers such as Seedance `{{ref N}}` or MiniMax H3 `<Picture N>` / `<Video N>` / `<Audio N>` in the XML source. The protocol owns exact target syntax; use the `reference-binding` skill when choosing references, selectors, and input roles for a prompt.
 
 The compiler translates source `@{...}` references automatically: Seedance `{{ref N}}`, MiniMax H3 `<Picture N>` / `<Video N>` / `<Audio N>`, Qwen Image 2.1 `<imageN>`, Kling `<<<image_N>>>`, Google Nano Banana `Image N`, and clean semantic text for Google Gemini Omni / Veo. **The worked prompts below are compiled model-facing examples, not XML source.** Do not copy their native markers or compiled prose back into XML source. Preview Compilation in the Inspector shows the exact translated prompt.
 
-Image, video, and audio generation prompts never reference documents or document sections; write the needed script or storyboard content directly into the prompt. Document references belong in text generation nodes only. For sentence-level wording, constants, and positive phrasing use the workflow method `promptWriting` (`workflow` reference `references/methods/promptWriting.md`). For previous-clip handover and continuity, load `read_skill shot-continuity` or `read_skill video-analysis` conditionally; for reviewing generated frames against intended facts use `read_skill visual-review`. These are direct conditional pointers, not prerequisites for using this skill.
+Image, video, and audio generation prompts never reference documents or document sections; write the needed script or storyboard content directly into the prompt. Document references belong in text generation nodes only. For sentence-level wording, constants, and positive phrasing use the workflow method `promptWriting` (`workflow` reference `references/methods/promptWriting.md`). For previous-clip handover and continuity, use the `shot-continuity` or `video-analysis` skill when that dimension is in scope; for reviewing generated frames against intended facts use the `visual-review` skill. These are direct conditional pointers, not prerequisites for using this skill.
 
 For continuous shots over 15s or multi-segment long takes, read [long-video-chaining](../long-video-chaining/SKILL.md) for handover frames, FL2V vs R2V physics, and `sequence` vs `first-frame` wiring.
+
+## Source example (XML, not compiled)
+
+Illustrative `shot07` source showing semantic references in `<prompt>`, an unbraced target in `<inputs>`, and name-only entity references that bind no media so the only structured input is `first-frame`. It is a syntax example; follow the active format's full block order for a real prompt.
+
+```xml
+<video-gen id="shot07" name="Cup handover">
+  <params provider="studio" model="video-preview" duration="4" aspect-ratio="16:9" />
+  <inputs>
+    <ref role="first-frame" target="keyframe07" />
+  </inputs>
+  <prompt>Fixed medium two-shot at a cafe table: @{alice/winter#name} is screen left with her right hand gripping the handle of one upright cup; @{bob#name} is screen right with his left palm flat under the base; both gaze at the cup; overcast daylight from frame left. 0.0–1.2 s Bob's left palm presses under the base while Alice's right fingers stay on the handle. 1.2–2.8 s Bob's left forearm takes a share of the weight with both hands still supporting the cup. 2.8–3.6 s Bob's left hand takes full weight as Alice's fingers open and clear the handle. 3.6–3.84 s Alice withdraws her right hand back toward herself on screen left; both keep looking at the cup; the camera stays fixed.</prompt>
+</video-gen>
+```
+
+Preview Compilation renders the model-native version; never copy native markers back into XML source.
 
 ## Worked example: one shot in both formats (compiled output)
 
@@ -96,4 +125,4 @@ N/A
 1. Save the complete prompt in its semantic file — `canvases/<canvas>/nodes/<id>.xml` for a generation recipe, or `docs/<id>.md` when the prompt is a standalone document. Writing the node XML creates its generation card on the canvas; add a `note` with the same text in `data.text` via `addCanvasNode` only when a readable canvas card is needed. The semantic file stays the source of truth.
 2. Run the self-check owned by the chosen format and report it line by line with a basis: [Seedance self-check](../workflow/references/methods/formatRules/seedance.md#13-pre-handover-self-check) and [H3 self-check](../workflow/references/methods/formatRules/minimaxH3.md#11-pre-handoff-self-check). Write "unchecked" for anything not verified; never write a vague "all passed".
 3. Confirm the delivered prompt still follows the rule file's block or key order, reference numbering, duration limits and fixed sentences, and that no analysis, revision notes or self-check lines leaked into the prompt body.
-4. This prompt self-check is not a visual review of generated media: after an authorized generation run, inspect actual frames with `read_skill visual-review`, record what passed or failed, and never claim visual inspection from the prompt or metadata.
+4. This prompt self-check is not a visual review of generated media: after an authorized generation run, inspect actual frames with the `visual-review` skill, record what passed or failed, and never claim visual inspection from the prompt or metadata.

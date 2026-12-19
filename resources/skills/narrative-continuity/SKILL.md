@@ -18,7 +18,7 @@ Use before drafting a script scene, shot table, storyboard, bridge prompt, or an
 1. Read the relevant **script** and **storyboard** sections, including the neighboring shots and scenes.
 2. Read **previous events**: scene summaries, production notes, the approved-change record, and the last shot or scene where each relevant character or prop appeared, even when that appearance is nonadjacent.
 3. Read the **current and next beats**: what this shot must establish or change, what it ends on, and what the next shot assumes. Do not draft from the previous line alone.
-4. Inspect **actual adopted evidence** when it exists: use `view_reference` on adopted opening stills and previous clip frames instead of assuming the script was realized. Pass `canvas` for local nodes, use 1–8 unbraced addresses, and sample adaptively as described in video-analysis. If a file is missing, stale, omitted from the result, or unopened, mark it unverified. Viewing is read-only and separate from binding media to generation; it creates no persistent cache, new protocol, UI control, or generation authority, and never claim visual inspection from text or metadata.
+4. Inspect **actual adopted evidence** when it exists: use `view_reference` on adopted opening stills and previous clip frames instead of assuming the script was realized. Pass `canvas` for local nodes and 1–8 unbraced addresses; use percentages before timing is known and sample adaptively as described in the `video-analysis` skill. Reuse labelled images already current in context and request only missing, stale, or ambiguous frames. If a file is missing, stale, omitted from the result, or unopened, mark it unverified. Viewing is read-only and separate from binding media to generation; never claim visual inspection from text or metadata.
 5. If source content changed or was compacted, re-read the current semantic file. Keep unknowns unknown; record each fact as script/storyboard fact, proposal, actual adopted footage, approved change, or unknown. A character believing something does not make it true; rumors and lies stay beliefs.
 
 ## State ledger
@@ -41,29 +41,30 @@ Record only states that affect the current and next shots.
 
 Script, storyboard, and plan are intent; adopted footage is what the audience actually saw. When they conflict:
 
-1. State the conflict with evidence: the planned fact versus the actual sampled frame, including source address and frame index/time when returned, plus any sampling uncertainty.
-2. For later shots, treat the observed adopted state as the current on-screen state unless the user chooses a repair. Never narrate an intended but unseen beat as having happened.
-3. Decide explicitly: either match the actual state in the next shot and update the storyboard or shot notes, or repair the earlier clip or re-anchor the handover after separate compute approval. Record which path was chosen; an extra repair or retry never inherits authorization.
+1. State the conflict with evidence: the planned fact versus the actual sampled frame, including source address and frame index/time when returned, plus any sampling uncertainty. Remember the sampled ending is the last clearly inspected sample, not proof of the true final frame.
+2. Distinguish an ordinary realized variation (a different but valid pose, timing, contact, or blocking) from a clear generation error such as drifted or swapped identity, an extra or missing prop, or a wrong plot event. For a valid variation, treat the observed adopted state as the current on-screen state unless the user chooses a repair, and never narrate an intended but unseen beat as having happened. Do not auto-adopt a clear identity drift or plot mistake as story truth; flag it as a defect and choose a clean handover or approved repair.
+3. Decide explicitly: either match the actual valid state in the next shot and update the storyboard or shot notes, or repair the earlier clip or re-anchor the handover after separate compute approval. Record which path was chosen; an extra repair or retry never inherits authorization. If a handover frame is taken earlier than the outgoing clip's end, trim the outgoing clip at that handover or state the intentional overlap so the next shot does not jump backward.
 4. If inspection is incomplete because frames are sparse, blurred, or occluded, mark the state provisional. Do not build a new shot on an uncertain frame without closer sampling or user confirmation.
 
 ## Example
 
-Fictional canvas `episode01`, cafe cup handover. Earlier state: Alice (`alice/winter`, screen left) holds the single upright cup by its handle with her right hand; Bob (screen right) supports the base with his left, and they share weight before release. The storyboard planned `shot08` to open with both hands still supporting.
+Fictional canvas `episode01`, cafe cup handover. Earlier state: Alice (`alice/winter`, screen left) holds the single upright cup by its handle with her right hand; Bob (screen right) supports the base with his left palm. The opening is shared contact in a fixed medium two-shot with both hands by the cafe table, both gaze at the cup, and overcast daylight from frame left; they share weight before release. The storyboard planned `shot08` to open with both hands still supporting.
 
-Inspecting adopted `shot07` with `view_reference({"canvas":"episode01","references":["shot07#at=70%","shot07#at=90%"]})`, then closer samples at the release boundary, shows Alice's right fingers already opened and withdrawn by the sampled ending near 90%, while Bob's left palm carries the upright cup. Ledger entry: actual `shot07` ending leaves Bob as sole support with Alice's right hand withdrawn; planned "both hands support in `shot08`" conflicts with the footage.
+Inspecting adopted `shot07` with `view_reference({"canvas":"episode01","references":["shot07#at=70%","shot07#at=90%","shot07#last"]})`, then closer samples at the release boundary, illustrates the conflict: the 70% sample shows both hands supporting; the 90% sample shows Alice's right fingers already opened and starting to withdraw back toward herself on screen left while Bob's left palm carries the upright cup; `shot07#last` was requested and returned motion-blurred, so the exact final frame remains unverified. Ledger entry: actual sampled ending (last clearly inspected state, not proven true end) leaves Bob screen right as sole support with Alice's right hand withdrawn at her side on screen left, and both still gaze at the cup; planned "both hands support in `shot08`" conflicts with the footage.
 
-Next pose for `shot08`: open with Bob's left hand supporting the upright cup, Alice's right hand withdrawn at her side, and both gazes still on the cup. If the shared-support beat is required, flag the conflict and repair `shot07` only after compute authorization; do not silently write the intended state into `shot08`.
+Next pose for `shot08`: open the same fixed medium two-shot, same sides and axis, with Bob screen right's left palm supporting the upright cup on the cafe table, Alice screen left's right hand withdrawn at her side, both gazes still on the cup, and overcast daylight from frame left. If the shared-support beat is required, flag the conflict and repair `shot07` only after compute authorization; do not silently write the intended state into `shot08`. If an earlier clean frame than the outgoing clip end is used for the cut, trim `shot07` at that handover or state the intentional overlap so `shot08` does not jump backward.
 
 ## Pitfalls
 
 - Reading only the immediately previous shot or line and missing an earlier, nonadjacent appearance.
 - Treating a stale summary as current after the script or footage changed.
 - Treating script intent as actual footage, or quietly rewriting the plan to hide a mismatch.
+- Auto-adopting a clear identity drift, extra prop, or plot mistake as story truth because it appears in adopted footage.
 - Resetting a persistent injury, garment state, or prop condition because the current beat does not mention it.
 - Leaking present injuries, props, or knowledge into a flashback, or carrying flashback facts back without an approved change.
 - Applying an approved change before its trigger or outside its impact scope.
 - Recording a rumor or a character's belief as story truth.
-- Claiming visual evidence without `view_reference`, or treating sparse frames as certainty.
+- Claiming visual evidence without `view_reference`, equating the sampled ending with the true end, or treating sparse frames as certainty.
 
 ## Checks
 
@@ -72,4 +73,4 @@ Next pose for `shot08`: open with Bob's left hand supporting the upright cup, Al
 - [ ] Source labels separate fact, proposal, viewed footage, approved change, and unknown.
 - [ ] Flashbacks and dreams keep their own state; present state is restored on return.
 - [ ] Approved changes start at their effective point and list affected downstream shots.
-- [ ] Actual adopted opening or ending frames were inspected where available; conflicts with intent are recorded; the next shot matches the actual state or waits for an approved repair.
+- [ ] Actual adopted opening or ending frames were inspected where available, reusing current labelled images and requesting only missing, stale, or ambiguous frames; conflicts with intent are recorded; valid actual state is matched or a clear identity/plot mistake is flagged; the next shot does not rewind unless trimmed or explicitly overlapped.

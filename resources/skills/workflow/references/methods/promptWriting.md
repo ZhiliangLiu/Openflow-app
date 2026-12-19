@@ -2,7 +2,7 @@
 
 Sentence-level rules for any generation prompt in S4 (video, asset images). How blocks are arranged and how tags are written follow the format rules of the model in use and are not covered here.
 
-This method owns sentence-level prose rules: executable verbs, measurable facts, constants, context isolation, positive phrasing, trigger-word swaps, length, and the pre-delivery scan. Model-specific block/key syntax and source-versus-compiled examples live in `read_skill video-prompting` and its format files; the prompt-help editing contract and image reference forms live in `read_skill image-prompting`; choosing references, selectors, and input roles lives in `read_skill reference-binding` and `protocol/mentions`. Load those directly only when that layer is in scope; they are conditional pointers, not recursive prerequisites.
+This method owns sentence-level prose rules: executable verbs, measurable facts, constants, context isolation, positive phrasing, trigger-word swaps, length, and the pre-delivery scan. Model-specific block/key syntax and source-versus-compiled examples live in the `video-prompting` skill and its format files; the prompt-help editing contract and image reference forms live in the `image-prompting` skill; choosing references, selectors, and input roles lives in the `reference-binding` skill and `protocol/mentions`. Load those directly only when that layer is in scope; they are conditional pointers, not recursive prerequisites.
 
 ## 1. Two kinds of material: executable verbs and measurable facts
 
@@ -11,7 +11,7 @@ Put only two kinds of material in a sentence. Adjectives and nested clauses get 
 - **Verbs** use visible ones: stand, face, look, hold, walk, raise, touch, lean, breathe, drip, fall, slide, press, turn, open, close, enter, lean against.
 - **Position and quantity** use checkable units: within 1 meter, left third of the frame, foreground / midground / background, hip height, eye height, 0:03, one step, two people, three visible people.
 - **One action per sentence**; with three actions in one sentence, each comes out half done.
-- **Turn psychology into visible behavior**: "she does not look at him, jaw tight", not "she is angry". When directing performance beats, expressions, gaze, or dialogue reactions, load `read_skill performance-direction` conditionally for the action-to-body mapping and keep the prompt wording observable.
+- **Turn psychology into visible behavior**: "she does not look at him, jaw tight", not "she is angry". When directing performance beats, expressions, gaze, or dialogue reactions, use the `performance-direction` skill for the action-to-body mapping and keep the prompt wording observable.
 - **Each piece of information appears only once**; two facts cancel each other (the character both has their back to the door and faces the door), and the model can only choose one.
 - Do not add "cinematic, atmospheric, premium, blockbuster texture" — it only makes the image muddier. For texture, write specific light, material, and grain.
 
@@ -23,7 +23,7 @@ A constant = text that must be identical character for character across two or m
 
 - **Each constant appears only once within one prompt**; when reused across shots or clips, the copy matches the source exactly.
 - Do not write synonymous variants: mixing "fully matches the reference", "highly faithful", and "consistent with the reference" makes the model resample from new wording each time, and the face changes by the second shot.
-- Write semantic `@{...}` references in the prompt source and let the compiler render model-native markers; never hand-write those markers. `read_skill video-prompting` owns the source-versus-compiled distinction and model syntax, and `read_skill reference-binding` owns reference and input-role selection.
+- Write semantic `@{...}` references in the prompt source and let the compiler render model-native markers; never hand-write those markers. The `video-prompting` skill owns the source-versus-compiled distinction and model syntax, and the `reference-binding` skill owns reference and input-role selection.
 - Style guidance goes into asset image prompts through the Library style entity reference (`@{<style-id>}` or an image-type style variant) ([asset image prompt structure](formatRules/assets.md)); never paste the style text and never use a canvas style card or note. Video prompts do not paste the style, because the style is brought in by the already-fixed reference images, and only the one video with no reference images at all references the style entity at the start.
 - A constant is a function, not a spell: identity can be locked with a fixed lock sentence, or through the role sentence of each reference ("this provides only this face, not the camera position"). Either works; the function cannot be empty.
 
@@ -32,9 +32,9 @@ A constant = text that must be identical character for character across two or m
 The model has no prior context. When a word pointing to earlier text appears in the prompt, it brings in the people, objects, and location of that shot.
 
 - Do not put in the body: **before, again, same as just now, continue, continue from the previous shot, same as above, as previously stated**. To continue, write the required state out in full.
-- Attach only references that appear in this shot; every referenced item must appear in this shot; the same reference appears only once in the list (duplication makes generation refuse to start). Choose selectors and input roles with `read_skill reference-binding` and `protocol/mentions` conditionally.
+- Attach only references that appear in this shot; every referenced item must appear in this shot; the same reference appears only once in the list (duplication makes generation refuse to start). Choose selectors and input roles with the `reference-binding` skill and `protocol/mentions` when that layer is in scope.
 - Scene numbers, episode numbers, script headers, and revision notes stay in the working document and do not enter the body; if annotations are mixed into the body, the model will draw the editorial notes.
-- Write the complete opening state for every clip: at second 0, where everyone is, which way they face, and what is in their hands. When continuing an actual adopted opening image or previous clip, derive that opening state from the inspected actual frame or sampled ending (`read_skill shot-continuity` or `read_skill narrative-continuity` conditionally); this section only covers writing the sealed prompt text.
+- Write the complete opening state for every clip: at second 0, where everyone is, which way they face, and what is in their hands. When continuing an actual adopted opening image or previous clip, derive that opening state from the inspected actual frame or sampled ending (use the `shot-continuity` or `narrative-continuity` skill when that state layer is in scope); this section only covers writing the sealed prompt text.
 
 ## 4. Write positive states
 
@@ -112,5 +112,5 @@ The quality ending is only one line and does not replace the description of came
 - [ ] Every reference appears in this shot, and only once; selectors and input roles follow `protocol/mentions` and reference-binding guidance where in scope
 - [ ] Cuts are written as absolute seconds, with no "then" or "next"
 - [ ] Numbers, positions, and distances can all be checked in the final cut
-- [ ] Model-specific syntax follows the matching `read_skill video-prompting` format rule; XML source uses semantic `@{...}` in `<prompt>` and unbraced addresses in `<inputs>` targets; compiled examples are not copied into source
-- [ ] This text scan is not a visual review of generated media; inspect actual frames with `read_skill visual-review` after an authorized generation
+- [ ] Model-specific syntax follows the matching `video-prompting` format rule; XML source uses semantic `@{...}` in `<prompt>` and unbraced addresses in `<inputs>` targets; compiled examples are not copied into source
+- [ ] This text scan is not a visual review of generated media; inspect actual frames with the `visual-review` skill after an authorized generation

@@ -1,6 +1,6 @@
 # Generation and rework
 
-For S5: set the budget and pass criteria before rolling; when a shot is wrong, decide which layer it belongs to, what to change first, and when to stop. This method owns budget, pass thresholds, the triage ladder, reroll discipline, model-prior workarounds, stop-loss, trigger-word logging, and rule solidification. For inspecting actual generated images or sampled video frames and diagnosing the failing visual dimension, load `read_skill visual-review` directly when that review is in scope; the pointer is conditional and never a recursive prerequisite.
+For S5: set the budget and pass criteria before rolling; when a shot is wrong, decide which layer it belongs to, what to change first, and when to stop. This method owns budget, pass thresholds, the triage ladder, reroll discipline, model-prior workarounds, stop-loss, trigger-word logging, and rule solidification. For inspecting actual generated images or sampled video frames and diagnosing the failing visual dimension, use the `visual-review` skill directly when that review is in scope; the pointer is conditional and never a recursive prerequisite.
 
 Before every generation, ask the user: what to generate, how many images or clips, and what it is meant to confirm. State that it will use compute; include an estimate only when reliable, otherwise say compute usage unknown. Follow the six-item plan and explicit authorization rule in `canvasAndDelivery` (`workflow` reference `references/methods/canvasAndDelivery.md`). An ordinary "continue", silence, a failed attempt, or a form failure is not new authorization for added quantity, a changed plan, or an extra retry.
 
@@ -17,7 +17,7 @@ Write down "how many rolls, what counts as a pass" before rolling, instead of de
 
 Write the allocation of uses before starting: "this shot has a budget of 6 rolls: 3 with the same wording, 2 changing the light direction, 1 changing the camera position". Rolling a hero shot only twice while rolling a transition 8 times is the most common budget misallocation.
 
-**Score each of five items from 1 to 5 by inspecting the actual result with `read_skill visual-review`** — never from prompt text, metadata, or a single still if motion or continuity is in question:
+**Score each of five items from 1 to 5 by inspecting the actual result with the `visual-review` skill** — never from prompt text, metadata, or a single still if motion or continuity is in question:
 
 | Item | 1 point (reject immediately) | 5 points (what a hero shot wants) |
 |---|---|---|
@@ -33,7 +33,22 @@ Reject and pass: any item at 1 means immediate rejection; if face, light, or spa
 
 ## 2. Triage: pin it to a layer first, then climb the ladder
 
-Before changing anything, pin the symptom to one layer: **Identity** (same person, face, costume), **Optics** (viewpoint, distance, lens result), **Light** (source direction, exposure, ratio, highlights), **Motion and physics** (contact, weight, timing, material behavior), **Space and scale** (spatial map, axis, landmarks, counts, size), **Performance** (objective, tactics, listening, reaction timing), **Dialogue and sound** (timbre, lip sync, silence), **Context** (leakage from previous shot, only references in this shot), **Negative** (banning triggers the concept), and **Boundary** (sheet light or framing entering the shot). For evidence-based visual inspection of actual frames and the failing dimension, load `read_skill visual-review`; for the layer's detailed fix guidance, use the matching skill or workflow method conditionally (for example `read_skill motion-design` for contact, `read_skill performance-direction` for reactions, `read_skill shot-continuity` for an adjacent handover).
+Before changing anything, pin the symptom to one layer and check its usual cause first:
+
+| What you see | Layer | Check first |
+|---|---|---|
+| The next shot has a different person or a different face | Identity | Is only one identity reference attached? Does the appearance description compete with the reference image? Is an identity lock written? |
+| The shot slides toward a medium shot, what should be compressed is not compressed, the face deforms | Optics | Does one shot lock one viewpoint? Are viewpoint, distance, and result written? Did you write "shoot the face with an ultra-wide angle"? |
+| The image is flat, the face is brightened, there is no true black | Light | Exposure priority, allowed highlights, contrast ratio, light direction written? |
+| Action floats, props have no weight, it looks like a game engine | Motion and physics | Contact points, weight transfer, in-transit states written? Is the total amount of action beyond the duration? |
+| Space falls apart when the camera moves, axis crossed, teleporting, prop duplicated | Space and scale | Does each scene have one unchanging spatial map? Are the axis, landmark distances, and object counts written? |
+| The face acts while the body rests, dead eyes, extras synchronized | Performance | Are there goals and tactics? Is the reaction earlier than the end of the line? Is there a visible micro-event in each otherwise still stretch? |
+| Dialogue, lip sync, timbre drift across shots | Dialogue and sound | Is the timbre block identical word for word? Do non-speaking characters have still lips written? |
+| A person or object from the previous shot bleeds into this shot, an extra person appears | Context | Does the body contain "before, same as above, continue from the previous shot"? Are only references appearing in this shot attached? |
+| The more you ban, the more it appears | Negative | Does the descriptive body contain "do not X"? Change it to a positive state. |
+| Rim light and studio light from the sheet enter every shot | Boundary between sheet and shot | Does the sheet have rim light or studio light? The sheet only delivers identity, structure, and true color. |
+
+For evidence-based visual inspection of actual frames and the failing dimension, use the `visual-review` skill; for the layer's detailed fix guidance, use the matching skill or workflow method conditionally (for example the `motion-design` skill for contact, the `performance-direction` skill for reactions, the `shot-continuity` skill for an adjacent handover).
 
 Then climb the five steps, **one step per round**:
 
