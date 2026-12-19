@@ -2718,6 +2718,23 @@ fn skill_icon(name: &str) -> Concept {
         "long-video-chaining" => Concept::Group,
         "project-migration" => Concept::Branch,
         "template-authoring" => Concept::Document,
+        "reference-analysis" => Concept::Image,
+        "reference-binding" => Concept::Attachment,
+        "character-design" => Concept::Character,
+        "environment-design" => Concept::Location,
+        "prop-design" => Concept::Prop,
+        "visual-style" => Concept::Style,
+        "spatial-composition" => Concept::Group,
+        "cinematography" => Concept::MediaModels,
+        "lighting-and-color" => Concept::Appearance,
+        "character-blocking" => Concept::Personalization,
+        "first-frame-composition" => Concept::Group,
+        "motion-design" => Concept::Run,
+        "performance-direction" => Concept::Character,
+        "shot-continuity" => Concept::Compare,
+        "visual-review" => Concept::Preview,
+        "narrative-continuity" => Concept::History,
+        "video-analysis" => Concept::Video,
         _ => Concept::Generate,
     }
 }
@@ -3918,6 +3935,31 @@ mod tests {
             replace_path_prefix("other/a.md", "docs", "notes"),
             "other/a.md"
         );
+    }
+
+    #[test]
+    fn standalone_creative_skill_icons_use_existing_concepts() {
+        for name in [
+            "reference-analysis",
+            "reference-binding",
+            "character-design",
+            "environment-design",
+            "prop-design",
+            "visual-style",
+            "spatial-composition",
+            "cinematography",
+            "lighting-and-color",
+            "character-blocking",
+            "first-frame-composition",
+            "motion-design",
+            "performance-direction",
+            "shot-continuity",
+            "visual-review",
+            "narrative-continuity",
+            "video-analysis",
+        ] {
+            assert_ne!(skill_icon(name), Concept::Generate, "{name}");
+        }
     }
 
     #[test]

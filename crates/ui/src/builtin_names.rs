@@ -148,6 +148,74 @@ fn builtin_skill_keys(name: &str) -> Option<(&'static str, &'static str)> {
             "file_tree.skill.long_video_chaining",
             "file_tree.skill.long_video_chaining.description",
         )),
+        "reference-analysis" => Some((
+            "file_tree.skill.reference_analysis",
+            "file_tree.skill.reference_analysis.description",
+        )),
+        "reference-binding" => Some((
+            "file_tree.skill.reference_binding",
+            "file_tree.skill.reference_binding.description",
+        )),
+        "character-design" => Some((
+            "file_tree.skill.character_design",
+            "file_tree.skill.character_design.description",
+        )),
+        "environment-design" => Some((
+            "file_tree.skill.environment_design",
+            "file_tree.skill.environment_design.description",
+        )),
+        "prop-design" => Some((
+            "file_tree.skill.prop_design",
+            "file_tree.skill.prop_design.description",
+        )),
+        "visual-style" => Some((
+            "file_tree.skill.visual_style",
+            "file_tree.skill.visual_style.description",
+        )),
+        "spatial-composition" => Some((
+            "file_tree.skill.spatial_composition",
+            "file_tree.skill.spatial_composition.description",
+        )),
+        "cinematography" => Some((
+            "file_tree.skill.cinematography",
+            "file_tree.skill.cinematography.description",
+        )),
+        "lighting-and-color" => Some((
+            "file_tree.skill.lighting_and_color",
+            "file_tree.skill.lighting_and_color.description",
+        )),
+        "character-blocking" => Some((
+            "file_tree.skill.character_blocking",
+            "file_tree.skill.character_blocking.description",
+        )),
+        "first-frame-composition" => Some((
+            "file_tree.skill.first_frame_composition",
+            "file_tree.skill.first_frame_composition.description",
+        )),
+        "motion-design" => Some((
+            "file_tree.skill.motion_design",
+            "file_tree.skill.motion_design.description",
+        )),
+        "performance-direction" => Some((
+            "file_tree.skill.performance_direction",
+            "file_tree.skill.performance_direction.description",
+        )),
+        "shot-continuity" => Some((
+            "file_tree.skill.shot_continuity",
+            "file_tree.skill.shot_continuity.description",
+        )),
+        "visual-review" => Some((
+            "file_tree.skill.visual_review",
+            "file_tree.skill.visual_review.description",
+        )),
+        "narrative-continuity" => Some((
+            "file_tree.skill.narrative_continuity",
+            "file_tree.skill.narrative_continuity.description",
+        )),
+        "video-analysis" => Some((
+            "file_tree.skill.video_analysis",
+            "file_tree.skill.video_analysis.description",
+        )),
         _ => None,
     }
 }
@@ -304,6 +372,91 @@ mod tests {
             "Long video chaining & continuity",
             "Chain multi-segment long takes with clean handover frames, anti-drift re-anchoring, sequence ordering, and continuity checks.",
         ),
+        (
+            "reference-analysis",
+            "Reference analysis",
+            "Inspect actual reference images, assign visual roles and resolve conflicts.",
+        ),
+        (
+            "reference-binding",
+            "Reference binding",
+            "Choose Openflow references, selectors and input roles for a generation prompt.",
+        ),
+        (
+            "character-design",
+            "Character design",
+            "Describe recognizable faces, body proportions, wardrobe and changing character states.",
+        ),
+        (
+            "environment-design",
+            "Environment design",
+            "Establish locations, landmarks and reusable scene geometry.",
+        ),
+        (
+            "prop-design",
+            "Prop design",
+            "Define prop scale, construction, handling and persistent details.",
+        ),
+        (
+            "visual-style",
+            "Visual style",
+            "Define and preserve art direction across shots and assets.",
+        ),
+        (
+            "spatial-composition",
+            "Spatial composition",
+            "Control relative scale, perspective, depth, occlusion and contact in a frame.",
+        ),
+        (
+            "cinematography",
+            "Cinematography",
+            "Choose camera position, lens, framing, axis and movement.",
+        ),
+        (
+            "lighting-and-color",
+            "Lighting and color",
+            "Unify light sources, shadows, exposure and color across references.",
+        ),
+        (
+            "character-blocking",
+            "Character blocking",
+            "Plan staging, eyelines, reachable paths and interactions between actors.",
+        ),
+        (
+            "first-frame-composition",
+            "First-frame composition",
+            "Combine multiple references into a consistent opening frame ready for action.",
+        ),
+        (
+            "motion-design",
+            "Motion design",
+            "Plan natural action, weight shifts, hand contact and object motion.",
+        ),
+        (
+            "performance-direction",
+            "Performance direction",
+            "Direct expressions, gaze, dialogue reactions and emotional timing.",
+        ),
+        (
+            "shot-continuity",
+            "Shot continuity",
+            "Match adjacent shots, camera motion, pose and handover state.",
+        ),
+        (
+            "visual-review",
+            "Visual review",
+            "Inspect generated images and video frames against intended visual facts and diagnose repairs.",
+        ),
+        (
+            "narrative-continuity",
+            "Narrative continuity",
+            "Recover relevant story events, character and prop states across scenes before drafting shots.",
+        ),
+        (
+            "video-analysis",
+            "Video analysis",
+            "Inspect selected frames from previous clips to infer movement and handover state.",
+        ),
     ];
 
     #[test]
@@ -339,7 +492,7 @@ mod tests {
 
     #[test]
     fn every_built_in_skill_has_a_localized_name_and_description() {
-        assert_eq!(BUILTIN_SKILLS.len(), 14);
+        assert_eq!(BUILTIN_SKILLS.len(), 31);
         let _locale_guard = scope_locale(LocalePreference::En, None);
         for &(name, display_name, description) in BUILTIN_SKILLS {
             assert_eq!(builtin_skill_name(name, ""), display_name);
@@ -372,5 +525,21 @@ mod tests {
         assert_eq!(builtin_skill_name("template-authoring", ""), "创建模板");
         assert_eq!(builtin_skill_name("long-video-chaining", ""), "长视频续接与连贯性");
         assert_eq!(builtin_skill_name("image-prompting", ""), "图像提示词写作");
+        assert_eq!(
+            builtin_skill_name("reference-analysis", ""),
+            "参考图分析"
+        );
+        assert_eq!(
+            builtin_skill_description("video-analysis", ""),
+            "检查既有片段的选定帧，推断动作变化与交接状态。"
+        );
+        assert_eq!(
+            builtin_skill_description("environment-design", ""),
+            "建立地点、地标与可复用的场景布局。"
+        );
+        assert_eq!(
+            builtin_skill_description("narrative-continuity", ""),
+            "梳理前情，确认角色和道具在各场景中的状态。"
+        );
     }
 }

@@ -2129,3 +2129,291 @@ async fn old_tool_outputs_are_pruned_before_compaction() {
     assert!(stored.contains("openflowToolPrune"));
     assert!(stored.contains(tool_id));
 }
+
+#[tokio::test]
+async fn frozen_project_context_labels_images_with_escaped_matching_ids() {
+    let model = Arc::new(ScriptedModel::new(vec![]));
+    let selection = default_selection(providers::Protocol::OpenAiCompletions);
+    let sessions = Arc::new(MemorySessions::new());
+    let attachments = Arc::new(RecordingAttachments::default());
+    let image_id = "cover\"<&";
+    attachments
+        .published
+        .lock()
+        .unwrap()
+        .insert(image_id.to_owned(), vec![1, 2, 3, 4]);
+    let files = Arc::new(MemoryWorkspaceFiles::default());
+    let runtime = build_runtime(
+        model.clone(),
+        Arc::new(FixedResolver {
+            selection: selection.clone(),
+        }),
+        sessions,
+        attachments,
+        files,
+        Vec::new(),
+        None,
+    );
+    let session = runtime.create_session(test_workspace()).await.unwrap();
+    let frozen = FrozenProjectContext::default().with_images(vec![ImageReference {
+        id: image_id.to_owned(),
+        path: "attachments/cover.png".to_owned(),
+        source_path: "cover.png".to_owned(),
+        mime_type: "image/png".to_owned(),
+        bytes: 4,
+        note: None,
+    }]);
+    let SendOutcome::Prepared(run) = runtime
+        .send_with_context(
+            &session,
+            UserMessage::new("inspect"),
+            RunOptions::new(selection),
+            Some(frozen),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run.start().unwrap();
+    assert_eq!(run.completion().await, RunOutcome::Completed);
+
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    let user = requests[0]
+        .messages
+        .iter()
+        .find(|message| {
+            message
+                .blocks
+                .iter()
+                .any(|block| matches!(block, providers::MessageBlock::Image { .. }))
+        })
+        .expect("user message with frozen image");
+    let label = "<image image_id=\"cover&quot;&lt;&amp;\"/>";
+    let label_index = user
+        .blocks
+        .iter()
+        .position(|block| matches!(block, providers::MessageBlock::Text(text) if text.as_str() == label))
+        .expect("escaped image label");
+    assert!(matches!(
+        user.blocks.get(label_index + 1),
+        Some(providers::MessageBlock::Image { .. })
+    ));
+}
+
+fn seeded_image_tool_session(tool_name: &str, offloaded: Option<&str>) -> String {
+    let mut lines = vec![
+        json!({
+            "format": "openflow-session",
+            "version": 1,
+            "id": "11111111-1111-4111-8111-111111111111",
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "cwd": test_workspace().as_str()
+        })
+        .to_string(),
+        json!({
+            "id": "22222222-2222-4222-8222-222222222222",
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "item": {"role": "user", "content": "inspect frames"}
+        })
+        .to_string(),
+        json!({
+            "id": "33333333-3333-4333-8333-333333333333",
+            "timestamp": "2026-01-01T00:00:02.000Z",
+            "item": {
+                "role": "assistant",
+                "content": [{"type": "toolCall", "id": "call-view", "name": tool_name, "arguments": {}}]
+            }
+        })
+        .to_string(),
+    ];
+    let mut content = vec![json!({
+        "type": "text",
+        "text": "Read 3 selected images in order: 1 first, 2 second, 3 third."
+    })];
+    let mut attachments = Vec::new();
+    for id in ["image-1", "image-2", "image-3"] {
+        let reference = json!({
+            "id": id,
+            "path": format!(".agent/attachments/{id}.png"),
+            "sourcePath": format!("{id}.png"),
+            "mimeType": "image/png",
+            "bytes": 3,
+            "note": null
+        });
+        content.push(json!({
+            "type": "text",
+            "text": format!("[图片附件：{id}]"),
+            "openflowImage": reference.clone()
+        }));
+        attachments.push((id, reference));
+    }
+    lines.push(
+        json!({
+            "id": "44444444-4444-4444-8444-444444444444",
+            "timestamp": "2026-01-01T00:00:03.000Z",
+            "item": {
+                "role": "toolResult",
+                "toolCallId": "call-view",
+                "toolName": tool_name,
+                "isError": false,
+                "content": content
+            }
+        })
+        .to_string(),
+    );
+    for (index, (id, reference)) in attachments.into_iter().enumerate() {
+        lines.push(
+            json!({
+                "id": format!("66000000-0000-4000-8000-00000000000{index}"),
+                "timestamp": "2026-01-01T00:00:03.000Z",
+                "customType": "openflowImageAttachment",
+                "data": reference
+            })
+            .to_string(),
+        );
+    }
+    if let Some(id) = offloaded {
+        lines.push(
+            json!({
+                "id": "55555555-5555-4555-8555-555555555555",
+                "timestamp": "2026-01-01T00:00:04.000Z",
+                "customType": "openflowImageOffload",
+                "data": {"images": [id], "thinking": []}
+            })
+            .to_string(),
+        );
+    }
+    lines.join("\n") + "\n"
+}
+
+async fn seeded_image_tool_request(
+    tool_name: &str,
+    offloaded: Option<&str>,
+) -> (Vec<providers::TextRequest>, usize) {
+    let model = Arc::new(ScriptedModel::new(vec![]));
+    let selection = default_selection(providers::Protocol::OpenAiCompletions);
+    let sessions = Arc::new(MemorySessions::new());
+    let attachments = Arc::new(RecordingAttachments::default());
+    for id in ["image-1", "image-2", "image-3"] {
+        attachments
+            .published
+            .lock()
+            .unwrap()
+            .insert(id.to_owned(), vec![1, 2, 3]);
+    }
+    let files = Arc::new(MemoryWorkspaceFiles::default());
+    let runtime = build_runtime(
+        model.clone(),
+        Arc::new(FixedResolver {
+            selection: selection.clone(),
+        }),
+        sessions.clone(),
+        attachments.clone(),
+        files,
+        Vec::new(),
+        None,
+    );
+    let seeded_file = SessionFile::parse(&format!(
+        "session-{tool_name}-{}.jsonl",
+        offloaded.unwrap_or("visible")
+    ))
+    .unwrap();
+    sessions.files.lock().unwrap().insert(
+        (
+            test_workspace().as_str().to_owned(),
+            seeded_file.as_str().to_owned(),
+        ),
+        (
+            seeded_image_tool_session(tool_name, offloaded).into_bytes(),
+            "rev-seeded".to_owned(),
+        ),
+    );
+    let session = runtime
+        .open_session(test_workspace(), Some(seeded_file))
+        .await
+        .unwrap();
+    let SendOutcome::Prepared(run) = runtime
+        .send(
+            &session,
+            UserMessage::new("continue"),
+            RunOptions::new(selection),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run.start().unwrap();
+    assert_eq!(run.completion().await, RunOutcome::Completed);
+    let requests = model.requests();
+    assert_eq!(requests.len(), 1);
+    (requests, attachments.read_count())
+}
+
+fn tool_result_message(request: &providers::TextRequest) -> &providers::Message {
+    request
+        .messages
+        .iter()
+        .find(|message| message.role == providers::MessageRole::Tool)
+        .expect("tool result message")
+}
+
+#[tokio::test]
+async fn view_reference_partial_offload_suppresses_ambiguous_images_with_reread_note() {
+    let (requests, reads) = seeded_image_tool_request("view_reference", Some("image-2")).await;
+    match tool_result_message(&requests[0]).blocks.as_slice() {
+        [providers::MessageBlock::ToolResult { text, images, .. }] => {
+            assert!(images.is_empty(), "ambiguous partial set must be suppressed");
+            assert!(text.contains("Some view_reference images were removed"));
+            assert!(text.contains("Call view_reference again"));
+            assert!(text.contains("unambiguous"));
+        }
+        other => panic!("unexpected tool blocks: {other:?}"),
+    }
+    assert_eq!(reads, 0);
+}
+
+#[tokio::test]
+async fn view_reference_suffix_offload_keeps_unambiguous_prefix_images() {
+    let (requests, reads) = seeded_image_tool_request("view_reference", Some("image-3")).await;
+    match tool_result_message(&requests[0]).blocks.as_slice() {
+        [providers::MessageBlock::ToolResult { text, images, .. }] => {
+            assert_eq!(images.len(), 2);
+            assert!(!text.contains("Some view_reference images were removed"));
+            assert!(text.contains("[Image removed from this model context:"));
+        }
+        other => panic!("unexpected tool blocks: {other:?}"),
+    }
+    assert_eq!(reads, 2);
+}
+
+#[tokio::test]
+async fn non_view_reference_tool_offload_is_not_rewritten_as_reread() {
+    let (requests, reads) = seeded_image_tool_request("generate_image", Some("image-2")).await;
+    match tool_result_message(&requests[0]).blocks.as_slice() {
+        [providers::MessageBlock::ToolResult { text, images, .. }] => {
+            assert_eq!(images.len(), 2);
+            assert!(!text.contains("Some generate_image images were removed"));
+            assert!(!text.contains("Call generate_image again"));
+            assert!(text.contains("[Image removed from this model context:"));
+        }
+        other => panic!("unexpected tool blocks: {other:?}"),
+    }
+    assert_eq!(reads, 2);
+}
+
+#[tokio::test]
+async fn view_reference_visible_images_are_not_suppressed_or_reread() {
+    let (requests, reads) = seeded_image_tool_request("view_reference", None).await;
+    match tool_result_message(&requests[0]).blocks.as_slice() {
+        [providers::MessageBlock::ToolResult { text, images, .. }] => {
+            assert_eq!(images.len(), 3);
+            assert!(!text.contains("were removed"));
+            assert!(!text.contains("Call view_reference again"));
+        }
+        other => panic!("unexpected tool blocks: {other:?}"),
+    }
+    assert_eq!(reads, 3);
+}

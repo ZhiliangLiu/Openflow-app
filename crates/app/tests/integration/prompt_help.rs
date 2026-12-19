@@ -405,6 +405,7 @@ async fn prompt_help_session_keying_rename_and_delete_detach() {
     assert!(decoded.contains("<prompt_help_context>"));
     assert!(decoded.contains("<current_prompt>@{linxiao}</current_prompt>"));
     assert!(decoded.contains("<project_language>"));
+    assert!(decoded.contains("<node id=\"shot\" canvas=\"main\""));
     assert!(decoded.contains("kind=\"image\""));
     assert!(decoded.contains("provider=\"studio\""));
     assert!(decoded.contains("model=\"image-preview\""));
@@ -981,5 +982,121 @@ async fn prompt_help_accept_rejects_running_session() {
         output.outcome(),
         RunOutcome::Cancelled | RunOutcome::Completed
     ));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn prompt_help_video_nodes_receive_video_prompting_without_skill_note() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![sse_text_response("ok")]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_test_provider(&handle, &server.base_url).await;
+    let (_directory, _shot) = prepare_project(&handle, &temp).await;
+    let xml = "<video-gen id=\"clip\" name=\"Clip\">\n  <params provider=\"studio\" model=\"video-preview\" />\n  <prompt>@{linxiao}</prompt>\n</video-gen>\n";
+    let path = WorkspacePath::parse("canvases/main/nodes/clip.xml").expect("node path");
+    let expected = handle
+        .project_file_revision(&path)
+        .await
+        .expect("node revision");
+    handle
+        .write_project_file(&path, xml, expected)
+        .await
+        .expect("write video node");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    let clip = SymbolId::parse("clip").expect("clip id");
+    let session = handle
+        .open_prompt_help_session(clip.clone())
+        .await
+        .expect("session");
+    let task = handle
+        .send_agent_message(
+            AgentMessage::new(
+                session,
+                UserMessage::new("Refine"),
+                RunOptions::new(selection),
+            )
+            .with_prompt_help(PromptHelpTurn::new(
+                clip,
+                "@{linxiao}".to_owned(),
+                PromptHelpIntent::Refine,
+            )),
+        )
+        .await
+        .expect("send");
+    assert_eq!(
+        task.result().await.expect("run").outcome(),
+        &RunOutcome::Completed
+    );
+    let requests = server.recorded_requests();
+    let decoded = request_text(&requests[0]);
+    assert!(decoded.contains("<skill name=\"video-prompting\" scope=\"builtin\">"));
+    assert!(!decoded.contains("<skill name=\"image-prompting\" scope=\"builtin\">"));
+    assert!(!decoded.contains("<skill_note>"));
+    assert!(decoded.contains("Follow the skill included in the prompt help context pack"));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn prompt_help_structured_inputs_match_frozen_image_labels() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![sse_text_response("ok")]);
+    let (mut app, handle) = common::start_app(&temp).await;
+    let selection = configure_test_provider(&handle, &server.base_url).await;
+    let (_directory, _shot) = prepare_project(&handle, &temp).await;
+    let xml = "<image-gen id=\"mapped\" name=\"Mapped\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <inputs>\n    <ref role=\"reference-image\" target=\"linxiao/default\" />\n  </inputs>\n  <prompt>@{linxiao}</prompt>\n</image-gen>\n";
+    let path = WorkspacePath::parse("canvases/main/nodes/mapped.xml").expect("node path");
+    let expected = handle
+        .project_file_revision(&path)
+        .await
+        .expect("node revision");
+    handle
+        .write_project_file(&path, xml, expected)
+        .await
+        .expect("write mapped node");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    let node = SymbolId::parse("mapped").expect("node id");
+    let session = handle
+        .open_prompt_help_session(node.clone())
+        .await
+        .expect("session");
+    let task = handle
+        .send_agent_message(
+            AgentMessage::new(
+                session,
+                UserMessage::new("Refine"),
+                RunOptions::new(selection),
+            )
+            .with_prompt_help(PromptHelpTurn::new(
+                node,
+                "@{linxiao}".to_owned(),
+                PromptHelpIntent::Refine,
+            )),
+        )
+        .await
+        .expect("send");
+    assert_eq!(
+        task.result().await.expect("run").outcome(),
+        &RunOutcome::Completed
+    );
+    let requests = server.recorded_requests();
+    let decoded = request_text(&requests[0]);
+    let input_line = decoded
+        .lines()
+        .find(|line| line.contains("<input role=\"reference-image\""))
+        .expect("structured input line");
+    assert!(input_line.contains("target=\"linxiao/default\""));
+    assert!(!input_line.contains("@{"));
+    let marker = "image_id=\"";
+    let start = input_line.find(marker).expect("input image id") + marker.len();
+    let end = input_line[start..].find('"').expect("end of input image id") + start;
+    let image_id = &input_line[start..end];
+    assert!(!image_id.is_empty());
+    assert!(decoded.contains(&format!("<image image_id=\"{image_id}\"/>")));
     app.shutdown().await.expect("shutdown");
 }
