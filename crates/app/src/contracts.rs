@@ -23,8 +23,9 @@ pub use agent::{
     AutomationRun, AutomationRunStatus, AutomationSchedule, AutomationSource, Checklist,
     ChecklistItem, ChecklistStatus, CommandStream, ContextUsage, DeliveryMode, GoalCommand,
     GoalState, GoalStatus, MIN_SESSION_CONTEXT_LIMIT, MentionSource, MessagePart, ModelSelection,
-    PatchFileView, PatchPhase, PeerMessageView, PlanState, QuestionField, QueueCommand,
-    QueueOutcome, QueuedMessage, ReportView, SessionMessage, SessionMessageRole, SessionRevision,
+    PatchFileView, PatchPhase, PeerMessageView, PlanState, QuestionField, QuestionOption,
+    QueueCommand, QueueOutcome, QueuedMessage, ReportView, SessionMessage, SessionMessageRole,
+    SessionRevision,
     SessionSummary, SkillEntry, SubAgentStatus, SubAgentView, ToolCallView, ToolStatus,
     UserMessageView,
 };

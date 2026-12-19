@@ -1459,13 +1459,62 @@ pub trait ToolProvider: Send + Sync {
     ) -> BoxFuture<'a, Result<Vec<Arc<dyn Tool>>, AgentError>>;
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct QuestionOption {
+    pub value: String,
+    pub label: String,
+    pub description: Option<String>,
+    pub recommended: bool,
+    pub preview: Option<String>,
+    pub media: Option<String>,
+    pub media_path: Option<String>,
+    pub media_missing: bool,
+}
+
+impl QuestionOption {
+    pub fn new(value: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            value: value.into(),
+            label: label.into(),
+            description: None,
+            recommended: false,
+            preview: None,
+            media: None,
+            media_path: None,
+            media_missing: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuestionField {
     pub field: String,
     pub title: String,
     pub field_type: String,
-    pub options: Vec<String>,
+    pub options: Vec<QuestionOption>,
     pub required: bool,
+    pub prompt: Option<String>,
+    pub allow_custom: bool,
+    pub placeholder: Option<String>,
+}
+
+impl QuestionField {
+    pub fn new(
+        field: impl Into<String>,
+        title: impl Into<String>,
+        field_type: impl Into<String>,
+    ) -> Self {
+        Self {
+            field: field.into(),
+            title: title.into(),
+            field_type: field_type.into(),
+            options: Vec::new(),
+            required: false,
+            prompt: None,
+            allow_custom: false,
+            placeholder: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

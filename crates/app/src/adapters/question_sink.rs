@@ -5,6 +5,10 @@ use agent::{
     MessagePart, QuestionAnswer, QuestionField, QuestionRequest, QuestionSink, SessionSnapshot,
     ToolScope, ToolStatus,
 };
+use project_model::{
+    SemanticSnapshot as CoreSemanticSnapshot, SymbolCategory, SymbolId, parse_reference,
+    parse_target, resolve, resolve_in_scope,
+};
 use types::CancellationToken;
 
 use crate::adapters::run_admission::{ActiveRunBinding, AgentManager, RunRegistry};
@@ -27,7 +31,7 @@ impl AppQuestionSink {
 impl QuestionSink for AppQuestionSink {
     fn ask(
         &self,
-        request: QuestionRequest,
+        mut request: QuestionRequest,
         cancel: CancellationToken,
     ) -> PortFuture<'_, Result<QuestionAnswer, AgentError>> {
         Box::pin(async move {
@@ -44,6 +48,16 @@ impl QuestionSink for AppQuestionSink {
                 return Err(AgentError::QuestionInvalid);
             }
             let timeout = request.timeout;
+            {
+                let snapshot = handle
+                    .semantic_project()
+                    .ok()
+                    .map(|project| project.snapshot());
+                resolve_question_media(
+                    &mut request.fields,
+                    snapshot.as_deref().map(|snapshot| snapshot.core()),
+                );
+            }
             let validator = build_question_validator(request.fields.clone());
             let (id, receiver) = handle.register_question(
                 Some(active.project_id),
@@ -188,24 +202,281 @@ fn build_question_validator(fields: Vec<QuestionField>) -> QuestionValidator {
     Arc::new(move |answer: &QuestionAnswer| -> Result<(), AppError> {
         for field in &fields {
             let value = answer.values.get(&field.field);
+            let custom_key = format!("{}.custom", field.field);
+            let custom = answer.values.get(&custom_key);
+            if !field.allow_custom && custom.is_some_and(|value| !value.is_null()) {
+                return Err(app_error("agent.question_invalid"));
+            }
+            if custom.is_some_and(|value| !value.is_null() && value.as_str().is_none()) {
+                return Err(app_error("agent.question_invalid"));
+            }
             if field.required {
-                let missing = match value {
+                let missing_value = match value {
                     None | Some(serde_json::Value::Null) => true,
                     Some(serde_json::Value::String(text)) => text.trim().is_empty(),
                     Some(serde_json::Value::Array(items)) => items.is_empty(),
                     Some(_) => false,
                 };
-                if missing {
+                let custom_present = field.allow_custom
+                    && custom.is_some_and(|value| {
+                        value
+                            .as_str()
+                            .is_some_and(|text| !text.trim().is_empty())
+                    });
+                if missing_value && !custom_present {
                     return Err(app_error("agent.question_invalid"));
                 }
             }
-            if !field.options.is_empty()
-                && let Some(serde_json::Value::String(selected)) = value
-                && !field.options.iter().any(|option| option == selected)
+            if is_checkbox_field(field) {
+                match value {
+                    None | Some(serde_json::Value::Null) => {}
+                    Some(serde_json::Value::Array(items)) => {
+                        for item in items {
+                            let Some(selected) = item.as_str() else {
+                                return Err(app_error("agent.question_invalid"));
+                            };
+                            if !field.options.iter().any(|option| option.value == selected) {
+                                return Err(app_error("agent.question_invalid"));
+                            }
+                        }
+                    }
+                    Some(_) => return Err(app_error("agent.question_invalid")),
+                }
+            } else {
+                if !field.options.is_empty()
+                    && let Some(serde_json::Value::String(selected)) = value
+                    && !field.options.iter().any(|option| option.value == *selected)
+                {
+                    return Err(app_error("agent.question_invalid"));
+                }
+                if is_choice_or_confirm_field(field)
+                    && value.is_some_and(|value| !value.is_null() && value.as_str().is_none())
+                {
+                    return Err(app_error("agent.question_invalid"));
+                }
+            }
+            if is_note_field(field)
+                && let Some(note) = answer.values.get(&format!("{}.note", field.field))
+                && !note.is_null()
+                && note.as_str().is_none()
             {
                 return Err(app_error("agent.question_invalid"));
             }
         }
         Ok(())
     })
+}
+
+fn is_checkbox_field(field: &QuestionField) -> bool {
+    matches!(
+        field.field_type.as_str(),
+        "checkbox" | "multiselect" | "multiSelect"
+    )
+}
+
+fn is_choice_or_confirm_field(field: &QuestionField) -> bool {
+    matches!(field.field_type.as_str(), "radio" | "confirm" | "select")
+}
+
+fn is_note_field(field: &QuestionField) -> bool {
+    matches!(
+        field.field_type.as_str(),
+        "radio" | "checkbox" | "confirm" | "select" | "multiselect" | "multiSelect"
+    )
+}
+
+fn resolve_question_media(
+    fields: &mut [QuestionField],
+    snapshot: Option<&CoreSemanticSnapshot>,
+) {
+    for field in fields {
+        for option in &mut field.options {
+            let Some(media) = option.media.as_deref() else {
+                continue;
+            };
+            option.media_path = None;
+            option.media_missing = true;
+            let Some(core) = snapshot else {
+                continue;
+            };
+            if let Some(path) = resolve_question_media_path(core, media) {
+                option.media_path = Some(path);
+                option.media_missing = false;
+            }
+        }
+    }
+}
+
+fn resolve_question_media_path(core: &CoreSemanticSnapshot, media: &str) -> Option<String> {
+    let media = media.trim();
+    let reference = parse_reference(media)?;
+    if reference.error().is_some() || !reference.is_braced() {
+        return None;
+    }
+    let target = parse_target(reference.text()).ok()?;
+    if let Ok(resolved) = resolve(core, &target) {
+        return resolved_media_path(core, &resolved);
+    }
+    let root = target.root()?;
+    let address = target.address_text();
+    let mut matched_scope = None;
+    for row in core.generation_nodes() {
+        if row.root() == root && row.address() == address {
+            if matched_scope.is_some() {
+                return None;
+            }
+            matched_scope = Some(row.scope().clone());
+        }
+    }
+    let scope = matched_scope?;
+    let resolved = resolve_in_scope(core, &scope, &target).ok()?;
+    resolved_media_path(core, &resolved)
+}
+
+fn resolved_media_path(
+    core: &CoreSemanticSnapshot,
+    resolved: &project_model::ResolvedTarget,
+) -> Option<String> {
+    match resolved.category() {
+        SymbolCategory::Entity | SymbolCategory::Variant => {
+            let row = core
+                .row_in_scope(resolved.scope(), resolved.address())
+                .or_else(|| core.row(resolved.address()))?;
+            if let Some(media) = row.media_source().filter(|source| !source.is_empty()) {
+                return Some(media.to_owned());
+            }
+            if row.category() != SymbolCategory::Entity {
+                return None;
+            }
+            let default_address = format!("{}/{}", row.address(), SymbolId::DEFAULT_VARIANT);
+            core.row_in_scope(row.scope(), &default_address)
+                .and_then(|default_row| {
+                    default_row
+                        .media_source()
+                        .filter(|source| !source.is_empty())
+                        .map(str::to_owned)
+                })
+        }
+        SymbolCategory::GenerationNode | SymbolCategory::Media => resolved
+            .media()
+            .map(|media| media.path().to_owned())
+            .filter(|path| !path.is_empty()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use project_model::{SemanticUpdate, SourceFile, parse_source, update_snapshot};
+
+    use super::*;
+    use crate::QuestionOption;
+
+    fn answer(entries: serde_json::Value) -> QuestionAnswer {
+        let serde_json::Value::Object(values) = entries else {
+            panic!("expected object");
+        };
+        QuestionAnswer { values }
+    }
+
+    fn radio_field(allow_custom: bool) -> QuestionField {
+        let mut field = QuestionField::new("look", "Look", "radio");
+        field.options = vec![
+            QuestionOption::new("Rain coat", "Rain coat"),
+            QuestionOption::new("Festival robe", "Festival robe"),
+        ];
+        field.required = true;
+        field.allow_custom = allow_custom;
+        field
+    }
+
+    #[test]
+    fn validator_accepts_custom_answer_for_required_question() {
+        let validator = build_question_validator(vec![radio_field(true)]);
+        assert!(
+            validator(&answer(serde_json::json!({"look.custom": "Silk cloak"}))).is_ok()
+        );
+        assert!(
+            validator(&answer(serde_json::json!({"look": "Rain coat"}))).is_ok()
+        );
+    }
+
+    #[test]
+    fn validator_rejects_unknown_option_and_invalid_checkbox_element() {
+        let mut checkbox = QuestionField::new("tags", "Tags", "checkbox");
+        checkbox.options = vec![
+            QuestionOption::new("night", "night"),
+            QuestionOption::new("rain", "rain"),
+        ];
+        checkbox.required = true;
+        let validator = build_question_validator(vec![radio_field(true), checkbox]);
+        let error = validator(&answer(serde_json::json!({
+            "look": "Unknown",
+            "tags": ["night"]
+        })))
+        .expect_err("invalid option rejected");
+        assert_eq!(error.code().as_str(), "agent.question_invalid");
+        let error = validator(&answer(serde_json::json!({
+            "look": "Rain coat",
+            "tags": ["night", "unknown"]
+        })))
+        .expect_err("invalid checkbox element rejected");
+        assert_eq!(error.code().as_str(), "agent.question_invalid");
+        assert!(
+            validator(&answer(serde_json::json!({
+                "look": "Rain coat",
+                "look.note": "Keep it dry",
+                "tags": ["night", "rain"]
+            })))
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn validator_only_accepts_custom_when_allowed() {
+        let validator = build_question_validator(vec![radio_field(false)]);
+        let error = validator(&answer(serde_json::json!({
+            "look": "Rain coat",
+            "look.custom": "Silk cloak"
+        })))
+        .expect_err("custom rejected");
+        assert_eq!(error.code().as_str(), "agent.question_invalid");
+        assert!(
+            validator(&answer(serde_json::json!({"look": "Rain coat"}))).is_ok()
+        );
+    }
+
+    fn entity_snapshot() -> CoreSemanticSnapshot {
+        let source = r#"<entity id="linxiao" kind="character" name="林霄">
+  <variant id="default" name="少年">
+    <media id="front" src="media/imports/young.png" name="正面照" />
+  </variant>
+</entity>
+"#;
+        let file = SourceFile::new(
+            "entities/linxiao.xml".to_owned(),
+            "rev-1".to_owned(),
+            Arc::from(source.as_bytes()),
+        );
+        update_snapshot(
+            None,
+            SemanticUpdate::new().with_file(parse_source(file, None)),
+        )
+    }
+
+    #[test]
+    fn question_media_resolves_entity_media_and_marks_missing_reference() {
+        let snapshot = entity_snapshot();
+        let mut fields = vec![radio_field(true)];
+        fields[0].options[0].media = Some("@{linxiao}".to_owned());
+        fields[0].options[1].media = Some("@{missing_entity}".to_owned());
+        resolve_question_media(&mut fields, Some(&snapshot));
+        assert_eq!(
+            fields[0].options[0].media_path.as_deref(),
+            Some("media/imports/young.png")
+        );
+        assert!(!fields[0].options[0].media_missing);
+        assert_eq!(fields[0].options[1].media_path, None);
+        assert!(fields[0].options[1].media_missing);
+    }
 }
