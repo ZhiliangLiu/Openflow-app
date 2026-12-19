@@ -165,7 +165,7 @@ Append a `#selector` to extract a specific text field, image, output artifact, o
 | `#image` | Image | Resolves to the primary image of the target entity or variant. |
 | `#output` | Media / Text | Resolves to the adopted output of a generation node (image, video, audio, or text). |
 | `#first` | Image (Frame) | Extracts the first frame of a video target (generation node output or direct media video). |
-| `#last` | Image (Frame) | Extracts the last frame of a video target, ideal for chaining shot continuity into the next shot's `First frame`. |
+| `#last` | Image (Frame) | Extracts the last frame of a video target for reuse as a reference image, or as the next shot's `First frame` for a seamless continuation from the same camera position. |
 | `#t=<time>` | Image (Frame) | Extracts the video frame at a timestamp (`ms`, `s`, or `mm:ss`, for example `@{shot-01#t=2.5s}` or `@{shot-01#t=2500ms}`). |
 | `#f=<index>` | Image (Frame) | Extracts the video frame at a zero-based frame index (for example, `@{shot-01#f=24}`). |
 | `#at=<ratio>` | Image (Frame) | Extracts the video frame at a relative position from `0` to `1`, or as a percentage (for example `@{shot-01#at=0.5}` or `@{shot-01#at=50%}`). |

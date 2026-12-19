@@ -9363,7 +9363,14 @@ fn video_wire_menu(panel: WeakEntity<SemanticCanvasPanel>, base: &str) -> AppMen
     let frame_menu = AppMenu::new()
         .item(video_wire_item(
             panel.clone(),
-            t!("canvas.semantic.video_wire.first_from_last_recommended").into_owned(),
+            t!("canvas.semantic.video_wire.reference_from_last").into_owned(),
+            SemanticRole::ReferenceImage,
+            last_target.clone(),
+            false,
+        ))
+        .item(video_wire_item(
+            panel.clone(),
+            t!("canvas.semantic.video_wire.first_from_last").into_owned(),
             SemanticRole::FirstFrame,
             last_target.clone(),
             false,

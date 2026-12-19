@@ -313,9 +313,12 @@ canvas.semantic.video_wire.frame_group:
 canvas.semantic.video_wire.order_group:
   en: 'Order only (no frame passed)'
   zh-CN: '仅排序（不传画面）'
-canvas.semantic.video_wire.first_from_last_recommended:
-  en: 'First frame ← Previous last frame (#last) · Recommended'
-  zh-CN: '首帧 ← 上一镜尾帧（#last）· 推荐'
+canvas.semantic.video_wire.reference_from_last:
+  en: 'Reference image ← Previous last frame (#last) · For cuts'
+  zh-CN: '参考图 ← 上一镜尾帧（#last）· 切镜时用'
+canvas.semantic.video_wire.first_from_last:
+  en: 'First frame ← Previous last frame (#last) · Seamless continuation'
+  zh-CN: '首帧 ← 上一镜尾帧（#last）· 同机位无缝续拍'
 canvas.semantic.video_wire.first_from_first:
   en: 'First frame ← Previous first frame (#first)'
   zh-CN: '首帧 ← 上一镜首帧（#first）'

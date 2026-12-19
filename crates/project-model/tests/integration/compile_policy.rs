@@ -1847,6 +1847,62 @@ fn pending_video_frame_inputs_bind_in_preview_and_require_upstream_in_execution(
 }
 
 #[test]
+fn reference_image_input_binds_the_previous_tail_frame_and_reports_missing_capacity() {
+    let first = r#"<video-gen id="shot_a" name="First">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>First shot.</prompt>
+</video-gen>
+"#;
+    let second = r#"<video-gen id="shot_b" name="Second">
+  <params provider="studio" model="video-preview" duration="5" />
+  <inputs>
+    <ref role="reference-image" target="shot_a#last" />
+  </inputs>
+  <prompt>Second shot.</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("canvases/main/nodes/shot_a.xml", first))
+        .with_file(file_delta("canvases/main/nodes/shot_b.xml", second))
+        .with_file(file_delta(
+            "canvases/main/results/shot_a.json",
+            r#"{"version":2,"node":"shot_a","src":"media/outputs/shot_a-1.mp4"}"#,
+        ));
+    let snapshot = update_snapshot(None, update);
+    let mut facts = MediaFacts::new();
+    facts.insert(
+        "media/outputs/shot_a-1.mp4",
+        MediaFactEntry::new()
+            .with_duration(project_model::TimeMilliseconds::from_milliseconds(4000))
+            .with_frame_times(vec![
+                project_model::TimeMilliseconds::from_milliseconds(0),
+                project_model::TimeMilliseconds::from_milliseconds(1000),
+                project_model::TimeMilliseconds::from_milliseconds(2000),
+                project_model::TimeMilliseconds::from_milliseconds(3000),
+            ]),
+    );
+    let plan = ready_plan(&snapshot, "shot_b", &video_schema(), &facts);
+    assert_eq!(plan.slots().len(), 1);
+    assert_eq!(plan.slots()[0].role(), InputRole::ReferenceImage);
+    assert_eq!(plan.slots()[0].transform().as_str(), "last_frame");
+    assert_eq!(
+        plan.slots()[0].source().identity(),
+        "media:outputs/shot_a-1.mp4#last"
+    );
+    let no_image_slots = video_schema().with_capacity(0, 1, 0);
+    match compile(&snapshot, &symbol("shot_b"), &no_image_slots, &facts) {
+        CompileResult::Invalid(diagnostics) => assert!(diagnostics.iter().any(|diagnostic| {
+            diagnostic.code() == DiagnosticCode::REQUIRED_SLOT_UNAVAILABLE
+                && diagnostic.field() == Some("slot")
+        })),
+        other => panic!(
+            "missing reference-image capacity must report diagnostics: {}",
+            plan_text(&other)
+        ),
+    }
+}
+
+#[test]
 fn audio_media_on_a_voice_entity_binds_an_audio_reference_not_an_image() {
     let voice = r#"<entity id="narrator" kind="voice" name="旁白">
   <variant id="default" name="默认">

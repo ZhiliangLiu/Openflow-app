@@ -60,6 +60,12 @@ const VIDEO_XML: &str = r#"<video-gen id="shot" name="转身">
 </video-gen>
 "#;
 
+const WIRE_DOWNSTREAM_VIDEO_XML: &str = r#"<video-gen id="shot2" name="下一镜">
+  <params model="video-preview" provider="studio" duration="5" />
+  <prompt>镜头继续。</prompt>
+</video-gen>
+"#;
+
 const SCRIPT_DOC: &str = "---\nid: script\nkind: script\nname: Episode\n---\n\n## Opening {#s01}\n\nBeat.\n";
 
 const RAIL_ENTITY_XML: &str = r#"<entity id="linxiao" kind="character" name="林霄">
@@ -1559,6 +1565,81 @@ fn dropping_unsupported_files_on_the_canvas_writes_nothing(cx: &mut TestAppConte
         .block_on(handle.read_project_file(&path))
         .expect("canvas read");
     assert_eq!(after, before);
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn choosing_the_cut_reference_wire_binds_the_previous_tail_frame_as_a_reference_image(
+    cx: &mut TestAppContext,
+) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    ui::state::runtime::install(runtime.handle().clone());
+    let _locale = install_test_theme(cx);
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    seed(&handle, &runtime);
+    write(
+        &handle,
+        &runtime,
+        "canvases/main/nodes/shot2.xml",
+        WIRE_DOWNSTREAM_VIDEO_XML,
+    );
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
+    replace_canvas(
+        &handle,
+        &runtime,
+        &path,
+        &canvas_with_layout(&[("shot", 340.0, 80.0), ("shot2", 820.0, 80.0)]),
+    );
+    let view = runtime
+        .block_on(handle.open_semantic_canvas(&path))
+        .expect("canvas view");
+    let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+    let panel = cx.update(|cx| cx.new(|cx| SemanticCanvasPanel::from_view(state, view, cx)));
+    let host = cx.new(|_| LibraryDropTestHost {
+        panel: panel.clone(),
+        drag: SemanticLibraryDrag::single("shot", "转身", LibraryEntryGroup::Entity),
+    });
+    let (_, window) = cx.add_window_view(|window, cx| Root::new(host, window, cx));
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+    });
+    wait_for_projection_cards(window, &runtime, &panel, 2);
+    window.update(|window, cx| window.render_frame(cx));
+    let source_center = window
+        .update(|window, _| window.find("test-library-drag-source").bounds().center());
+    let input_port = window.update(|window, _| {
+        let card = window.find("semantic-card-shot2").bounds();
+        point(card.origin.x - px(4.0), card.origin.y + px(22.0))
+    });
+    window.update(|window, cx| window.drag(source_center, input_port, cx));
+    window.run_until_parked();
+    window.update(|window, cx| window.render_frame(cx));
+    let menu_label = ui::i18n::localize_key("canvas.semantic.video_wire.reference_from_last");
+    click_popup_label(window, &menu_label);
+    window.run_until_parked();
+    let node_path = WorkspacePath::parse("canvases/main/nodes/shot2.xml").expect("node path");
+    let mut node_text = String::new();
+    for _ in 0..300 {
+        window.update(|window, _| window.refresh());
+        window.run_until_parked();
+        runtime.block_on(async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        });
+        node_text = runtime
+            .block_on(handle.read_project_file(&node_path))
+            .map(|bytes| String::from_utf8(bytes).expect("node text"))
+            .unwrap_or_default();
+        if node_text.contains("role=\"reference-image\"") {
+            break;
+        }
+    }
+    assert!(
+        node_text.contains("<ref role=\"reference-image\" target=\"shot#last\" />"),
+        "{node_text}"
+    );
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
