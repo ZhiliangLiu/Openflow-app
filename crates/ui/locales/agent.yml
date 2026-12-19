@@ -407,6 +407,9 @@ agent.approval.command:
 agent.approval.patch:
   en: 'Edit files'
   zh-CN: '修改文件'
+agent.approval.patch.show_all_lines:
+  en: 'Show all %{count} lines'
+  zh-CN: '显示全部 %{count} 行'
 agent.approval.cost:
   en: 'Approve this generation cost?'
   zh-CN: '批准此生成费用？'
@@ -452,6 +455,9 @@ agent.tool.updated:
 agent.tool.deleted:
   en: 'Deleted'
   zh-CN: '删除'
+agent.tool.moved:
+  en: 'Moved'
+  zh-CN: '移动'
 agent.tool.content:
   en: 'Content'
   zh-CN: '内容'

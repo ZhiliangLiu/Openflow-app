@@ -29,9 +29,9 @@ use crate::design::media::cache::{
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource, MediaState};
 use crate::design::media::viewer::{MediaViewer, ViewerOpenResult};
 use crate::design::{
-    Disclosure, IconButton, StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface,
-    SurfaceVariant, action_button, action_button_sized, contain_vertical_scroll,
-    persistent_scroll_handle, typography,
+    DiffLine, DiffLineTone, DiffView, Disclosure, IconButton, StatusBadge, StatusBadgeVariant,
+    StatusDot, StatusTone, Surface, SurfaceVariant, action_button, action_button_sized,
+    contain_vertical_scroll, persistent_scroll_handle, typography,
 };
 
 pub const COMMAND_OUTPUT_MAX_LINES: usize = 200;
@@ -1027,11 +1027,12 @@ pub fn render_approval(
     expired: bool,
     primary: bool,
     selection: Option<&ChatTextSelectionHandle>,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
     on_action: impl Fn(ApprovalAction, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let on_action = Rc::new(on_action);
-    let theme = cx.global::<AppTheme>();
+    let theme = cx.global::<AppTheme>().clone();
     let size = theme.style.default_size;
     let warning = theme.colors.status.warning;
     let muted = theme.colors.text.muted;
@@ -1073,8 +1074,18 @@ pub fn render_approval(
             )
         }
         app::ApprovalRequest::AgentPatch { approval } => {
-            let files = approval.files.clone();
             let reason = approval.reason.clone();
+            let mut file_rows = Vec::with_capacity(approval.files.len());
+            for (index, file) in approval.files.iter().enumerate() {
+                file_rows.push(render_patch_file_row(
+                    &approval_id,
+                    index == 0,
+                    file,
+                    &theme,
+                    window,
+                    cx,
+                ));
+            }
             let detail = v_flex()
                 .gap_2()
                 .w_full()
@@ -1090,54 +1101,7 @@ pub fn render_approval(
                                 .gap(theme.style.space.control_gap)
                                 .w_full()
                                 .min_w_0()
-                                .children(files.into_iter().map(|file| {
-                                    h_flex()
-                                        .gap_2()
-                                        .justify_between()
-                                        .min_w_0()
-                                        .child(
-                                            typography(
-                                                div().min_w_0(),
-                                                TypographyRole::Code,
-                                                size,
-                                                cx,
-                                            )
-                                            .truncate()
-                                            .child(SharedString::from(file.path)),
-                                        )
-                                        .child(
-                                            h_flex()
-                                                .gap_1()
-                                                .flex_shrink_0()
-                                                .child(
-                                                    typography(
-                                                        div(),
-                                                        TypographyRole::Metadata,
-                                                        size,
-                                                        cx,
-                                                    )
-                                                    .text_color(theme.colors.status.success)
-                                                    .child(SharedString::from(format!(
-                                                        "+{}",
-                                                        file.additions
-                                                    ))),
-                                                )
-                                                .child(
-                                                    typography(
-                                                        div(),
-                                                        TypographyRole::Metadata,
-                                                        size,
-                                                        cx,
-                                                    )
-                                                    .text_color(theme.colors.status.danger)
-                                                    .child(SharedString::from(format!(
-                                                        "−{}",
-                                                        file.deletions
-                                                    ))),
-                                                ),
-                                        )
-                                        .into_any_element()
-                                })),
+                                .children(file_rows),
                         ),
                 )
                 .when_some(reason, |detail, reason| {
@@ -1285,6 +1249,230 @@ pub fn render_approval(
                     )))
                 }),
         )
+        .into_any_element()
+}
+
+const APPROVAL_DIFF_PREVIEW_LINES: usize = 20;
+const APPROVAL_FILE_PATH_MAX_CHARS: usize = 32;
+const APPROVAL_MOVED_PATH_MAX_CHARS: usize = 20;
+
+#[derive(Clone, Copy)]
+struct PatchFileDisclosureState {
+    expanded: bool,
+    show_all: bool,
+}
+
+fn patch_change_badge(change: app::PatchFileChange) -> StatusBadge {
+    let (tone, label) = match change {
+        app::PatchFileChange::Added => {
+            (StatusTone::Success, t!("agent.tool.added").into_owned())
+        }
+        app::PatchFileChange::Updated => {
+            (StatusTone::Info, t!("agent.tool.updated").into_owned())
+        }
+        app::PatchFileChange::Deleted => {
+            (StatusTone::Danger, t!("agent.tool.deleted").into_owned())
+        }
+        app::PatchFileChange::Moved => {
+            (StatusTone::Neutral, t!("agent.tool.moved").into_owned())
+        }
+    };
+    StatusBadge::new(tone, label).variant(StatusBadgeVariant::Soft)
+}
+
+fn patch_file_path(file: &app::PatchFileView) -> (String, String) {
+    let full = match file.change {
+        app::PatchFileChange::Moved => match file.moved_from.as_deref() {
+            Some(from) => format!("{from} → {}", file.path),
+            None => file.path.clone(),
+        },
+        app::PatchFileChange::Added
+        | app::PatchFileChange::Updated
+        | app::PatchFileChange::Deleted => file.path.clone(),
+    };
+    let display = match file.change {
+        app::PatchFileChange::Moved => match file.moved_from.as_deref() {
+            Some(from) => format!(
+                "{} → {}",
+                crate::format::middle_ellipsis(from, APPROVAL_MOVED_PATH_MAX_CHARS),
+                crate::format::middle_ellipsis(&file.path, APPROVAL_MOVED_PATH_MAX_CHARS)
+            ),
+            None => crate::format::middle_ellipsis(&file.path, APPROVAL_FILE_PATH_MAX_CHARS),
+        },
+        app::PatchFileChange::Added
+        | app::PatchFileChange::Updated
+        | app::PatchFileChange::Deleted => {
+            crate::format::middle_ellipsis(&file.path, APPROVAL_FILE_PATH_MAX_CHARS)
+        }
+    };
+    (display, full)
+}
+
+fn approval_diff_lines(file: &app::PatchFileView, limit: Option<usize>) -> Vec<DiffLine> {
+    file.diff
+        .iter()
+        .take(limit.unwrap_or(usize::MAX))
+        .map(|line| match line.kind {
+            app::PatchDiffLineKind::Context => {
+                DiffLine::new(DiffLineTone::Context, line.line, line.text.clone(), 0)
+            }
+            app::PatchDiffLineKind::Added => {
+                DiffLine::new(DiffLineTone::Added, line.line, line.text.clone(), 0)
+            }
+            app::PatchDiffLineKind::Removed => {
+                DiffLine::new(DiffLineTone::Removed, line.line, line.text.clone(), 0)
+            }
+            app::PatchDiffLineKind::Gap => DiffLine::gap(line.skipped),
+        })
+        .collect()
+}
+
+fn render_patch_file_row(
+    approval_id: &app::ApprovalId,
+    first: bool,
+    file: &app::PatchFileView,
+    theme: &AppTheme,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let size = theme.style.default_size;
+    let expandable = file.binary || !file.diff.is_empty();
+    let (display_path, full_path) = patch_file_path(file);
+    let summary = h_flex()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap(theme.style.space.control_gap)
+        .child(patch_change_badge(file.change))
+        .child(
+            div()
+                .id(ElementId::Name(
+                    format!("agent-approval-patch-path-{approval_id}-{}", file.path).into(),
+                ))
+                .flex_1()
+                .min_w_0()
+                .tooltip(move |window, cx| Tooltip::new(full_path.clone()).build(window, cx))
+                .child(
+                    typography(div().w_full().min_w_0(), TypographyRole::Code, size, cx)
+                        .truncate()
+                        .child(SharedString::from(display_path)),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap_1()
+                .flex_shrink_0()
+                .child(
+                    typography(div(), TypographyRole::Metadata, size, cx)
+                        .text_color(theme.colors.status.success)
+                        .child(SharedString::from(format!(
+                            "+{}",
+                            crate::format::integer(file.additions as i64)
+                        ))),
+                )
+                .child(
+                    typography(div(), TypographyRole::Metadata, size, cx)
+                        .text_color(theme.colors.status.danger)
+                        .child(SharedString::from(format!(
+                            "−{}",
+                            crate::format::integer(file.deletions as i64)
+                        ))),
+                ),
+        );
+    if !expandable {
+        return summary.into_any_element();
+    }
+    let file_key = format!("agent-approval-patch-file-{approval_id}-{}", file.path);
+    let state_key = ElementId::Name(
+        format!("agent-approval-patch-file-state-{approval_id}-{}", file.path).into(),
+    );
+    let state = window.use_keyed_state(state_key, cx, |_, _| PatchFileDisclosureState {
+        expanded: first,
+        show_all: false,
+    });
+    let (expanded, show_all) = {
+        let state = state.read(cx);
+        (state.expanded, state.show_all)
+    };
+    let toggle_state = state.clone();
+    let total_lines = file.diff.len();
+    let limited = !show_all && total_lines > APPROVAL_DIFF_PREVIEW_LINES;
+    let diff_id = ElementId::NamedChild(
+        Arc::new(ElementId::Name(file_key.clone().into())),
+        "diff".into(),
+    );
+    let diff = DiffView::new(
+        diff_id,
+        approval_diff_lines(file, limited.then_some(APPROVAL_DIFF_PREVIEW_LINES)),
+    )
+    .with_size(size)
+    .omitted_lines(file.omitted_lines)
+    .binary(file.binary);
+    let more_state = state.clone();
+    let more = action_button_sized(
+        ElementId::Name(
+            format!("agent-approval-patch-more-{approval_id}-{}", file.path).into(),
+        ),
+        true,
+        Size::Small,
+        cx,
+    )
+    .ghost()
+    .label(
+        t!(
+            "agent.approval.patch.show_all_lines",
+            count = crate::format::integer(total_lines as i64)
+        )
+        .into_owned(),
+    )
+    .on_click(move |_, _, cx| {
+        more_state.update(cx, |state, cx| {
+            state.show_all = true;
+            cx.notify();
+        });
+    });
+    let less_state = state.clone();
+    let less = action_button_sized(
+        ElementId::Name(
+            format!("agent-approval-patch-less-{approval_id}-{}", file.path).into(),
+        ),
+        true,
+        Size::Small,
+        cx,
+    )
+    .ghost()
+    .label(t!("agent.tool.show_less").into_owned())
+    .on_click(move |_, _, cx| {
+        less_state.update(cx, |state, cx| {
+            state.show_all = false;
+            cx.notify();
+        });
+    });
+    let body = v_flex()
+        .w_full()
+        .min_w_0()
+        .gap(theme.style.space.control_gap)
+        .pt(theme.style.space.control_gap)
+        .child(diff)
+        .when(total_lines > APPROVAL_DIFF_PREVIEW_LINES && show_all, |body| {
+            body.child(less)
+        })
+        .when(
+            total_lines > APPROVAL_DIFF_PREVIEW_LINES && !show_all,
+            |body| body.child(more),
+        );
+    Disclosure::new(ElementId::Name(file_key.into()))
+        .with_size(size)
+        .expanded(expanded)
+        .summary(div().flex_1().min_w_0().child(summary))
+        .on_change(move |expanded: &bool, _, cx| {
+            let expanded = *expanded;
+            toggle_state.update(cx, |state, cx| {
+                state.expanded = expanded;
+                cx.notify();
+            });
+        })
+        .child(body)
         .into_any_element()
 }
 
