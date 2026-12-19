@@ -967,26 +967,29 @@ impl TranscriptModel {
 
     fn rebuild_inline_references(&mut self) {
         self.inline_references.clear();
+        let mut segments = Vec::new();
+        for row in &self.rows {
+            if let TranscriptRow::AssistantChunk { display, .. } = row {
+                segments.extend(parse_inline_reference_segments(display.as_ref()));
+            }
+        }
+        self.cache_inline_references(segments);
+    }
+
+    fn cache_inline_references(&mut self, segments: Vec<InlineReferenceSegment>) {
         let snapshot = self.semantic_snapshot.clone();
         let Some(snapshot) = snapshot else {
             return;
         };
         let core = snapshot.core();
         let scope = self.inline_reference_scope.clone();
-        let mut sources = Vec::new();
-        for row in &self.rows {
-            let TranscriptRow::AssistantChunk { display, .. } = row else {
+        for segment in segments {
+            let InlineReferenceSegment::Reference(source) = segment else {
                 continue;
             };
-            for segment in parse_inline_reference_segments(display.as_ref()) {
-                if let InlineReferenceSegment::Reference(source) = segment
-                    && !sources.contains(&source)
-                {
-                    sources.push(source);
-                }
+            if self.inline_references.contains_key(&source) {
+                continue;
             }
-        }
-        for source in sources {
             let chip = InlineReferenceChip::resolve(&source, Some(core), &scope, None);
             self.inline_references.insert(source, chip);
         }
@@ -2201,6 +2204,10 @@ impl TranscriptModel {
                 view.update(cx, |state, cx| state.push_str(text, cx));
             }
         }
+        if self.active_has_references && text.contains('}') {
+            let segments = parse_inline_reference_segments(&self.active_text);
+            self.cache_inline_references(segments);
+        }
         self.counters.transcript_row_remeasured();
         self.scroller.update(cx, |scroller, cx| {
             scroller.remeasure_items(index..index + 1, cx);
@@ -2212,6 +2219,7 @@ impl TranscriptModel {
             return;
         };
         let raw = std::mem::take(&mut self.active_text);
+        let segments = parse_inline_reference_segments(&raw);
         let display_arc = Arc::<str>::from(raw.as_str());
         let source = SharedString::from(raw);
         if let Some(TranscriptRow::AssistantChunk {
@@ -2228,7 +2236,7 @@ impl TranscriptModel {
             *text_view = None;
         }
         self.active_has_references = false;
-        self.rebuild_inline_references();
+        self.cache_inline_references(segments);
         self.sync_viewport_window(cx);
         self.scroller.update(cx, |scroller, cx| {
             scroller.remeasure_items(index..index + 1, cx);
@@ -3078,7 +3086,10 @@ mod tests {
     fn streaming_partial_mention_stays_plain_until_closing_brace(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let model = cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx));
+            let snapshot = reference_snapshot();
             model.update(cx, |model, cx| {
+                model.set_semantic_snapshot(Some(Arc::new(snapshot)), cx);
+                let scope = project_model::SymbolScope::Global;
                 model.append_active_text("见 @{linx", cx);
                 let partial = model
                     .rows()
@@ -3092,6 +3103,9 @@ mod tests {
                     .unwrap_or_default();
                 assert_eq!(partial, "见 @{linx");
                 assert!(!crate::design::mention_picker::has_inline_reference(&partial));
+                assert!(model.inline_references_for_scope(&scope).is_some_and(|references| {
+                    !references.contains_key("@{linxiao}")
+                }));
                 model.append_active_text("iao}", cx);
                 let complete = model
                     .rows()
@@ -3105,6 +3119,15 @@ mod tests {
                     .unwrap_or_default();
                 assert_eq!(complete, "见 @{linxiao}");
                 assert!(crate::design::mention_picker::has_inline_reference(&complete));
+                assert!(model.inline_references_for_scope(&scope).is_some_and(|references| {
+                    references
+                        .get("@{linxiao}")
+                        .is_some_and(|chip| chip.label() == "林霄")
+                }));
+                model.seal_active_text(cx);
+                assert!(model.inline_references_for_scope(&scope).is_some_and(|references| {
+                    references.contains_key("@{linxiao}")
+                }));
             });
         });
     }
