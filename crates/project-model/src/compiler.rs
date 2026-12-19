@@ -3226,6 +3226,23 @@ impl ParameterRule {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PromptMarkerPolicy {
+    image: bool,
+    video: bool,
+    audio: bool,
+}
+
+impl Default for PromptMarkerPolicy {
+    fn default() -> Self {
+        Self {
+            image: true,
+            video: true,
+            audio: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ModelSchema {
@@ -3243,6 +3260,7 @@ pub struct ModelSchema {
     pub(crate) voice_parameter: Option<String>,
     pub(crate) language_parameter: Option<String>,
     pub(crate) provider_schema_digest: Option<String>,
+    pub(crate) prompt_markers: PromptMarkerPolicy,
     schema_digest_cache: OnceLock<String>,
 }
 
@@ -3262,6 +3280,7 @@ impl PartialEq for ModelSchema {
             && self.voice_parameter == other.voice_parameter
             && self.language_parameter == other.language_parameter
             && self.provider_schema_digest == other.provider_schema_digest
+            && self.prompt_markers == other.prompt_markers
     }
 }
 
@@ -3284,6 +3303,7 @@ impl ModelSchema {
             voice_parameter: None,
             language_parameter: None,
             provider_schema_digest: None,
+            prompt_markers: PromptMarkerPolicy::default(),
             schema_digest_cache: OnceLock::new(),
         }
     }
@@ -3350,6 +3370,12 @@ impl ModelSchema {
 
     pub fn with_provider_schema_digest(mut self, digest: impl Into<String>) -> Self {
         self.provider_schema_digest = Some(digest.into());
+        self.schema_digest_cache = OnceLock::new();
+        self
+    }
+
+    pub fn with_prompt_markers(mut self, image: bool, video: bool, audio: bool) -> Self {
+        self.prompt_markers = PromptMarkerPolicy { image, video, audio };
         self.schema_digest_cache = OnceLock::new();
         self
     }
@@ -3458,6 +3484,12 @@ impl ModelSchema {
                 hasher.update(b"section:provider-schema");
                 update_hash(&mut hasher, digest);
             }
+            hasher.update(b"section:prompt-markers");
+            hasher.update(&[
+                self.prompt_markers.image as u8,
+                self.prompt_markers.video as u8,
+                self.prompt_markers.audio as u8,
+            ]);
             hasher.finalize().to_hex().to_string()
         })
         .as_str()
@@ -3505,6 +3537,15 @@ impl ModelSchema {
 
     pub fn vision(&self) -> bool {
         self.vision
+    }
+
+    pub fn prompt_markers(&self, media_type: MediaType) -> bool {
+        match media_type {
+            MediaType::Image => self.prompt_markers.image,
+            MediaType::Video => self.prompt_markers.video,
+            MediaType::Audio => self.prompt_markers.audio,
+            MediaType::Other => false,
+        }
     }
 
     pub fn accepts(&self, role: InputRole) -> bool {
@@ -4516,6 +4557,36 @@ fn append_character_visual_text(
     }
 }
 
+fn character_visual_marker_expected(
+    target: &ResolvedTarget,
+    consumer: &Consumer,
+    model: &ModelSchema,
+    suppress_implicit_visual: bool,
+) -> bool {
+    if !implicit_media_allowed(consumer, model) {
+        return false;
+    }
+    let Some(media) = target.media() else {
+        return false;
+    };
+    if suppress_implicit_visual && !media.media_type().is_audio() {
+        return false;
+    }
+    if !model.prompt_markers(media.media_type()) {
+        return false;
+    }
+    let role = if media.media_type().is_audio() {
+        if matches!(consumer, Consumer::VideoPrompt) {
+            Some(InputRole::AudioReference)
+        } else {
+            None
+        }
+    } else {
+        Some(InputRole::ReferenceImage)
+    };
+    role.is_some_and(|role| model.accepts(role) && role_capacity(model, role))
+}
+
 fn entity_text(target: &ResolvedTarget) -> String {
     let name = target.display_name();
     let description = target.description().unwrap_or_default();
@@ -4935,7 +5006,13 @@ fn reference_effect_with_mode(
                 }
                 return effect;
             }
-            let mut marker_expected = false;
+            let marker_expected = character_visual
+                && character_visual_marker_expected(
+                    target,
+                    &consumer,
+                    model,
+                    suppress_implicit_visual,
+                );
             if let Some(media) = target.media() {
                 let use_style_slot = style
                     && model.style_slots() > 0
@@ -4966,9 +5043,6 @@ fn reference_effect_with_mode(
                             true,
                             priority,
                         ));
-                        if character_visual && role_capacity(model, role) {
-                            marker_expected = true;
-                        }
                     }
                     Some(role) => effect.push_diagnostic(
                         DiagnosticCode::IMPLICIT_SLOT_DROPPED,
@@ -6272,13 +6346,13 @@ fn character_display_names_in_scope(
         .collect()
 }
 
-fn plain_character_name_warning(
+fn character_name_occurrences(
     text: &str,
     literal_ranges: &[Range<usize>],
     blocked: &[Range<usize>],
     name: &str,
-    revision: &str,
-) -> Option<Diagnostic> {
+) -> Vec<Range<usize>> {
+    let mut occurrences = Vec::new();
     for literal_range in literal_ranges {
         let Some(slice) = text.get(literal_range.clone()) else {
             continue;
@@ -6292,18 +6366,61 @@ fn plain_character_name_warning(
             if !whole_name_boundary(text, start, end, name) {
                 continue;
             }
-            return Some(
+            occurrences.push(start..end);
+        }
+    }
+    occurrences
+}
+
+fn plain_character_name_warnings(
+    text: &str,
+    literal_ranges: &[Range<usize>],
+    blocked: &[Range<usize>],
+    names: &[String],
+    revision: &str,
+) -> Vec<Diagnostic> {
+    let mut ordered: Vec<&String> = names.iter().collect();
+    ordered.sort_by_key(|name| std::cmp::Reverse(name.chars().count()));
+    let mut protected: Vec<Range<usize>> = Vec::new();
+    let mut selected: BTreeMap<String, Range<usize>> = BTreeMap::new();
+    let mut cursor = 0;
+    while cursor < ordered.len() {
+        let length = ordered[cursor].chars().count();
+        let mut end = cursor;
+        let mut group = Vec::new();
+        while end < ordered.len() && ordered[end].chars().count() == length {
+            let name = ordered[end].as_str();
+            let occurrences = character_name_occurrences(text, literal_ranges, blocked, name);
+            if let Some(range) = occurrences.iter().find(|range| {
+                !protected
+                    .iter()
+                    .any(|outer| outer.start <= range.start && range.end <= outer.end)
+            }) {
+                selected.insert(name.to_owned(), range.clone());
+            }
+            group.push(occurrences);
+            end += 1;
+        }
+        for occurrences in group {
+            protected.extend(occurrences);
+        }
+        cursor = end;
+    }
+    names
+        .iter()
+        .filter_map(|name| {
+            let range = selected.get(name)?.clone();
+            Some(
                 Diagnostic::new(
                     DiagnosticCode::PROMPT_CHARACTER_NAME,
                     Severity::Warning,
-                    start..end,
+                    range,
                     revision.to_owned(),
                 )
-                .with_value(name.to_owned()),
-            );
-        }
-    }
-    None
+                .with_value(name.clone()),
+            )
+        })
+        .collect()
 }
 
 pub fn compile(
@@ -6806,18 +6923,16 @@ fn compile_with_prompt(
         let mut blocked = prompt_quoted.clone();
         blocked.extend(prompt_usages.iter().map(|usage| usage.range.clone()));
         let blocked = merge_ranges(blocked);
-        for name in character_display_names_in_scope(snapshot, row.scope()) {
-            if let Some(diagnostic) = plain_character_name_warning(
-                literal_text,
-                &prompt_ranges,
-                &blocked,
-                &name,
-                &revision,
-            ) {
-                diagnostics.push(diagnostic);
-            }
-        }
+        let names = character_display_names_in_scope(snapshot, row.scope());
+        diagnostics.extend(plain_character_name_warnings(
+            literal_text,
+            &prompt_ranges,
+            &blocked,
+            &names,
+            &revision,
+        ));
     }
+    let mut character_fallback_warned: BTreeSet<String> = BTreeSet::new();
     let mut literal_cursor = prompt_ranges.first().map(|range| range.start).unwrap_or(0);
     for (index, (usage, resolved)) in prompt_usages.iter().zip(prompt_resolved).enumerate() {
         if !prompt_ranges.is_empty() {
@@ -6872,6 +6987,26 @@ fn compile_with_prompt(
                 .with_value(resolved.display_name().to_owned()),
             );
         }
+        let suppress_implicit_visual = selector.is_none()
+            && match resolved.category() {
+                SymbolCategory::Entity => resolved
+                    .source_symbol()
+                    .is_some_and(|root| explicit_visual_roots.contains(root)),
+                SymbolCategory::Variant => resolved.source_symbol().is_some_and(|root| {
+                    snapshot
+                        .row(resolved.address())
+                        .and_then(|row| row.members().first())
+                        .is_some_and(|variant| {
+                            explicit_visual_variants.contains(&(root.clone(), variant.clone()))
+                        })
+                }),
+                SymbolCategory::Document
+                | SymbolCategory::Section
+                | SymbolCategory::Media
+                | SymbolCategory::GenerationNode
+                | SymbolCategory::TimeMarker
+                | SymbolCategory::Project => false,
+            };
         let dedupe_bare_text = selector.is_none()
             && matches!(
                 resolved.category(),
@@ -6887,6 +7022,26 @@ fn compile_with_prompt(
                     .filter(|description| !description.is_empty())
                 {
                     fragments.push(CompiledFragment::Text(description.to_owned()));
+                } else if !character_visual_marker_expected(
+                    &resolved,
+                    &consumer,
+                    schema,
+                    suppress_implicit_visual,
+                ) {
+                    fragments.push(CompiledFragment::Text(resolved.display_name().to_owned()));
+                    if !range_inside_quotes(&prompt_quoted, &usage.range)
+                        && character_fallback_warned.insert(resolved.address().to_owned())
+                    {
+                        diagnostics.push(
+                            Diagnostic::new(
+                                DiagnosticCode::PROMPT_CHARACTER_NAME,
+                                Severity::Warning,
+                                usage.range.clone(),
+                                revision.clone(),
+                            )
+                            .with_value(resolved.display_name().to_owned()),
+                        );
+                    }
                 }
             } else {
                 fragments.push(CompiledFragment::Text(resolved.display_name().to_owned()));
@@ -6908,26 +7063,6 @@ fn compile_with_prompt(
                 &revision,
             );
         }
-        let suppress_implicit_visual = selector.is_none()
-            && match resolved.category() {
-                SymbolCategory::Entity => resolved
-                    .source_symbol()
-                    .is_some_and(|root| explicit_visual_roots.contains(root)),
-                SymbolCategory::Variant => resolved.source_symbol().is_some_and(|root| {
-                    snapshot
-                        .row(resolved.address())
-                        .and_then(|row| row.members().first())
-                        .is_some_and(|variant| {
-                            explicit_visual_variants.contains(&(root.clone(), variant.clone()))
-                        })
-                }),
-                SymbolCategory::Document
-                | SymbolCategory::Section
-                | SymbolCategory::Media
-                | SymbolCategory::GenerationNode
-                | SymbolCategory::TimeMarker
-                | SymbolCategory::Project => false,
-            };
         let effect = reference_effect_with_mode(
             &resolved,
             &usage.target,
@@ -6937,6 +7072,14 @@ fn compile_with_prompt(
             suppress_implicit_visual,
         );
         for diagnostic in &effect.diagnostics {
+            if diagnostic.code() == DiagnosticCode::PROMPT_CHARACTER_NAME {
+                if image_or_video && range_inside_quotes(&prompt_quoted, &usage.range) {
+                    continue;
+                }
+                if !character_fallback_warned.insert(resolved.address().to_owned()) {
+                    continue;
+                }
+            }
             diagnostics.push(diagnostic.clone().with_range(usage.range.clone()));
         }
         parameters.extend(effect.parameters.iter().cloned());
