@@ -4334,6 +4334,70 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             .block_on(seed_sample_plugin_media_source(&harness, &handle))
             .map_err(|error| format!("failed to seed the sample plugin media source: {error}"))?;
     }
+    let reference_directory = harness.data_directory().join(REFERENCE_PROJECT_DIRECTORY);
+    let spine_directory = harness.data_directory().join(SPINE_SAMPLE_DIRECTORY);
+    let assistant_references_directory = harness
+        .data_directory()
+        .join(ASSISTANT_REFERENCES_PROJECT_DIRECTORY);
+    let title_card_directory = harness
+        .data_directory()
+        .join(TITLE_CARD_PROJECT_DIRECTORY);
+    for directory in [
+        &reference_directory,
+        &spine_directory,
+        &assistant_references_directory,
+        &title_card_directory,
+    ] {
+        std::fs::create_dir_all(directory).map_err(|error| {
+            format!(
+                "failed to create snapshot project directory {}: {error}",
+                directory.display()
+            )
+        })?;
+    }
+    if options
+        .routes
+        .iter()
+        .any(|route| is_reference_fixture(route.fixture))
+        && !reference_directory.join("openflow.toml").is_file()
+    {
+        runtime
+            .block_on(prepare_reference_project(&handle, &reference_directory))
+            .map_err(|error| format!("failed to prepare reference project: {error:?}"))?;
+    }
+    if options
+        .routes
+        .iter()
+        .any(|route| route.fixture == FixtureState::AssistantReferences)
+        && !assistant_references_directory.join("openflow.toml").is_file()
+    {
+        runtime
+            .block_on(prepare_assistant_references_project(
+                &handle,
+                &assistant_references_directory,
+            ))
+            .map_err(|error| format!("failed to prepare assistant references project: {error:?}"))?;
+    }
+    if options
+        .routes
+        .iter()
+        .any(|route| route.fixture == FixtureState::SemanticTitleCardInspector)
+        && !title_card_directory.join("openflow.toml").is_file()
+    {
+        runtime
+            .block_on(prepare_title_card_sample(&handle, &title_card_directory))
+            .map_err(|error| format!("failed to prepare title card project: {error:?}"))?;
+    }
+    if options
+        .routes
+        .iter()
+        .any(|route| is_spine_fixture(route.fixture))
+        && !spine_directory.join("openflow.toml").is_file()
+    {
+        runtime
+            .block_on(prepare_spine_sample(&handle, &spine_directory))
+            .map_err(|error| format!("failed to prepare spine project: {error:?}"))?;
+    }
     let project_directory = harness.data_directory().join(SAMPLE_PROJECT_DIRECTORY);
     std::fs::create_dir_all(&project_directory).map_err(|error| {
         format!(
@@ -4374,32 +4438,6 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
     if candidate_strip_fixture {
         prepare_canvas_candidate_strip_fixture(&runtime, &handle, &media_provider)?;
     }
-    let reference_directory = harness.data_directory().join(REFERENCE_PROJECT_DIRECTORY);
-    std::fs::create_dir_all(&reference_directory).map_err(|error| {
-        format!(
-            "failed to create reference project directory {}: {error}",
-            reference_directory.display()
-        )
-    })?;
-    let spine_directory = harness.data_directory().join(SPINE_SAMPLE_DIRECTORY);
-    let assistant_references_directory = harness
-        .data_directory()
-        .join(ASSISTANT_REFERENCES_PROJECT_DIRECTORY);
-    std::fs::create_dir_all(&assistant_references_directory).map_err(|error| {
-        format!(
-            "failed to create assistant references project directory {}: {error}",
-            assistant_references_directory.display()
-        )
-    })?;
-    let title_card_directory = harness
-        .data_directory()
-        .join(TITLE_CARD_PROJECT_DIRECTORY);
-    std::fs::create_dir_all(&title_card_directory).map_err(|error| {
-        format!(
-            "failed to create title card project directory {}: {error}",
-            title_card_directory.display()
-        )
-    })?;
     runtime
         .block_on(pin_sample_project_timestamps(&handle))
         .map_err(|error| format!("failed to pin sample project timestamps: {error:?}"))?;
