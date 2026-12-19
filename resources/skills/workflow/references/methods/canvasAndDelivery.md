@@ -103,7 +103,7 @@ Deliver multiple versions (main cut, clips, vertical, silent) one by one, each a
 
 **Delivering a prompt = saving the full text + attaching a self-check in the reply.** Write the self-check one item per line according to the "Delivery self-check" list in the chosen model's structure rules, with the same number of items as the list (count the lines before delivery); do not merge it into a paragraph; write one line per shot for "opening | first beat". Give one basis per item (for example, "Dialogue: fastest line 30 characters / 7 seconds, about 4.3 characters per second"); write "not checked" for anything unchecked. If the self-check says "compared word for word", you must actually have read that file in this round; if not, write "not checked". A prompt without a self-check does not count as delivered.
 
-Inside a generation node's `<prompt>`, write semantic `@{...}` references only; the compiler renders model-native markers automatically. Never hand-write those markers in XML source. For long-video shots over 15s or multi-segment continuity, read [long-video-chaining](../../../long-video-chaining/SKILL.md).
+Inside a generation node's `<prompt>`, write semantic `@{...}` references only; the compiler renders model-native markers automatically. Never hand-write those markers in XML source. For an uninterrupted same-camera continuation of any duration — including a short clip continued into another short clip — read [long-video-chaining](../../../long-video-chaining/SKILL.md) on demand; it also covers shots over 15s and multi-segment continuity. A cut, reverse angle, or intended time skip does not require same-camera handover wiring.
 
 ## 7. Checking generation status
 
