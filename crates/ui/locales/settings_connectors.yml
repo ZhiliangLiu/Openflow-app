@@ -1,7 +1,7 @@
 _version: 2
 connectors.loading:
-  en: 'No connector settings loaded yet'
-  zh-CN: '尚未读取连接器设置'
+  en: 'Loading connector settings…'
+  zh-CN: '正在读取连接器设置…'
 connectors.mcp.title:
   en: 'MCP servers'
   zh-CN: 'MCP 服务器'
@@ -291,3 +291,36 @@ connectors.no_changes:
 connectors.timeout:
   en: 'Timeout'
   zh-CN: '超时'
+connectors.saving:
+  en: 'Saving connector settings…'
+  zh-CN: '正在保存连接器设置…'
+connectors.timeout_hint:
+  en: 'From 1000 to 60000 ms.'
+  zh-CN: '范围为 1000 到 60000 毫秒。'
+connectors.timeout_error:
+  en: 'Enter a timeout from 1000 to 60000 ms.'
+  zh-CN: '请输入 1000 到 60000 毫秒之间的超时时间。'
+connectors.browser.error_path:
+  en: 'Enter an absolute path to the browser executable, or leave it empty to use the system default.'
+  zh-CN: '请输入浏览器可执行文件的绝对路径，或留空使用系统默认。'
+connectors.web_search.max_results_hint:
+  en: 'From 1 to 20.'
+  zh-CN: '范围为 1 到 20。'
+connectors.web_search.error_max_results:
+  en: 'Enter a whole number from 1 to 20.'
+  zh-CN: '请输入 1 到 20 之间的整数。'
+connectors.web_fetch.max_chars_hint:
+  en: 'From 1000 to 100000.'
+  zh-CN: '范围为 1000 到 100000。'
+connectors.web_fetch.error_max_chars:
+  en: 'Enter a whole number from 1000 to 100000.'
+  zh-CN: '请输入 1000 到 100000 之间的整数。'
+connectors.mcp.error_url_invalid:
+  en: 'Enter a full http:// or https:// URL without a username, password or fragment.'
+  zh-CN: '请输入不带用户名、密码或片段的完整 http:// 或 https:// URL。'
+connectors.mcp.error_import_format:
+  en: 'Paste valid MCP server JSON: one server object, an array of server objects, or an object containing mcpServers.'
+  zh-CN: '请粘贴有效的 MCP 服务器 JSON：一个服务器对象、服务器对象数组，或包含 mcpServers 的对象。'
+connectors.mcp.test_success:
+  en: 'Connection test succeeded.'
+  zh-CN: '连接测试成功。'
