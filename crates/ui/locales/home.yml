@@ -20,9 +20,6 @@ home.composer.starting:
 home.composer.start_empty:
   en: 'Enter a prompt or attach a file'
   zh-CN: '输入提示词或添加附件'
-home.composer.try:
-  en: 'Try:'
-  zh-CN: '试试：'
 home.composer.attach:
   en: 'Attach files'
   zh-CN: '添加附件'
@@ -74,6 +71,9 @@ home.quickstart.blank:
 home.quickstart.blank_description:
   en: 'Start from an empty canvas'
   zh-CN: '从零开始排节点'
+home.quickstart.fill:
+  en: 'Fill prompt'
+  zh-CN: '填入提示词'
 home.quickstart.storyboard:
   en: 'Novel to storyboard'
   zh-CN: '小说 → 分镜'

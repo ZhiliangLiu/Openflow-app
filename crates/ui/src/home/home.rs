@@ -20,7 +20,6 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use rich_text::ReferenceCategory;
 use rust_i18n::t;
 use theme::{AppTheme, Category, TypographyRole};
 
@@ -36,8 +35,8 @@ use crate::design::toast::Toast;
 use crate::design::{
     AppMenu, AppMenuItem, CoverArt, DropZone, EmptyState, EmptyStateVariant, FeatureRow, Field,
     FieldRow, HorizontalScroller, IconButton, InlineAlert, InputField, PageScaffold, PageWidth,
-    ReferenceChip, Row, ScrollRegion, SectionHeader, SegmentedControl, SegmentedItem,
-    SelectTrigger, StatusBadge, StatusDot, StatusTone, Surface, TextareaField, action_button,
+    Row, ScrollRegion, SectionHeader, SegmentedControl, SegmentedItem, SelectTrigger, StatusBadge,
+    StatusDot, StatusTone, Surface, TextareaField, action_button,
     action_button_sized, scaled, typography,
 };
 use crate::format;
@@ -45,7 +44,9 @@ use crate::home::new_project::{
     OpenProjectCallback, ProjectOpenFailure, open_project_request, pick_and_open_project,
     show_identity_conflict_dialog, show_legacy_migration_dialog, show_new_project_dialog,
 };
-use crate::home::projects::{ProjectDetails, load_project_details, project_metadata};
+use crate::home::projects::{
+    ProjectDetails, load_project_details, project_card_surface, project_metadata,
+};
 use crate::i18n::localize_stage;
 use crate::layout::{HeightClass, WindowClass};
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -56,7 +57,7 @@ use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
 const MAX_ATTACHMENTS: usize = 20;
 const ATTACHMENT_LIMIT_CODE: &str = "error.home.attachment_limit";
-const ACTIVITY_LIMIT: usize = 20;
+const ACTIVITY_LIMIT: usize = 5;
 const MENU_COMMAND_LIMIT: usize = 10;
 const RECENT_LIMIT: usize = 4;
 const HOME_PROJECT_COVER_ASPECT: f32 = 2.4;
@@ -1254,9 +1255,15 @@ impl Render for HomeView {
 
         let greeting = self.reveal_wrap(greeting, "home-reveal-greeting", 0, window, cx);
         let composer = self.reveal_wrap(composer, "home-reveal-composer", 0, window, cx);
-        let quick = self.reveal_wrap(quick, "home-reveal-quick", 1, window, cx);
         let recent =
-            recent.map(|recent| self.reveal_wrap(recent, "home-reveal-recent", 2, window, cx));
+            recent.map(|recent| self.reveal_wrap(recent, "home-reveal-recent", 1, window, cx));
+        let quick = self.reveal_wrap(
+            quick,
+            "home-reveal-quick",
+            if has_recent { 2 } else { 1 },
+            window,
+            cx,
+        );
         let activity = self.reveal_wrap(
             activity,
             "home-reveal-activity",
@@ -1276,8 +1283,8 @@ impl Render for HomeView {
             .min_w_0()
             .gap(page_gap)
             .child(intro)
-            .child(quick)
-            .children(recent);
+            .children(recent)
+            .child(quick);
         let page = v_flex()
             .w_full()
             .max_w(layout.browse_max_width)
@@ -1707,52 +1714,6 @@ impl HomeView {
             .id("home-composer")
             .test_support()
             .child(field)
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(style.space.control_gap)
-                    .child(
-                        typography(div(), TypographyRole::Caption, size, cx)
-                            .text_color(muted)
-                            .child(t!("home.composer.try")),
-                    )
-                    .children(
-                        [
-                            (
-                                "home.quickstart.storyboard",
-                                "home.quickstart.storyboard_prompt",
-                                ReferenceCategory::Document,
-                            ),
-                            (
-                                "home.quickstart.character",
-                                "home.quickstart.character_prompt",
-                                ReferenceCategory::Entity,
-                            ),
-                            (
-                                "home.quickstart.img2vid",
-                                "home.quickstart.img2vid_prompt",
-                                ReferenceCategory::Media,
-                            ),
-                        ]
-                        .into_iter()
-                        .map(|(title, key, category)| {
-                            let label = t!(title).into_owned();
-                            ReferenceChip::new(
-                                ElementId::Name(format!("home-suggestion-{key}").into()),
-                                label.clone(),
-                                label,
-                                category,
-                            )
-                            .preview(t!(key).into_owned())
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| this.fill_template(key, window, cx),
-                            ))
-                        }),
-                    ),
-            )
             .when(self.text_models_failed, |column| {
                 column.child(
                     InlineAlert::new("home-model-error", t!("home.composer.model_failed"))
@@ -1845,6 +1806,8 @@ impl HomeView {
             .h_0()
         };
         v_flex()
+            .id("home-quick-start")
+            .test_support()
             .relative()
             .w_full()
             .min_w_0()
@@ -1861,6 +1824,11 @@ impl HomeView {
                     .children(templates.into_iter().map(
                         |(id, title_key, description_key, icon, category, prompt_key)| {
                             let title = t!(title_key).into_owned();
+                            let action = if prompt_key.is_some() {
+                                t!("home.quickstart.fill").into_owned()
+                            } else {
+                                t!("home.composer.new_project").into_owned()
+                            };
                             let card = Surface::new()
                                 .interactive(id)
                                 .w_full()
@@ -1903,6 +1871,16 @@ impl HomeView {
                                                     .text_color(theme.colors.text.secondary)
                                                     .child(t!(description_key).into_owned()),
                                                 ),
+                                        )
+                                        .child(
+                                            typography(
+                                                div().flex_shrink_0(),
+                                                TypographyRole::Caption,
+                                                size,
+                                                cx,
+                                            )
+                                            .text_color(theme.colors.text.muted)
+                                            .child(action),
                                         ),
                                 )
                                 .on_click(cx.listener(
@@ -2002,6 +1980,8 @@ impl HomeView {
                 .into_any_element()
         };
         v_flex()
+            .id("home-recent")
+            .test_support()
             .w_full()
             .min_w_0()
             .gap(theme.style.space.section_gap)
@@ -2092,11 +2072,7 @@ impl HomeView {
         let opened_ms = overview.and_then(|overview| overview.last_opened_ms());
         let opened = opened_ms
             .map(|opened| format::relative_time(opened, crate::snapshot::snapshot_now_millis()));
-        let metadata = if missing {
-            Some(t!("projects.status.missing").into_owned())
-        } else {
-            project_metadata([canvases.as_deref(), opened.as_deref()])
-        };
+        let metadata = project_metadata([canvases.as_deref(), opened.as_deref()]);
         let exact = opened_ms.and_then(format::exact_timestamp);
         let name = overview
             .and_then(|overview| overview.name().map(str::to_owned))
@@ -2113,9 +2089,7 @@ impl HomeView {
             .status(status);
         let min_cover = style.size_metrics(Size::Medium).button_height * 2.;
         let id = ElementId::Name(format!("home-project-{}", project.directory().display()).into());
-        let card = Surface::new()
-            .padding(Pixels::ZERO)
-            .interactive(id)
+        let card = project_card_surface(id, cx)
             .w_full()
             .min_w_0()
             .overflow_hidden()
@@ -2555,6 +2529,7 @@ impl HomeView {
                         .flex_wrap()
                         .child(
                             action_button("home-empty-new-project", true, cx)
+                                .ghost()
                                 .icon(Icon::new(concept(Concept::Add)))
                                 .label(t!("home.composer.new_project"))
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -2563,6 +2538,7 @@ impl HomeView {
                         )
                         .child(
                             action_button("home-empty-open-folder", true, cx)
+                                .ghost()
                                 .icon(Icon::new(concept(Concept::FolderOpen)))
                                 .label(t!("home.activity.open_folder"))
                                 .on_click(cx.listener({
@@ -3756,12 +3732,12 @@ mod tests {
             ] {
                 assert_eq!(window.find(id).role(), Some(Role::Button), "{id}");
             }
-            for name in ["storyboard", "character", "img2vid"] {
-                let alias = format!("home-suggestion-home.quickstart.{name}_prompt");
-                let card = window.find(format!("home-quick-{name}")).bounds();
-                let suggestions = window.find_all(alias);
-                assert_eq!(suggestions.len(), 1);
-                assert!(suggestions[0].bounds().top() < card.top());
+            for name in ["blank", "storyboard", "character", "img2vid"] {
+                assert_eq!(
+                    window.find(format!("home-quick-{name}")).role(),
+                    Some(Role::Button),
+                    "{name}"
+                );
             }
             assert!(window.try_find("home-activity-empty").is_some());
             assert!(window.try_find("home-tasks-panel").is_none());
@@ -3943,7 +3919,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn home_suggestion_attachment_and_cancel_use_stable_targets(cx: &mut TestAppContext) {
+    fn home_template_fill_attachment_and_cancel_use_stable_targets(cx: &mut TestAppContext) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -3960,7 +3936,7 @@ mod tests {
         window.run_until_parked();
         window.update(|window, cx| {
             for _ in 0..3 {
-                window.click("home-suggestion-home.quickstart.storyboard_prompt", cx);
+                window.click("home-quick-storyboard", cx);
                 window.render_frame(cx);
                 if !view.read(cx).composer.read(cx).value().is_empty() {
                     break;
@@ -4049,6 +4025,12 @@ mod tests {
         let card_id = format!("home-project-{}", directory.display());
         window.update(|window, cx| {
             window.render_frame(cx);
+            let recent = window.find("home-recent").bounds();
+            let quick = window.find("home-quick-start").bounds();
+            assert!(
+                recent.top() < quick.top(),
+                "returning users see recent projects before quick start"
+            );
             assert_eq!(window.find(card_id.clone()).role(), Some(Role::Button));
             window.click_at(
                 card_id,
