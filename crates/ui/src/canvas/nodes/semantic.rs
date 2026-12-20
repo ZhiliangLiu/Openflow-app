@@ -4012,8 +4012,30 @@ impl SemanticCanvasPanel {
         cx.notify();
     }
 
+    fn fit_occluders(&self) -> Vec<node_graph::Rect> {
+        let Some((origin_x, origin_y)) = self.surface_origin.get() else {
+            return Vec::new();
+        };
+        let measured = *self.overlay_bounds.borrow();
+        let mut occluders = Vec::new();
+        if let Some(toolbar) = measured
+            .toolbar
+            .and_then(|bounds| bounds.to_local_rect(origin_x, origin_y))
+        {
+            occluders.push(toolbar);
+        }
+        if let Some(zoom_bar) = measured
+            .zoom_bar
+            .and_then(|bounds| bounds.to_local_rect(origin_x, origin_y))
+        {
+            occluders.push(zoom_bar);
+        }
+        occluders
+    }
+
     pub fn fit_to_view(&self, window: &mut Window) {
-        self.controller.fit(None, 0.1, window);
+        self.controller
+            .fit_with_occluders(None, 0.1, &self.fit_occluders(), window);
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -5616,7 +5638,7 @@ impl SemanticCanvasPanel {
         );
         logging::debug!(action = "canvas.arrange", count = count);
         if let Some(window) = window {
-            self.controller.fit(None, 0.1, window);
+            self.fit_to_view(window);
         }
     }
 
@@ -7468,7 +7490,6 @@ impl SemanticCanvasPanel {
                             ),
                     )
                     .when(!empty, |frame| {
-                        let fit = controller.clone();
                         let percent = (self.viewport.zoom * 100.0).round() as u32;
                         let label = crate::format::percentage(percent);
                         let bar_bottom = margin
@@ -7540,9 +7561,11 @@ impl SemanticCanvasPanel {
                                                     Icon::new(concept(Concept::Focus)),
                                                     t!("canvas.semantic.fit_view"),
                                                 )
-                                                .on_click(move |_, window, _| {
-                                                    fit.fit(None, 0.1, window);
-                                                }),
+                                                .on_click(cx.listener(
+                                                    |this, _, window, _| {
+                                                        this.fit_to_view(window);
+                                                    },
+                                                )),
                                             )
                                             .child(
                                                 IconButton::new(

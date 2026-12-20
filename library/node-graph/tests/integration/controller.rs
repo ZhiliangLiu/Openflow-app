@@ -277,6 +277,46 @@ fn fit_with_frame_insets_keeps_content_clear_of_the_top_toolbar(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn fit_with_occluders_places_compact_min_zoom_content_in_free_space(cx: &mut TestAppContext) {
+    let (host, cx) = open_host(cx, vec![node("graph", 0.0, 0.0, 1820.0, 3000.0)], Vec::new());
+    let controller = GraphController::new();
+    controller.set_viewport_frame_insets(0.0, 56.0, 0.0, 0.0);
+    attach(
+        &host,
+        cx,
+        &controller,
+        Bounds::new(host_point(0.0, 0.0), size(px(728.0), px(632.0))),
+    );
+    let occluders = [
+        Rect::new(Point::new(12.0, 12.0), Size::new(210.0, 44.0)),
+        Rect::new(Point::new(12.0, 576.0), Size::new(223.0, 44.0)),
+    ];
+    cx.update(|window, _| controller.fit_with_occluders(None, 0.1, &occluders, window));
+    frame(cx);
+    let viewport = host.read_with(cx, |host, _| host.viewport);
+    assert_close(viewport.zoom, 0.2);
+    assert_close(viewport.offset.x, 299.5);
+    assert_close(viewport.offset.y, 16.0);
+    let fitted = Rect::new(
+        Point::new(viewport.offset.x, viewport.offset.y),
+        Size::new(1820.0 * viewport.zoom, 3000.0 * viewport.zoom),
+    );
+    assert!(fitted.origin.x >= 0.0);
+    assert!(fitted.origin.y >= 0.0);
+    assert!(fitted.right() <= 728.0);
+    assert!(fitted.bottom() <= 632.0);
+    let overlaps = |left: Rect, right: Rect| {
+        left.origin.x < right.right()
+            && right.origin.x < left.right()
+            && left.origin.y < right.bottom()
+            && right.origin.y < left.bottom()
+    };
+    for occluder in &occluders {
+        assert!(!overlaps(fitted, *occluder));
+    }
+}
+
+#[gpui_kit::test]
 fn reveal_bounds_is_a_no_op_when_clear_and_pans_only_as_needed(cx: &mut TestAppContext) {
     let (host, cx) = open_host(cx, Vec::new(), Vec::new());
     let controller = GraphController::new();

@@ -6,8 +6,9 @@ use std::time::Duration;
 use app::test_support::TestAppHarness;
 use app::{
     AppHandle, CanvasDocument, CanvasNode, CanvasNodeData, CreativeDefaults, GenerationKind,
-    MediaContent, NewSemanticProject, NodeId, NodeLayout, NodeState, Point, SemanticGenerationModel,
-    SemanticGenerationNodeRequest, SemanticSnapshot, SymbolId, Target, ViewPatch, WorkspacePath,
+    MediaContent, NewSemanticProject, NodeId, NodeLayout, NodeState, NoteContent, Point,
+    SemanticGenerationModel, SemanticGenerationNodeRequest, SemanticSnapshot, SymbolId, Target,
+    ViewPatch, WorkspacePath,
 };
 use gpui_kit::base::h_flex;
 use gpui_kit::component::{Root, WindowExt as _};
@@ -24,6 +25,7 @@ use ui::workspace::semantic_inspector::SemanticInspector;
 use ui::workspace::semantic_library::{
     LibraryEntryGroup, SemanticLibraryDrag, SemanticLibraryDragPreview,
 };
+use ui::workspace::{WorkspaceShell, WorkspaceTabTarget};
 
 use ui::canvas::nodes::semantic::{
     DropRefusal, ProjectionPurpose, ReferenceMedia, SceneTool, SemanticCanvasActions,
@@ -33,7 +35,7 @@ use ui::canvas::nodes::semantic::{
     generation_prompt, line_for_edge, preview_prompt_drop, project_semantic_canvas,
     projection_edge_id, prompt_drop_refusal, role_options, scene_tools,
 };
-use ui::state::AppState;
+use ui::state::{AppState, UiPreferences};
 
 const ENTITY_XML: &str = r#"<entity id="linxiao" kind="character" name="林霄">
   <summary>主角</summary>
@@ -1174,6 +1176,140 @@ fn fit_view_keeps_the_top_left_card_clear_of_the_canvas_toolbar(cx: &mut TestApp
     };
     assert!(!overlaps(rail), "fitted rail card overlaps the canvas toolbar");
     assert!(!overlaps(shot), "fitted card overlaps the canvas toolbar");
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn compact_fit_at_minimum_zoom_keeps_tall_graph_clear_of_canvas_chrome(
+    cx: &mut TestAppContext,
+) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    ui::state::runtime::install(runtime.handle().clone());
+    let _locale = install_test_theme(cx);
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
+    let nodes = (0..8)
+        .flat_map(|row| {
+            (0..4).map(move |column| {
+                CanvasNode::new(
+                    NodeId::parse(format!("note-{row}-{column}")).expect("node id"),
+                    CanvasNodeData::Note(NoteContent::new(format!("note {row} {column}"))),
+                    Point::new((column * 500) as f64, (row * 400) as f64).expect("point"),
+                )
+                .with_size(app::Size::new(320.0, 200.0).expect("size"))
+            })
+        })
+        .collect::<Vec<_>>();
+    let document = CanvasDocument::new("main".to_owned(), "主画布".to_owned())
+        .expect("canvas")
+        .with_nodes(nodes)
+        .expect("nodes");
+    replace_canvas(&handle, &runtime, &path, &document);
+    let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+    let prefs = cx.update(|cx| cx.new(|cx| UiPreferences::new(handle.clone(), None, cx)));
+    let (shell, window) =
+        cx.add_window_view(|window, cx| WorkspaceShell::new(state, prefs, window, cx));
+    window.update(|_, cx| cx.set_reduce_motion(true));
+    window.update(|window, cx| {
+        window.resize(size(px(960.0), px(700.0)));
+        window.bounds_changed(cx);
+        window.draw(cx).clear(cx);
+        window.draw(cx).clear(cx);
+        shell.update(cx, |shell, cx| {
+            shell.open_target(WorkspaceTabTarget::Canvas(path.clone()), window, cx);
+        });
+    });
+    let mut panel = None;
+    for _ in 0..300 {
+        window.run_until_parked();
+        if let Some(found) = window.update(|_, cx| shell.read(cx).semantic_canvas_panel().cloned())
+        {
+            panel = Some(found);
+            break;
+        }
+        runtime.block_on(async {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        });
+    }
+    let panel = panel.expect("canvas panel opened");
+    wait_for_projection_cards(window, &runtime, &panel, 32);
+    for _ in 0..2 {
+        window.update(|window, cx| window.render_frame(cx));
+        window.run_until_parked();
+    }
+    window.update(|window, cx| window.click("semantic-canvas-fit", cx));
+    for _ in 0..4 {
+        window.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+        });
+        window.run_until_parked();
+    }
+    let (surface, toolbar, zoom_bar, cards, zoom) = window.update(|window, cx| {
+        let surface = window.find("semantic-canvas-surface").bounds();
+        let toolbar = window.find("semantic-canvas-toolbar").bounds();
+        let zoom_bar = window.find("semantic-canvas-zoom").bounds();
+        let mut cards = Vec::new();
+        for row in 0..8 {
+            for column in 0..4 {
+                cards.push(
+                    window
+                        .find(format!("semantic-card-note-{row}-{column}"))
+                        .bounds(),
+                );
+            }
+        }
+        (
+            surface,
+            toolbar,
+            zoom_bar,
+            cards,
+            panel.read(cx).viewport().zoom,
+        )
+    });
+    let rect = |bounds: gpui_kit::Bounds<gpui_kit::Pixels>| {
+        let left = f32::from(bounds.origin.x);
+        let top = f32::from(bounds.origin.y);
+        (
+            left,
+            top,
+            left + f32::from(bounds.size.width),
+            top + f32::from(bounds.size.height),
+        )
+    };
+    let overlaps = |card: (f32, f32, f32, f32), chrome: (f32, f32, f32, f32)| {
+        card.0 < chrome.2
+            && chrome.0 < card.2
+            && card.1 < chrome.3
+            && chrome.1 < card.3
+    };
+    let surface = rect(surface);
+    let toolbar = rect(toolbar);
+    let zoom_bar = rect(zoom_bar);
+    assert!(
+        (zoom - app::Viewport::MIN_ZOOM as f32).abs() < 1e-4,
+        "expected the minimum-zoom fit case, got {zoom}"
+    );
+    for (index, card) in cards.into_iter().map(rect).enumerate() {
+        assert!(
+            card.0 >= surface.0 - 1.5
+                && card.1 >= surface.1 - 1.5
+                && card.2 <= surface.2 + 1.5
+                && card.3 <= surface.3 + 1.5,
+            "fitted card {index} is clipped by the canvas surface: card {card:?}, surface {surface:?}"
+        );
+        assert!(
+            !overlaps(card, toolbar),
+            "fitted card {index} overlaps the canvas toolbar"
+        );
+        assert!(
+            !overlaps(card, zoom_bar),
+            "fitted card {index} overlaps the canvas zoom bar"
+        );
+    }
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
