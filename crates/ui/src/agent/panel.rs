@@ -666,7 +666,7 @@ struct QuestionDraft {
     notes_open: HashSet<String>,
     preview_expanded: Option<String>,
     scroll: ScrollHandle,
-    // Prepaint layout cache used to keep keyboard-focused options in view.
+    pending_scroll: Option<(String, usize)>,
     option_bounds: QuestionOptionBounds,
 }
 
@@ -5758,6 +5758,9 @@ impl AgentPanel {
                 .child(SharedString::from(hint))
                 .into_any_element()
         });
+        let has_pending_scroll = draft.pending_scroll.is_some();
+        let pending_panel = metrics_panel.clone();
+        let pending_question_id = question_id.clone();
         let body_content = v_flex()
             .w_full()
             .min_w_0()
@@ -5770,7 +5773,36 @@ impl AgentPanel {
                 metrics_panel.clone(),
                 |metrics| metrics.content,
                 |metrics, height| metrics.content = Some(height),
-            ));
+            ))
+            .when(has_pending_scroll, move |content| {
+                content.on_children_prepainted(move |_, window, cx| {
+                    let panel = pending_panel.clone();
+                    let question_id = pending_question_id.clone();
+                    window.defer(cx, move |_, cx| {
+                        if let Some(panel) = panel.upgrade()
+                            && let Err(error) = panel.update(cx, |panel, cx| {
+                                let pending = panel
+                                    .question_drafts
+                                    .get_mut(&question_id)
+                                    .and_then(|draft| draft.pending_scroll.take());
+                                if let Some((field, option_index)) = pending {
+                                    panel.scroll_question_choice_into_view(
+                                        &question_id,
+                                        &field,
+                                        option_index,
+                                        cx,
+                                    );
+                                }
+                            })
+                        {
+                            logging::warn!(
+                                reason = ?error,
+                                "agent panel released before question scroll"
+                            );
+                        }
+                    });
+                })
+            });
         let body_scroll_id = format!("agent-question-body-scroll-{id_text}");
         let body = div()
             .relative()
@@ -6599,8 +6631,14 @@ impl AgentPanel {
         let max = draft.scroll.max_offset();
         let top_limit = viewport.top() + margin;
         let bottom_limit = viewport.bottom() - margin;
+        let visible_height = bottom_limit - top_limit;
+        if visible_height <= Pixels::ZERO {
+            return;
+        }
         let mut y = current.y;
-        if bounds.top() < top_limit {
+        if bounds.size.height >= visible_height {
+            y += top_limit - bounds.top();
+        } else if bounds.top() < top_limit {
             y += top_limit - bounds.top();
         } else if bounds.bottom() > bottom_limit {
             y -= bounds.bottom() - bottom_limit;
@@ -6645,6 +6683,7 @@ impl AgentPanel {
             draft
                 .scroll
                 .set_offset(gpui_kit::point(Pixels::ZERO, Pixels::ZERO));
+            draft.pending_scroll = None;
             draft.option_bounds.borrow_mut().clear();
         }
         if first_option.is_some() {
@@ -6937,6 +6976,7 @@ impl AgentPanel {
                 let mut focus_key = None;
                 let mut focus_card = false;
                 let mut scroll_target: Option<(String, usize)> = None;
+                let previous_step = draft.step;
                 if is_multi_step_question(&request) && !request.fields.is_empty() {
                     let step = error_step
                         .unwrap_or(draft.step)
@@ -6946,11 +6986,14 @@ impl AgentPanel {
                         QuestionDraft::first_option_index(&request.fields[step]);
                     draft.hovered_option = None;
                     draft.preview_expanded = None;
-                    draft
-                        .scroll
-                        .set_offset(gpui_kit::point(Pixels::ZERO, Pixels::ZERO));
-                    draft.option_bounds.borrow_mut().clear();
+                    if step != previous_step {
+                        draft
+                            .scroll
+                            .set_offset(gpui_kit::point(Pixels::ZERO, Pixels::ZERO));
+                        draft.option_bounds.borrow_mut().clear();
+                    }
                 }
+                let step_changed = draft.step != previous_step;
                 let target_field = error_step
                     .and_then(|index| request.fields.get(index))
                     .or_else(|| request.fields.get(draft.step));
@@ -6987,6 +7030,11 @@ impl AgentPanel {
                 }
                 draft.field_errors = messages;
                 draft.error = None;
+                draft.pending_scroll = if step_changed {
+                    scroll_target.clone()
+                } else {
+                    None
+                };
                 self.question_drafts.insert(id.clone(), draft);
                 let focus_handle = self.question_focuses.get(&id).cloned();
                 if let Some(key) = focus_key {
@@ -6994,7 +7042,7 @@ impl AgentPanel {
                 } else if focus_card && let Some(handle) = focus_handle {
                     handle.focus(window, cx);
                 }
-                if let Some((field_name, option_index)) = scroll_target {
+                if !step_changed && let Some((field_name, option_index)) = scroll_target {
                     self.scroll_question_choice_into_view(
                         &id,
                         &field_name,
@@ -7008,6 +7056,7 @@ impl AgentPanel {
         };
         draft.error = None;
         draft.field_errors.clear();
+        draft.pending_scroll = None;
         self.question_drafts.insert(id.clone(), draft);
         if !self.question_answers.begin(&id) {
             return;
@@ -7269,7 +7318,7 @@ fn render_message_actions(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
-    let height = theme.style.size_metrics(Size::Small).button_height;
+    let height = crate::design::scaled(theme.style.size_metrics(Size::Small).button_height, cx);
     let fork_label = SharedString::from(t!("agent.message.fork").into_owned());
     let fork_panel = (*panel).clone();
     let fork_ready = entry_id.as_ref() != LIVE_ENTRY_ID;
@@ -7345,7 +7394,8 @@ fn fork_point_for(row: &TranscriptRow) -> Option<app::ForkPoint> {
 fn row_spacing(row: &TranscriptRow, next: Option<&TranscriptRow>, cx: &App) -> (Pixels, Pixels) {
     let theme = cx.global::<AppTheme>();
     let space = &theme.style.space;
-    let action_height = theme.style.size_metrics(Size::Small).button_height;
+    let action_height =
+        crate::design::scaled(theme.style.size_metrics(Size::Small).button_height, cx);
     let next_top = |next: Option<&TranscriptRow>| match next {
         Some(TranscriptRow::Welcome) => Pixels::ZERO,
         Some(
@@ -7730,7 +7780,8 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
     let fork_point = fork_point_for(row);
     let stream_fade = theme.style.motion.normal;
     let stream_stagger = theme.style.motion.stagger_step;
-    let action_height = theme.style.size_metrics(Size::Small).button_height;
+    let action_height =
+        crate::design::scaled(theme.style.size_metrics(Size::Small).button_height, cx);
     let snapshot = transcript
         .read(cx)
         .semantic_snapshot()
