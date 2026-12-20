@@ -127,7 +127,7 @@ logs.export.hint:
   zh-CN: '诊断包将保存在 Openflow 日志目录的 exports 文件夹。'
 logs.export.redaction:
   en: 'API keys, authorization headers, and credential values are redacted automatically.'
-  zh-CN: 'API 密钥、请求头凭据与敏感令牌会自动脱敏。'
+  zh-CN: 'API 密钥、授权请求头与凭据值会自动脱敏。'
 logs.export.done_title:
   en: 'Diagnostics exported'
   zh-CN: '诊断包已导出'

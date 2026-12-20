@@ -282,6 +282,13 @@ fn log_detail_key_width(style: &StyleTokens) -> Pixels {
     log_column_widths(style)[1]
 }
 
+fn log_row_height(style: &StyleTokens, text_scale: f32) -> Pixels {
+    let row = style.size_metrics(style.default_size).table_row_height * text_scale;
+    let copy_action = style.size_metrics(Size::Small).button_height * text_scale
+        + style.focus_ring_width() * 2.;
+    row.max(copy_action)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EmptyStateKind {
     NoData,
@@ -1157,6 +1164,7 @@ impl LogsDiagnosticsPage {
                 this.update(cx, |page, cx| {
                     if page.query_generation == generation {
                         page.query(cx);
+                        cx.notify();
                     }
                 });
             }
@@ -1171,6 +1179,8 @@ impl LogsDiagnosticsPage {
             self.page_failed = false;
             self.summary = None;
             self.status = None;
+            self.table
+                .update(cx, |state, _| state.delegate_mut().invalidate_query());
             cx.notify();
             return;
         };
@@ -1241,6 +1251,7 @@ impl LogsDiagnosticsPage {
                         }
                         Err(_) => {
                             logging::warn!(action = "logs.query", "ui.logs_query_failed");
+                            page.unavailable = false;
                             page.query_failed = true;
                             page.summary = None;
                         }
@@ -1253,17 +1264,25 @@ impl LogsDiagnosticsPage {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.debounce = None;
         self.query_generation = self.query_generation.saturating_add(1);
         self.query(cx);
+        cx.notify();
     }
 
     fn retry_older_records(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let started = self.table.update(cx, |state, cx| {
-            if !state.delegate().page_failed || state.delegate().loading_more {
+            let delegate = state.delegate_mut();
+            if !delegate.page_failed
+                || delegate.loading_more
+                || delegate.next_cursor.is_none()
+                || delegate.handle.is_none()
+                || delegate.query.is_none()
+            {
                 return false;
             }
-            state.delegate_mut().page_failed = false;
-            state.delegate_mut().load_more(window, cx);
+            delegate.page_failed = false;
+            delegate.load_more(window, cx);
             true
         });
         if started {
@@ -1915,6 +1934,7 @@ impl LogsDiagnosticsPage {
 impl Render for LogsDiagnosticsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
+        let row_height = log_row_height(&theme.style, crate::design::text_scale(cx));
         let export_action = h_flex()
             .gap(theme.style.space.control_gap)
             .items_center()
@@ -1923,7 +1943,12 @@ impl Render for LogsDiagnosticsPage {
             })
             .when(
                 self.export_state == ActionState::Failed && !self.exporting,
-                |row| row.child(caption(t!("logs.export.failed"), cx)),
+                |row| {
+                    row.child(
+                        caption(t!("logs.export.failed"), cx)
+                            .text_color(theme.colors.status.danger),
+                    )
+                },
             )
             .child(
                 MultiStateButton::new("logs-export", self.export_state)
@@ -2002,6 +2027,7 @@ impl Render for LogsDiagnosticsPage {
                 }))
                 .child(
                     DataTable::new(&self.table)
+                        .with_size(Size::Size(row_height))
                         .bordered(false)
                         .accessibility_label(t!("settings.section.logs")),
                 )
@@ -2135,10 +2161,11 @@ mod tests {
     use super::{
         EmptyStateKind, LevelFilter, RunScopeFilter, TimeRange, can_load_more, empty_state_kind,
         filters_are_active, level_key, level_tone, localize_level, log_column_widths,
-        log_detail_indent, log_detail_key_width, log_table_width,
+        log_detail_indent, log_detail_key_width, log_row_height, log_table_width,
     };
     use crate::design::StatusTone;
     use crate::i18n::localize_count;
+    use gpui_kit::component::Size;
     use theme::StyleTokens;
 
     #[test]
@@ -2220,6 +2247,28 @@ mod tests {
             assert!(widths.iter().all(|width| *width > gpui_kit::Pixels::ZERO));
             assert_eq!(log_detail_indent(&style), widths[0]);
             assert_eq!(log_detail_key_width(&style), widths[1]);
+        }
+    }
+
+    #[test]
+    fn virtualized_row_height_fits_scaled_controls() {
+        for style in [
+            StyleTokens::for_style(theme::StyleTheme::Precision),
+            StyleTokens::for_style(theme::StyleTheme::Tactile),
+        ] {
+            for scale in [0.85_f32, 1., 1.25] {
+                let row = log_row_height(&style, scale);
+                let action = style.size_metrics(Size::Small).button_height * scale
+                    + style.focus_ring_width() * 2.;
+                assert!(
+                    row >= style.size_metrics(style.default_size).table_row_height * scale
+                );
+                assert!(row >= action);
+            }
+            assert_eq!(
+                log_row_height(&style, 1.),
+                style.size_metrics(style.default_size).table_row_height
+            );
         }
     }
 
