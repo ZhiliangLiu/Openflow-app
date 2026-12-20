@@ -73,7 +73,7 @@ shows = "Legacy project migration 结果摘要对话框：迁移成功状态、�
 id = "workspace-overview"
 route = "workspace"
 chapter = "02-projects-and-workspace.md"
-shows = "Workspace 主视图：Titlebar（搜索、无边框保存徽章、Share、Run、`More` 菜单；Version history / Trash / Assemble film 收在 `More` 内，不再有单独 History 按钮）、Canvas/Document/Split 分段控件、Tab bar、左面板、中央画布/文档、右面板（Inspector/Assistant）、状态栏。"
+shows = "Workspace 主视图：单行顶部栏左侧为首页按钮、左侧栏开关与项目切换器，中间为内联标签页及`全部标签页`溢出菜单，右侧依次为无边框保存徽章、Canvas/Document/Split 分段控件、搜索、`More`（版本历史 / 回收站 / 拼接成片收在其中）、`Share` 与`全部运行`主按钮及右侧栏开关；下方为左面板、中央画布、右面板（Inspector/Assistant）与状态栏，标签页不再单独占一行。"
 
 [[screenshot]]
 id = "workspace-split-view"
@@ -115,7 +115,7 @@ shows = "Workspace 文件删除确认对话框：说明将文件移入项目 Tra
 id = "workspace-tab-context-menu"
 overlay = "workspace-tab-context-menu"
 chapter = "02-projects-and-workspace.md"
-shows = "Workspace 标签栏右键菜单：关闭当前标签、关闭其他标签、全部关闭及重新打开已关闭标签。"
+shows = "Workspace 顶部栏标签页右键菜单：关闭当前标签、关闭其他标签、全部关闭及重新打开已关闭标签。"
 
 [[screenshot]]
 id = "workspace-version-history"

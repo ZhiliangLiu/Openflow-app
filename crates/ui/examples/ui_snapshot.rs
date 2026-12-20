@@ -17,9 +17,9 @@ use app::{
 };
 use gpui_kit::component::Root;
 use gpui_kit::component::WindowExt;
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, Entity, HeadlessAppContext, Keystroke, Modifiers,
+    AnyWindowHandle, AppContext, Bounds, ElementId, Entity, HeadlessAppContext, Keystroke, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta,
     ScrollEvent, ScrollSource, SharedString, TitlebarOptions, TouchPhase, WindowBounds,
     WindowOptions, point, px, size,
@@ -60,9 +60,6 @@ const POINTER_AWAY: (f32, f32) = (-1.0, -1.0);
 const DISMISS_POINT: (f32, f32) = (4.0, 4.0);
 const CANVAS_EMPTY_POINT: (f32, f32) = (520.0, 600.0);
 const COMPACT_CANVAS_EMPTY_POINT: (f32, f32) = (840.0, 520.0);
-const FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 146.0);
-const COMPACT_FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 160.0);
-const TAB_STRIP_POINT: (f32, f32) = (150.0, 53.0);
 const SIDEBAR_WIDTH: f32 = 232.0;
 const COMPACT_PANEL_MAX_WIDTH: f32 = 1100.0;
 const PRIMARY_BUTTON_OFFSET_FROM_MAIN_CENTER: (f32, f32) = (-150.0, 58.0);
@@ -2056,6 +2053,8 @@ enum PointerGesture {
     Hover((f32, f32)),
     RightClick((f32, f32)),
     RightClickCard(&'static str),
+    RightClickElement(&'static str),
+    RightClickWorkspaceTab,
     ClickElement(&'static str),
 }
 
@@ -2086,14 +2085,9 @@ fn overlay_gesture(overlay: SnapshotOverlay, window_size: WindowSize) -> Pointer
         }
         SnapshotOverlay::CanvasAddNodeMenu => PointerGesture::ClickElement("semantic-canvas-add"),
         SnapshotOverlay::WorkspaceFileTreeContextMenu => {
-            let point = if window_size.width < COMPACT_PANEL_MAX_WIDTH as u32 {
-                COMPACT_FILE_TREE_ROW_POINT
-            } else {
-                FILE_TREE_ROW_POINT
-            };
-            PointerGesture::RightClick(point)
+            PointerGesture::RightClickElement("file-tree-row-canvases")
         }
-        SnapshotOverlay::WorkspaceTabContextMenu => PointerGesture::RightClick(TAB_STRIP_POINT),
+        SnapshotOverlay::WorkspaceTabContextMenu => PointerGesture::RightClickWorkspaceTab,
         SnapshotOverlay::HoverPrimaryButton => {
             PointerGesture::Hover(primary_button_point(window_size))
         }
@@ -2131,6 +2125,8 @@ fn gesture_position(gesture: PointerGesture) -> (f32, f32) {
     match gesture {
         PointerGesture::None
         | PointerGesture::RightClickCard(_)
+        | PointerGesture::RightClickElement(_)
+        | PointerGesture::RightClickWorkspaceTab
         | PointerGesture::ClickElement(_) => POINTER_AWAY,
         PointerGesture::Hover(position) | PointerGesture::RightClick(position) => position,
     }
@@ -2182,6 +2178,45 @@ fn open_overlay(
                 cx,
             )?;
         }
+        PointerGesture::RightClickElement(id) => {
+            let position = cx.update_window(window_handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find(id).map(|element| element.bounds().center())
+            })
+            .map_err(|error| format!("window unavailable while locating {id}: {error}"))?
+            .ok_or_else(|| format!("missing snapshot element {id}"))?;
+            dispatch_pointer_click(
+                window_handle,
+                (f32::from(position.x), f32::from(position.y)),
+                MouseButton::Right,
+                1,
+                cx,
+            )?;
+        }
+        PointerGesture::RightClickWorkspaceTab => {
+            let scope = ElementId::from("workspace-tabs");
+            let tab_id = ElementId::from(0usize);
+            let position = cx.update_window(window_handle, |_, window, cx| {
+                window.render_frame(cx);
+                window
+                    .elements()
+                    .into_iter()
+                    .find(|element| {
+                        let path = element.path();
+                        path.contains(&scope) && path.last() == Some(&tab_id)
+                    })
+                    .map(|element| element.bounds().center())
+            })
+            .map_err(|error| format!("window unavailable while locating workspace tab: {error}"))?
+            .ok_or_else(|| "missing workspace tab".to_owned())?;
+            dispatch_pointer_click(
+                window_handle,
+                (f32::from(position.x), f32::from(position.y)),
+                MouseButton::Right,
+                1,
+                cx,
+            )?;
+        }
         PointerGesture::RightClick(position) => {
             dispatch_pointer_click(window_handle, position, MouseButton::Right, 1, cx)?;
         }
@@ -2210,6 +2245,8 @@ fn open_overlay(
         PointerGesture::None
         | PointerGesture::RightClick(_)
         | PointerGesture::RightClickCard(_)
+        | PointerGesture::RightClickElement(_)
+        | PointerGesture::RightClickWorkspaceTab
         | PointerGesture::ClickElement(_) => Some(pointer),
     };
     pump_frames(window_handle, POST_SETTLE_FRAMES, settle_pointer, cx)?;

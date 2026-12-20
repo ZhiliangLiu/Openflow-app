@@ -105,15 +105,15 @@ Opening a project loads the **Workspace**, organized into five coordinated regio
 
 ### Header, Tabs, and Center Modes
 
-The workspace header is one rail containing the project switcher, open tabs, save badge, view switch, and toolbar actions. The borderless badge shows the save state, and the segmented control switches views.
+The workspace header is one rail containing the project switcher, open tabs, save badge, view switch, and toolbar actions. The borderless badge shows the save state, and the segmented control switches views. At narrow widths or enlarged text the project name truncates so the tabs, `All tabs` menu, save state, and right-side actions remain reachable.
 
 - **Home button**: the home icon at the far left of the header returns to `Home`.
 - **Project switcher**: the current project name to the right of the left-sidebar toggle opens a menu listing recent projects (the active project is checked), `New project…`, and `All projects`. Selecting another project opens it in the Workspace; selecting `All projects` opens the `Projects` directory.
 - **Sidebar toggles**: the panel buttons near the left edge and at the far right of the header collapse and expand the left and right sidebars. In `Canvas` mode at desktop window widths, the left and right side panels float over the full-width canvas, each with a drag handle on its inner edge; opening, closing or resizing either panel only shows, hides or resizes the overlay, so the canvas content stays exactly where it is on screen. In `Document` and `Split` modes, and in the compact layout, the panels sit beside the center, which animates smoothly to reclaim their width.
-- **Tabs**: Each canvas or document you open — from the file tree, search results, templates, skills, or reference jumps — opens in its own tab, and clicking an already-open file switches to its existing tab instead of creating a duplicate. Tabs that do not fit move into the `All tabs` menu at the end of the tab area. Right-click a tab to see which tab the close command targets. `Close others` is available when more than one tab is open. You can also close all tabs or reopen the last closed tab with `Cmd/Ctrl+Shift+T`.
+- **Tabs**: Each canvas or document you open — from the file tree, search results, templates, skills, or reference jumps — opens in its own tab inline in the header, and clicking an already-open file switches to its existing tab instead of creating a duplicate. Tabs that do not fit move into the `All tabs` menu at the end of the tab area. Right-click a tab to see which tab the close command targets. `Close others` is available when more than one tab is open. You can also close all tabs or reopen the last closed tab with `Cmd/Ctrl+Shift+T`.
 - Open `More` for `Version history`, `Trash`, or `Assemble film`.
 - **`Share`**: Triggers project export/sharing options. In the compact layout, `Share` moves into the `More` menu.
-- **`Run` / `Stop`**: The Run action names its generation scope in the action text and tooltip. With generation nodes selected, it reads `Run selected` and plans those nodes; when no generation node is selected, it reads `Run all` and plans every generation node on the current canvas. A canvas with no generation nodes keeps the generic `Run` label and its tooltip states that there are none. In the compact layout the button shows `Run`, while its tooltip still names the scope. `Run` is available in `Canvas` mode on an open canvas; while Workspace search is open or another center mode is active, its tooltip explains why it is unavailable. `Stop` halts the active run.
+- **`Run` / `Stop`**: The Run action names its generation scope in the action text and tooltip. When at least one generation node is selected, it reads `Run selected` and plans those selected generation nodes plus their required upstream generation nodes; selecting other card types does not change the scope. When no generation node is selected, it reads `Run all` and plans every generation node on the current canvas. A canvas with no generation nodes keeps the generic `Run` label and its tooltip states that there are none. In the compact layout the button shows `Run`, while its tooltip and accessibility label still name the scope. `Run` is available in `Canvas` mode on an open canvas; while Workspace search is open or another center mode is active, its tooltip explains why it is unavailable. During an active run the button becomes `Stop` and halts that run.
 - **Center modes**
   - `Canvas`: Full-width infinite semantic canvas. At desktop window widths the side panels float over it instead of shrinking it.
   - `Document`: Full-width rich-text / Markdown document editor.
@@ -121,7 +121,7 @@ The workspace header is one rail containing the project switcher, open tabs, sav
 
 ![Workspace Split View](../assets/screenshots/en/workspace-split-view.png)
 
-![Workspace Tab Bar Context Menu](../assets/screenshots/en/workspace-tab-context-menu.png)
+![Workspace Tab Context Menu](../assets/screenshots/en/workspace-tab-context-menu.png)
 
 ### Workspace Search and Replace
 

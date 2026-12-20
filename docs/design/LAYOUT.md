@@ -46,8 +46,7 @@ The minimum window is 960 × 700 ([Decided #12](DESIGN_LANGUAGE.md#decided); imp
 ```
 ┌────────────────────────────── System title bar (native) ───────────────────────────────┐
 │ Global sidebar │ Header (home, browse, detail, settings) / workspace top bar 44        │
-│ 232 / 52       ├───────────────────────────────────────────────────────────────────────┤
-│                │ Document tab strip 36 (workspace only)                                │
+│ 232 / 52       │   (project switcher · inline tabs · save · modes · actions · toggles)  │
 │                ├────────────────┬────────────────────────────────────┬─────────────────┤
 │                │ Left panel 232 │ Main area (≥ 420)                  │ Right panel 400 │
 │                │ 180–420        │                                    │ 320–640         │
@@ -62,8 +61,7 @@ The minimum window is 960 × 700 ([Decided #12](DESIGN_LANGUAGE.md#decided); imp
 | Global sidebar | Home, projects, assets, plugins, Previz (`Route::shows_home_sidebar`, `root.rs` test `home_sidebar_is_hidden_in_workspace_and_settings`) | 232, collapsed 52, drag 180–320 | L1 `surface.panel` | Structure in [Interaction Guidelines · Global Sidebar](UX_GUIDELINES.md#global-sidebar) |
 | Settings sidebar | Settings | 232, collapsed 52 under Compact | L1 | Same AppSidebar component as the global sidebar, with a Back row at the top |
 | Header | Non-workspace routes | Height follows content | Same background as the page | Structure in [Header Structure](#header-structure) |
-| Workspace top bar | Workspace | 44 (`layout.workspace_top_bar_height`) | L1 | Home button, left-sidebar toggle, and project switcher dropdown (plus `/ file name` when split or multiple tabs) on the left; borderless save status in the center; search, More, Share and Run as Medium 32 controls on the right |
-| Document tab strip | Workspace | 36 (`layout.workspace_tab_strip_height`) | L1 | Medium 32 document tabs; whole tabs that do not fit move into the fixed labeled More tabs menu at the far right, and no tab is clipped mid-glyph |
+| Workspace top bar | Workspace | 44 (`layout.workspace_top_bar_height`) | L1 | Home button, left-sidebar toggle, and project switcher on the left; inline document tabs using the tab-strip metrics (minimum 36 `layout.workspace_tab_strip_height`, padding 8, gap 4) with the labeled `All tabs` overflow menu in the middle; borderless save status, Canvas / Document / Split segmented control, search, More, Share, Run, and the right-sidebar toggle as Medium 32 controls on the right. Share folds into More under Compact; Run labels its scope (`Run selected` / `Run all`; compact `Run` with the scope in its tooltip and accessible label; an empty canvas keeps `Run` with a no-generation tooltip). |
 | Left panel | Workspace | 232, 180–420 (`workspace.rs:41-43`) | L1 | Tabs: Files, Outline, Assets, Skills, Templates, Library; only whole tabs that fit stay visible and the rest remain in the labeled More menu. The file tree uses Small 28 toolbar controls: the search field shrinks with `min_w_0` beside four icon buttons, and the template tab stacks its search+refresh row above a full-width kind SegmentedControl at 180–232 px so nothing clips. The Library tab remembers its own width: default 280, range 220–420 |
 | Main area | Workspace | Fills, ≥ 420 | Canvas `surface.canvas`; document reading column on `surface.canvas` | Hosts the canvas or the document; split evenly when split |
 | Right panel | Workspace | 400, 320–640 (`workspace.rs:44-46`) | L1 | Inspector / Assistant tabs without underlines |
@@ -214,7 +212,7 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 | Page | `page_padding_x` 48 (Compact 32) | top 48 (home 56; Short 24 / 32), bottom 40 | block 28 |
 | Header interior | — | title and description 6; description and filter bar 20; filter bar and content 16 | header buttons 8 |
 | Workspace top bar | `layout.workspace_top_bar_padding_x` 14 | height `layout.workspace_top_bar_height` 44 | `layout.workspace_top_bar_gap` 12 |
-| Document tab strip | `layout.workspace_tab_strip_padding_x` 8 | height `layout.workspace_tab_strip_height` 36 | `layout.workspace_tab_strip_gap` 4 |
+| Workspace header tabs | `layout.workspace_tab_strip_padding_x` 8 | inside the 44 top bar (minimum `layout.workspace_tab_strip_height` 36) | `layout.workspace_tab_strip_gap` 4 |
 | Workspace side panels | `space.panel_padding` 16 / 16 | 16 / 16 | row 2 |
 | AI / agent panel headers | `layout.panel_header_padding_x` 12 | height `layout.panel_header_height` 44 | `layout.panel_header_gap` 8 |
 | Status bar | `layout.workspace_status_bar_padding_x` 10 | height `layout.workspace_status_bar_height` 24 | `layout.workspace_status_bar_gap` 16 |
@@ -246,7 +244,7 @@ Description Body 13/21 text.secondary (≤ 2 lines, max width 640)
 | Selection bar SelectionBar | Same as the filter bar | Replaces the filter bar content | Appears with multi-select: left "N selected" + deselect; right bulk actions, with dangerous actions farthest right ([Common Patterns · Multi-Selection and Bulk Actions](PATTERNS.md#multi-selection-and-bulk-actions)) |
 | Document toolbar | `space.control_height + font.size_lg` | Fixed above the editor | Keep the filename in the tab and reserve Save for unsaved edits without a conflict. |
 | Floating toolbar FloatingToolbar | 44 | Canvas, media viewer | See [Component Interfaces · FloatingToolbar](COMPONENTS.md#floatingtoolbar) |
-| Workspace top bar | 44 | Top of the workspace | See Shell Regions above |
+| Workspace top bar | 44 | Top of the workspace | See Shell Regions above; carries the inline document tabs and the Canvas / Document / Split switch. |
 
 Floating toolbars and ZoomBars use `layout.floating_toolbar_height` 44 with horizontal padding `floating_toolbar_padding_x` 4 and item gap `floating_toolbar_gap` 2. The ZoomBar minimum width is `layout.zoom_bar_min_width` 166.
 

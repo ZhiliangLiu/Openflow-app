@@ -380,6 +380,7 @@ pub struct WorkspaceShell {
     trash_count: usize,
     trash_count_generation: u64,
     status_nodes_edges_cache: Option<StatusNodesEdgesCache>,
+    observed_run_chrome: Option<(WorkspaceRunScope, bool)>,
     _new_project_dialog: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -485,6 +486,7 @@ impl WorkspaceShell {
             trash_count: 0,
             trash_count_generation: 0,
             status_nodes_edges_cache: None,
+            observed_run_chrome: None,
             _new_project_dialog: None,
             _subscriptions: Vec::new(),
         };
@@ -1208,9 +1210,11 @@ impl WorkspaceShell {
             this.refresh_status_nodes_edges_cache(cx);
             this.sync_inspector_canvas(cx);
             this.refresh_assemble_film(cx);
+            this.sync_run_chrome(cx);
         });
         let canvas_observation =
             cx.observe(&panel, |this, _, cx| this.sync_inspector_canvas_media(cx));
+        self.observed_run_chrome = None;
         self.semantic_canvas = Some(panel);
         self.sync_assemble_film_left_collapse(cx);
         self.refresh_assemble_film(cx);
@@ -3445,6 +3449,14 @@ impl WorkspaceShell {
         resolve_run_scope(has_selected_generation, has_any_generation)
     }
 
+    fn sync_run_chrome(&mut self, cx: &mut Context<Self>) {
+        let chrome = (self.run_scope(cx), self.run_active(cx));
+        if self.observed_run_chrome != Some(chrome) {
+            self.observed_run_chrome = Some(chrome);
+            cx.notify();
+        }
+    }
+
     fn target_modified(&self, target: &WorkspaceTabTarget, cx: &App) -> bool {
         match target {
             WorkspaceTabTarget::Canvas(_) => false,
@@ -5054,6 +5066,24 @@ fn run_action_keys(
     }
 }
 
+fn run_action_copy(
+    scope: WorkspaceRunScope,
+    compact: bool,
+    show_search: bool,
+    canvas_mode: bool,
+    canvas_available: bool,
+) -> (&'static str, &'static str) {
+    let (label_key, tooltip_key) = run_action_keys(scope, compact);
+    let tooltip_key = if show_search {
+        "workspace.titlebar.run_search_open"
+    } else if !canvas_mode || !canvas_available {
+        "workspace.titlebar.run_requires_canvas"
+    } else {
+        tooltip_key
+    };
+    (label_key, tooltip_key)
+}
+
 fn run_workspace_action(
     workspace: &WeakEntity<WorkspaceShell>,
     window: &mut Window,
@@ -5389,14 +5419,13 @@ impl Render for WorkspaceShell {
             || self.assemble_film.read(cx).is_open()
             || self.inline_prompt.read(cx).is_open();
         let run_scope = self.run_scope(cx);
-        let (run_label_key, run_tooltip_key) = run_action_keys(run_scope, compact);
-        let run_tooltip_key = if self.show_search {
-            "workspace.titlebar.run_search_open"
-        } else if self.mode != CenterMode::Canvas || self.semantic_canvas.is_none() {
-            "workspace.titlebar.run_requires_canvas"
-        } else {
-            run_tooltip_key
-        };
+        let (run_label_key, run_tooltip_key) = run_action_copy(
+            run_scope,
+            compact,
+            self.show_search,
+            self.mode == CenterMode::Canvas,
+            self.semantic_canvas.is_some(),
+        );
         let run_label = SharedString::from(t!(run_label_key).into_owned());
         let run_tooltip = SharedString::from(t!(run_tooltip_key).into_owned());
         let run_button = if run_active {
@@ -5450,6 +5479,7 @@ impl Render for WorkspaceShell {
             .selected(self.project_switcher_open)
             .min_w_0()
             .max_w(theme.style.layout.reading_width * 0.35)
+            .flex_shrink(1.)
             .dropdown_menu(move |menu, _, _| {
                 let mut app = AppMenu::new();
                 for (directory, name) in &project_switcher_projects {
@@ -5596,6 +5626,15 @@ impl Render for WorkspaceShell {
                 .shortcut(&ToggleRightPanel)
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_right_panel(cx))),
             );
+        let tab_menu_min_width = theme.style.layout.workspace_tab_strip_padding_x * 2.
+            + scaled(
+                theme
+                    .style
+                    .size_metrics(ControlSize::Small)
+                    .button_height,
+                cx,
+            )
+            + theme.style.layout.workspace_tab_strip_gap;
         let title_bar = h_flex()
             .h(theme.style.layout.workspace_top_bar_height)
             .flex_shrink_0()
@@ -5607,33 +5646,43 @@ impl Render for WorkspaceShell {
             .border_color(theme.colors.border.subtle)
             .child(
                 h_flex()
-                    .flex_shrink_0()
+                    .flex_shrink(1.)
                     .min_w_0()
                     .items_center()
                     .gap(theme.style.space.control_gap)
                     .child(
-                        IconButton::new(
-                            "workspace-home",
-                            concept(Concept::Home),
-                            t!("workspace.titlebar.home"),
-                        )
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(Navigate(Route::Home)))),
-                    )
-                    .child(
-                        IconButton::new(
-                            "workspace-toggle-left-panel",
-                            Icon::new(left_icon),
-                            t!(left_label).into_owned(),
-                        )
-                        .shortcut(&ToggleLeftPanel)
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_left_panel(cx))),
+                        h_flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(theme.style.space.control_gap)
+                            .child(
+                                IconButton::new(
+                                    "workspace-home",
+                                    concept(Concept::Home),
+                                    t!("workspace.titlebar.home"),
+                                )
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(Navigate(Route::Home))
+                                })),
+                            )
+                            .child(
+                                IconButton::new(
+                                    "workspace-toggle-left-panel",
+                                    Icon::new(left_icon),
+                                    t!(left_label).into_owned(),
+                                )
+                                .shortcut(&ToggleLeftPanel)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_left_panel(cx)
+                                })),
+                            ),
                     )
                     .child(project_switcher),
             )
             .child(
                 h_flex()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(tab_menu_min_width)
                     .h_full()
                     .items_start()
                     .overflow_hidden()
@@ -6001,7 +6050,7 @@ mod tests {
         WorkspaceChromeSurface, WorkspaceMoreAction, WorkspaceRegion, WorkspaceRightTab,
         WorkspaceRunScope, WorkspaceShell, assemble_film_drawer_inset,
         assemble_film_left_collapse_needed, assemble_film_panel_width, canvas_overlay_active,
-        column_widths, media_jump_target, resolve_run_scope, run_action_keys,
+        column_widths, media_jump_target, resolve_run_scope, run_action_copy, run_action_keys,
         workspace_center_width, workspace_left_open, workspace_more_actions,
         workspace_panel_toggle, workspace_surface_selected,
     };
@@ -6272,6 +6321,62 @@ mod tests {
                 "workspace.titlebar.run_all_tooltip"
             )
         );
+    }
+
+    #[test]
+    fn run_action_copy_explains_unavailable_states_before_scope() {
+        assert_eq!(
+            run_action_copy(WorkspaceRunScope::Selected, false, true, true, true),
+            (
+                "workspace.titlebar.run_selected",
+                "workspace.titlebar.run_search_open"
+            )
+        );
+        assert_eq!(
+            run_action_copy(WorkspaceRunScope::All, false, false, false, true),
+            (
+                "workspace.titlebar.run_all",
+                "workspace.titlebar.run_requires_canvas"
+            )
+        );
+        assert_eq!(
+            run_action_copy(WorkspaceRunScope::All, true, false, false, true),
+            (
+                "workspace.titlebar.run",
+                "workspace.titlebar.run_requires_canvas"
+            )
+        );
+        assert_eq!(
+            run_action_copy(WorkspaceRunScope::None, false, false, true, false),
+            (
+                "workspace.titlebar.run",
+                "workspace.titlebar.run_requires_canvas"
+            )
+        );
+        assert_eq!(
+            run_action_copy(WorkspaceRunScope::Selected, true, false, true, true),
+            (
+                "workspace.titlebar.run",
+                "workspace.titlebar.run_selected_tooltip"
+            )
+        );
+        assert_eq!(
+            run_action_copy(WorkspaceRunScope::All, false, false, true, true),
+            (
+                "workspace.titlebar.run_all",
+                "workspace.titlebar.run_all_tooltip"
+            )
+        );
+    }
+
+    #[test]
+    fn workspace_header_reserves_tab_overflow_and_refreshes_run_chrome() {
+        let source = include_str!("workspace.rs");
+        assert!(source.contains(".min_w(tab_menu_min_width)"));
+        assert!(source.contains(".flex_shrink(1.)"));
+        assert!(source.contains("this.sync_run_chrome(cx);"));
+        assert!(source.contains("self.observed_run_chrome = None;"));
+        assert!(source.contains("let tab_menu_min_width ="));
     }
 
     #[test]
