@@ -3183,6 +3183,7 @@ mod tests {
         TestAppContext, VisualTestContext, Window, div, point, px,
     };
 
+    use rust_i18n::t;
     use theme::{AppTheme, ThemePreference, ThemeRegistry, TypographyRole};
 
     use crate::design::{
@@ -3851,6 +3852,24 @@ mod tests {
         window.run_until_parked();
         let text = composer.read_with(window, |composer, cx| composer.text(cx));
         assert!(text.contains("# 标题\n\n第一段"), "{text}");
+    }
+
+    #[test]
+    fn composer_placeholder_cues_references_and_skills_in_both_languages() {
+        let english = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let placeholder = t!("agent.composer.placeholder").into_owned();
+        assert!(placeholder.contains('@'));
+        assert!(placeholder.contains('/'));
+        assert!(!placeholder.contains('\n'));
+        assert!(!placeholder.to_lowercase().contains("continue"));
+        drop(english);
+        let chinese = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        let placeholder = t!("agent.composer.placeholder").into_owned();
+        assert!(placeholder.contains('@'));
+        assert!(placeholder.contains('/'));
+        assert!(!placeholder.contains('\n'));
+        assert!(!placeholder.contains("继续"));
+        drop(chinese);
     }
 
     #[gpui_kit::test]
