@@ -5779,22 +5779,20 @@ impl AgentPanel {
                     let panel = pending_panel.clone();
                     let question_id = pending_question_id.clone();
                     window.defer(cx, move |_, cx| {
-                        if let Some(panel) = panel.upgrade()
-                            && let Err(error) = panel.update(cx, |panel, cx| {
-                                let pending = panel
-                                    .question_drafts
-                                    .get_mut(&question_id)
-                                    .and_then(|draft| draft.pending_scroll.take());
-                                if let Some((field, option_index)) = pending {
-                                    panel.scroll_question_choice_into_view(
-                                        &question_id,
-                                        &field,
-                                        option_index,
-                                        cx,
-                                    );
-                                }
-                            })
-                        {
+                        if let Err(error) = panel.update(cx, |panel, cx| {
+                            let pending = panel
+                                .question_drafts
+                                .get_mut(&question_id)
+                                .and_then(|draft| draft.pending_scroll.take());
+                            if let Some((field, option_index)) = pending {
+                                panel.scroll_question_choice_into_view(
+                                    &question_id,
+                                    &field,
+                                    option_index,
+                                    cx,
+                                );
+                            }
+                        }) {
                             logging::warn!(
                                 reason = ?error,
                                 "agent panel released before question scroll"
