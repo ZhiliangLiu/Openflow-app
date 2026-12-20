@@ -80,6 +80,15 @@ logs.unavailable.title:
 logs.unavailable.hint:
   en: 'Logging could not be opened. Restart the app to try again.'
   zh-CN: '无法打开日志。重启应用后重试。'
+logs.error.title:
+  en: 'Could not load logs'
+  zh-CN: '无法加载日志'
+logs.error.hint:
+  en: 'Try again. If it still fails, restart the app.'
+  zh-CN: '请重试；如果仍然失败，请重启应用。'
+logs.error.older_records:
+  en: 'Could not load older log records. Current rows are unchanged.'
+  zh-CN: '无法加载更早的日志记录，当前已显示的记录不受影响。'
 logs.export.button:
   en: 'Export diagnostics…'
   zh-CN: '导出诊断包…'
@@ -92,6 +101,9 @@ logs.export.in_progress:
 logs.export.retry:
   en: 'Retry export'
   zh-CN: '重新导出'
+logs.export.failed:
+  en: 'Export failed. Try again.'
+  zh-CN: '导出失败，请重试。'
 logs.export.title:
   en: 'Export diagnostics'
   zh-CN: '导出诊断包'
@@ -113,6 +125,9 @@ logs.export.start:
 logs.export.hint:
   en: 'The bundle will be saved in the exports folder inside the Openflow log directory.'
   zh-CN: '诊断包将保存在 Openflow 日志目录的 exports 文件夹。'
+logs.export.redaction:
+  en: 'API keys, authorization headers, and credential values are redacted automatically.'
+  zh-CN: 'API 密钥、请求头凭据与敏感令牌会自动脱敏。'
 logs.export.done_title:
   en: 'Diagnostics exported'
   zh-CN: '诊断包已导出'
@@ -146,6 +161,12 @@ logs.scope.current:
 logs.action.refresh:
   en: 'Refresh'
   zh-CN: '刷新'
+logs.action.copy_event:
+  en: 'Copy event'
+  zh-CN: '复制事件'
+logs.action.copy_named:
+  en: 'Copy %{name}'
+  zh-CN: '复制 %{name}'
 logs.filter.scope:
   en: 'Scope'
   zh-CN: '运行范围'
@@ -161,9 +182,15 @@ logs.summary.total:
 logs.summary.errors:
   en: '%{count} errors'
   zh-CN: '%{count} 错误'
+logs.summary.errors_one:
+  en: '1 error'
+  zh-CN: '1 错误'
 logs.summary.warns:
   en: '%{count} warnings'
   zh-CN: '%{count} 警告'
+logs.summary.warns_one:
+  en: '1 warning'
+  zh-CN: '1 警告'
 logs.summary.slow:
   en: '%{count} slow'
   zh-CN: '%{count} 慢操作'
