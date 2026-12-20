@@ -7,7 +7,7 @@ use app::{
     TaskId, TaskProgress, TaskResult, TaskResultPath, TaskSnapshot, TaskSource, TaskState, TaskType,
 };
 use gpui_kit::assets::IconName as ConceptIcon;
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::{Scrollbar, ScrollbarMode, h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::Progress;
@@ -41,7 +41,7 @@ use super::{
     selected_control, typography,
 };
 
-const SOURCE_SEPARATOR: &str = " · ";
+pub(crate) const SOURCE_SEPARATOR: &str = " · ";
 
 const FINISHED_TASK_RETENTION: Duration = Duration::from_secs(600);
 
@@ -792,10 +792,11 @@ fn render_panel(
                 .child(clear)
                 .child(close),
         );
-    let list = v_flex()
+    let list_content = v_flex()
         .id("task-center-list")
-        .flex_1()
+        .size_full()
         .min_h_0()
+        .w_full()
         .overflow_y_scroll()
         .track_scroll(&list_scroll)
         .on_scroll({
@@ -807,8 +808,9 @@ fn render_panel(
         .when(active_count > 0, move |list| {
             list.child(
                 v_flex()
+                    .w_full()
+                    .min_w_0()
                     .gap(style.space.control_gap)
-                    .child(group_header("tasks.group.active", cx))
                     .children(active_rows),
             )
         })
@@ -824,8 +826,9 @@ fn render_panel(
         .when(recent_count > 0, move |list| {
             list.child(
                 v_flex()
+                    .w_full()
+                    .min_w_0()
                     .gap(style.space.control_gap)
-                    .child(group_header("tasks.group.recent", cx))
                     .children(recent_rows),
             )
         })
@@ -836,6 +839,17 @@ fn render_panel(
                     .child(t!("tasks.empty").into_owned()),
             )
         });
+    let list = div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .child(list_content)
+        .child(
+            Scrollbar::vertical(&list_scroll)
+                .id("task-center-list-scrollbar")
+                .mode(ScrollbarMode::Hover),
+        );
     let viewport = window.viewport_size();
     v_flex()
         .id("task-center-panel")
@@ -849,14 +863,6 @@ fn render_panel(
         .shadow(theme.floating_shadow(Elevation::Popover))
         .child(header)
         .child(list)
-        .into_any_element()
-}
-
-fn group_header(key: &str, cx: &App) -> AnyElement {
-    let theme = cx.global::<AppTheme>();
-    typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
-        .text_color(theme.colors.text.muted)
-        .child(t!(key).into_owned())
         .into_any_element()
 }
 
@@ -926,27 +932,22 @@ fn render_row(
     let id = task.id().clone();
     let (tone, state_label) = task_status(task.state(), placement.queue_position, cx);
     let icon = task_type_icon(task.task_type());
-    let type_label = task_type_label(task.task_type());
-    let name = task.name().trim();
     let generation_action = generation_task_action(task.state(), task.task_type());
-    let title = if generation_action {
-        task_generation_title(task).unwrap_or_else(|| type_label.clone())
-    } else if name.is_empty() || name == type_label {
-        type_label.clone()
-    } else {
-        format!("{type_label}{SOURCE_SEPARATOR}{name}")
-    };
+    let title = task_identity_title(task);
     let tooltip = title.clone();
     let active = is_active(task.state());
     let stage = active
-        .then(|| {
-            task.progress()
-                .and_then(|progress| progress.stage())
-                .map(localize_stage)
-                .filter(|stage| !stage.is_empty() && stage != &state_label)
-        })
+        .then(|| task_phase_label(task, &title, &state_label))
         .flatten();
-    let source = task_source_label(task.source()).filter(|source| !source.is_empty());
+    let source = task_source_detail(task, &title).filter(|source| !source.is_empty());
+    let mut status_tooltip_parts = vec![state_label.clone()];
+    if let Some(stage) = stage.as_ref() {
+        status_tooltip_parts.push(stage.clone());
+    }
+    if let Some(source) = source.as_ref() {
+        status_tooltip_parts.push(source.clone());
+    }
+    let status_tooltip = status_tooltip_parts.join(SOURCE_SEPARATOR);
     let failure_reason = task_failure_reason(task.state());
     let result_detail = task_result_unknown_detail(task.state(), task.task_type());
     let still_unknown_note = actions
@@ -1156,28 +1157,7 @@ fn render_row(
                             .text_color(colors.text.muted)
                             .child(elapsed),
                     )
-                })
-                .when(
-                    active
-                        || retry.is_some()
-                        || resume.is_some()
-                        || dismiss.is_some()
-                        || open.is_some(),
-                    |row| {
-                        row.child(
-                            h_flex()
-                                .id(SharedString::from(format!("task-center-actions-{id}")))
-                                .items_center()
-                                .gap(style.space.control_gap)
-                                .on_click(|_, _, cx| cx.stop_propagation())
-                                .when(active, |actions| actions.child(cancel))
-                                .when_some(retry, |actions, retry| actions.child(retry))
-                                .when_some(resume, |actions, resume| actions.child(resume))
-                                .when_some(dismiss, |actions, dismiss| actions.child(dismiss))
-                                .when_some(open, |actions, open| actions.child(open)),
-                        )
-                    },
-                ),
+                }),
         )
         .child(
             v_flex()
@@ -1187,17 +1167,23 @@ fn render_row(
                 .gap(style.space.control_gap)
                 .child(
                     h_flex()
+                        .id(SharedString::from(format!("task-center-status-{id}")))
+                        .w_full()
                         .items_center()
                         .min_w_0()
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(status_tooltip.clone()).build(window, cx)
+                        })
                         .child(
                             typography(div(), TypographyRole::Caption, size, cx)
+                                .flex_shrink_0()
                                 .text_color(tone)
                                 .child(state_label),
                         )
                         .when_some(stage, |row, stage| {
                             row.child(
                                 typography(div().truncate(), TypographyRole::Caption, size, cx)
-                                    .min_w_0()
+                                    .flex_shrink_0()
                                     .text_color(colors.text.secondary)
                                     .child(format!("{SOURCE_SEPARATOR}{stage}")),
                             )
@@ -1205,6 +1191,7 @@ fn render_row(
                         .when_some(source, |row, source| {
                             row.child(
                                 typography(div().truncate(), TypographyRole::Caption, size, cx)
+                                    .flex_1()
                                     .min_w_0()
                                     .text_color(colors.text.secondary)
                                     .child(format!("{SOURCE_SEPARATOR}{source}")),
@@ -1266,6 +1253,32 @@ fn render_row(
                     )
                 }),
         )
+        .when(
+            active
+                || retry.is_some()
+                || resume.is_some()
+                || dismiss.is_some()
+                || open.is_some(),
+            |row| {
+                row.child(
+                    h_flex()
+                        .id(SharedString::from(format!("task-center-actions-{id}")))
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .justify_end()
+                        .flex_wrap()
+                        .gap(style.space.control_gap)
+                        .pl(metrics.icon + metrics.gap)
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .when(active, |actions| actions.child(cancel))
+                        .when_some(retry, |actions, retry| actions.child(retry))
+                        .when_some(resume, |actions, resume| actions.child(resume))
+                        .when_some(dismiss, |actions, dismiss| actions.child(dismiss))
+                        .when_some(open, |actions, open| actions.child(open)),
+                )
+            },
+        )
         .into_any_element()
 }
 
@@ -1282,7 +1295,7 @@ fn task_status(state: &TaskState, queue_position: Option<u32>, cx: &App) -> (Hsl
     (tone, task_state_label(state, queue_position))
 }
 
-fn task_state_label(state: &TaskState, queue_position: Option<u32>) -> String {
+pub(crate) fn task_state_label(state: &TaskState, queue_position: Option<u32>) -> String {
     match state {
         TaskState::Queued => match queue_position {
             Some(position) => t!("tasks.state.queued_position", position = position).into_owned(),
@@ -1357,7 +1370,7 @@ pub(crate) fn task_type_label(task_type: TaskType) -> String {
     t!(key).into_owned()
 }
 
-pub(crate) fn task_source_label(source: &TaskSource) -> Option<String> {
+fn task_source_parts(source: &TaskSource) -> Vec<String> {
     let mut parts = Vec::new();
     if let Some(project) = source.project_name().filter(|name| !name.is_empty()) {
         parts.push(project.to_owned());
@@ -1380,7 +1393,83 @@ pub(crate) fn task_source_label(source: &TaskSource) -> Option<String> {
             .unwrap_or_else(|| t!("tasks.source.asset_library").into_owned());
         parts.push(label);
     }
+    parts
+}
+
+pub(crate) fn task_source_label(source: &TaskSource) -> Option<String> {
+    let parts = task_source_parts(source);
     (!parts.is_empty()).then(|| parts.join(SOURCE_SEPARATOR))
+}
+
+fn source_detail_label(identity: &str, source: &TaskSource) -> Option<String> {
+    let identity_parts = identity.split(SOURCE_SEPARATOR).collect::<Vec<_>>();
+    let parts = task_source_parts(source)
+        .into_iter()
+        .filter(|part| !identity_parts.contains(&part.as_str()))
+        .collect::<Vec<_>>();
+    (!parts.is_empty()).then(|| parts.join(SOURCE_SEPARATOR))
+}
+
+pub(crate) fn task_source_detail(task: &TaskSnapshot, identity: &str) -> Option<String> {
+    source_detail_label(identity, task.source())
+}
+
+pub(crate) fn task_type_label_for_name(name: &str, task_type: TaskType) -> String {
+    if task_type == TaskType::Other && name == "Semantic run" {
+        t!("tasks.type.canvas_run").into_owned()
+    } else {
+        task_type_label(task_type)
+    }
+}
+
+fn task_display_title(name: &str, task_type: TaskType, source: &TaskSource) -> String {
+    let type_label = task_type_label_for_name(name, task_type);
+    let name = name.trim();
+    let generic_name =
+        name == type_label || (task_type == TaskType::Other && name == "Semantic run");
+    if !name.is_empty() && !generic_name {
+        return format!("{type_label}{SOURCE_SEPARATOR}{name}");
+    }
+    match task_source_label(source).filter(|source| !source.is_empty()) {
+        Some(source) => format!("{type_label}{SOURCE_SEPARATOR}{source}"),
+        None => type_label,
+    }
+}
+
+pub(crate) fn task_identity_title(task: &TaskSnapshot) -> String {
+    if generation_task_action(task.state(), task.task_type())
+        && let Some(title) = task_generation_title(task)
+    {
+        return title;
+    }
+    let type_label = task_type_label_for_name(task.name(), task.task_type());
+    let title = task_display_title(task.name(), task.task_type(), task.source());
+    if title != type_label {
+        return title;
+    }
+    if let Some(stage) = task
+        .progress()
+        .and_then(|progress| progress.stage())
+        .map(localize_stage)
+        && !stage.is_empty()
+        && stage != title
+    {
+        return format!("{title}{SOURCE_SEPARATOR}{stage}");
+    }
+    title
+}
+
+pub(crate) fn task_phase_label(
+    task: &TaskSnapshot,
+    identity: &str,
+    state_label: &str,
+) -> Option<String> {
+    let stage = localize_stage(task.progress()?.stage()?);
+    if stage.is_empty() || stage == state_label {
+        return None;
+    }
+    let identity_parts = identity.split(SOURCE_SEPARATOR).collect::<Vec<_>>();
+    (!identity_parts.contains(&stage.as_str())).then_some(stage)
 }
 
 fn open_action_available(task: &TaskSnapshot, open_project_id: Option<u64>) -> bool {
@@ -1460,7 +1549,7 @@ fn progress_percent(progress: &TaskProgress) -> Option<f32> {
         .map(|fraction| (fraction * 100.0) as f32)
 }
 
-fn task_progress_percent(state: &TaskState, progress: Option<&TaskProgress>) -> Option<f32> {
+pub(crate) fn task_progress_percent(state: &TaskState, progress: Option<&TaskProgress>) -> Option<f32> {
     if !is_active(state) {
         return None;
     }
@@ -1503,13 +1592,13 @@ fn finished_within_retention(finished: Instant, now: Instant) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        FINISHED_TASK_RETENTION, TaskCenterPopover, TaskFollowUp, TaskGroup,
+        FINISHED_TASK_RETENTION, SOURCE_SEPARATOR, TaskCenterPopover, TaskFollowUp, TaskGroup,
         finished_within_retention, generation_task_action, group_tasks, is_active, is_clearable,
         needs_attention, popover_max_height, popover_width, result_is_openable, resume_available,
-        task_elapsed_label, task_failure_reason, task_follow_up, task_generation_title,
-        task_group, task_progress_percent, task_result_unknown_accepted,
-        task_result_unknown_detail, task_source_label, task_state_label, task_type_icon,
-        task_type_label,
+        source_detail_label, task_display_title, task_elapsed_label, task_failure_reason,
+        task_follow_up, task_generation_title, task_group, task_identity_title, task_phase_label,
+        task_progress_percent, task_result_unknown_accepted, task_result_unknown_detail,
+        task_source_label, task_state_label, task_type_icon, task_type_label,
     };
     use app::test_support::TestAppHarness;
     use app::{
@@ -1629,6 +1718,82 @@ mod tests {
             task_type_icon(TaskType::AgentRun),
             super::concept(super::Concept::Assistant)
         );
+    }
+
+    #[test]
+    fn generic_task_titles_clarify_with_safe_source_context() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let type_label = task_type_label(TaskType::ProviderSetup);
+        let source = TaskSource::project(7, "Launch");
+        assert_eq!(
+            task_display_title("", TaskType::ProviderSetup, &source),
+            format!("{type_label}{SOURCE_SEPARATOR}Launch")
+        );
+        assert_eq!(
+            task_display_title(&type_label, TaskType::ProviderSetup, &source),
+            format!("{type_label}{SOURCE_SEPARATOR}Launch")
+        );
+        assert_eq!(
+            task_display_title("Snapshot Provider", TaskType::ProviderSetup, &source),
+            format!("{type_label}{SOURCE_SEPARATOR}Snapshot Provider")
+        );
+        assert_eq!(
+            task_display_title("", TaskType::ProviderSetup, &TaskSource::default()),
+            type_label
+        );
+    }
+
+    #[test]
+    fn source_context_omits_parts_already_in_the_task_identity() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let project = TaskSource::project(7, "Launch");
+        assert_eq!(
+            source_detail_label("Project search · query", &project).as_deref(),
+            Some("Launch")
+        );
+        assert_eq!(source_detail_label("Provider setup · Launch", &project), None);
+        let asset = TaskSource::default()
+            .with_asset(AssetPath::parse("images/hero.png").expect("asset path"));
+        assert_eq!(source_detail_label("Asset import · hero.png", &asset), None);
+        let node = TaskSource::project(7, "Launch")
+            .with_node(app::NodeId::parse("hero").expect("node id"))
+            .with_node_label("Hero shot");
+        assert_eq!(
+            source_detail_label("Image generation · Hero shot", &node).as_deref(),
+            Some("Launch")
+        );
+    }
+
+    #[test]
+    fn task_phase_labels_do_not_repeat_state_or_identity_text() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        harness.seed_snapshot_tasks();
+        let (snapshot, _events) = harness.handle().subscribe();
+        let running = snapshot
+            .tasks()
+            .iter()
+            .find(|task| matches!(task.state(), TaskState::Running))
+            .expect("running task");
+        let identity = task_identity_title(running);
+        let state_label = task_state_label(running.state(), None);
+        let phase = task_phase_label(running, &identity, &state_label).expect("phase");
+        assert_ne!(phase, state_label);
+        assert!(!identity.split(SOURCE_SEPARATOR).any(|part| part == phase));
+        assert_eq!(
+            phase,
+            crate::i18n::localize_stage(
+                running
+                    .progress()
+                    .and_then(|progress| progress.stage())
+                    .expect("stage")
+            )
+        );
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
     #[test]
