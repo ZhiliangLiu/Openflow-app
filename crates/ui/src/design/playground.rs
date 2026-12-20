@@ -7,10 +7,12 @@ use crate::assets::{EmptyArtScene, empty_art_path};
 use gpui_kit::base::{
     ReduceMotionPreference, ResizableState, Side, h_flex, set_reduce_motion_preference, v_flex,
 };
-use gpui_kit::component::button::{ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -37,7 +39,8 @@ use super::row::navigation_profile;
 use super::toast::{Toast, ToastLayer};
 use super::{
     ActionState, AppDialog, AppMenu, AppMenuItem, AppSidebar, AppSplit, ArtTone, BrandBackdrop,
-    Celebration, CelebrationGate, CheckboxField, ChoiceCard, ColorSwatch, ColumnWidth, CountBadge,
+    Celebration, CelebrationGate, CheckboxField, ChoiceCard, ColorSwatch, ColumnWidth, ComposerFrame,
+    CountBadge,
     CoverArt, DialogActions, DialogSize, DialogVariant, DiffLine, DiffLineTone, DiffView,
     Disclosure, DropZone, EmptyState,
     EmptyStateVariant, FeatureRow, Field, FieldRow, FilterBar, FilterChip, FloatingToolbar,
@@ -138,6 +141,7 @@ pub enum StoryId {
     SearchField,
     Input,
     Textarea,
+    ComposerFrame,
     Select,
     SelectTrigger,
     NumberField,
@@ -255,6 +259,15 @@ pub const CATALOG: &[StoryEntry] = &[
         module_path: "design::controls::TextareaField",
         summary: "Multi-line field with Multiline typography, validation border and frameless mode.",
         icon: Concept::Document,
+    },
+    StoryEntry {
+        id: StoryId::ComposerFrame,
+        name: "ComposerFrame",
+        category: StoryCategory::Inputs,
+        origin: ComponentOrigin::Custom,
+        module_path: "design::composer_frame::ComposerFrame",
+        summary: "Single responsive composer surface with shared insets, focus treatment, optional tray and toolbar.",
+        icon: Concept::Assistant,
     },
     StoryEntry {
         id: StoryId::Select,
@@ -783,6 +796,10 @@ struct PlaygroundProps {
     mention_compact: bool,
     mention_drill: bool,
     reference_inline: bool,
+    composer_focused: bool,
+    composer_tray: bool,
+    composer_toolbar: bool,
+    composer_narrow: bool,
     segment_full: bool,
     table_mono: bool,
     disclosure_border: bool,
@@ -914,6 +931,10 @@ impl Default for PlaygroundProps {
             mention_compact: true,
             mention_drill: true,
             reference_inline: true,
+            composer_focused: true,
+            composer_tray: true,
+            composer_toolbar: true,
+            composer_narrow: false,
             segment_full: false,
             table_mono: true,
             disclosure_border: false,
@@ -1673,6 +1694,177 @@ impl ComponentGalleryView {
                         .disabled(p.disabled),
                 )
                 .into_any_element(),
+            StoryId::ComposerFrame => {
+                let focused = p.composer_focused;
+                let tray_enabled = p.composer_tray;
+                let toolbar_enabled = p.composer_toolbar;
+                let narrow = p.composer_narrow;
+                let gap = theme.style.space.field_detail_gap;
+                let content = div()
+                    .w_full()
+                    .min_w_0()
+                    .py(theme.style.space.field_detail_gap)
+                    .child(
+                        typography(
+                            div().min_w_0().truncate(),
+                            TypographyRole::Control,
+                            theme.style.default_size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.muted)
+                        .child(t!("agent.composer.placeholder").into_owned()),
+                    );
+                let tray = h_flex()
+                    .flex_wrap()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        Tag::new()
+                            .outline()
+                            .with_size(Size::Small)
+                            .child("character/profile"),
+                    )
+                    .child(
+                        Tag::new()
+                            .outline()
+                            .with_size(Size::Small)
+                            .child("rain-coat.png"),
+                    );
+                let model_label = SharedString::from(
+                    t!("agent.model.trigger", model = "qwen3.8-flash-next").into_owned(),
+                );
+                let reasoning_label = SharedString::from(t!("agent.reasoning.high").into_owned());
+                let reasoning_full = SharedString::from(
+                    t!("agent.reasoning.trigger", level = reasoning_label.as_str()).into_owned(),
+                );
+                let permission_label = SharedString::from(t!("agent.permission.ask").into_owned());
+                let permission_description = t!("agent.permission.ask_description").into_owned();
+                let permission_tooltip = SharedString::from(
+                    t!(
+                        "agent.permission.tooltip",
+                        name = permission_label.as_str(),
+                        description = permission_description.as_str()
+                    )
+                    .into_owned(),
+                );
+                let permission_accessibility = SharedString::from(
+                    t!("agent.permission.trigger_label", name = permission_label.as_str())
+                        .into_owned(),
+                );
+                let usage_percent = crate::format::percentage(9);
+                let usage_used = crate::format::tokens(18_000);
+                let usage_limit = crate::format::tokens(200_000);
+                let usage_label = SharedString::from(
+                    t!(
+                        "agent.context.label",
+                        percent = usage_percent.as_str(),
+                        used = usage_used.as_str(),
+                        limit = usage_limit.as_str()
+                    )
+                    .into_owned(),
+                );
+                let model_trigger = SelectTrigger::new("demo-composer-model")
+                    .variant(SelectTriggerVariant::Ghost)
+                    .with_size(Size::Small)
+                    .w_full()
+                    .min_w_0()
+                    .icon(Icon::new(concept(Concept::Model)))
+                    .label("qwen3.8-flash-next")
+                    .tooltip(model_label.clone())
+                    .accessibility_label(model_label)
+                    .selected(true)
+                    .dropdown_menu(|menu, _, _| {
+                        menu.item(PopupMenuItem::new("qwen3.8-flash-next"))
+                    });
+                let reasoning_trigger = SelectTrigger::new("demo-composer-reasoning")
+                    .variant(SelectTriggerVariant::Ghost)
+                    .with_size(Size::Small)
+                    .icon(Icon::new(concept(Concept::Thinking)))
+                    .when(!narrow, |trigger| trigger.label(reasoning_label))
+                    .tooltip(reasoning_full.clone())
+                    .accessibility_label(reasoning_full)
+                    .selected(true)
+                    .dropdown_menu(|menu, _, _| {
+                        menu.item(PopupMenuItem::new(
+                            t!("agent.reasoning.high").into_owned(),
+                        ))
+                    });
+                let permission_trigger = SelectTrigger::new("demo-composer-permission")
+                    .variant(SelectTriggerVariant::Ghost)
+                    .with_size(Size::Small)
+                    .icon(Icon::new(concept(Concept::PermissionAsk)))
+                    .tooltip(permission_tooltip)
+                    .accessibility_label(permission_accessibility)
+                    .dropdown_menu(move |menu, _, _| {
+                        menu.item(PopupMenuItem::new(permission_label.clone()))
+                    });
+                let usage = Button::new("demo-composer-usage")
+                    .ghost()
+                    .compact()
+                    .with_size(Size::Small)
+                    .accessibility_label(usage_label.clone())
+                    .tooltip(usage_label.clone())
+                    .child(
+                        ProgressCircle::new("demo-composer-context")
+                            .small()
+                            .value(9.)
+                            .color(theme.colors.text.muted)
+                            .accessibility_label(usage_label),
+                    )
+                    .child(
+                        typography(
+                            div(),
+                            TypographyRole::Metadata,
+                            theme.style.default_size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.muted)
+                        .child(SharedString::from(usage_percent)),
+                    );
+                let toolbar = v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(gap)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(gap)
+                            .child(div().flex_1().min_w_0().child(model_trigger))
+                            .child(reasoning_trigger)
+                            .child(permission_trigger),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(gap)
+                            .child(usage)
+                            .child(div().flex_1())
+                            .child(
+                                action_button("demo-composer-send", true, cx)
+                                    .primary()
+                                    .small()
+                                    .label(t!("agent.composer.send").into_owned())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.props.click_count += 1;
+                                        this.props.last_event =
+                                            SharedString::from("Composer action");
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+                let frame = ComposerFrame::new("demo-composer-frame")
+                    .focused(focused)
+                    .child(content)
+                    .when(tray_enabled, |frame| frame.tray(tray))
+                    .when(toolbar_enabled, |frame| frame.toolbar(toolbar));
+                div()
+                    .w(px(if narrow { 320. } else { 400. }))
+                    .child(frame)
+                    .into_any_element()
+            }
             StoryId::Select => div()
                 .w(px(260.))
                 .child(
@@ -3847,6 +4039,46 @@ impl ComponentGalleryView {
                 self.bool_control_row("Selected", "prop-st-selected", p.selected, cx, |p, v| {
                     p.selected = v;
                 }),
+            ],
+            StoryId::ComposerFrame => vec![
+                self.bool_control_row(
+                    "Focused",
+                    "prop-composer-focused",
+                    p.composer_focused,
+                    cx,
+                    |p, v| {
+                        p.composer_focused = v;
+                    },
+                ),
+                self.bool_control_row(
+                    "Tray",
+                    "prop-composer-tray",
+                    p.composer_tray,
+                    cx,
+                    |p, v| {
+                        p.composer_tray = v;
+                    },
+                ),
+                self.bool_control_row(
+                    "Toolbar",
+                    "prop-composer-toolbar",
+                    p.composer_toolbar,
+                    cx,
+                    |p, v| {
+                        p.composer_toolbar = v;
+                    },
+                ),
+                self.prop_row(
+                    "Width",
+                    SegmentedControl::new("prop-composer-width", p.composer_narrow)
+                        .small()
+                        .item(SegmentedItem::text(true, "Narrow 320"))
+                        .item(SegmentedItem::text(false, "Panel 400"))
+                        .on_change(cx.listener(|this, value: &bool, _, cx| {
+                            this.props.composer_narrow = *value;
+                            cx.notify();
+                        })),
+                ),
             ],
             StoryId::NumberField => vec![
                 self.size_control_row("prop-num-size", cx),

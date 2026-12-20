@@ -4,8 +4,11 @@ use std::time::Duration;
 
 use app::{AppHandle, AssetType};
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::progress::ProgressCircle;
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _, Size};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, Focusable as _, IntoElement,
@@ -16,6 +19,7 @@ use rust_i18n::t;
 use theme::{AppTheme, MediaBackdrop, ResolvedMode, StyleTheme, TypographyRole};
 
 use crate::bench_fixtures::{SNAPSHOT_MEDIA_HEIGHT, SNAPSHOT_MEDIA_WIDTH, generated_png};
+use crate::format;
 use crate::layout::WindowClass;
 use crate::state::AppState;
 
@@ -25,13 +29,14 @@ use super::media::frame::{
 };
 use super::{
     ActionState, ArtTone, BrandBackdrop, Celebration, CelebrationGate, ChoiceCard, ColorSwatch,
-    CountBadge, CoverArt, Disclosure, DropZone, EmptyState, EmptyStateVariant, FeatureRow, Field,
-    FieldRow, FilterBar, FloatingToolbar, FormActions, FormSection, GenerativeArt, HeroHeader,
-    HeroHeaderVariant, HoldToConfirmButton, IconButton, IconButtonVariant, InlineAlert,
-    MultiStateButton, Row, ScrollRegion, SearchField, SectionHeader, SegmentedControl,
-    SegmentedItem, SelectionBar, SettingRow, SimpleTable, StageProgress, StatusBadge,
-    StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, TableColumn, TableRow,
-    TaskCenterButton, TaskCenterPopover, ThemePreview, action_button, typography,
+    ComposerFrame, CountBadge, CoverArt, Disclosure, DropZone, EmptyState, EmptyStateVariant,
+    FeatureRow, Field, FieldRow, FilterBar, FloatingToolbar, FormActions, FormSection,
+    GenerativeArt, HeroHeader, HeroHeaderVariant, HoldToConfirmButton, IconButton,
+    IconButtonVariant, InlineAlert, MultiStateButton, Row, ScrollRegion, SearchField,
+    SectionHeader, SegmentedControl, SegmentedItem, SelectionBar, SelectTrigger,
+    SelectTriggerVariant, SettingRow, SimpleTable, StageProgress, StatusBadge, StatusBadgeVariant,
+    StatusDot, StatusTone, Surface, SurfaceVariant, TableColumn, TableRow, TaskCenterButton,
+    TaskCenterPopover, ThemePreview, action_button, typography,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -473,6 +478,177 @@ fn input_section(
         .with_size(Size::Small)
         .item(SegmentedItem::text("canvas", "Canvas"))
         .item(SegmentedItem::text("document", "Document"));
+    let model_name = "qwen3.8-flash-next";
+    let model_label = SharedString::from(
+        t!("agent.model.trigger", model = model_name).into_owned(),
+    );
+    let reasoning_label = SharedString::from(t!("agent.reasoning.high").into_owned());
+    let reasoning_full = SharedString::from(
+        t!("agent.reasoning.trigger", level = reasoning_label.as_str()).into_owned(),
+    );
+    let permission_label = SharedString::from(t!("agent.permission.ask").into_owned());
+    let permission_description = t!("agent.permission.ask_description").into_owned();
+    let permission_tooltip = SharedString::from(
+        t!(
+            "agent.permission.tooltip",
+            name = permission_label.as_str(),
+            description = permission_description.as_str()
+        )
+        .into_owned(),
+    );
+    let permission_accessibility = SharedString::from(
+        t!("agent.permission.trigger_label", name = permission_label.as_str()).into_owned(),
+    );
+    let usage_percent = format::percentage(9);
+    let usage_used = format::tokens(18_000);
+    let usage_limit = format::tokens(200_000);
+    let usage_label = SharedString::from(
+        t!(
+            "agent.context.label",
+            percent = usage_percent.as_str(),
+            used = usage_used.as_str(),
+            limit = usage_limit.as_str()
+        )
+        .into_owned(),
+    );
+    let composer_usage = Button::new("gallery-composer-usage")
+        .ghost()
+        .compact()
+        .with_size(Size::Small)
+        .accessibility_label(usage_label.clone())
+        .tooltip(usage_label.clone())
+        .child(
+            ProgressCircle::new("gallery-composer-context")
+                .small()
+                .value(9.)
+                .color(theme.colors.text.muted)
+                .accessibility_label(usage_label),
+        )
+        .child(
+            typography(
+                div(),
+                TypographyRole::Metadata,
+                theme.style.default_size,
+                cx,
+            )
+            .text_color(theme.colors.text.muted)
+            .child(SharedString::from(usage_percent)),
+        );
+    let composer_gap = theme.style.space.field_detail_gap;
+    let composer_toolbar = v_flex()
+        .w_full()
+        .min_w_0()
+        .gap(composer_gap)
+        .child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(composer_gap)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            SelectTrigger::new("gallery-composer-model")
+                                .variant(SelectTriggerVariant::Ghost)
+                                .with_size(Size::Small)
+                                .w_full()
+                                .min_w_0()
+                                .icon(Icon::new(super::icons::concept(
+                                    super::icons::Concept::Model,
+                                )))
+                                .label(model_name)
+                                .tooltip(model_label.clone())
+                                .accessibility_label(model_label)
+                                .selected(true)
+                                .dropdown_menu(move |menu, _, _| {
+                                    menu.item(PopupMenuItem::new(model_name))
+                                }),
+                        ),
+                )
+                .child(
+                    SelectTrigger::new("gallery-composer-reasoning")
+                        .variant(SelectTriggerVariant::Ghost)
+                        .with_size(Size::Small)
+                        .icon(Icon::new(super::icons::concept(
+                            super::icons::Concept::Thinking,
+                        )))
+                        .label(reasoning_label)
+                        .tooltip(reasoning_full.clone())
+                        .accessibility_label(reasoning_full)
+                        .selected(true)
+                        .dropdown_menu(|menu, _, _| {
+                            menu.item(PopupMenuItem::new(
+                                t!("agent.reasoning.high").into_owned(),
+                            ))
+                        }),
+                )
+                .child(
+                    SelectTrigger::new("gallery-composer-permission")
+                        .variant(SelectTriggerVariant::Ghost)
+                        .with_size(Size::Small)
+                        .icon(Icon::new(super::icons::concept(
+                            super::icons::Concept::PermissionAsk,
+                        )))
+                        .tooltip(permission_tooltip)
+                        .accessibility_label(permission_accessibility)
+                        .dropdown_menu(move |menu, _, _| {
+                            menu.item(PopupMenuItem::new(permission_label.clone()))
+                        }),
+                ),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(composer_gap)
+                .child(composer_usage)
+                .child(div().flex_1())
+                .child(
+                    action_button("gallery-composer-send", true, cx)
+                        .primary()
+                        .small()
+                        .label(t!("agent.composer.send").into_owned()),
+                ),
+        );
+    let composer_frame = ComposerFrame::new("gallery-composer-frame")
+        .focused(true)
+        .tray(
+            h_flex()
+                .flex_wrap()
+                .gap(theme.style.space.control_gap)
+                .child(
+                    Tag::new()
+                        .outline()
+                        .with_size(Size::Small)
+                        .child("character/profile"),
+                )
+                .child(
+                    Tag::new()
+                        .outline()
+                        .with_size(Size::Small)
+                        .child("rain-coat.png"),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .py(theme.style.space.field_detail_gap)
+                .child(
+                    typography(
+                        div().min_w_0().truncate(),
+                        TypographyRole::Control,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.muted)
+                    .child(t!("agent.composer.placeholder").into_owned()),
+                ),
+        )
+        .toolbar(composer_toolbar);
     section(
         "Inputs and choices",
         v_flex()
@@ -527,6 +703,13 @@ fn input_section(
                         "Disabled: the theme is managed by the workspace",
                         cx,
                     )),
+            )
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .items_start()
+                    .gap(theme.style.space.control_gap)
+                    .child(div().w(px(360.)).child(composer_frame)),
             ),
         theme,
         cx,

@@ -2,6 +2,7 @@ pub mod action_state;
 pub mod brand;
 pub mod celebration;
 pub mod choice;
+pub mod composer_frame;
 pub mod controls;
 pub mod count_badge;
 pub mod dialog;
@@ -51,6 +52,7 @@ pub use celebration::{
     Celebration, CelebrationGate, FIRST_GENERATION, FIRST_PROJECT, celebrate_first_generation,
 };
 pub use choice::{ChoiceCard, ColorSwatch, ThemePreview};
+pub use composer_frame::ComposerFrame;
 pub use controls::{
     CheckboxField, FilterChip, InputField, NumberField, SelectField, SelectTrigger,
     SelectTriggerVariant, SwitchField, TextareaField, ToggleChip, ToggleGroup, shortcut_keycap,
