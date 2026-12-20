@@ -73,6 +73,63 @@ fn composer_usage_percent_visible(width: Option<Pixels>, scale: f32) -> bool {
     width.is_some_and(|width| width >= px(COMPOSER_USAGE_PERCENT_MIN_WIDTH) * scale)
 }
 
+fn ghost_select_trigger_width(
+    label: Option<&str>,
+    theme: &AppTheme,
+    window: &Window,
+    cx: &App,
+) -> Pixels {
+    let metrics = theme.style.size_metrics(Size::Small);
+    let padding = crate::design::scaled(metrics.button_padding_x, cx);
+    let gap = crate::design::scaled(metrics.gap, cx);
+    let icon = crate::design::scaled(metrics.icon, cx);
+    let mut width = padding * 2. + icon * 2. + gap;
+    if let Some(label) = label {
+        width += gap;
+        let text_metrics = theme.style.typography(TypographyRole::Button, Size::Small);
+        let text_font = Font {
+            weight: text_metrics.weight,
+            ..font(text_metrics.family)
+        };
+        let run = TextRun {
+            len: label.len(),
+            font: text_font,
+            color: theme.colors.text.primary,
+            ..TextRun::default()
+        };
+        width += window
+            .text_system()
+            .shape_line(
+                SharedString::from(label.to_owned()),
+                crate::design::scaled(text_metrics.size, cx),
+                &[run],
+                None,
+            )
+            .width()
+            .ceil();
+    }
+    width
+}
+
+fn labeled_toolbar_shows_reasoning_label(
+    model_label: &SharedString,
+    reasoning_label: &SharedString,
+    theme: &AppTheme,
+    toolbar_width: Option<Pixels>,
+    window: &Window,
+    cx: &App,
+) -> bool {
+    let Some(toolbar_width) = toolbar_width else {
+        return false;
+    };
+    let model_width = ghost_select_trigger_width(Some(model_label.as_str()), theme, window, cx);
+    let reasoning_width =
+        ghost_select_trigger_width(Some(reasoning_label.as_str()), theme, window, cx);
+    let permission_width = ghost_select_trigger_width(None, theme, window, cx);
+    let gaps = theme.style.space.field_detail_gap * 2.;
+    model_width + reasoning_width + permission_width + gaps <= toolbar_width
+}
+
 fn context_warning(usage: &app::ContextUsage) -> bool {
     usage.tokens >= usage.compact_at || usage.percent >= CONTEXT_WARNING_PERCENT
 }
@@ -2063,13 +2120,33 @@ impl Composer {
         )
     }
 
+    fn selected_model_label(&self) -> SharedString {
+        self.selected_model
+            .and_then(|index| self.models.get(index))
+            .map(|model| model.label.clone())
+            .unwrap_or_else(|| SharedString::from(t!("agent.model.default").into_owned()))
+    }
+
+    fn selected_reasoning_label(&self) -> Option<SharedString> {
+        let active = self.active_model()?;
+        if !active
+            .thinking_levels
+            .iter()
+            .any(|level| *level != app::ThinkingLevel::Off)
+        {
+            return None;
+        }
+        let current = match self.selected_model {
+            Some(index) => self.models.get(index)?.selection.thinking_level,
+            None => self.default_thinking_level,
+        };
+        Some(reasoning_label(current))
+    }
+
     fn render_model_selector(&self, cx: &mut Context<Self>) -> AnyElement {
         let composer = cx.entity().downgrade();
         let selected = self.selected_model;
-        let model_label = selected
-            .and_then(|index| self.models.get(index))
-            .map(|model| model.label.clone())
-            .unwrap_or_else(|| SharedString::from(t!("agent.model.default").into_owned()));
+        let model_label = self.selected_model_label();
         let full_label = SharedString::from(
             t!("agent.model.trigger", model = model_label.as_str()).into_owned(),
         );
@@ -2553,11 +2630,28 @@ impl Composer {
 
     fn render_toolbar(
         &self,
+        window: &mut Window,
         theme: &AppTheme,
         layout: ComposerToolbarLayout,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let show_labels = layout != ComposerToolbarLayout::Compact;
+        let show_labels = match layout {
+            ComposerToolbarLayout::Compact => false,
+            ComposerToolbarLayout::SingleRow => true,
+            ComposerToolbarLayout::Labeled => match self.selected_reasoning_label() {
+                Some(reasoning_label) if !self.models.is_empty() => {
+                    labeled_toolbar_shows_reasoning_label(
+                        &self.selected_model_label(),
+                        &reasoning_label,
+                        theme,
+                        self.toolbar_width,
+                        window,
+                        cx,
+                    )
+                }
+                _ => true,
+            },
+        };
         let show_usage_percent =
             composer_usage_percent_visible(self.toolbar_width, text_scale(cx));
         let gap = theme.style.space.field_detail_gap;
@@ -2815,7 +2909,7 @@ impl Render for Composer {
             .when_some(placeholder, |body, placeholder| body.child(placeholder))
             .into_any_element();
         let toolbar_layout = composer_toolbar_layout(self.toolbar_width, cx);
-        let toolbar = self.render_toolbar(&theme, toolbar_layout, cx);
+        let toolbar = self.render_toolbar(window, &theme, toolbar_layout, cx);
         let frame = ComposerFrame::new("agent-composer-frame")
             .focused(focused)
             .when_some(pending_mentions, |frame, tray| frame.tray(tray))
@@ -3184,7 +3278,7 @@ mod tests {
     };
 
     use rust_i18n::t;
-    use theme::{AppTheme, ThemePreference, ThemeRegistry, TypographyRole};
+    use theme::{AppTheme, StyleTheme, ThemePreference, ThemeRegistry, TypographyRole};
 
     use crate::design::{
         MentionCandidate, MentionCandidateKind, MentionState, mention_refinement_marker,
@@ -3196,8 +3290,8 @@ mod tests {
         EnterAction, MentionContext, PendingMention, RemoteMentionRequest, SendButtonStyle,
         auto_context_limit_checked, composer_usage_percent_visible, context_limit_in_range,
         context_limit_presets, context_usage_summary, context_warning,
-        custom_context_limit_value, enter_action,
-        has_real_input, matches_skill, model_max_context_available, outgoing_text, parse_at_trigger,
+        custom_context_limit_value, enter_action, ghost_select_trigger_width, has_real_input,
+        matches_skill, model_max_context_available, outgoing_text, parse_at_trigger,
         parse_context_limit_input, parse_slash_trigger, permission_color, permission_icon_concept,
         push_pending_mention, refinement_acceptance, send_button_style, unified_candidates,
         MentionSurface,
@@ -4833,11 +4927,16 @@ mod tests {
         let (labeled_composer, labeled) = composer_at_width(cx, px(400.));
         configure_toolbar_models(&labeled_composer, labeled);
         settle(labeled);
+        let labeled_model = bounds_of(labeled, "agent-composer-model-slot");
         let labeled_reasoning = bounds_of(labeled, "agent-composer-reasoning-slot");
         let labeled_permission = bounds_of(labeled, "agent-composer-permission-slot");
         assert!(
-            labeled_reasoning.size.width > narrow_reasoning.size.width,
-            "narrow widths drop the reasoning text before hiding the choice"
+            labeled_reasoning.size.width <= narrow_reasoning.size.width + px(1.),
+            "the reasoning text falls back to its icon control when the model label cannot share the row"
+        );
+        assert!(
+            labeled_model.size.width > narrow_model.size.width,
+            "the collapsed reasoning label leaves the model selector more room"
         );
         assert_eq!(
             labeled_permission.size.width, narrow_permission.size.width,
@@ -4864,6 +4963,58 @@ mod tests {
         assert!(
             (wide_frame.right() - border - frame_padding - wide_action.right()).abs() <= px(1.),
             "the wide action slot stays anchored at the trailing edge"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn tactile_400_panel_prioritizes_the_default_model_label_and_drops_reasoning_text(
+        cx: &mut TestAppContext,
+    ) {
+        let english = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let mut preference = ThemePreference::default();
+            preference.style = StyleTheme::Tactile;
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&preference, None),
+                cx,
+            );
+        });
+        let (composer, window) = composer_at_width(cx, px(392.));
+        configure_toolbar_models(&composer, window);
+        composer.update_in(window, |composer, _, cx| composer.select_default_model(cx));
+        settle(window);
+        let model = bounds_of(window, "agent-composer-model-slot");
+        let reasoning = bounds_of(window, "agent-composer-reasoning-slot");
+        let permission = bounds_of(window, "agent-composer-permission-slot");
+        let full_model_width = window.update(|window, cx| {
+            let theme = cx.global::<AppTheme>();
+            ghost_select_trigger_width(
+                Some(t!("agent.model.default").as_ref()),
+                theme,
+                window,
+                cx,
+            )
+        });
+        assert!(
+            reasoning.size.width <= permission.size.width + px(1.),
+            "Tactile 400 collapses the secondary reasoning text to the compact icon control: {reasoning:?} vs {permission:?}"
+        );
+        assert!(
+            model.size.width >= full_model_width,
+            "the model selector can show its full default label: {model:?} needs {full_model_width:?}"
+        );
+        drop(english);
+        let _chinese = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        let (composer, window) = composer_at_width(cx, px(392.));
+        configure_toolbar_models(&composer, window);
+        composer.update_in(window, |composer, _, cx| composer.select_default_model(cx));
+        settle(window);
+        let reasoning = bounds_of(window, "agent-composer-reasoning-slot");
+        let permission = bounds_of(window, "agent-composer-permission-slot");
+        assert!(
+            reasoning.size.width > permission.size.width + px(10.),
+            "zh-CN labels fit at Tactile 400 so the reasoning text stays visible: {reasoning:?} vs {permission:?}"
         );
     }
 

@@ -66,7 +66,7 @@ agent.empty.description:
   en: 'Ask about the current scene, rewrite a shot, or check the story for gaps.'
   zh-CN: '问问当前场景、改写一个镜头，或检查故事里的漏洞。'
 agent.empty.suggestion.script:
-  en: 'Write the opening shot for the current scene'
+  en: 'Write this scene’s opening shot'
   zh-CN: '写出当前场景的开场镜头'
 agent.empty.suggestion.scene:
   en: 'Break this scene into a shot list'

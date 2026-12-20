@@ -7551,6 +7551,7 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
         suggestion_rows.push(
             Row::new(ElementId::Name(format!("agent-suggestion-{key}").into()))
                 .with_size(Size::Small)
+                .multiline()
                 .leading(
                     Icon::new(concept(icon))
                         .with_size(Size::Small)
@@ -7574,7 +7575,7 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
                             ))
                             .flex_1()
                             .min_w_0()
-                            .truncate()
+                            .whitespace_normal()
                             .tooltip(move |window, cx| {
                                 Tooltip::new(tooltip_label.clone()).build(window, cx)
                             }),
@@ -7623,18 +7624,25 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
                 .min_w_0()
                 .children(suggestion_rows),
         );
-    Surface::new()
-        .variant(SurfaceVariant::Card)
+    div()
+        .id("agent-welcome-card")
+        .test_support()
         .w_full()
         .min_w_0()
-        .padding(Pixels::ZERO)
         .child(
-            div()
+            Surface::new()
+                .variant(SurfaceVariant::Card)
                 .w_full()
                 .min_w_0()
-                .overflow_hidden()
-                .rounded(theme.style.radius.card)
-                .child(BrandBackdrop::new().child(body)),
+                .padding(Pixels::ZERO)
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .rounded(theme.style.radius.card)
+                        .child(BrandBackdrop::new().child(body)),
+                ),
         )
         .into_any_element()
 }
@@ -8412,6 +8420,12 @@ impl Render for TranscriptViewportView {
             SharedString::from(t!("agent.composer.jump_latest"))
         };
         let scroller = self.transcript.read(cx).scroller().clone();
+        let welcome_only = matches!(self.transcript.read(cx).rows(), [TranscriptRow::Welcome]);
+        let row_style = if welcome_only {
+            StyleRefinement::default().px(Pixels::ZERO).pb(Pixels::ZERO)
+        } else {
+            StyleRefinement::default().pb(px(0.))
+        };
         let scrolled_up = scroller.read(cx).is_scrolled_up();
         let jump_button = scrolled_up.then(|| {
             let jump_size = theme.style.space.control_height - theme.style.space.control_gap;
@@ -8510,7 +8524,7 @@ impl Render for TranscriptViewportView {
                     .into_any_element()
             }
         })
-        .with_row_style(StyleRefinement::default().pb(px(0.)))
+        .with_row_style(row_style)
         .scrollbar(true)
         .jump_button(false)
         .with_bottom_fade(surface)
@@ -11041,12 +11055,23 @@ mod tests {
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
         });
+        let (card, frame) = window.update(|window, _| {
+            (
+                window.find("agent-welcome-card").bounds(),
+                window.find("agent-composer-frame").bounds(),
+            )
+        });
+        assert!(
+            (card.left() - frame.left()).abs() <= px(1.)
+                && (card.right() - frame.right()).abs() <= px(1.),
+            "the welcome card shares the composer frame's outside edges: {card:?} vs {frame:?}"
+        );
         window.update(|window, cx| {
             window.click("agent-suggestion-agent.empty.suggestion.script", cx);
         });
         let text = window.update(|_, cx| panel.read(cx).composer.read(cx).text(cx));
         assert!(
-            text.contains("Write the opening shot for the current scene"),
+            text.contains("Write this scene’s opening shot"),
             "the suggestion fills the composer: {text:?}"
         );
         assert!(
