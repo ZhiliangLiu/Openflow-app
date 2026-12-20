@@ -11071,7 +11071,7 @@ mod tests {
         });
         let text = window.update(|_, cx| panel.read(cx).composer.read(cx).text(cx));
         assert!(
-            text.contains("Write this scene’s opening shot"),
+            text.contains("Draft the first shot of this scene"),
             "the suggestion fills the composer: {text:?}"
         );
         assert!(
