@@ -32,6 +32,7 @@ use crate::design::{
     SegmentedItem, StatusTone, TabItem, Tabs, TabsVariant, action_button, action_button_sized,
     typography,
 };
+use crate::home::assets::AssetLibraryView;
 use crate::i18n::localize_error;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 use crate::shell::root::control_size;
@@ -664,6 +665,7 @@ impl DirectoryTree {
 pub struct LeftSidebarPanel {
     app_state: Entity<AppState>,
     library: Entity<SemanticLibrary>,
+    assets: Entity<AssetLibraryView>,
     filter: Entity<InputState>,
     semantic_labels: Arc<HashMap<String, (String, String)>>,
     semantic_version: Option<u64>,
@@ -738,9 +740,11 @@ impl LeftSidebarPanel {
         let focus_handle = cx.focus_handle().tab_stop(true);
         let focus_in = cx.on_focus(&focus_handle, window, |_, _, cx| cx.notify());
         let focus_out = cx.on_blur(&focus_handle, window, |_, _, cx| cx.notify());
+        let assets = cx.new(|cx| AssetLibraryView::new_sidebar(app_state.clone(), window, cx));
         let mut panel = Self {
             app_state: app_state.clone(),
             library,
+            assets,
             filter,
             semantic_labels: Arc::new(HashMap::new()),
             semantic_version: None,
@@ -2597,21 +2601,28 @@ impl Render for LeftSidebarPanel {
                 .flex_1()
                 .w_full()
                 .min_h_0()
-                .p(cx.global::<AppTheme>().style.space.panel_padding)
+                .gap(cx.global::<AppTheme>().style.space.control_gap)
                 .child(
-                    EmptyState::new(
-                        "file-tree-assets-empty",
-                        Icon::new(concept(Concept::AssetLibrary)),
-                        t!("file_tree.assets.empty"),
-                    )
-                    .variant(EmptyStateVariant::Inline)
-                    .description(t!("file_tree.assets.description"))
-                    .action(
-                        action_button_sized("file-tree-assets-open", true, Size::Small, cx)
-                            .label(t!("file_tree.assets.open_library"))
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(FileTreeEvent::OpenAssetLibrary);
-                            })),
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(self.assets.clone().cached(full_size())),
+                )
+                .child(
+                    h_flex().w_full().justify_center().child(
+                        action_button_sized(
+                            "file-tree-assets-open",
+                            true,
+                            Size::Small,
+                            cx,
+                        )
+                        .ghost()
+                        .icon(Icon::new(concept(Concept::AssetLibrary)))
+                        .label(t!("file_tree.assets.open_library"))
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(FileTreeEvent::OpenAssetLibrary);
+                        })),
                     ),
                 )
                 .into_any_element(),
@@ -3591,6 +3602,27 @@ mod tests {
                 assert!(panel.filter_query.is_empty());
                 assert!(panel.filter.read(cx).value().is_empty());
             });
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn assets_tab_embeds_the_asset_browser_with_open_library_action(cx: &mut TestAppContext) {
+        let (runtime, harness, _project) = start_project();
+        cx.update(install_theme);
+        let handle = harness.handle();
+        let (panel, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let library = cx.new(|cx| SemanticLibrary::new(app_state.clone(), window, cx));
+            LeftSidebarPanel::new(app_state, library, window, cx)
+        });
+        window.update(|window, cx| {
+            window.activate_window();
+            panel.update(cx, |panel, cx| panel.set_tab_key("assets", cx));
+            window.render_frame(cx);
+            assert!(window.try_find("assets-sidebar-import").is_some());
+            assert!(window.try_find("assets-sidebar-type").is_some());
+            assert!(window.try_find("file-tree-assets-open").is_some());
         });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }

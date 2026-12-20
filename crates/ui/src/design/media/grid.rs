@@ -1041,6 +1041,7 @@ impl RenderOnce for MediaGrid {
                                             &items_for_render,
                                             density,
                                             density.aspect(),
+                                            px(card_width),
                                             selection_mode,
                                             disabled,
                                             selected_for_render.contains(item.id()),
@@ -1128,6 +1129,7 @@ impl RenderOnce for MediaGrid {
                                     &items_for_render,
                                     Density::Compact,
                                     extent_aspect(item).unwrap_or_else(|| density.aspect()),
+                                    px(*width),
                                     selection_mode,
                                     disabled,
                                     selected_for_render.contains(item.id()),
@@ -1213,6 +1215,14 @@ impl RenderOnce for MediaGrid {
     }
 }
 
+fn grid_card_preview_size(width: Pixels, aspect: f32) -> gpui::Size<Pixels> {
+    let width = width.max(px(1.));
+    gpui::Size {
+        width,
+        height: px(width.as_f32() / aspect.max(0.01)),
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "Card construction threads the grid's handlers and layout state through one call."
@@ -1222,6 +1232,7 @@ fn grid_card(
     items: &Arc<[MediaItem]>,
     density: Density,
     raster_aspect: f32,
+    raster_width: Pixels,
     selection_mode: bool,
     disabled: bool,
     selected: bool,
@@ -1234,10 +1245,7 @@ fn grid_card(
 ) -> AnyElement {
     let request = ThumbnailRequest::new(
         item.clone(),
-        gpui::Size {
-            width: px(180.),
-            height: px(180. / raster_aspect),
-        },
+        grid_card_preview_size(raster_width, raster_aspect),
         window.scale_factor(),
         MediaFit::Cover,
         DecodeTier::Thumbnail,
@@ -1851,6 +1859,16 @@ mod tests {
             2,
             "the narrowed body keeps the density minimum"
         );
+    }
+
+    #[test]
+    fn card_thumbnail_requests_follow_the_rendered_card_width() {
+        let size = grid_card_preview_size(px(320.), 4. / 3.);
+        assert_eq!(size.width, px(320.));
+        assert_eq!(size.height, px(240.));
+        let fallback = grid_card_preview_size(px(0.), 0.);
+        assert_eq!(fallback.width, px(1.));
+        assert_eq!(fallback.height, px(100.));
     }
 
     #[test]

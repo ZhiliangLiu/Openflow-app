@@ -588,7 +588,7 @@ impl RenderOnce for MediaCard {
             );
         }
         surface = surface.child(content);
-        if selection_mode {
+        if selection_mode || selected {
             let (background, foreground, icon) = if selected {
                 (
                     theme.colors.accent.default,
@@ -769,6 +769,20 @@ mod tests {
         }
     }
 
+    struct SelectedCardHost {
+        focus: FocusHandle,
+    }
+
+    impl Render for SelectedCardHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size(px(400.)).child(
+                MediaCard::new("selected-card", item())
+                    .focus(self.focus.clone())
+                    .selected(true),
+            )
+        }
+    }
+
     #[gpui_kit::test]
     fn card_raster_follows_the_card_inner_radius(cx: &mut TestAppContext) {
         cx.update(gpui::init);
@@ -895,6 +909,35 @@ mod tests {
         window.update(|window, cx| window.click(check, cx));
         assert_eq!(changes.get(), 1);
         assert_eq!(opens.get(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn selected_card_shows_its_check_badge_outside_selection_mode(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|_, cx| CardHost {
+            focus: cx.focus_handle().tab_stop(true),
+            opens: Rc::new(Cell::new(0)),
+            changes: Rc::new(Cell::new(0)),
+            disabled: false,
+            selection_mode: false,
+        });
+        activate(window);
+        let check =
+            ElementId::NamedChild(Arc::new(ElementId::Name("card".into())), "select".into());
+        assert!(
+            window.update(|window, _| window.try_find(check).is_none()),
+            "unselected cards must not show a selection control outside selection mode"
+        );
+        let (_, selected_window) = cx.add_window_view(|_, cx| SelectedCardHost {
+            focus: cx.focus_handle().tab_stop(true),
+        });
+        activate(selected_window);
+        let selected_check =
+            ElementId::NamedChild(Arc::new(ElementId::Name("selected-card".into())), "select".into());
+        assert!(
+            selected_window.update(|window, _| window.try_find(selected_check).is_some()),
+            "a selected card keeps its check badge outside selection mode"
+        );
     }
 
     #[test]
