@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use app::{AppHandle, AssetType, WorkspacePath};
 use gpui_kit::Size as GeometrySize;
-use gpui_kit::base::ElementExt as _;
+use gpui_kit::base::{ElementExt as _, Scrollbar, ScrollbarMode};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::{TextView, TextViewStyle};
@@ -1554,17 +1554,30 @@ pub fn render_approval_with_max_height(
         card = card.max_h(max_height);
     }
     if let Some(detail) = detail {
+        let scroll_id = format!("agent-approval-body-scroll-{id}");
+        let scroll = persistent_scroll_handle(
+            ElementId::from(format!("{scroll_id}-scroll-handle")),
+            window,
+            cx,
+        );
         card = card.child(
             div()
+                .relative()
                 .w_full()
                 .min_w_0()
                 .flex_auto()
                 .min_h_0()
                 .child(
-                    ScrollRegion::new(format!("agent-approval-body-scroll-{id}"))
+                    ScrollRegion::new(scroll_id.clone())
+                        .scroll_handle(scroll.clone())
                         .header_edge(true)
                         .footer_edge(true)
                         .child(detail),
+                )
+                .child(
+                    Scrollbar::vertical(&scroll)
+                        .id(ElementId::from(format!("{scroll_id}-bar")))
+                        .mode(ScrollbarMode::Always),
                 ),
         );
     }
