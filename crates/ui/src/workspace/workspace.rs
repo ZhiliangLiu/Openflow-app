@@ -1813,6 +1813,7 @@ impl WorkspaceShell {
         cx: &mut Context<Self>,
     ) -> Result<bool, String> {
         self.show_search = false;
+        self.clear_search_focus_return();
         self.assemble_film
             .update(cx, |panel, cx| panel.close_panel(cx));
         let assistant = matches!(
@@ -1929,7 +1930,7 @@ impl WorkspaceShell {
                 Ok(true)
             }
             SnapshotFixture::WorkspaceSearch => {
-                self.show_search = true;
+                self.open_search(window, cx);
                 self.search.update(cx, |search, cx| {
                     search.snapshot_seed_search("linxiao", "linxiao_v2", window, cx)
                 });
@@ -3385,13 +3386,20 @@ impl WorkspaceShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let trigger = self.search_trigger_focus.clone();
-        let fallback = if trigger.is_rendered(window) || !self.main_focus.is_rendered(window) {
-            trigger
-        } else {
-            self.main_focus.clone()
-        };
-        window.focus(&previous.unwrap_or(fallback), cx);
+        let target = previous
+            .filter(|focus| focus.is_rendered(window))
+            .or_else(|| {
+                if self.search_trigger_focus.is_rendered(window) {
+                    Some(self.search_trigger_focus.clone())
+                } else {
+                    self.main_focus
+                        .is_rendered(window)
+                        .then(|| self.main_focus.clone())
+                }
+            });
+        if let Some(target) = target {
+            window.focus(&target, cx);
+        }
     }
 
     fn dismiss_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -7309,6 +7317,8 @@ mod tests {
         });
         let stale_focus = window.update(|_, cx| cx.focus_handle());
         let trigger = window.update(|_, cx| shell.read(cx).search_trigger_focus.clone());
+        let main_focus = window.update(|_, cx| shell.read(cx).main_focus.clone());
+        let status_focus = window.update(|_, cx| shell.read(cx).status_focus.clone());
         window.update(|window, cx| {
             window.focus(&stale_focus, cx);
             shell.update(cx, |shell, cx| shell.toggle_search(window, cx));
@@ -7325,8 +7335,25 @@ mod tests {
             assert!(!shell.read(cx).show_search);
             assert_eq!(window.focused(cx), Some(trigger.clone()));
         });
-        let main_focus = window.update(|_, cx| shell.read(cx).main_focus.clone());
-        let status_focus = window.update(|_, cx| shell.read(cx).status_focus.clone());
+        window.update(|window, cx| {
+            window.focus(&main_focus, cx);
+            shell.update(cx, |shell, cx| {
+                shell.open_search(window, cx);
+                shell.search_previous_focus = Some(stale_focus.downgrade());
+            });
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        window.update(|_, cx| {
+            search.update(cx, |_, cx| {
+                cx.emit(crate::workspace::search::CloseSearch)
+            });
+        });
+        window.update(|window, cx| {
+            assert!(!shell.read(cx).show_search);
+            assert_eq!(window.focused(cx), Some(trigger.clone()));
+            assert_ne!(window.focused(cx), Some(stale_focus.clone()));
+        });
         window.update(|window, cx| {
             window.focus(&main_focus, cx);
             shell.update(cx, |shell, cx| shell.toggle_search(window, cx));
