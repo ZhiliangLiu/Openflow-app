@@ -122,11 +122,11 @@ The borderless badge in the center of the titlebar shows the save state. Use the
 
 ### Workspace Search and Replace
 
-Click the magnifying-glass search icon in the titlebar to open the **Workspace full-text search** panel across every script, entity XML, generation node, and text file in the project:
+Click the magnifying-glass search icon in the titlebar to open the **Workspace full-text search** panel across every script, entity XML, generation node, and text file in the project. Opening the panel moves focus to the query field:
 
 - Enter a query, optionally select `Match case`, then press `Enter` or click `Search`. Changing either setting clears the results.
 - Enter replacement text in `Replace with` and check the target files. Verify the file and match counts on the replace button before confirming.
-- Click the close button beside the panel title or press `Esc` to close the search panel. `Esc` leaves active IME composition untouched in either the query or replacement field; otherwise it clears a non-empty query and its results and returns focus to the query, and closes the panel only when the query is empty. Opening a file from the file tree or search results, or switching between `Canvas`, `Document`, and `Split`, also closes it. While search is open, the status bar hides canvas statistics and `Run` is unavailable.
+- Click the close button beside the panel title, click the titlebar search icon again, or press `Esc` to close the search panel. Explicit dismissal returns focus to the previous control, or to a fallback when that control is no longer usable, unless a different destination already owns focus. `Esc` leaves active IME composition untouched in either the query or replacement field; otherwise it clears a non-empty query and its results and returns focus to the query, and closes the panel only when the query is empty. Opening a file from the file tree or search results, or switching between `Canvas`, `Document`, and `Split`, also closes it. While search is open, the status bar hides canvas statistics and `Run` is unavailable.
 - Long file paths and match snippets elide, with tooltips showing the full path or matching line; the results list has a hover scrollbar that returns to the top when a new report arrives, and matched text stays emphasized.
 
 ![Workspace Full-Text Search and Replace](../assets/screenshots/en/workspace-search.png)
