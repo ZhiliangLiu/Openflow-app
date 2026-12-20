@@ -1763,6 +1763,8 @@ impl ComponentGalleryView {
                 let model_trigger = SelectTrigger::new("demo-composer-model")
                     .variant(SelectTriggerVariant::Ghost)
                     .with_size(Size::Small)
+                    .w_full()
+                    .min_w_0()
                     .icon(Icon::new(concept(Concept::Model)))
                     .label("qwen3.8-flash-next")
                     .tooltip(model_label.clone())
