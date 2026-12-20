@@ -642,11 +642,13 @@ impl PluginsView {
             .legacy
             .iter()
             .map(|entry| {
-                let type_label = match entry.plugin_type() {
-                    app::LegacyPluginType::Node => t!("plugins.legacy.type.node"),
-                    app::LegacyPluginType::Tool => t!("plugins.legacy.type.tool"),
-                    app::LegacyPluginType::Extension => t!("plugins.legacy.type.extension"),
-                    _ => t!("plugins.state.unsupported"),
+                let (type_key, type_label) = match entry.plugin_type() {
+                    app::LegacyPluginType::Node => ("node", t!("plugins.legacy.type.node")),
+                    app::LegacyPluginType::Tool => ("tool", t!("plugins.legacy.type.tool")),
+                    app::LegacyPluginType::Extension => {
+                        ("extension", t!("plugins.legacy.type.extension"))
+                    }
+                    _ => ("unsupported", t!("plugins.state.unsupported")),
                 };
                 let installed = entry.installed_at_ms().map(|timestamp| {
                     t!(
@@ -656,9 +658,18 @@ impl PluginsView {
                     .into_owned()
                 });
                 let name = SharedString::from(entry.name().to_owned());
+                let entry_key = SharedString::from(format!("{type_key}:{}", entry.name()));
+                let name_id = ElementId::NamedChild(
+                    Arc::new(ElementId::Name("plugins-legacy-name".into())),
+                    entry_key.clone(),
+                );
+                let badge_id = ElementId::NamedChild(
+                    Arc::new(ElementId::Name("plugins-legacy-type".into())),
+                    entry_key.clone(),
+                );
                 let guide_id = ElementId::NamedChild(
                     Arc::new(ElementId::Name("plugins-legacy-guide".into())),
-                    entry.name().to_owned().into(),
+                    entry_key,
                 );
                 let handle = self.app_state.read(cx).handle().clone();
                 h_flex()
@@ -667,18 +678,28 @@ impl PluginsView {
                     .items_center()
                     .gap(theme.style.space.control_gap)
                     .child(
-                        typography(
-                            div().flex_1().min_w_0().truncate(),
-                            TypographyRole::Body,
-                            theme.style.default_size,
-                            cx,
-                        )
-                        .child(name),
+                        div()
+                            .id(name_id)
+                            .flex_1()
+                            .min_w_0()
+                            .tooltip({
+                                let name = name.clone();
+                                move |window, cx| Tooltip::new(name.clone()).build(window, cx)
+                            })
+                            .child(
+                                typography(
+                                    div().w_full().min_w_0().truncate(),
+                                    TypographyRole::Body,
+                                    theme.style.default_size,
+                                    cx,
+                                )
+                                .child(name),
+                            ),
                     )
-                    .child(StatusBadge::new(
-                        StatusTone::Warning,
-                        type_label.into_owned(),
-                    ))
+                    .child(
+                        StatusBadge::new(StatusTone::Warning, type_label.into_owned())
+                            .id(badge_id),
+                    )
                     .when_some(installed, |row, installed| {
                         row.child(
                             typography(

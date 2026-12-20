@@ -511,7 +511,7 @@ pub(crate) fn plugin_identity_line(plugin: &app::InstalledPlugin, cx: &App) -> A
         )
         .child(
             typography(
-                div().min_w_0().whitespace_normal(),
+                div().flex_1().min_w_0().whitespace_normal(),
                 TypographyRole::Caption,
                 size,
                 cx,
