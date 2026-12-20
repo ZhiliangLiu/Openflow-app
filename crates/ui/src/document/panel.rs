@@ -7,7 +7,7 @@ use gpui_kit::base::text::TextViewState;
 use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Editor, EditorState, GutterStyle, InputEvent, InputState};
-use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Icon, Selectable as _, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -2117,19 +2117,25 @@ impl DocumentPanel {
                         menu = menu
                             .separator()
                             .item(
-                                check_menu_item(more_save_copy_label.clone(), false, None, cx)
+                                PopupMenuItem::new(more_save_copy_label.clone())
                                     .disabled(!loaded)
                                     .on_click(move |_, _, cx| {
+                                        if !loaded {
+                                            return;
+                                        }
                                         if let Some(panel) = save_copy_panel.upgrade() {
                                             panel.update(cx, |panel, cx| panel.save_copy(cx));
                                         }
                                     }),
                             )
                             .item(
-                                check_menu_item(more_overwrite_label.clone(), false, None, cx)
+                                PopupMenuItem::new(more_overwrite_label.clone())
                                     .disabled(!loaded)
                                     .danger()
                                     .on_click(move |_, window, cx| {
+                                        if !loaded {
+                                            return;
+                                        }
                                         if let Some(panel) = overwrite_panel.upgrade() {
                                             panel.update(cx, |panel, cx| {
                                                 panel.confirm_overwrite(window, cx)
