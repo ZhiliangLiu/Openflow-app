@@ -130,7 +130,7 @@ impl RenderOnce for Disclosure {
                 .aria_expanded(expanded)
                 .w_full()
                 .justify_start()
-                .when(!bordered, |button| button.px_0())
+                .px_0()
                 .when(!disabled, |button| {
                     button.focus_visible(move |style| style.shadow(focus_shadow))
                 })
@@ -263,7 +263,7 @@ impl RenderOnce for Disclosure {
             .aria_expanded(expanded)
             .w_full()
             .justify_start()
-            .when(!bordered, |button| button.px_0())
+            .px_0()
             .when(!disabled, |button| {
                 button.focus_visible(move |style| style.shadow(focus_shadow))
             })

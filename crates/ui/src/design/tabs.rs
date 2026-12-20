@@ -9,12 +9,12 @@ use gpui_kit::component::tab::{Tab, TabBar, TabVariant as KitTabVariant};
 use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, ClickEvent, Context, ElementId, IntoElement,
+    Anchor, AnyElement, App, ClickEvent, Context, ElementId, Hsla, IntoElement,
     ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
     StyleRefinement, Styled, Window, div,
 };
 use rust_i18n::t;
-use theme::{AppTheme, TypographyRole};
+use theme::{AppTheme, Interaction, TypographyRole};
 
 use super::icons::{Concept, concept};
 use super::{button_state, projected_kit_size, scaled, typography};
@@ -196,6 +196,21 @@ fn tab_strip_gap(variant: TabsVariant, theme: &AppTheme) -> Pixels {
     }
 }
 
+fn tab_pressed_background(
+    theme: &AppTheme,
+    variant: TabsVariant,
+    selected: bool,
+) -> Option<Hsla> {
+    match variant {
+        TabsVariant::Solid => Some(if selected {
+            theme.state_layer(theme.colors.surface.raised, Interaction::Pressed)
+        } else {
+            theme.colors.state.pressed
+        }),
+        TabsVariant::Underline => None,
+    }
+}
+
 fn fit_tab_count(widths: &[Pixels], available: Pixels, gap: Pixels) -> usize {
     let mut used = Pixels::ZERO;
     let mut count = 0;
@@ -241,6 +256,7 @@ impl RenderOnce for Tabs {
         let size = theme.style.default_size;
         let style = self.style;
         let metrics = theme.style.size_metrics(size);
+        let tab_variant = self.variant;
         let select = self.on_select.clone();
         let selected_index = self.selected_index;
         let menu = self.menu;
@@ -273,7 +289,7 @@ impl RenderOnce for Tabs {
                 .collect::<Option<Vec<_>>>();
             (state.available, widths)
         };
-        let gap = tab_strip_gap(self.variant, &theme);
+        let gap = tab_strip_gap(tab_variant, &theme);
         let visible_count = if menu {
             match (available, widths) {
                 (Some(available), Some(widths)) => fit_tab_count(&widths, available, gap),
@@ -282,7 +298,7 @@ impl RenderOnce for Tabs {
         } else {
             self.items.len()
         };
-        let border_x = match self.variant {
+        let border_x = match tab_variant {
             TabsVariant::Solid => theme.style.border.width * 2.,
             TabsVariant::Underline => Pixels::ZERO,
         };
@@ -335,12 +351,16 @@ impl RenderOnce for Tabs {
                     .disabled(disabled)
                     .child(content)
                     .when_some(suffix, |tab, suffix| tab.suffix(suffix));
+                let selected = selected_index == Some(index);
                 if disabled {
                     tab = tab.opacity(theme.style.disabled_opacity());
                 } else {
-                    tab = tab
-                        .cursor_default()
-                        .active(|style| style.bg(theme.colors.state.pressed));
+                    tab = tab.cursor_default();
+                    if let Some(pressed) =
+                        tab_pressed_background(&theme, tab_variant, selected)
+                    {
+                        tab = tab.active(move |style| style.bg(pressed));
+                    }
                 }
                 let select_for_tab = select.clone();
                 if !disabled && (on_click.is_some() || select_for_tab.is_some()) {
@@ -445,7 +465,7 @@ impl RenderOnce for Tabs {
             (None, Some(menu_trigger)) => Some(menu_trigger.into_any_element()),
             (None, None) => None,
         };
-        let variant = match self.variant {
+        let variant = match tab_variant {
             TabsVariant::Solid => KitTabVariant::Tab,
             TabsVariant::Underline => KitTabVariant::Underline,
         };
@@ -453,7 +473,7 @@ impl RenderOnce for Tabs {
             .with_variant(variant)
             .with_size(size)
             .flex_shrink_0()
-            .when(self.variant == TabsVariant::Solid, |bar| {
+            .when(tab_variant == TabsVariant::Solid, |bar| {
                 bar.bg(theme.colors.surface.panel)
             })
             .when_some(self.prefix, |bar, prefix| bar.prefix(prefix))
@@ -511,9 +531,11 @@ mod tests {
         ParentElement as _, Render, Styled as _, TestAppContext, TestSupportExt as _, Window, div,
         px,
     };
-    use theme::{AppTheme, ThemePreference, ThemeRegistry};
+    use theme::{AppTheme, Interaction, ThemePreference, ThemeRegistry};
 
-    use super::{TabItem, Tabs, TabsVariant, tab_label_role, tab_menu_id};
+    use super::{
+        TabItem, Tabs, TabsVariant, tab_label_role, tab_menu_id, tab_pressed_background,
+    };
 
     fn theme() -> AppTheme {
         ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)
@@ -690,6 +712,27 @@ mod tests {
             .typography(tab_label_role(), theme.style.default_size);
         assert_eq!(metrics.size, px(14.));
         assert_eq!(metrics.line_height, px(20.));
+    }
+
+    #[test]
+    fn underline_tabs_have_no_pressed_plate_and_selected_solid_tabs_keep_their_fill() {
+        let theme = theme();
+        assert_eq!(
+            tab_pressed_background(&theme, TabsVariant::Underline, false),
+            None
+        );
+        assert_eq!(
+            tab_pressed_background(&theme, TabsVariant::Underline, true),
+            None
+        );
+        assert_eq!(
+            tab_pressed_background(&theme, TabsVariant::Solid, false),
+            Some(theme.colors.state.pressed)
+        );
+        assert_eq!(
+            tab_pressed_background(&theme, TabsVariant::Solid, true),
+            Some(theme.state_layer(theme.colors.surface.raised, Interaction::Pressed))
+        );
     }
 
     #[test]
