@@ -1168,8 +1168,8 @@ impl Render for HistoryView {
                 .into_any_element()
         };
 
-        let history_title = SharedString::from(t!("agent.history").into_owned());
-        let history_title_tooltip = history_title.clone();
+        let history_title = SharedString::from(t!("agent.history.short").into_owned());
+        let history_title_tooltip = SharedString::from(t!("agent.history").into_owned());
         v_flex()
             .id("agent-history")
             .size_full()
