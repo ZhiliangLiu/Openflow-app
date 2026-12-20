@@ -327,6 +327,7 @@ impl RenderOnce for IconButton {
         let icon_size = scaled(metrics.icon, cx);
         let focus_enabled = !self.disabled && !self.loading;
         let focus_ring = theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.panel);
+        let disabled_icon_color = theme.colors.text.muted.opacity(0.5);
         let selected_icon_color = theme.colors.accent.text;
         let tooltip = self.tooltip.clone().unwrap_or_else(|| self.label.clone());
         let ghost = ButtonCustomVariant::new(cx)
@@ -411,7 +412,9 @@ impl RenderOnce for IconButton {
                 .transform(Transformation::scale(size(press_scale, press_scale))),
             None => self.icon,
         };
-        let icon = if self.selected && !self.disabled {
+        let icon = if self.disabled {
+            icon.text_color(disabled_icon_color)
+        } else if self.selected {
             icon.text_color(selected_icon_color)
         } else {
             icon

@@ -1294,12 +1294,12 @@ impl RenderOnce for SwitchField {
             .border_color(if checked {
                 theme.colors.accent.default
             } else {
-                theme.colors.border.default
+                theme.border_control()
             })
             .bg(if checked {
                 theme.colors.accent.default
             } else {
-                theme.colors.state.pressed
+                theme.border_control()
             })
             .p(inset - border)
             .flex()
