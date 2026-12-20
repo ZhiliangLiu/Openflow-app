@@ -2278,6 +2278,7 @@ fn plain_spans_text(
 }
 
 const INLINE_FLOW_CHIP_LEN: usize = 1;
+const INLINE_FLOW_WRAP_ATTEMPTS: usize = 12;
 
 enum InlineFlowItem {
     Text {
@@ -2322,6 +2323,7 @@ struct InlineFlowLayout {
 struct InlineFlowLine {
     fragments: Vec<InlineFlowFragment>,
     width: Pixels,
+    newline_after: bool,
 }
 
 enum InlineFlowFragment {
@@ -2332,7 +2334,6 @@ enum InlineFlowFragment {
         width: Pixels,
         text: SharedString,
         lines: Arc<Vec<WrappedLine>>,
-        trailing_newline: bool,
     },
     Chip {
         chip_ix: usize,
@@ -2355,7 +2356,7 @@ struct InlineFlowTextFragment {
     segment_key: SharedString,
     bounds: Bounds<Pixels>,
     lines: Arc<Vec<WrappedLine>>,
-    hitbox: Hitbox,
+    hitbox: Option<Hitbox>,
 }
 
 struct InlineFlowPrepaintState {
@@ -2469,8 +2470,10 @@ fn wrap_inline_flow_hard_line(
         }
     }
     let mut budget = input.wrap_width;
+    let mut step = px(0.5);
+    let mut previous_width: Option<Pixels> = None;
     let mut lines = Vec::new();
-    for _attempt in 0..4 {
+    for _attempt in 0..INLINE_FLOW_WRAP_ATTEMPTS {
         let mut wrapper = cx
             .text_system()
             .line_wrapper(input.wrap_font.clone(), input.font_size);
@@ -2495,19 +2498,30 @@ fn wrap_inline_flow_hard_line(
         let line_count = line_ranges.len();
         let mut built_lines = Vec::with_capacity(line_count);
         let mut max_width = Pixels::ZERO;
-        for (line_ix, line_range) in line_ranges.iter().enumerate() {
+        let mut item_cursor = 0usize;
+        for line_range in &line_ranges {
             let mut fragments = Vec::new();
             let mut x = Pixels::ZERO;
-            for (item_ix, item) in input.items.iter().enumerate() {
+            while let Some(&item_end) = starts.get(item_cursor + 1) {
+                if item_end <= line_range.start {
+                    item_cursor += 1;
+                } else {
+                    break;
+                }
+            }
+            for item_ix in item_cursor..input.items.len() {
                 let Some(&item_start) = starts.get(item_ix) else {
-                    continue;
+                    break;
                 };
                 let Some(&item_end) = starts.get(item_ix + 1) else {
-                    continue;
+                    break;
                 };
-                if item_end <= line_range.start || item_start >= line_range.end {
-                    continue;
+                if item_start >= line_range.end {
+                    break;
                 }
+                let Some(item) = input.items.get(item_ix) else {
+                    break;
+                };
                 match item {
                     InlineFlowMeasureItem::Text { text, runs } => {
                         let local_start = line_range.start.max(item_start) - item_start;
@@ -2546,7 +2560,6 @@ fn wrap_inline_flow_hard_line(
                                 width,
                                 text: subtext,
                                 lines: Arc::new(shaped),
-                                trailing_newline: false,
                             });
                             x += width;
                         }
@@ -2578,25 +2591,29 @@ fn wrap_inline_flow_hard_line(
                     }
                 }
             }
-            if line_ix + 1 == line_count
-                && trailing_newline
-                && let Some(InlineFlowFragment::Text { trailing_newline, .. }) = fragments.last_mut()
-            {
-                *trailing_newline = true;
-            }
             max_width = max_width.max(x);
             built_lines.push(InlineFlowLine {
                 fragments,
                 width: x,
+                newline_after: false,
             });
+        }
+        if let Some(last) = built_lines.last_mut() {
+            last.newline_after = trailing_newline;
         }
         let overflow = max_width - input.wrap_width;
         lines = built_lines;
-        if overflow <= Pixels::ZERO || budget <= Pixels::ZERO {
+        if overflow <= Pixels::ZERO || budget <= px(0.5) {
             break;
         }
-        let next_budget = budget - overflow;
-        if next_budget >= budget || next_budget <= Pixels::ZERO {
+        if previous_width.is_none_or(|previous| max_width < previous) {
+            step = overflow.max(px(0.5));
+        } else {
+            step = (step * 2.0).max(px(0.5));
+        }
+        previous_width = Some(max_width);
+        let next_budget = (budget - step).max(px(0.5));
+        if next_budget >= budget {
             break;
         }
         budget = next_budget;
@@ -2632,19 +2649,20 @@ fn layout_inline_flow(
     hard_lines.push(line_start..total_len);
     let mut lines = Vec::new();
     for hard_line in hard_lines {
+        let newline_after = hard_line.end < total_len;
         if hard_line.is_empty() {
             lines.push(InlineFlowLine {
                 fragments: Vec::new(),
                 width: Pixels::ZERO,
+                newline_after,
             });
             continue;
         }
-        let trailing_newline = hard_line.end < total_len;
         lines.extend(wrap_inline_flow_hard_line(
             input,
             &starts,
             &hard_line,
-            trailing_newline,
+            newline_after,
             cx,
             window,
         ));
@@ -2768,7 +2786,7 @@ impl Element for InlineReferenceFlow {
         for (line_ix, line) in layout.lines.iter().enumerate() {
             let line_top = bounds.origin.y + line_height * line_ix as f32;
             let line_x = bounds.origin.x
-                + aligned_subline_offset(align, layout.width, Pixels::ZERO, line.width);
+                + aligned_subline_offset(align, bounds.size.width, Pixels::ZERO, line.width);
             for fragment in &line.fragments {
                 match fragment {
                     InlineFlowFragment::Text {
@@ -2778,22 +2796,16 @@ impl Element for InlineReferenceFlow {
                         width,
                         text,
                         lines,
-                        trailing_newline,
                     } => {
                         let fragment_origin = point(line_x + *x, line_top);
                         let fragment_bounds = Bounds::new(fragment_origin, size(*width, line_height));
                         let segment_key =
                             SharedString::from(format!("{block}-text-{item_ix}-{byte_start}"));
                         if let Some(selection) = selection {
-                            let segment_text = if *trailing_newline {
-                                SharedString::from(format!("{}\n", text.as_ref()))
-                            } else {
-                                text.clone()
-                            };
                             selection.register_segment(
                                 ChatTextSegment::new(
                                     segment_key.clone(),
-                                    segment_text,
+                                    text.clone(),
                                     fragment_bounds,
                                     lines.clone(),
                                     line_height,
@@ -2802,7 +2814,8 @@ impl Element for InlineReferenceFlow {
                                 .in_block(block.clone()),
                             );
                         }
-                        let hitbox = window.insert_hitbox(fragment_bounds, HitboxBehavior::Normal);
+                        let hitbox = selection
+                            .map(|_| window.insert_hitbox(fragment_bounds, HitboxBehavior::Normal));
                         text_fragments.push(InlineFlowTextFragment {
                             segment_key,
                             bounds: fragment_bounds,
@@ -2847,6 +2860,26 @@ impl Element for InlineReferenceFlow {
                         );
                     }
                 }
+            }
+            if line.newline_after
+                && let Some(selection) = selection
+            {
+                let newline_key = SharedString::from(format!("{block}-newline-{line_ix}"));
+                let newline_bounds = Bounds::new(
+                    point(line_x + line.width, line_top),
+                    size(Pixels::ZERO, line_height),
+                );
+                selection.register_segment(
+                    ChatTextSegment::new(
+                        newline_key,
+                        SharedString::from("\n"),
+                        newline_bounds,
+                        Arc::new(Vec::new()),
+                        line_height,
+                        TextAlign::Left,
+                    )
+                    .in_block(block.clone()),
+                );
             }
         }
         InlineFlowPrepaintState {
@@ -2896,9 +2929,12 @@ impl Element for InlineReferenceFlow {
                 }
             }
             for fragment in &prepaint.text_fragments {
-                window.set_cursor_style(CursorStyle::IBeam, &fragment.hitbox);
+                let Some(hitbox) = fragment.hitbox.as_ref() else {
+                    continue;
+                };
+                window.set_cursor_style(CursorStyle::IBeam, hitbox);
                 let event_selection = selection.clone();
-                let event_hitbox = fragment.hitbox.clone();
+                let event_hitbox = hitbox.clone();
                 let event_key = fragment.segment_key.clone();
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                     if !phase.bubble()
@@ -3865,6 +3901,39 @@ mod tests {
             chip.bounds,
             text.bounds
         );
+    }
+
+    #[gpui_kit::test]
+    fn inline_reference_flow_preserves_newlines_when_copying_mixed_text(cx: &mut TestAppContext) {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        install_test_theme(cx);
+        let snapshot = markdown_reference_snapshot();
+        let selection = ChatTextSelectionHandle::detached();
+        let view_selection = selection.clone();
+        let source: Arc<str> = Arc::from("> 前 @{linxiao}\n>\n> 后");
+        let (_, window) = cx.add_window_view(move |_, _| InlineFlowWrapView {
+            source,
+            snapshot,
+            scope: SymbolScope::Global,
+            selection: view_selection,
+        });
+        selection.begin_frame();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+        });
+        let (first_key, last_key, last_len) = {
+            let state = selection.state.borrow();
+            let first = state.segments().first().expect("first text segment");
+            let last = state.segments().last().expect("last text segment");
+            (
+                first.key().as_ref().to_owned(),
+                last.key().as_ref().to_owned(),
+                last.text().len(),
+            )
+        };
+        selection.press(&first_key, 0, 1, false);
+        selection.press(&last_key, last_len, 1, true);
+        assert_eq!(selection.selected_text(), "前 @{linxiao}\n\n后");
     }
 
     struct InlineReplyView {
