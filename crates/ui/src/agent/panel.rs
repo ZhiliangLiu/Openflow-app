@@ -4974,6 +4974,7 @@ impl AgentPanel {
             self.session_name(cx),
             self.has_conversation_messages(cx),
             self.session_readonly,
+            self.opening,
         );
         let file = self.current_file.clone();
         let renaming = file
@@ -5044,7 +5045,7 @@ impl AgentPanel {
                         ),
                 )
             })
-            .when(!editing, |header| header.title(name))
+            .when_some(name.filter(|_| !editing), |header, name| header.title(name))
             .trailing(
                 IconButton::new(
                     "agent-new-chat",
@@ -7272,14 +7273,18 @@ fn header_title(
     session_name: Option<&SharedString>,
     has_messages: bool,
     readonly: bool,
-) -> SharedString {
+    opening: bool,
+) -> Option<SharedString> {
+    if opening {
+        return None;
+    }
     if let Some(name) = session_title(session_name) {
-        return name;
+        return Some(name);
     }
     if has_messages || readonly {
-        SharedString::from(t!("agent.history.untitled").into_owned())
+        Some(SharedString::from(t!("agent.history.untitled").into_owned()))
     } else {
-        SharedString::from(t!("agent.new_chat").into_owned())
+        Some(SharedString::from(t!("agent.new_chat").into_owned()))
     }
 }
 
@@ -7498,7 +7503,7 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
     let brand_height = theme.style.space.control_height + theme.style.space.section_gap;
-    let brand_width = brand_height * 4. / 3.;
+    let brand_width = brand_height * (4. / 3.);
     let brand_radius = theme.style.radius.md;
     let title = SharedString::from(t!("agent.welcome").into_owned());
     let description = SharedString::from(t!("agent.empty.description").into_owned());
@@ -10972,36 +10977,41 @@ mod tests {
     }
 
     #[test]
-    fn header_title_names_new_and_existing_untitled_conversations() {
+    fn header_title_distinguishes_new_loading_existing_untitled_and_titled_conversations() {
         let english = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         assert_eq!(
-            header_title(None, false, false),
-            SharedString::from("New chat")
+            header_title(None, false, false, false),
+            Some(SharedString::from("New chat"))
         );
         assert_eq!(
-            header_title(Some(&SharedString::from("  ")), false, false),
-            SharedString::from("New chat")
+            header_title(Some(&SharedString::from("  ")), false, false, false),
+            Some(SharedString::from("New chat"))
+        );
+        assert_eq!(header_title(None, false, false, true), None);
+        assert_eq!(
+            header_title(None, false, true, false),
+            Some(SharedString::from("Untitled conversation"))
         );
         assert_eq!(
-            header_title(None, false, true),
-            SharedString::from("Untitled conversation")
-        );
-        assert_eq!(
-            header_title(None, true, false),
-            SharedString::from("Untitled conversation")
+            header_title(None, true, false, false),
+            Some(SharedString::from("Untitled conversation"))
         );
         let name = SharedString::from("雨夜推门分镜");
-        assert_eq!(header_title(Some(&name), false, false), name);
-        assert_eq!(header_title(Some(&name), false, true), name);
+        assert_eq!(
+            header_title(Some(&name), false, false, false),
+            Some(name.clone())
+        );
+        assert_eq!(header_title(Some(&name), false, true, false), Some(name));
+        assert_eq!(header_title(Some(&name), false, false, true), None);
         drop(english);
         let chinese = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
         assert_eq!(
-            header_title(None, false, false),
-            SharedString::from("新对话")
+            header_title(None, false, false, false),
+            Some(SharedString::from("新对话"))
         );
         assert_eq!(
-            header_title(None, false, true),
-            SharedString::from("未命名对话")
+            header_title(None, false, true, false),
+            Some(SharedString::from("未命名对话"))
         );
         drop(chinese);
     }
