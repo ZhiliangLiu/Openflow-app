@@ -1532,6 +1532,7 @@ pub fn render_approval_with_max_height(
                     + body
                     + footer
                     + detail_edge
+                    + theme.style.border.width * 2.
                     + theme.style.space.panel_padding * 2.
                     + theme.style.space.control_gap * (children - 1.),
             )
