@@ -24,7 +24,7 @@ Conservative defaults if unanswered: 15–30 seconds, three selling points, a re
 - The 15-second tier keeps the absolute durations of the establishing shot and the close and compresses the rest proportionally.
 - Three hard constraints: change information every few seconds, because a pause longer than a few seconds makes viewers decide "nothing new here"; dimensions must have a reference object; the product colour is its true colour, not a colour tinted by scene light. Subtitles carry only specs, selling-point keywords, and promotion details.
 - For scale, dimension and material detail, follow [shot design](references/methods/shotDesign.md#8-scale) and [prompt writing](references/methods/promptWriting.md), keeping the reference object and product in one frame at a fixed relative distance.
-- Methods: [script and voice-over](references/methods/scriptsAndNarration.md), [asset design](references/methods/assetDesign.md), [shot design](references/methods/shotDesign.md), [light and color](references/methods/lightingAndColor.md), [sound](references/methods/sound.md).
+- Methods: [script and voice-over](references/methods/scriptsAndNarration.md), [asset design](references/methods/assetDesign.md), [light and color](references/methods/lightingAndColor.md), [sound](references/methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 

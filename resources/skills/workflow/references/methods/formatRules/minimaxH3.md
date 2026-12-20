@@ -1,6 +1,6 @@
 # MiniMax H3 prompt structure
 
-Format and usage of MiniMax H3 video prompts. H3 reads the prompt as one timeline in order and generates audio and picture in the same pass. Shot craft belongs to `shot-continuity`, `cinematography`, `motion-design`, and `performance-direction`; general prompt wording to `references/methods/promptWriting.md`.
+Format and usage of MiniMax H3 video prompts. H3 reads the prompt as one timeline in order and generates audio and picture in the same pass. Shot craft belongs to `shot-craft` and continuity to `continuity`; general prompt wording to `references/methods/promptWriting.md`.
 
 Inside a generation node XML file under `canvases/<canvas>/nodes/<id>.xml`, write semantic `@{...}` references in `<prompt>` only; Openflow compiles them to `<Picture N>` / `<Video N>` / `<Audio N>` markers in the compiled preview, so never hand-write those tags in XML. Source syntax and node structure belong to `protocol/mentions` and `protocol/gen-node`. For shots over 15 seconds, multi-segment chaining, role exclusivity, and handover wiring, follow skill `long-video-chaining` on demand and check the active model schema or tier selector for the quality-tier option; a cut, reverse angle, or intended time skip needs no same-camera handover wiring. A previous clip's tail frame is an ordinary reference by default, and H3's mutually exclusive modes never mix frame roles with reference roles.
 
@@ -128,7 +128,7 @@ Number speakers in speaking order `(S1)`, `(S2)`, and reuse the same number for 
 1. At most one line per shot inside `<d>`; split long lines into shots—long lines are the number one cause of lip drift.
 2. Follow each line with an ending action (turn the head, set down the cup, lower the eyes) and write that the lips close; otherwise the mouth keeps moving after speaking.
 3. Lines must go into `<d>`; if they are not quoted, the voice becomes voice-over and the mouth does not move.
-4. Silent shots explicitly write "no lines, lips closed throughout". Voice tone, timbre consistency, shot size for dialogue shots, and audio-reference preparation follow `references/methods/sound.md` and `performance-direction`.
+4. Silent shots explicitly write "no lines, lips closed throughout". Voice tone, timbre consistency, shot size for dialogue shots, and audio-reference preparation follow `references/methods/sound.md` and `shot-craft`.
 
 ## 7. Fixed vocabulary
 
@@ -195,9 +195,9 @@ When there is no image anchoring, there is no alignment line, and the body start
 
 For precise negation wording, follow `references/methods/promptWriting.md`.
 
-**Action transfer is semantic-level following, not skeletal-level locking**: the fixed sentence states `body movement only`; retention_analysis uses `attribute_transfer` and says the picture is not copied; never write `fully_preserved` for the source video or the entire picture is copied. Write each action's who, amplitude, speed, and end state per `motion-design`; add a mid-frame anchor for rotation or complex camera movement, and give each character a separate action sentence.
+**Action transfer is semantic-level following, not skeletal-level locking**: the fixed sentence states `body movement only`; retention_analysis uses `attribute_transfer` and says the picture is not copied; never write `fully_preserved` for the source video or the entire picture is copied. Write each action's who, amplitude, speed, and end state per `shot-craft`; add a mid-frame anchor for rotation or complex camera movement, and give each character a separate action sentence.
 
-**Write the camera position as a spatial relationship** (where the camera is, which way it films, which way the subject faces, what the background is); see `references/methods/shotDesign.md` and `cinematography` for camera placement, reverse-shot pairing, and background anchors.
+**Write the camera position as a spatial relationship** (where the camera is, which way it films, which way the subject faces, what the background is); see `references/methods/shotDesign.md` and `shot-craft` for camera placement, reverse-shot pairing, and background anchors.
 
 ## 10. How to trace failures
 
@@ -205,7 +205,7 @@ Failure triage and repair order belong to `references/methods/generationAndRevis
 
 ## 11. Pre-handoff self-check
 
-Check every item before handing off each prompt. Report the result in the reply, one item per line, writing the basis for each item (for example "reference numbers: this prompt uses 1–3 consecutively, definitions consistent with the body"); write "unchecked" when unsure, never write a vague "all passed", never merge items into one paragraph, and never paste the self-check into the prompt body. General delivery, source-versus-compiled, dialogue-timing, continuity, and scale checks belong to skill `video-prompting`, `references/methods/sound.md`, `shot-continuity`, and `references/methods/shotDesign.md`.
+Check every item before handing off each prompt. Report the result in the reply, one item per line, writing the basis for each item (for example "reference numbers: this prompt uses 1–3 consecutively, definitions consistent with the body"); write "unchecked" when unsure, never write a vague "all passed", never merge items into one paragraph, and never paste the self-check into the prompt body. General delivery, source-versus-compiled, dialogue-timing, continuity, and scale checks belong to skill `video-prompting`, `references/methods/sound.md`, `continuity`, and `references/methods/shotDesign.md`.
 
 - [ ] The key set is three keys or six keys exactly, in fixed order, with key names kept verbatim; unused `<Video N>` / `<Audio N>` lines are deleted and `non_diegetic_music` is `N/A` or names instruments with no contradiction
 - [ ] Key names, tags, shot markers, camera words, and fixed sentences are English verbatim; key values follow the project content language; the prompt does not paste or restate art style when references carry it (with no reference image at all, the Library style entity reference or its approved description starts the first description key)

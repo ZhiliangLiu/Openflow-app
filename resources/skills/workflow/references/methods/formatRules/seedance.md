@@ -6,6 +6,7 @@ Inside a generation node XML file under `canvases/<canvas>/nodes/<id>.xml`, writ
 
 ```xml
 <video-gen id="shot01" name="Shot 01">
+  <params />
   <prompt>【Active references】This segment has 2 references: @{alice/winter#image} is the woman in the dark coat, @{cafe} is the ticket hall. Image and video references control only identity, geometry and appearance, not composition, cropping, camera height or angle.</prompt>
 </video-gen>
 ```
@@ -64,7 +65,7 @@ Insert as the shot needs; if not needed, do not write:
 
 ## 4. Reference binding
 
-All `{{ref N}}` examples in this section are (compiled preview only — write semantic `@{...}` in XML source).
+All `{{ref N}}` examples in this section are compiled preview only — write semantic `@{...}` in XML source.
 
 - Write `@{...}` references in `<prompt>` in intended binding order, and let the compiler number them. In the compiled preview, `{{ref N}}` images, videos, and audio share one numbering scheme, numbered consecutively in binding order, and each number is used only once. Numbering starts from `{{ref 1}}` in every clip and does not reuse the numbers of the film-wide asset table.
 - Summary line (compiled preview only — write semantic `@{...}` in XML source): `This segment has {N} references: {{ref 1}} is {visual role, object or place}, {{ref 2}} is {visual role, object or place}.`
@@ -152,7 +153,7 @@ If the project already has its own block names and count (for example a template
 
 ## 12. Skeleton example
 
-One clip from a vertical short drama: two shots, 10 seconds. The example demonstrates format only and is not a fixed template; square brackets are content to replace per project. Compiled preview only — write semantic `@{...}` in XML source; the `{{ref N}}` markers below are what the compiler renders. The three references already carry the art style, so the optional 【Style】 block is omitted.
+One clip from a vertical short drama: two shots, 10 seconds. The example demonstrates format only and is not a fixed template; square brackets are content to replace per project. Compiled preview only — write semantic `@{...}` in XML source; the `{{ref N}}` markers below are what the compiler renders. The three references already carry the clip's palette and texture, so the optional 【Style】 block is omitted.
 
 ```text
 【Scene background】Late night at the base of the apartment block; the man in the dark coat hands an envelope to the woman in the light coat. This clip must deliver: the woman finds there is not enough money in the envelope.
@@ -192,7 +193,7 @@ Total duration about 10 s. Shot count 2. Cut count 1.
 
 ## 13. Pre-handoff self-check
 
-Check item by item before handing off each prompt. Report the results in the reply, one item per line, with the basis for each (for example "reference numbering: 1–3 consecutive in this clip, summary line consistent with the body"); write "unchecked" when unsure, never write a vague "all passed", never merge items into one paragraph, and never paste the self-check into the prompt body. General delivery and source-versus-compiled checks belong to skill `video-prompting`; continuity, dialogue timing, scale, and generated-media reviews belong to `shot-continuity`, `references/methods/sound.md`, `references/methods/shotDesign.md`, and `visual-review`.
+Check item by item before handing off each prompt. Report the results in the reply, one item per line, with the basis for each (for example "reference numbering: 1–3 consecutive in this clip, summary line consistent with the body"); write "unchecked" when unsure, never write a vague "all passed", never merge items into one paragraph, and never paste the self-check into the prompt body. General delivery and source-versus-compiled checks belong to skill `video-prompting`; continuity, dialogue timing, scale, and generated-media reviews belong to `continuity`, `references/methods/sound.md`, `references/methods/shotDesign.md`, and `visual-review`.
 
 - [ ] The 13 blocks appear in fixed order with `【】` labels in one language matching the project content language; required blocks are present and every omitted optional block leaves no empty heading
 - [ ] The prompt body, labels, and fixed sentences use one content language (default Chinese); dialogue, lyrics, and on-screen text keep their original language and text
