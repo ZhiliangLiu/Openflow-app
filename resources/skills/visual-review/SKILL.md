@@ -1,55 +1,101 @@
 ---
 name: visual-review
-description: 'Inspect generated images and video frames against intended visual facts and diagnose repairs.'
+description: 'Inspect actual reference images, video clip frames, and generated outputs with view_reference to assign visual roles, resolve conflicts, sample handover frames, verify opening stills, and diagnose targeted repairs. Use for "check this image or shot", "inspect the references", "check if the face drifted", "pick a clean handover frame", or "review before adopting".'
 metadata:
-  version: "1.0.0"
+  version: "2.0.0"
   displayName: Visual review
   author: Openflow
 ---
 
-# Visual Review
+# Visual review
 
-## Scope
-
-Use after an image or video result exists, before accepting it or asking for a repair. Inspect actual generated frames against intended visual facts, report what passed or failed with evidence, and diagnose only the failing dimension. Owns visual-fact inspection and repair targeting; budgets, retry ladders, reroll limits and rule logging belong to `workflow` method `generationAndRevision` (`references/methods/generationAndRevision.md`); direct frame-by-frame motion inference belongs to `video-analysis`.
+Inspect actual reference images, sampled video clip frames, and generated outputs with read-only `view_reference` before assigning visual roles, wiring or adopting a result, or asking for a repair. It owns the `view_reference` interface and three review modes: reference conflicts, clip handover sampling, and generated output or opening-still checks.
 
 ## Inspect actual frames with `view_reference`
 
 ```text
-view_reference({"canvas":"episode01","references":["alice/winter#image","shot08#first","shot08#at=50%","shot08#at=90%"]})
+view_reference({"canvas":"episode01","references":["alice/winter#image","shot08#first","shot08#at=70%","shot08#t=2.5s"]})
 ```
 
-Call read-only `view_reference` with 1–8 unbraced semantic addresses, never wrapped in `@{...}`; `canvas` is required for local nodes (`shot07`, `keyframe07`, `shot08`), while entity, variant and `media:imports/...` addresses are accepted. Selectors are `#first`, `#last`, `#f=0`, `#t=2.5s`, `#at=50%`: use percentages before timing is known, then the returned frame index/time for `#t=`/`#f=` or closer `#at=`. The return is ordered and labelled with each source address, actual frame index/time and available video facts; omitted items are explicit omissions and count as not inspected, and duplicates refer back to the earlier item. Reuse labelled images already current in context; request only missing, stale or ambiguous frames.
+Call read-only `view_reference` with `canvas` for same-canvas nodes and 1-8 unbraced semantic addresses such as `entity/variant#image`, `media:imports/...`, `media:outputs/...`, `shot08#first`, `shot08#at=70%`, `shot08#t=2.5s`, `shot08#f=24`, or `shot08#last`. Reuse images already visible and unambiguous in context; re-inspect only when an image changed, is missing or offloaded, or is ambiguous. Pass plain addresses without `@{...}` braces.
 
-Viewing does not bind media, adopt a result, spend generation compute or authorize a retry; keep compute approval gates intact and leave adoption to the user. Never claim visual inspection from prompt text, metadata, filename, path, earlier summary or a successful generation return: only viewed pixels prove what a frame shows. If unavailable, omitting an item, or returning unclear frames, state exactly what was not checked. Sparse sampled frames are evidence at those frames only; they do not prove smooth motion, continuous contact, lip sync, audio quality, or absence of flicker/hand artifacts — mark temporal or audio facts unchecked unless reviewed in playback or validated samples.
+Viewing is read-only and separate from binding media, generating, or adopting a result: it adds no input slot, spends no compute, and authorizes no retry. Only inspected pixels prove what a picture shows; a filename, description, or metadata never proves what a frame contains. Omitted items are explicit omissions and count as not inspected, and duplicates refer back to the earlier item. State omitted or unverified frames honestly instead of implying a full check.
 
-## Review procedure
+## Reference inspection and conflict resolution
 
-1. **Write intended facts before looking.** Derive checkable facts from the approved prompt/storyboard, canonical reference images and actual adopted opening image or previous clip ending: identity and count, positions and facing, wardrobe/prop state, action phase, hand contact, gaze and reaction, camera framing/angle/movement, lighting and exposure, relative scale and landmarks, style, text/numbers.
-2. **Inspect the real result.** View actual generated frames with `view_reference`, starting with the opening or `#first` and representative adaptive samples. For video compare against the actual adopted opening image or previous ending (last clearly inspected sampled state, not assumed true end), sample around the motion boundary and near the end; do not rely on `#last` alone, and request `#last` before claiming it is blurred. Let `video-analysis` own closer sampling when continuity or motion inference is at stake.
-3. **Judge by dimension with evidence.** Record Pass, Fail, Uncertain or Unchecked with sample address and actual frame index/time for each dimension; never merge distinct failures into "looks wrong". Use the earliest concrete failure as the repair target and keep passing dimensions unchanged; if inspection is inconclusive, name the missing sample instead of guessing.
+Use before choosing references, designing assets, blocking a shot, writing a prompt, or checking continuity. For each address record **observed** facts that are actually visible (screen side, pose, gaze, contacts, wardrobe state, objects, landmarks, framing, view, light direction, color, readable text), **unknown** facts (occluded side, off-frame space, hidden hands, unreadable marks, motion/time), and separate **requested edits** as intent. Never report measurements, cm, weights, kelvin, lux, or ratios read from an uncalibrated still as observed facts; label script values and proposed design targets as targets.
 
-| Dimension | Verify | If it fails, work on |
+Inspect a named `entity/variant` first and use `default` only for unchanged identity or shared features, since a variant owns its changed state and must not be corrected back to default. When target media is missing or omitted, state the gap because text says what to look for, not what a picture contains. Reuse a visible correctly mapped selector, variant, or image before asking for a missing picture; generation cannot restore unseen detail.
+
+State one role sentence per bound reference naming what it supplies and what it excludes, because unowned attributes let two references fight. Assign one visual role per reference with priority `current user instruction > target variant for its state > identity > space/action > optics/light > style`.
+
+| Reference | Supplies | Keeps out |
 |---|---|---|
-| Identity and count | Same canonical person/variant face, hair, build, wardrobe, injury; right people, props, counts; no extras/swaps | Character-design or asset references; re-anchor a wrong face per `long-video-chaining` Topology B |
-| Space, scale, contact | Positions, facing, depth layers, landmarks, perspective, relative scale, occlusion, hand/object support, no floating/clipping | `spatial-composition`, `character-blocking`, `motion-design` |
-| Camera and optics | Shot size, viewpoint, lens character, framing, axis, screen direction, movement; camera changes separate from subject action | `cinematography`, `shot-continuity` |
-| Motion and physics | Opening state matches actual opening image; direction, weight, support, contact, object behavior, occlusion state, timing | `motion-design`, `shot-continuity` |
-| Performance and gaze | Objective/beat visible, eye path, reaction timing, non-speaking lips/breathing, expression readable for shot size | `performance-direction` |
-| Light and color | Key source/direction, shadow direction, exposure priority, contrast, palette, continuity with adjacent shots | `lighting-and-color` |
-| Style and rendering | Frozen art style/medium, materials, line/surface treatment, no unintended drift | `visual-style`, `reference-binding` |
-| Continuity and handover | Adjacent pose, contact, prop state, gaze, camera state, lighting state and actual opening match sampled handover | `shot-continuity`, `narrative-continuity`, `video-analysis` |
-| Format and source | Semantic references and required format restrictions; no leaked notes, markers, watermarks or unintended text | `video-prompting`, `image-prompting`, `reference-binding` |
+| Character or variant | Face, age, build, identity anchors; current wardrobe, injury, and carried state | Camera, pose, room, shot light |
+| Location | Room geometry, materials, landmarks, source positions | Camera angle, cropping, people, action, exposure |
+| Prop | Structure, scale, material, persistent detail and state | Placement, holder, backdrop |
+| Pose, contact, eyeline, camera, framing | Shot blocking, opening still, or shot prompt | Sheet pose, reference-photo framing |
+| Light, grade, art direction | Shot lighting plan, location sources, style entity | Sheet light, identity, geometry, blocking |
 
-The table is a diagnostic pointer, not a load prerequisite; load a target skill only when that repair is needed.
+| Conflict | Resolution |
+|---|---|
+| Two sources claim one attribute | Assign one owner and exclude the other; never average, because averaging blends incompatible facts |
+| Named variant versus `default` | Target variant wins for its state; `default` supplies only unchanged identity and shared features |
+| References disagree across layers | Apply `identity > space/action > optics/light > style` |
+| Neither source wins | Ask which is canonical; disagreeing sheet panels resolve to the canonical approved or adopted image |
+| Sheet artifacts versus shot plan | The sheet supplies the subject only; pose, camera, and light come from the shot |
+
+Read a turnaround, multi-view, or 2x2 sheet as one identity or object from several views, not as a group or scene. Ignore labels, numbers, grids, dimension lines, arrows, swatches, captions, and watermarks, and keep neutral backdrop, panel layout, studio light, and sheet pose out of shots.
+
+A blurred frame, closed eyes, or motion blur is not an identity source: inspect another selector (`#at=`, `#t=`, `#f=`, `#first`, `#last`) or reuse a sharper source. Crop or occlusion means reusing another visible view or marking the part unknown rather than inventing hidden parts. Keep base colors with the asset and light with the shot or location so a cast never repaints a surface. Low resolution, heavy stylization, or a multi-view sheet for one subject is a stated limit: reuse a correct single view or request a replacement.
+
+Fix reference problems in order: a better visible selector or variant, explicit ownership and exclusions, a replacement request when nothing suitable exists, then regenerate or re-anchor only with explicit compute approval and inspect the new result before claiming a fix.
+
+## Video clip sampling and handover analysis
+
+Inspect selected frames from previous adopted clips and adopted stills to infer actual movement, pose, support, and handover state. Read the relevant script, storyboard, prior events, current and next beats, and last relevant appearances even when nonadjacent; confirm which adopted clip or opening still applies and pass `canvas` for local nodes.
+
+1. Start coarse with adaptive `#at=` percentages where action likely changes (`#at=10%`, `#at=50%`, `#at=90%`); do not assume `#last` is the ending state.
+2. Locate the motion boundary by comparing labeled frames for pose, contact, direction, or support change, then tighten around it (`#at=84%`, `#at=88%`, `#at=92%`) and switch to `#t=` or `#f=` once timing is known.
+3. Request `#last` before evaluating the tail or claiming it is blurred, omitted, or different; tail frames are often motion-blurred, half-blinking, occluded, or past the beat, so read the returned index/time and inspect preceding crisp frames.
+4. Track identity against a canonical image such as `alice/winter#image` in the same or a paired call, checking face shape, hairline, build, wardrobe, and anchors.
+
+Report screen or world direction between consecutive labeled frames, separating camera motion from subject motion with fixed landmarks; give velocity or acceleration only from clear distinct samples and actual frame times, stating uncertainty. Describe pose (torso facing, head/gaze, hands and grip, object orientation, contact), support foot and weight shift (write `support foot uncertain` when feet are cropped, occluded, or blurred), and handover state (ending position and facing, hands and contact, held objects and count, prop state, action progress, gaze and performance, camera/framing/axis/light state, direction and velocity at the cut, persistent prior state).
+
+Label each inference **observed** (clear sampled frame with address and index/time), **inferred** (movement supported by consecutive frames), **uncertain** (blur, occlusion, crop, or too few samples), or **unchecked** (not inspected). A sampled ending is only the last inspected state, not proof of the true final frame; sparse samples do not prove smoothness, continuous contact, lip sync, audio quality, or absence of flicker or hand artifacts.
+
+Distinguish valid realized variation (a different but valid pose, timing, contact, or blocking that can be matched) from generation errors (identity drift or swap, missing or extra prop, wrong plot event). A drifted frame is not a reliable handover: choose a crisper earlier frame or plan an approved re-anchor bridge through `long-video-chaining` Topology B, and never adopt identity drift or a plot mistake as canon. When an earlier clean handover frame is used, trim the outgoing clip there or state the intentional overlap so the next shot does not jump backward.
+
+## Generated output and opening-still review
+
+Before accepting a result or asking for a repair, write checkable intended facts from the approved prompt or storyboard, inspected references, and actual adopted opening image or previous sampled ending: identity and count, positions and facing, wardrobe and prop state, action phase, hand contact, gaze and reaction, camera framing/angle/movement, lighting and exposure, relative scale and landmarks, style, and text or numbers. Then inspect actual frames with `view_reference`, starting with the opening or `#first` plus representative adaptive samples; for video compare against the actual adopted opening image or previous ending, sample around the motion boundary and near the end, and request `#last` before claiming the tail is blurred.
+
+Record Pass, Fail, Uncertain, or Unchecked per dimension with sample address and actual frame index/time; never merge distinct failures into "looks wrong", and use the earliest concrete failure as the repair target while keeping passing dimensions unchanged. If inspection is inconclusive, name the missing sample instead of guessing.
+
+| Failed dimension | Minimal targeted repair |
+|---|---|
+| Identity | Keep framing, pose, and light; fix only the face with an approved face re-anchor from the canonical reference per `long-video-chaining` Topology B |
+| Space and scale | Repair positions, depth, landmarks, shot size or frame share, and same-depth anchors with `shot-craft`; leave passing blocks unchanged |
+| Light | Repair the named layer: base color on the asset, source direction and shadows from geometry, exposure priority in the lighting wording, or cast in style treatment |
+| Pose and contact | Repair action wording, hand contact, support, and weight transfer with `shot-craft` and `continuity`; keep identity and framing |
+| Cleanliness | Remove sheet artifacts, labels, watermarks, or leaked text by fixing the reference selector or prompt wording before regenerating |
+
+Verify an opening still before wiring it as a `first-frame` role:
+
+| Check | Passing state |
+|---|---|
+| Identity | Each face is the intended character (not swapped or averaged) with anchors kept and no unexpected person; one identity source per face, because a competing description averages the face away |
+| Pose | Position, depth, facing, gaze, posture, hand contact and support, weight, and single props match the frozen opening pose before the first beat |
+| Scale and perspective | Shot size, frame share, landmarks, and same-depth anchors match the plan without copied reference framing |
+| Light and color | One coherent source direction, matching shadows, correct base colors and style, with no studio or sheet cast |
+| Framing | Recognizable faces and interaction hands are visible and unobstructed, essentials are not cropped, and room remains for the first movement |
+| Cleanliness | No sheet panels, labels, dimension lines, watermarks, invented text, or stray limbs |
+
+Reconcile the written start pose to visible pixels: update the opening-state description to match the still rather than describing an unseen contact or gaze. Wire the approved still as a structured unbraced target (for example `<ref role="first-frame" target="keyframe07" />`) only when it passes. Some models (such as MiniMax H3, Seedance, and Google Gemini Omni in some modes) reject reference roles alongside a first or last frame, so check the node schema: a first-frame-mode node cannot bind a reference for anyone absent from the still, which is an inability to bind references rather than a claim that a later entrance is impossible. Keep the still and its inspection verdict with the shot.
 
 ## Repair discipline
 
-- **Fix only the failing dimension.** Keep passing block wording, references, model and parameters word for word; do not rewrite the whole prompt or reroll the whole frame for one wrong detail.
-- Change the cheapest layer first per `workflow` method `generationAndRevision`: wording, then reference or asset only after the same failure repeats, then parameters, then storyboard content; model priors and stop-loss stay there. For a wrong face when framing, pose and light pass, use an approved face re-anchor changing only identity per `long-video-chaining` Topology B; for wrong hand contact/pose repair action wording with `motion-design`; for a wrong adjacent state repair continuity/handover wording or chosen handover frame with `shot-continuity`.
-- **No unauthorized retries.** Inspection is not authorization. Before any regeneration, rerun or extra sample, check count, model, prompt, references and specs remain inside the user's explicit batch; a changed prompt/model/spec, added quantity or saved failure rerun outside that batch needs fresh compute confirmation (give a cost estimate only when reliable, otherwise say compute unknown). Never rerun automatically because a frame failed, and never promise wording change will certainly fix a model bias.
-- After an authorized repair, inspect the new actual frames again for both the repaired dimension and previously passing dimensions, record the verdict and evidence, and if the same failure repeats follow the workflow stop-loss and model-prior rules instead of stacking retries.
-
-## Pitfalls
-
-Claiming a result was checked without `view_reference` or ignoring an omitted item; re-requesting already-current labelled images; comparing against intended opening instead of actual adopted image/sampled ending or equating sampled ending with true end; accepting a result because a file exists or generation tool returned success; treating sparse samples as proof of smooth motion, stable identity in motion, lip sync or audio; reporting "looks off" without naming failing dimension and frame evidence; rewriting passing blocks, changing model or rerolling everything for one failing detail; retrying without checking authorization or repeating the same wording instead of using stop-loss; replacing actual evidence with a story rewrite or silently adopting a clear identity/plot error.
+- Fix only the failing dimension: keep passing block wording, references, model, and parameters word for word instead of rewriting the whole prompt or rerolling the frame for one wrong detail.
+- Change the cheapest layer first per `workflow` reference `references/methods/generationAndRevision.md`: wording, then reference or asset only after the same failure repeats, then parameters, then storyboard content; model priors and stop-loss live there.
+- Inspection is not authorization, and only the user adopts a result. Before any regeneration, rerun, or extra sample, confirm count, model, prompt, references, and specs stay inside the user's explicit batch; a changed prompt, model, or spec, added quantity, or failure rerun needs fresh compute confirmation (give a cost estimate only when reliable, otherwise state compute is unknown). Authorization and delivery evidence follow `workflow` reference `references/methods/canvasAndDelivery.md`.
+- After an authorized repair, inspect the new actual frames for both the repaired dimension and previously passing dimensions, record the verdict and evidence, and if the same failure repeats follow the workflow stop-loss and model-prior rules rather than stacking retries.
