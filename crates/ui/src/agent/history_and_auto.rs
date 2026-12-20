@@ -766,8 +766,9 @@ fn session_row(
     let is_current = current_file == Some(&summary.file);
     let file = summary.file.clone();
     let now = crate::snapshot::snapshot_now_millis();
-    let relative =
-        crate::format::relative_time(u64::try_from(summary.modified_ms).unwrap_or_default(), now);
+    let modified = u64::try_from(summary.modified_ms).unwrap_or_default();
+    let relative = crate::format::relative_time(modified, now);
+    let exact_timestamp = SharedString::from(crate::format::date_time(modified, now));
     let meta_key = if summary.message_count == 1 {
         "agent.history.meta_one"
     } else {
@@ -944,7 +945,7 @@ fn session_row(
                     summary.file
                 ))))
                 .test_support()
-                .w_full()
+                .flex_1()
                 .min_w_0()
                 .on_action(move |_: &Escape, window, cx| {
                     if let Some(view) = cancel_view.upgrade() {
@@ -964,17 +965,19 @@ fn session_row(
             div()
                 .id(title_id)
                 .test_support()
-                .w_full()
+                .flex_1()
                 .min_w_0()
                 .truncate(),
             TypographyRole::Control,
             size,
             cx,
         )
+        .font_weight(FontWeight::MEDIUM)
         .child(title)
         .tooltip(move |window, cx| Tooltip::new(tooltip_title.clone()).build(window, cx))
         .into_any_element(),
     };
+    let has_badges = running || readonly || is_current;
 
     div()
         .w_full()
@@ -1003,25 +1006,43 @@ fn session_row(
                     .flex_1()
                     .min_w_0()
                     .gap(theme.style.space.control_gap)
-                    .child(title_element)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(theme.style.space.control_gap)
+                            .child(title_element)
+                            .when(has_badges, |line| line.child(badges)),
+                    )
                     .child(
                         h_flex()
                             .id(meta_id)
                             .test_support()
                             .w_full()
                             .min_w_0()
-                            .gap(theme.style.space.control_gap)
+                            .items_center()
                             .child(
                                 typography(
-                                    div().flex_1().min_w_0().truncate(),
+                                    div()
+                                        .id(ElementId::Name(SharedString::from(format!(
+                                            "agent-history-row-meta-text-{}",
+                                            summary.file
+                                        ))))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(exact_timestamp.clone())
+                                                .build(window, cx)
+                                        }),
                                     TypographyRole::Caption,
                                     size,
                                     cx,
                                 )
                                 .text_color(theme.colors.text.muted)
                                 .child(SharedString::from(meta)),
-                            )
-                            .when(running || readonly || is_current, |line| line.child(badges)),
+                            ),
                     ),
             )
             .trailing_actions(menu),
@@ -1147,6 +1168,8 @@ impl Render for HistoryView {
                 .into_any_element()
         };
 
+        let history_title = SharedString::from(t!("agent.history.short").into_owned());
+        let history_title_tooltip = SharedString::from(t!("agent.history").into_owned());
         v_flex()
             .id("agent-history")
             .size_full()
@@ -1203,16 +1226,27 @@ impl Render for HistoryView {
                             concept(Concept::Back),
                             t!("agent.history.back"),
                         )
-                        .with_size(ControlSize::Small)
                         .on_click(cx.listener(|view, _, window, cx| view.close(window, cx))),
                     )
                     .child(
-                        typography(div(), TypographyRole::PanelTitle, size, cx)
-                            .child(SharedString::from(t!("agent.history").into_owned())),
+                        typography(
+                            div()
+                                .id("agent-history-title")
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(history_title_tooltip.clone()).build(window, cx)
+                                }),
+                            TypographyRole::PanelTitle,
+                            size,
+                            cx,
+                        )
+                        .child(history_title),
                     )
-                    .child(div().flex_1())
                     .child(
                         action_button("agent-history-new-chat", true, cx)
+                            .flex_shrink_0()
                             .icon(Icon::new(concept(Concept::Add)))
                             .label(t!("agent.new_chat"))
                             .on_click(cx.listener(|view, _, window, cx| view.new_chat(window, cx))),

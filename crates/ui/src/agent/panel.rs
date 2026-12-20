@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -18,7 +18,7 @@ use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _,
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, FocusRingPlacement, ResolvedMode, TypographyRole};
+use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
 use crate::agent::cards;
 use crate::agent::composer::{Composer, ComposerEvent, PendingMention};
@@ -37,7 +37,7 @@ use crate::agent::transcript::{
     readable_references_question_markdown,
 };
 use crate::assets::{EmptyArtScene, empty_art_path};
-use crate::design::brand::{BrandBackdrop, card_media_radius};
+use crate::design::brand::BrandBackdrop;
 use crate::design::generative_art::art_fallback;
 use crate::design::icon_button::empty_code_block_highlighter;
 use crate::design::icons::{Concept, concept, status};
@@ -69,7 +69,7 @@ actions!(openflow_agent, [NewChat]);
 
 const MESSAGE_IMAGE_CACHE_BYTES: usize = 16_777_216;
 const RETRY_TICK: Duration = Duration::from_secs(1);
-const AGENT_BANNER_ART_SEED: u64 = 0x0f10_2029;
+const AGENT_BRAND_ART_SEED: u64 = 0x0f10_2029;
 
 #[derive(Clone)]
 struct LastMessage {
@@ -621,11 +621,6 @@ enum QuestionChoice {
 struct QuestionGridWidth(Option<Pixels>);
 
 #[derive(Clone, Copy, Debug, Default)]
-struct QuestionDockLayout {
-    grown: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
 struct PanelLayoutHeight(Option<Pixels>);
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -633,8 +628,7 @@ struct ComposerLayoutHeight(Option<Pixels>);
 
 #[derive(Clone, Copy, Debug, Default)]
 struct QuestionCardMetrics {
-    header: Option<Pixels>,
-    body: Option<Pixels>,
+    content: Option<Pixels>,
     footer: Option<Pixels>,
     error: Option<Pixels>,
 }
@@ -660,11 +654,10 @@ fn prepaint_height_recorder<T: 'static>(
     }
 }
 
-const INTERACTIONS_DOCK_MAX_FRACTION: f32 = 0.45;
-const QUESTION_DOCK_GROWN_MAX_FRACTION: f32 = 0.70;
-const INTERACTIONS_DOCK_BOTTOM_PADDING: f32 = 8.;
-const QUESTION_BODY_MIN_HEIGHT: f32 = 160.;
+const INTERACTIONS_DOCK_MAX_FRACTION: f32 = 0.70;
 const QUESTION_COMPACT_MEDIA_MAX_WIDTH: f32 = 420.;
+
+type QuestionOptionBounds = Rc<RefCell<HashMap<String, Vec<Option<Bounds<Pixels>>>>>>;
 
 #[derive(Clone, Debug, Default)]
 struct QuestionDraft {
@@ -678,6 +671,9 @@ struct QuestionDraft {
     custom_cleared: HashSet<String>,
     notes_open: HashSet<String>,
     preview_expanded: Option<String>,
+    scroll: ScrollHandle,
+    pending_scroll: Option<(String, usize)>,
+    option_bounds: QuestionOptionBounds,
 }
 
 impl QuestionDraft {
@@ -1216,6 +1212,29 @@ fn question_field_aria_label(field: &app::QuestionField) -> SharedString {
     SharedString::from(t!("agent.question.title").into_owned())
 }
 
+fn record_question_option_bounds(
+    element: impl IntoElement,
+    field: String,
+    option_index: usize,
+    bounds_map: QuestionOptionBounds,
+) -> AnyElement {
+    div()
+        .w_full()
+        .min_w_0()
+        .on_prepaint(move |bounds, _, _| {
+            let mut map = bounds_map.borrow_mut();
+            let entries = map.entry(field).or_default();
+            if entries.len() <= option_index {
+                entries.resize(option_index + 1, None);
+            }
+            if entries[option_index] != Some(bounds) {
+                entries[option_index] = Some(bounds);
+            }
+        })
+        .child(element)
+        .into_any_element()
+}
+
 fn snapshot_structured_question_request(zh: bool) -> app::QuestionRequest {
     let look_options = vec![
         app::QuestionOption {
@@ -1607,6 +1626,10 @@ impl AgentPanel {
             panel
                 .question_focuses
                 .insert(question.id().clone(), cx.focus_handle());
+            panel
+                .question_drafts
+                .entry(question.id().clone())
+                .or_default();
         }
         let thumbnail_subscription = cx.observe(&thumbnails, |_, _, cx| cx.notify());
         panel._subscriptions.push(thumbnail_subscription);
@@ -3513,8 +3536,9 @@ impl AgentPanel {
             .collect::<Vec<_>>();
         for id in focus_ids {
             if !self.question_focuses.contains_key(&id) {
-                self.question_focuses.insert(id, cx.focus_handle());
+                self.question_focuses.insert(id.clone(), cx.focus_handle());
             }
+            self.question_drafts.entry(id).or_default();
         }
         self.viewport.update(cx, |_, cx| cx.notify());
     }
@@ -5000,7 +5024,7 @@ impl AgentPanel {
                             div()
                                 .id("agent-header-rename")
                                 .test_support()
-                                .w_full()
+                                .flex_1()
                                 .min_w_0()
                                 .on_action(cx.listener(|panel, _: &Escape, window, cx| {
                                     panel.history.update(cx, |history, cx| {
@@ -5032,11 +5056,22 @@ impl AgentPanel {
                                 ),
                         ),
                         None => row.when_some(name, |row, name| {
+                            let tooltip_title = name.clone();
                             row.child(
-                                typography(div(), TypographyRole::PanelTitle, size, cx)
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(name),
+                                typography(
+                                    div()
+                                        .id("agent-header-title")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(tooltip_title.clone()).build(window, cx)
+                                        }),
+                                    TypographyRole::PanelTitle,
+                                    size,
+                                    cx,
+                                )
+                                .child(name),
                             )
                         }),
                     }),
@@ -5045,7 +5080,7 @@ impl AgentPanel {
                 h_flex()
                     .flex_shrink_0()
                     .items_center()
-                    .gap_1()
+                    .gap(theme.style.space.field_detail_gap)
                     .child(
                         IconButton::new(
                             "agent-new-chat",
@@ -5131,18 +5166,7 @@ impl AgentPanel {
         }
         let theme = cx.global::<AppTheme>().clone();
         let gap = theme.style.space.control_gap;
-        let padding = theme.style.space.panel_padding;
         let questions = self.visible_questions().cloned().collect::<Vec<_>>();
-        let dock_key = questions
-            .first()
-            .map(|question| question.id().to_string())
-            .unwrap_or_default();
-        let dock_layout = window.use_keyed_state(
-            ElementId::Name(format!("agent-question-dock-layout-{dock_key}").into()),
-            cx,
-            |_, _| QuestionDockLayout::default(),
-        );
-        let grown = has_questions && dock_layout.read(cx).grown;
         let panel_height_state = window.use_keyed_state(
             ElementId::Name("agent-panel-height".into()),
             cx,
@@ -5161,32 +5185,19 @@ impl AgentPanel {
             .read(cx)
             .0
             .unwrap_or(Pixels::ZERO);
-        let max_height = (panel_height
-            * if grown {
-                QUESTION_DOCK_GROWN_MAX_FRACTION
-            } else {
-                INTERACTIONS_DOCK_MAX_FRACTION
-            })
-        .min(
+        let max_height = (panel_height * INTERACTIONS_DOCK_MAX_FRACTION).min(
             (panel_height
                 - theme.style.layout.panel_header_height
                 - composer_height)
                 .max(Pixels::ZERO),
         );
-        let card_max_height = (max_height - px(INTERACTIONS_DOCK_BOTTOM_PADDING)).max(px(0.));
+        let card_max_height = (max_height - gap).max(Pixels::ZERO);
         let next = self.next_approval().map(|approval| approval.id());
         let selection = self.viewport.read(cx).selection.clone();
         let question_cards = questions
             .into_iter()
             .map(|question| {
-                self.render_question_card(
-                    &question,
-                    &selection,
-                    window,
-                    cx,
-                    dock_layout.clone(),
-                    card_max_height,
-                )
+                self.render_question_card(&question, &selection, window, cx, card_max_height)
             })
             .collect::<Vec<_>>();
         let approval_cards = self
@@ -5242,8 +5253,8 @@ impl AgentPanel {
                 .max_h(max_height)
                 .overflow_y_scroll()
                 .gap(gap)
-                .px(padding)
-                .pb(px(INTERACTIONS_DOCK_BOTTOM_PADDING))
+                .px(theme.style.space.control_gap)
+                .pb(gap)
                 .children(question_cards)
                 .children(approval_cards)
                 .into_any_element(),
@@ -5256,7 +5267,6 @@ impl AgentPanel {
         selection: &ChatTextSelectionHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
-        dock_layout: Entity<QuestionDockLayout>,
         card_max_height: Pixels,
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
@@ -5548,9 +5558,10 @@ impl AgentPanel {
             .children(field_elements);
         let panel_skip = cx.weak_entity();
         let skip_question = question.clone();
-        let skip = action_button(
+        let skip = action_button_sized(
             ElementId::Name(format!("agent-question-skip-{id_text}").into()),
             !expired,
+            Size::Small,
             cx,
         )
         .ghost()
@@ -5568,11 +5579,13 @@ impl AgentPanel {
             let question_id = question_id.clone();
             let request = question.request().clone();
             let inputs = inputs.clone();
-            action_button(
+            action_button_sized(
                 ElementId::Name(format!("agent-question-back-{id_text}").into()),
                 !expired,
+                Size::Small,
                 cx,
             )
+            .ghost()
             .label(t!("agent.question.back").into_owned())
             .on_click(move |_, window, cx| {
                 if let Err(error) = panel.update(cx, |panel, cx| {
@@ -5603,9 +5616,14 @@ impl AgentPanel {
         let panel_primary = cx.weak_entity();
         let primary_question = question.clone();
         let primary_inputs = inputs.clone();
-        let primary = action_button(ElementId::Name(primary_id.into()), !expired, cx)
-            .primary()
-            .label(primary_label)
+        let primary = action_button_sized(
+            ElementId::Name(primary_id.into()),
+            !expired,
+            Size::Small,
+            cx,
+        )
+        .primary()
+        .label(primary_label)
             .on_click(move |_, window, cx| {
                 if let Err(error) = panel_primary.update(cx, |panel, cx| {
                     panel.advance_or_submit_question(
@@ -5699,13 +5717,6 @@ impl AgentPanel {
                     .when_some(back, |row, back| row.child(back))
                     .child(primary),
             )
-            .when(!hint.is_empty(), |footer| {
-                footer.child(
-                    typography(div().min_w_0(), TypographyRole::Caption, size, cx)
-                        .text_color(theme.colors.text.muted)
-                        .child(SharedString::from(hint)),
-                )
-            })
             .when(expired, |footer| {
                 footer.child(
                     typography(div().min_w_0(), TypographyRole::Caption, size, cx)
@@ -5722,72 +5733,87 @@ impl AgentPanel {
         let question_markdown =
             readable_references_question_markdown(&request.question, core_snapshot, &scope);
         let question_source: Arc<str> = Arc::from(question_markdown);
-        let header = v_flex()
-            .w_full()
-            .min_w_0()
-            .flex_shrink_0()
-            .gap(theme.style.space.control_gap)
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Icon::new(concept(Concept::Assistant))
-                            .with_size(Size::Small)
-                            .text_color(theme.colors.accent.text),
-                    )
-                    .child(
-                        typography(div().min_w_0(), TypographyRole::Control, size, cx)
-                            .truncate()
-                            .child(t!("agent.question.title").into_owned()),
-                    ),
-            )
-            .when(!request.title.trim().is_empty(), |header| {
-                header.child(
-                    render_question_reference_text(
+        let has_intro =
+            !request.title.trim().is_empty() || !request.question.trim().is_empty() || step_strip.is_some();
+        let intro = has_intro.then(|| {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.field_detail_gap)
+                .when(!request.title.trim().is_empty(), |intro| {
+                    intro.child(render_question_reference_text(
                         ElementId::Name(format!("agent-question-title-{id_text}").into()),
                         &request.title,
-                        TypographyRole::FieldLabel,
-                        theme.colors.text.secondary,
+                        TypographyRole::PanelTitle,
+                        theme.colors.text.primary,
                         Some(selection),
                         core_snapshot,
                         &scope,
                         cx,
-                    ),
-                )
-            })
-            .when(!request.question.trim().is_empty(), |header| {
-                header.child(render_markdown_block_with_selection(
-                    ElementId::Name(format!("agent-question-body-{id_text}").into()),
-                    &question_source,
-                    false,
-                    Some(selection),
-                    cx,
-                ))
-            })
-            .when_some(step_strip, |header, strip| header.child(strip))
-            .on_prepaint(prepaint_height_recorder(
-                card_metrics.clone(),
-                metrics_panel.clone(),
-                |metrics| metrics.header,
-                |metrics, height| metrics.header = Some(height),
-            ));
+                    ))
+                })
+                .when(!request.question.trim().is_empty(), |intro| {
+                    intro.child(render_markdown_block_with_selection(
+                        ElementId::Name(format!("agent-question-body-{id_text}").into()),
+                        &question_source,
+                        false,
+                        Some(selection),
+                        cx,
+                    ))
+                })
+                .when_some(step_strip, |intro, strip| intro.child(strip))
+                .into_any_element()
+        });
+        let hint_caption = (!hint.is_empty()).then(|| {
+            typography(div().min_w_0(), TypographyRole::Caption, size, cx)
+                .text_color(theme.colors.text.muted)
+                .child(SharedString::from(hint))
+                .into_any_element()
+        });
+        let has_pending_scroll = draft.pending_scroll.is_some();
+        let pending_panel = metrics_panel.clone();
+        let pending_question_id = question_id.clone();
         let body_content = v_flex()
             .w_full()
             .min_w_0()
             .gap(theme.style.space.control_gap)
+            .when_some(intro, |content, intro| content.child(intro))
             .child(fields_section)
+            .when_some(hint_caption, |content, hint| content.child(hint))
             .on_prepaint(prepaint_height_recorder(
                 card_metrics.clone(),
                 metrics_panel.clone(),
-                |metrics| metrics.body,
-                |metrics, height| metrics.body = Some(height),
-            ));
+                |metrics| metrics.content,
+                |metrics, height| metrics.content = Some(height),
+            ))
+            .when(has_pending_scroll, move |content| {
+                content.on_children_prepainted(move |_, window, cx| {
+                    let panel = pending_panel.clone();
+                    let question_id = pending_question_id.clone();
+                    window.defer(cx, move |_, cx| {
+                        if let Err(error) = panel.update(cx, |panel, cx| {
+                            let pending = panel
+                                .question_drafts
+                                .get_mut(&question_id)
+                                .and_then(|draft| draft.pending_scroll.take());
+                            if let Some((field, option_index)) = pending {
+                                panel.scroll_question_choice_into_view(
+                                    &question_id,
+                                    &field,
+                                    option_index,
+                                    cx,
+                                );
+                            }
+                        }) {
+                            logging::warn!(
+                                reason = ?error,
+                                "agent panel released before question scroll"
+                            );
+                        }
+                    });
+                })
+            });
         let body_scroll_id = format!("agent-question-body-scroll-{id_text}");
-        let body_probe = dock_layout.clone();
-        let panel_probe = cx.weak_entity();
         let body = div()
             .relative()
             .w_full()
@@ -5796,27 +5822,12 @@ impl AgentPanel {
             .min_h_0()
             .child(
                 ScrollRegion::new(body_scroll_id)
+                    .scroll_handle(draft.scroll.clone())
                     .header_edge(true)
                     .footer_edge(true)
+                    .scrollbar(true)
                     .child(body_content),
-            )
-            .on_children_prepainted(move |bounds, window, cx| {
-                let Some(bounds) = bounds.first() else {
-                    return;
-                };
-                if body_probe.read(cx).grown || bounds.size.height >= px(QUESTION_BODY_MIN_HEIGHT)
-                {
-                    return;
-                }
-                let body_probe = body_probe.clone();
-                let panel_probe = panel_probe.clone();
-                window.defer(cx, move |_, cx| {
-                    body_probe.update(cx, |state, _| state.grown = true);
-                    if let Some(panel) = panel_probe.upgrade() {
-                        panel.update(cx, |_, cx| cx.notify());
-                    }
-                });
-            });
+            );
         let error_caption = draft.error.clone().map(|error| {
             div()
                 .flex_shrink_0()
@@ -5843,16 +5854,15 @@ impl AgentPanel {
         } else {
             Some(Pixels::ZERO)
         };
-        let natural_height = match (measured.header, measured.body, measured.footer, error_height) {
-            (Some(header), Some(body), Some(footer), Some(error)) => {
-                let children = if draft.error.is_some() { 4. } else { 3. };
+        let natural_height = match (measured.content, measured.footer, error_height) {
+            (Some(content), Some(footer), Some(error)) => {
+                let children = if draft.error.is_some() { 3. } else { 2. };
                 Some(
-                    header
-                        + body
+                    content
                         + footer
                         + error
-                        + theme.style.space.panel_padding * 2.
-                        + theme.style.space.control_gap * (children - 1.),
+                        + theme.style.space.control_gap * 2.
+                        + theme.style.space.field_detail_gap * (children - 1.),
                 )
             }
             _ => None,
@@ -5864,11 +5874,10 @@ impl AgentPanel {
             .min_h_0()
             .h(card_height)
             .max_h(card_max_height)
-            .padding(theme.style.space.panel_padding)
-            .gap(theme.style.space.control_gap)
+            .padding(theme.style.space.control_gap)
+            .gap(theme.style.space.field_detail_gap)
             .w_full()
             .min_w_0()
-            .child(header)
             .child(body)
             .when_some(error_caption, |card, error| card.child(error))
             .child(footer);
@@ -6247,7 +6256,13 @@ impl AgentPanel {
                     logging::warn!(reason = ?error, "agent panel released before question hover");
                 }
             });
-            option_cards.push(card.into_any_element());
+            let card = record_question_option_bounds(
+                card,
+                field.field.clone(),
+                option_index,
+                draft.option_bounds.clone(),
+            );
+            option_cards.push(card);
         }
         let options_body = if image_first && columns > 1 {
             div()
@@ -6375,6 +6390,12 @@ impl AgentPanel {
                     logging::warn!(reason = ?error, "agent panel released before question hover");
                 }
             });
+            let other = record_question_option_bounds(
+                other,
+                field.field.clone(),
+                options.len(),
+                draft.option_bounds.clone(),
+            );
             option_group = option_group.child(other);
         }
         column = column.child(option_group);
@@ -6591,6 +6612,61 @@ impl AgentPanel {
         column.into_any_element()
     }
 
+    fn scroll_question_choice_into_view(
+        &self,
+        question_id: &app::QuestionId,
+        field: &str,
+        option_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.question_drafts.get(question_id) else {
+            return;
+        };
+        let bounds = {
+            let map = draft.option_bounds.borrow();
+            let Some(bounds) = map
+                .get(field)
+                .and_then(|entries| entries.get(option_index).copied().flatten())
+            else {
+                return;
+            };
+            bounds
+        };
+        let viewport = draft.scroll.bounds();
+        if viewport.size.height <= Pixels::ZERO || bounds.size.height <= Pixels::ZERO {
+            return;
+        }
+        let margin = cx.global::<AppTheme>().style.space.field_detail_gap;
+        let current = draft.scroll.offset();
+        let max = draft.scroll.max_offset();
+        let top_limit = viewport.top() + margin;
+        let bottom_limit = viewport.bottom() - margin;
+        let visible_height = bottom_limit - top_limit;
+        if visible_height <= Pixels::ZERO {
+            return;
+        }
+        let mut y = current.y;
+        if bounds.size.height >= visible_height {
+            y += top_limit - bounds.top();
+        } else if bounds.top() < top_limit {
+            y += top_limit - bounds.top();
+        } else if bounds.bottom() > bottom_limit {
+            y -= bounds.bottom() - bottom_limit;
+        }
+        let y = y.clamp(-max.y, Pixels::ZERO);
+        if y == current.y {
+            return;
+        }
+        let delta = y - current.y;
+        draft.scroll.set_offset(gpui_kit::point(current.x, y));
+        if let Some(entries) = draft.option_bounds.borrow_mut().get_mut(field) {
+            for bounds in entries.iter_mut().flatten() {
+                bounds.origin.y = bounds.origin.y + delta;
+            }
+        }
+        cx.notify();
+    }
+
     fn navigate_question_step(
         &mut self,
         question_id: &app::QuestionId,
@@ -6614,6 +6690,11 @@ impl AgentPanel {
             draft.focused_option = first_option;
             draft.hovered_option = None;
             draft.preview_expanded = None;
+            draft
+                .scroll
+                .set_offset(gpui_kit::point(Pixels::ZERO, Pixels::ZERO));
+            draft.pending_scroll = None;
+            draft.option_bounds.borrow_mut().clear();
         }
         if first_option.is_some() {
             if let Some(handle) = focus_handle {
@@ -6683,6 +6764,11 @@ impl AgentPanel {
                 }
             }
         }
+        let focus_index = match choice {
+            QuestionChoice::Option(index) => index,
+            QuestionChoice::Other => options.len(),
+        };
+        self.scroll_question_choice_into_view(question_id, &field.field, focus_index, cx);
         cx.notify();
     }
 
@@ -6822,8 +6908,11 @@ impl AgentPanel {
                 } else {
                     (current_index + 1) % row_count
                 };
-                let draft = self.question_drafts.entry(question_id.clone()).or_default();
-                draft.focused_option = Some(next);
+                {
+                    let draft = self.question_drafts.entry(question_id.clone()).or_default();
+                    draft.focused_option = Some(next);
+                }
+                self.scroll_question_choice_into_view(question_id, &field.field, next, cx);
                 cx.notify();
                 true
             }
@@ -6896,6 +6985,8 @@ impl AgentPanel {
                     });
                 let mut focus_key = None;
                 let mut focus_card = false;
+                let mut scroll_target: Option<(String, usize)> = None;
+                let previous_step = draft.step;
                 if is_multi_step_question(&request) && !request.fields.is_empty() {
                     let step = error_step
                         .unwrap_or(draft.step)
@@ -6905,7 +6996,14 @@ impl AgentPanel {
                         QuestionDraft::first_option_index(&request.fields[step]);
                     draft.hovered_option = None;
                     draft.preview_expanded = None;
+                    if step != previous_step {
+                        draft
+                            .scroll
+                            .set_offset(gpui_kit::point(Pixels::ZERO, Pixels::ZERO));
+                        draft.option_bounds.borrow_mut().clear();
+                    }
                 }
+                let step_changed = draft.step != previous_step;
                 let target_field = error_step
                     .and_then(|index| request.fields.get(index))
                     .or_else(|| request.fields.get(draft.step));
@@ -6922,8 +7020,16 @@ impl AgentPanel {
                                 && draft.custom_selected(field, custom_text)
                             {
                                 focus_key = Some(question_custom_key(&field.field));
+                                scroll_target = Some((
+                                    field.field.clone(),
+                                    question_options(field).len(),
+                                ));
                             } else {
                                 focus_card = true;
+                                scroll_target = Some((
+                                    field.field.clone(),
+                                    draft.focused_option.unwrap_or(0),
+                                ));
                             }
                         } else {
                             focus_key = Some(field.field.clone());
@@ -6934,6 +7040,11 @@ impl AgentPanel {
                 }
                 draft.field_errors = messages;
                 draft.error = None;
+                draft.pending_scroll = if step_changed {
+                    scroll_target.clone()
+                } else {
+                    None
+                };
                 self.question_drafts.insert(id.clone(), draft);
                 let focus_handle = self.question_focuses.get(&id).cloned();
                 if let Some(key) = focus_key {
@@ -6941,12 +7052,21 @@ impl AgentPanel {
                 } else if focus_card && let Some(handle) = focus_handle {
                     handle.focus(window, cx);
                 }
+                if !step_changed && let Some((field_name, option_index)) = scroll_target {
+                    self.scroll_question_choice_into_view(
+                        &id,
+                        &field_name,
+                        option_index,
+                        cx,
+                    );
+                }
                 cx.notify();
                 return;
             }
         };
         draft.error = None;
         draft.field_errors.clear();
+        draft.pending_scroll = None;
         self.question_drafts.insert(id.clone(), draft);
         if !self.question_answers.begin(&id) {
             return;
@@ -7208,7 +7328,7 @@ fn render_message_actions(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
-    let height = theme.style.size_metrics(Size::Small).button_height;
+    let height = crate::design::scaled(theme.style.size_metrics(Size::Small).button_height, cx);
     let fork_label = SharedString::from(t!("agent.message.fork").into_owned());
     let fork_panel = (*panel).clone();
     let fork_ready = entry_id.as_ref() != LIVE_ENTRY_ID;
@@ -7282,7 +7402,22 @@ fn fork_point_for(row: &TranscriptRow) -> Option<app::ForkPoint> {
 }
 
 fn row_spacing(row: &TranscriptRow, next: Option<&TranscriptRow>, cx: &App) -> (Pixels, Pixels) {
-    let space = &cx.global::<AppTheme>().style.space;
+    let theme = cx.global::<AppTheme>();
+    let space = &theme.style.space;
+    let action_height =
+        crate::design::scaled(theme.style.size_metrics(Size::Small).button_height, cx);
+    let next_top = |next: Option<&TranscriptRow>| match next {
+        Some(TranscriptRow::Welcome) => Pixels::ZERO,
+        Some(
+            TranscriptRow::ThinkingCard { .. }
+            | TranscriptRow::ToolCall { .. }
+            | TranscriptRow::PromptProposal { .. },
+        ) => space.control_gap,
+        Some(
+            TranscriptRow::ThinkingDetailChunk { .. } | TranscriptRow::ToolDetailChunk { .. },
+        ) => Pixels::ZERO,
+        _ => space.panel_padding,
+    };
     match row {
         TranscriptRow::Welcome => (Pixels::ZERO, Pixels::ZERO),
         TranscriptRow::ThinkingCard { .. } | TranscriptRow::ToolCall { .. } => {
@@ -7306,6 +7441,18 @@ fn row_spacing(row: &TranscriptRow, next: Option<&TranscriptRow>, cx: &App) -> (
                 },
             )
         }
+        TranscriptRow::UserMessage { .. } => (
+            space.panel_padding,
+            next.map_or(action_height, |next| {
+                (action_height - next_top(Some(next))).max(Pixels::ZERO)
+            }),
+        ),
+        TranscriptRow::AssistantChunk { .. } => (
+            space.panel_padding,
+            next.map_or(space.panel_padding, |next| {
+                (action_height - next_top(Some(next))).max(Pixels::ZERO)
+            }),
+        ),
         _ => (space.panel_padding, space.panel_padding),
     }
 }
@@ -7374,8 +7521,8 @@ fn surface_inset(cx: &App) -> Surface {
 fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
-    let banner_path = empty_art_path(EmptyArtScene::Agent, theme.mode);
-    let banner_radius = card_media_radius(theme);
+    let brand_size = theme.style.space.control_height + theme.style.space.control_gap;
+    let brand_radius = theme.style.radius.md;
     let title = SharedString::from(t!("agent.welcome").into_owned());
     let description = SharedString::from(t!("agent.empty.description").into_owned());
     let suggestions = [
@@ -7383,97 +7530,125 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
         ("agent.empty.suggestion.scene", Concept::Scene),
         ("agent.empty.suggestion.review", Concept::Document),
     ];
-    let banner = div()
-        .w_full()
-        .h(px(124.))
-        .relative()
-        .rounded(theme.style.radius.card)
-        .border_1()
+    let brand_art = div()
+        .flex_shrink_0()
+        .size(brand_size)
+        .rounded(brand_radius)
+        .border(theme.style.border.width)
         .border_color(theme.colors.border.subtle)
         .overflow_hidden()
         .child(
-            img(banner_path)
+            img(empty_art_path(EmptyArtScene::Agent, theme.mode))
                 .object_fit(ObjectFit::Cover)
                 .size_full()
-                .rounded(banner_radius)
+                .rounded(brand_radius)
                 .with_loading(move || {
-                    art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft, banner_radius)
+                    art_fallback(AGENT_BRAND_ART_SEED, ArtTone::Soft, brand_radius)
                 })
                 .with_fallback(move || {
-                    art_fallback(AGENT_BANNER_ART_SEED, ArtTone::Soft, banner_radius)
+                    art_fallback(AGENT_BRAND_ART_SEED, ArtTone::Soft, brand_radius)
                 })
                 .id("agent-welcome-banner"),
-        )
-        .when_some(banner_scrim(theme), |banner, scrim| {
-            banner.child(
+        );
+    let mut suggestion_rows = Vec::new();
+    for (index, (key, icon)) in suggestions.into_iter().enumerate() {
+        if index > 0 {
+            suggestion_rows.push(
                 div()
-                    .id("agent-welcome-scrim")
-                    .absolute()
-                    .inset_0()
-                    .rounded(banner_radius)
-                    .bg(scrim),
-            )
-        });
-    let body = v_flex()
-        .w_full()
-        .min_w_0()
-        .p(theme.style.space.panel_padding)
-        .gap_3()
-        .child(banner)
-        .child(typography(div(), TypographyRole::SectionTitle, size, cx).child(title))
-        .child(
-            typography(div(), TypographyRole::Body, size, cx)
-                .text_color(theme.colors.text.secondary)
-                .child(description),
-        )
-        .children(suggestions.into_iter().map(|(key, icon)| {
-            let prompt = t!(key).into_owned();
-            let composer = composer.clone();
-            let label = SharedString::from(prompt.clone());
-            Surface::new()
-                .variant(SurfaceVariant::Card)
-                .padding(theme.style.space.control_gap)
-                .interactive(ElementId::Name(format!("agent-suggestion-{key}").into()))
-                .gap_2()
+                    .w_full()
+                    .h(theme.style.border.width)
+                    .bg(theme.border_hairline())
+                    .into_any_element(),
+            );
+        }
+        let prompt = t!(key).into_owned();
+        let composer = composer.clone();
+        let label = SharedString::from(prompt.clone());
+        let tooltip_label = label.clone();
+        suggestion_rows.push(
+            Row::new(ElementId::Name(format!("agent-suggestion-{key}").into()))
+                .leading(
+                    Icon::new(concept(icon))
+                        .with_size(Size::Small)
+                        .text_color(theme.colors.text.secondary),
+                )
+                .trailing(
+                    Icon::new(suggestion_affordance())
+                        .with_size(Size::Small)
+                        .text_color(theme.colors.text.muted),
+                )
                 .on_click(move |_, window, cx| {
                     composer.update(cx, |composer, cx| {
                         composer.insert_text(&prompt, window, cx);
                     });
                 })
                 .child(
+                    typography(
+                        div()
+                            .id(ElementId::Name(
+                                format!("agent-suggestion-label-{key}").into(),
+                            ))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(tooltip_label.clone()).build(window, cx)
+                            }),
+                        TypographyRole::Control,
+                        size,
+                        cx,
+                    )
+                    .child(label),
+                )
+                .into_any_element(),
+        );
+    }
+    let body = v_flex()
+        .w_full()
+        .min_w_0()
+        .p(theme.style.space.panel_padding)
+        .gap(theme.style.space.panel_padding)
+        .child(
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap)
+                .child(
                     h_flex()
                         .w_full()
-                        .gap_2()
+                        .min_w_0()
                         .items_center()
+                        .gap(theme.style.space.control_gap)
+                        .child(brand_art)
                         .child(
-                            Icon::new(concept(icon))
-                                .with_size(Size::Small)
-                                .text_color(theme.colors.text.secondary),
-                        )
-                        .child(
-                            typography(div().flex_1().min_w_0(), TypographyRole::Control, size, cx)
-                                .child(label),
-                        )
-                        .child(
-                            Icon::new(suggestion_affordance())
-                                .with_size(Size::Small)
-                                .text_color(theme.colors.text.muted),
+                            typography(
+                                div().flex_1().min_w_0(),
+                                TypographyRole::SectionTitle,
+                                size,
+                                cx,
+                            )
+                            .child(title),
                         ),
                 )
-                .into_any_element()
-        }));
+                .child(
+                    typography(div(), TypographyRole::Body, size, cx)
+                        .text_color(theme.colors.text.secondary)
+                        .child(description),
+                ),
+        )
+        .child(
+            Surface::new()
+                .variant(SurfaceVariant::Inset)
+                .padding(Pixels::ZERO)
+                .w_full()
+                .min_w_0()
+                .children(suggestion_rows),
+        );
     BrandBackdrop::new().child(body).into_any_element()
 }
 
 fn suggestion_affordance() -> IconName {
     concept(Concept::Expand)
-}
-
-fn banner_scrim(theme: &AppTheme) -> Option<Hsla> {
-    match theme.mode {
-        ResolvedMode::Light => None,
-        ResolvedMode::Dark => Some(theme.colors.surface.scrim),
-    }
 }
 
 fn plan_progress(
@@ -7647,6 +7822,8 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
     let fork_point = fork_point_for(row);
     let stream_fade = theme.style.motion.normal;
     let stream_stagger = theme.style.motion.stagger_step;
+    let action_height =
+        crate::design::scaled(theme.style.size_metrics(Size::Small).button_height, cx);
     let snapshot = transcript
         .read(cx)
         .semantic_snapshot()
@@ -7658,31 +7835,9 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             view,
             steered,
             from_automation,
-        } => v_flex()
-            .gap_1()
-            .group(message_group_id(entry_id))
-            .child({
-                let panel = (*panel).clone();
-                let on_mention = Rc::new(
-                    move |mention: app::AgentMention, _: &mut Window, cx: &mut App| {
-                        if let Some(panel) = panel.upgrade() {
-                            panel.update(cx, |panel, cx| panel.locate_mention(mention, cx));
-                        }
-                    },
-                );
-                cards::render_user_message_with_snapshot(
-                    view,
-                    thumbnails,
-                    app,
-                    Some(on_mention),
-                    window.scale_factor(),
-                    snapshot,
-                    Some(selection),
-                    cx,
-                )
-            })
-            .when(show_actions && fork_point.is_some(), |column| {
-                column.child(render_message_actions(
+        } => {
+            let actions = (show_actions && fork_point.is_some()).then(|| {
+                render_message_actions(
                     message_group_id(entry_id),
                     ElementId::Name(format!("agent-copy-{}", view.id).into()),
                     {
@@ -7696,23 +7851,63 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                     streaming,
                     panel,
                     cx,
-                ))
-            })
-            .when(*steered, |card| {
-                card.child(
-                    typography(div(), TypographyRole::Caption, size, cx)
-                        .text_color(muted)
-                        .child(t!("agent.composer.steer").into_owned()),
                 )
-            })
-            .when(*from_automation, |card| {
-                card.child(
-                    typography(div(), TypographyRole::Caption, size, cx)
-                        .text_color(muted)
-                        .child(t!("agent.automations").into_owned()),
-                )
-            })
-            .into_any_element(),
+            });
+            let mut column = v_flex()
+                .relative()
+                .w_full()
+                .min_w_0()
+                .gap_1()
+                .group(message_group_id(entry_id))
+                .child({
+                    let panel = (*panel).clone();
+                    let on_mention = Rc::new(
+                        move |mention: app::AgentMention, _: &mut Window, cx: &mut App| {
+                            if let Some(panel) = panel.upgrade() {
+                                panel.update(cx, |panel, cx| panel.locate_mention(mention, cx));
+                            }
+                        },
+                    );
+                    cards::render_user_message_with_snapshot(
+                        view,
+                        thumbnails,
+                        app,
+                        Some(on_mention),
+                        window.scale_factor(),
+                        snapshot,
+                        Some(selection),
+                        cx,
+                    )
+                })
+                .when(*steered, |card| {
+                    card.child(
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(muted)
+                            .child(t!("agent.composer.steer").into_owned()),
+                    )
+                })
+                .when(*from_automation, |card| {
+                    card.child(
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(muted)
+                            .child(t!("agent.automations").into_owned()),
+                    )
+                });
+            if let Some(actions) = actions {
+                column = column
+                    .pb(action_height)
+                    .mb(-action_height)
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .child(actions),
+                    );
+            }
+            column.into_any_element()
+        }
         TranscriptRow::AssistantChunk {
             entry_id,
             chunk_ix,
@@ -7768,30 +7963,47 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                 }
             };
             let copy_group = message_group_id(entry_id);
-            v_flex()
-                .group(copy_group.clone())
+            let mut column = v_flex()
+                .relative()
+                .w_full()
                 .min_w_0()
+                .group(copy_group.clone())
                 .gap_1()
-                .child(body)
-                .when(show_actions, |column| {
-                    column.child(render_message_actions(
-                        copy_group,
-                        ElementId::named_usize(entry_id.clone(), *chunk_ix),
-                        {
-                            let transcript = transcript.clone();
-                            let entry_id = entry_id.clone();
-                            move |cx| assistant_copy_payload(transcript.read(cx).rows(), &entry_id)
-                        },
-                        entry_id.clone(),
-                        fork_point.unwrap_or(app::ForkPoint::Through),
-                        false,
-                        actions_always,
-                        streaming,
-                        panel,
-                        cx,
-                    ))
-                })
-                .into_any_element()
+                .child(body);
+            if show_actions {
+                let actions = render_message_actions(
+                    copy_group,
+                    ElementId::named_usize(entry_id.clone(), *chunk_ix),
+                    {
+                        let transcript = transcript.clone();
+                        let entry_id = entry_id.clone();
+                        move |cx| assistant_copy_payload(transcript.read(cx).rows(), &entry_id)
+                    },
+                    entry_id.clone(),
+                    fork_point.unwrap_or(app::ForkPoint::Through),
+                    false,
+                    actions_always,
+                    streaming,
+                    panel,
+                    cx,
+                );
+                if actions_always {
+                    column = column.child(actions);
+                } else {
+                    column = column
+                        .pb(action_height)
+                        .mb(-action_height)
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .child(actions),
+                        );
+                }
+            }
+            column.into_any_element()
         }
         TranscriptRow::AssistantReferences {
             message_id,
@@ -8486,12 +8698,12 @@ mod tests {
     use gpui_kit::{
         AppContext as _, ElementId, SharedString, TestAppContext, VisualTestContext, px,
     };
-    use theme::{AppTheme, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry};
+    use theme::{ThemePreference, ThemeRegistry};
 
     use super::{
         AgentPanel, ApprovalAnswers, ApprovalChoice, QUESTION_FREE_TEXT_FIELD,
         QUESTION_GRID_MIN_WIDTH, QuestionAnswers, QuestionDraft, QueueAction, QueueTarget,
-        TranscriptRow, banner_scrim, error_tone, header_title, option_grid_columns, retry_seconds,
+        TranscriptRow, error_tone, header_title, option_grid_columns, retry_seconds,
         single_line_queue_preview, suggestion_affordance, tick_retry_remaining,
     };
     use crate::agent::history_and_auto::{can_delete, can_fork};
@@ -10789,16 +11001,39 @@ mod tests {
         assert!(suggestion_affordance() == concept(Concept::Expand));
     }
 
-    #[test]
-    fn banner_scrim_uses_the_dark_surface_token_only_in_dark_mode() {
-        let registry = ThemeRegistry::with_builtins();
-        for palette in registry.palettes() {
-            let light =
-                AppTheme::resolve(StyleTheme::Precision, palette, ResolvedMode::Light, None);
-            assert_eq!(banner_scrim(&light), None);
-            let dark = AppTheme::resolve(StyleTheme::Precision, palette, ResolvedMode::Dark, None);
-            assert_eq!(banner_scrim(&dark), Some(dark.colors.surface.scrim));
-        }
+    #[gpui_kit::test]
+    fn empty_conversation_suggestions_insert_into_the_composer(cx: &mut TestAppContext) {
+        let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime,
+            harness,
+            provider,
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        wait_for_current_session(&runtime, window, &panel);
+        wait_until(&runtime, window, "the empty conversation", |window| {
+            window.update(|_, cx| {
+                matches!(panel.read(cx).transcript.read(cx).rows(), [TranscriptRow::Welcome])
+            })
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.update(|window, cx| {
+            window.click("agent-suggestion-agent.empty.suggestion.script", cx);
+        });
+        let text = window.update(|_, cx| panel.read(cx).composer.read(cx).text(cx));
+        assert!(
+            text.contains("Write the opening shot for the current scene"),
+            "the suggestion fills the composer: {text:?}"
+        );
+        assert!(
+            provider.recorded_requests().is_empty(),
+            "inserting a suggestion must not send the message"
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
     #[gpui_kit::test]

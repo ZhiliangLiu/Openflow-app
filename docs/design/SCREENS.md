@@ -159,8 +159,8 @@ The wizard keeps three steps: Skip advances to the next step and finishes from t
 
 | Goal | Component / token |
 | --- | --- |
-| Empty conversation uses brand atmosphere + title + 3 suggestion cards (click to fill the Composer) | BrandBackdrop, Surface Interactive |
-| The header stays visible on an empty conversation and carries `New chat` (`Cmd/Ctrl+Shift+N`) and `Conversation history` icon buttons | IconButton, Tooltip |
+| Empty conversation uses brand atmosphere + a compact brand artwork beside the title + 3 lightweight suggestion rows in one quiet group that insert into the Composer on click or Enter/Space | BrandBackdrop, Surface Inset, Row |
+| The header stays visible on an empty conversation and places `New chat` (`Cmd/Ctrl+Shift+N`), `Conversation history` and the conversation menu consistently at the right; the session title truncates with a full-title Tooltip and renames in place from the menu | IconButton, Tooltip, AppMenu |
 | Keep automatic context in the pending tray. With defaults alone Send stays disabled and Outline. Real input makes it Primary. Show Stop during a run. | `agent/composer.rs` · `send_button_style` |
 | Theme Markdown and display resolved `@{…}` references as names. Preserve literal addresses in code spans and blocks. Reveal Copy on hover. | `agent/transcript.rs` · `readable_references`, IconButton |
 | Run stages use segmented progress; tool call cards expand; copying messages and code blocks uses icon confirmation | StageProgress, Disclosure, IconButton `.confirming()` |
@@ -168,7 +168,8 @@ The wizard keeps three steps: Skip advances to the next step and finishes from t
 | Thinking is a three-dot pulse, stopping when the window loses focus; after completion the thinking card collapses to "思考了 12 s" (Thought for 12 s) | Loading and thinking pattern, [Common Patterns · AI Conversations](PATTERNS.md#ai-conversations) |
 | Auto-follow stops after the user scrolls up and a "跳到最新" (Jump to latest) appears; rate-limit errors show a countdown that becomes "重试" (Retry) when it reaches zero | [Common Patterns · AI Conversations](PATTERNS.md#ai-conversations) |
 | Images in messages display at their original ratio within 320 × 240, clicking opens MediaViewer; resolved references use readable names | MediaFrame, MediaViewer |
-| Conversation history replaces the transcript as a full panel: search plus a virtualized list grouped by Today, Yesterday, Last 7 days and Older; each row shows relative time, message count and Running, Readonly or Current badges, with an Open, Fork and Delete menu | SearchField, Row, StatusBadge, AppMenu, AppDialog Destructive |
+| Approval and structured question cards dock in one scroll column above the composer; each card names the object and consequence, keeps secondary actions quiet and the single primary action distinct on the right, and preserves explicit consent, refusal, skip, required-field validation, multi-step, custom responses, shortcuts, patch paths and diffs, command directory and sandbox details, and external destinations; selecting an option never submits or approves | Surface, OptionCard, ScrollRegion, StatusBadge |
+| Conversation history replaces the transcript as a full panel: search plus a virtualized list grouped by Today, Yesterday, Last 7 days and Older; each row shows the title on the identity line with Running, Readonly or Current status badges, relative time and message count on the second line (full timestamp on hover), and an Open, Rename, Fork and Delete menu shown on hover or keyboard highlight | SearchField, Row, StatusBadge, AppMenu, AppDialog Destructive |
 
 ### Settings
 
