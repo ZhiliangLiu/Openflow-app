@@ -66,7 +66,7 @@ agent.empty.description:
   en: 'Ask about the current scene, rewrite a shot, or check the story for gaps.'
   zh-CN: '问问当前场景、改写一个镜头，或检查故事里的漏洞。'
 agent.empty.suggestion.script:
-  en: 'Write the opening shot for the current scene'
+  en: 'Draft the first shot of this scene'
   zh-CN: '写出当前场景的开场镜头'
 agent.empty.suggestion.scene:
   en: 'Break this scene into a shot list'
@@ -144,8 +144,8 @@ agent.plan_review.approve:
   en: 'Approve & run'
   zh-CN: '批准执行'
 agent.composer.placeholder:
-  en: 'Continue… @ mention, / skills'
-  zh-CN: '继续说… @ 引用，/ 技能'
+  en: 'Ask anything · @ reference, / skill'
+  zh-CN: '问点什么 · @ 引用，/ 技能'
 agent.composer.send:
   en: 'Send'
   zh-CN: '发送'

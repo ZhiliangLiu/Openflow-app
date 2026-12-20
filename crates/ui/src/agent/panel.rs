@@ -2036,13 +2036,16 @@ impl AgentPanel {
     }
 
     fn has_session_content(&self, cx: &App) -> bool {
-        header_title(self.session_name(cx)).is_some()
-            || self.transcript.read(cx).rows().iter().any(|row| {
-                matches!(
-                    row,
-                    TranscriptRow::UserMessage { .. } | TranscriptRow::AssistantChunk { .. }
-                )
-            })
+        session_title(self.session_name(cx)).is_some() || self.has_conversation_messages(cx)
+    }
+
+    fn has_conversation_messages(&self, cx: &App) -> bool {
+        self.transcript.read(cx).rows().iter().any(|row| {
+            matches!(
+                row,
+                TranscriptRow::UserMessage { .. } | TranscriptRow::AssistantChunk { .. }
+            )
+        })
     }
 
     fn start_header_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2057,8 +2060,8 @@ impl AgentPanel {
         {
             return;
         }
-        let title: SharedString = header_title(self.session_name(cx))
-            .unwrap_or_else(|| t!("agent.history.untitled").into_owned().into());
+        let title: SharedString = session_title(self.session_name(cx))
+            .unwrap_or_else(|| SharedString::from(t!("agent.history.untitled").into_owned()));
         let restore_focus = self
             .composer
             .read(cx)
@@ -4967,7 +4970,12 @@ impl AgentPanel {
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = header_title(self.session_name(cx));
+        let name = header_title(
+            self.session_name(cx),
+            self.has_conversation_messages(cx),
+            self.session_readonly,
+            self.opening,
+        );
         let file = self.current_file.clone();
         let renaming = file
             .as_ref()
@@ -5037,9 +5045,7 @@ impl AgentPanel {
                         ),
                 )
             })
-            .when(!editing, |header| {
-                header.when_some(name, |header, name| header.title(name))
-            })
+            .when_some(name.filter(|_| !editing), |header, name| header.title(name))
             .trailing(
                 IconButton::new(
                     "agent-new-chat",
@@ -7259,8 +7265,27 @@ fn error_tone(error: &app::AppError) -> StatusTone {
     }
 }
 
-fn header_title(session_name: Option<&SharedString>) -> Option<SharedString> {
+fn session_title(session_name: Option<&SharedString>) -> Option<SharedString> {
     session_name.filter(|name| !name.trim().is_empty()).cloned()
+}
+
+fn header_title(
+    session_name: Option<&SharedString>,
+    has_messages: bool,
+    readonly: bool,
+    opening: bool,
+) -> Option<SharedString> {
+    if opening {
+        return None;
+    }
+    if let Some(name) = session_title(session_name) {
+        return Some(name);
+    }
+    if has_messages || readonly {
+        Some(SharedString::from(t!("agent.history.untitled").into_owned()))
+    } else {
+        Some(SharedString::from(t!("agent.new_chat").into_owned()))
+    }
 }
 
 fn message_group_id(entry_id: &SharedString) -> SharedString {
@@ -7363,7 +7388,7 @@ fn row_spacing(row: &TranscriptRow, next: Option<&TranscriptRow>, cx: &App) -> (
     let action_height =
         crate::design::scaled(theme.style.size_metrics(Size::Small).button_height, cx);
     let next_top = |next: Option<&TranscriptRow>| match next {
-        Some(TranscriptRow::Welcome) => Pixels::ZERO,
+        Some(TranscriptRow::Welcome) => space.panel_padding,
         Some(
             TranscriptRow::ThinkingCard { .. }
             | TranscriptRow::ToolCall { .. }
@@ -7375,7 +7400,7 @@ fn row_spacing(row: &TranscriptRow, next: Option<&TranscriptRow>, cx: &App) -> (
         _ => space.panel_padding,
     };
     match row {
-        TranscriptRow::Welcome => (Pixels::ZERO, Pixels::ZERO),
+        TranscriptRow::Welcome => (space.panel_padding, Pixels::ZERO),
         TranscriptRow::ThinkingCard { .. } | TranscriptRow::ToolCall { .. } => {
             (space.control_gap, Pixels::ZERO)
         }
@@ -7477,7 +7502,8 @@ fn surface_inset(cx: &App) -> Surface {
 fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
-    let brand_size = theme.style.space.control_height + theme.style.space.control_gap;
+    let brand_height = theme.style.space.control_height + theme.style.space.section_gap;
+    let brand_width = brand_height * (4. / 3.);
     let brand_radius = theme.style.radius.md;
     let title = SharedString::from(t!("agent.welcome").into_owned());
     let description = SharedString::from(t!("agent.empty.description").into_owned());
@@ -7488,7 +7514,8 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
     ];
     let brand_art = div()
         .flex_shrink_0()
-        .size(brand_size)
+        .w(brand_width)
+        .h(brand_height)
         .rounded(brand_radius)
         .border(theme.style.border.width)
         .border_color(theme.colors.border.subtle)
@@ -7523,6 +7550,8 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
         let tooltip_label = label.clone();
         suggestion_rows.push(
             Row::new(ElementId::Name(format!("agent-suggestion-{key}").into()))
+                .with_size(Size::Small)
+                .multiline()
                 .leading(
                     Icon::new(concept(icon))
                         .with_size(Size::Small)
@@ -7546,12 +7575,12 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
                             ))
                             .flex_1()
                             .min_w_0()
-                            .truncate()
+                            .whitespace_normal()
                             .tooltip(move |window, cx| {
                                 Tooltip::new(tooltip_label.clone()).build(window, cx)
                             }),
                         TypographyRole::Control,
-                        size,
+                        Size::Small,
                         cx,
                     )
                     .child(label),
@@ -7565,31 +7594,26 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
         .p(theme.style.space.panel_padding)
         .gap(theme.style.space.panel_padding)
         .child(
-            v_flex()
+            h_flex()
                 .w_full()
                 .min_w_0()
-                .gap(theme.style.space.control_gap)
+                .items_center()
+                .gap(theme.style.space.field_gap)
+                .child(brand_art)
                 .child(
-                    h_flex()
-                        .w_full()
+                    v_flex()
+                        .flex_1()
                         .min_w_0()
-                        .items_center()
-                        .gap(theme.style.space.control_gap)
-                        .child(brand_art)
+                        .gap(theme.style.space.field_detail_gap)
                         .child(
-                            typography(
-                                div().flex_1().min_w_0(),
-                                TypographyRole::SectionTitle,
-                                size,
-                                cx,
-                            )
-                            .child(title),
+                            typography(div().min_w_0(), TypographyRole::SectionTitle, size, cx)
+                                .child(title),
+                        )
+                        .child(
+                            typography(div().min_w_0(), TypographyRole::Body, size, cx)
+                                .text_color(theme.colors.text.secondary)
+                                .child(description),
                         ),
-                )
-                .child(
-                    typography(div(), TypographyRole::Body, size, cx)
-                        .text_color(theme.colors.text.secondary)
-                        .child(description),
                 ),
         )
         .child(
@@ -7600,7 +7624,27 @@ fn render_empty_conversation(composer: &Entity<Composer>, cx: &App) -> AnyElemen
                 .min_w_0()
                 .children(suggestion_rows),
         );
-    BrandBackdrop::new().child(body).into_any_element()
+    div()
+        .id("agent-welcome-card")
+        .test_support()
+        .w_full()
+        .min_w_0()
+        .child(
+            Surface::new()
+                .variant(SurfaceVariant::Card)
+                .w_full()
+                .min_w_0()
+                .padding(Pixels::ZERO)
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .rounded(theme.style.radius.card)
+                        .child(BrandBackdrop::new().child(body)),
+                ),
+        )
+        .into_any_element()
 }
 
 fn suggestion_affordance() -> IconName {
@@ -8376,6 +8420,12 @@ impl Render for TranscriptViewportView {
             SharedString::from(t!("agent.composer.jump_latest"))
         };
         let scroller = self.transcript.read(cx).scroller().clone();
+        let welcome_only = matches!(self.transcript.read(cx).rows(), [TranscriptRow::Welcome]);
+        let row_style = if welcome_only {
+            StyleRefinement::default().px(Pixels::ZERO).pb(Pixels::ZERO)
+        } else {
+            StyleRefinement::default().pb(px(0.))
+        };
         let scrolled_up = scroller.read(cx).is_scrolled_up();
         let jump_button = scrolled_up.then(|| {
             let jump_size = theme.style.space.control_height - theme.style.space.control_gap;
@@ -8437,11 +8487,7 @@ impl Render for TranscriptViewportView {
                         } => Some((entry_id.clone(), *chunk_ix, *start)),
                         _ => None,
                     };
-                    let horizontal = if matches!(row, TranscriptRow::Welcome) {
-                        Pixels::ZERO
-                    } else {
-                        padding
-                    };
+                    let horizontal = padding;
                     let element_id = row_element_id(row);
                     let (top, bottom) = row_spacing(row, model.rows().get(index + 1), cx);
                     let rendered = render_row(
@@ -8478,7 +8524,7 @@ impl Render for TranscriptViewportView {
                     .into_any_element()
             }
         })
-        .with_row_style(StyleRefinement::default().pb(px(0.)))
+        .with_row_style(row_style)
         .scrollbar(true)
         .jump_button(false)
         .with_bottom_fade(surface)
@@ -10945,11 +10991,43 @@ mod tests {
     }
 
     #[test]
-    fn header_does_not_repeat_the_workspace_assistant_title() {
-        assert_eq!(header_title(None), None);
-        assert_eq!(header_title(Some(&SharedString::from("  "))), None);
+    fn header_title_distinguishes_new_loading_existing_untitled_and_titled_conversations() {
+        let english = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        assert_eq!(
+            header_title(None, false, false, false),
+            Some(SharedString::from("New chat"))
+        );
+        assert_eq!(
+            header_title(Some(&SharedString::from("  ")), false, false, false),
+            Some(SharedString::from("New chat"))
+        );
+        assert_eq!(header_title(None, false, false, true), None);
+        assert_eq!(
+            header_title(None, false, true, false),
+            Some(SharedString::from("Untitled conversation"))
+        );
+        assert_eq!(
+            header_title(None, true, false, false),
+            Some(SharedString::from("Untitled conversation"))
+        );
         let name = SharedString::from("雨夜推门分镜");
-        assert_eq!(header_title(Some(&name)), Some(name));
+        assert_eq!(
+            header_title(Some(&name), false, false, false),
+            Some(name.clone())
+        );
+        assert_eq!(header_title(Some(&name), false, true, false), Some(name));
+        assert_eq!(header_title(Some(&name), false, false, true), None);
+        drop(english);
+        let chinese = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        assert_eq!(
+            header_title(None, false, false, false),
+            Some(SharedString::from("新对话"))
+        );
+        assert_eq!(
+            header_title(None, false, true, false),
+            Some(SharedString::from("未命名对话"))
+        );
+        drop(chinese);
     }
 
     #[test]
@@ -10977,12 +11055,23 @@ mod tests {
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
         });
+        let (card, frame) = window.update(|window, _| {
+            (
+                window.find("agent-welcome-card").bounds(),
+                window.find("agent-composer-frame").bounds(),
+            )
+        });
+        assert!(
+            (card.left() - frame.left()).abs() <= px(1.)
+                && (card.right() - frame.right()).abs() <= px(1.),
+            "the welcome card shares the composer frame's outside edges: {card:?} vs {frame:?}"
+        );
         window.update(|window, cx| {
             window.click("agent-suggestion-agent.empty.suggestion.script", cx);
         });
         let text = window.update(|_, cx| panel.read(cx).composer.read(cx).text(cx));
         assert!(
-            text.contains("Write the opening shot for the current scene"),
+            text.contains("Draft the first shot of this scene"),
             "the suggestion fills the composer: {text:?}"
         );
         assert!(
