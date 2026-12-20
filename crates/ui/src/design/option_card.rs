@@ -440,7 +440,11 @@ impl RenderOnce for OptionCard {
                         .px(theme.style.space.field_detail_gap)
                         .py(theme.style.border.width)
                         .rounded(theme.style.radius.xs)
-                        .bg(theme.colors.accent.subtle)
+                        .bg(if selected {
+                            theme.colors.surface.raised
+                        } else {
+                            theme.colors.accent.subtle
+                        })
                         .child(recommended),
                 )
             });

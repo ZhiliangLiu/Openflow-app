@@ -105,7 +105,7 @@ impl RenderOnce for Surface {
                 .size_full()
                 .min_w_0()
                 .min_h_0()
-                .rounded((surface.radius - surface.border).max(Pixels::ZERO))
+                .rounded(inner_radius(surface.radius, surface.border))
                 .overflow_hidden()
                 .p(padding)
                 .children(self.children)
@@ -215,6 +215,7 @@ impl RenderOnce for InteractiveSurface {
         let enabled = !self.disabled;
         let clickable = self.on_click.is_some();
         let padding = self.padding.unwrap_or(theme.style.space.panel_padding);
+        let inner_padding = selected_padding(theme, padding, selected, surface.border);
         let clips = clips_surface_content(padding, &self.style);
         let style = self.style;
         if clips {
@@ -239,7 +240,7 @@ impl RenderOnce for InteractiveSurface {
                                     .shadow(hover_shadow)
                             })
                         })
-                        .active(move |style| style.bg(pressed))
+                        .active(move |style| style.bg(pressed).shadow_none())
                 })
                 .when_some(self.on_click.filter(|_| enabled), |element, handler| {
                     element.on_click(handler)
@@ -248,16 +249,15 @@ impl RenderOnce for InteractiveSurface {
                     element.opacity(theme.style.disabled_opacity())
                 })
                 .refine_style(&outer_layout_style(style.clone()));
-            let inner_radius = (surface.radius - border_width).max(Pixels::ZERO);
             let inner = div()
                 .flex()
                 .flex_col()
                 .size_full()
                 .min_w_0()
                 .min_h_0()
-                .rounded(inner_radius)
+                .rounded(inner_radius(surface.radius, border_width))
                 .overflow_hidden()
-                .p(padding)
+                .p(inner_padding)
                 .children(self.children)
                 .refine_style(&inner_layout_style(style));
             outer.child(inner).test_support()
@@ -267,7 +267,7 @@ impl RenderOnce for InteractiveSurface {
                 .cursor_default()
                 .flex()
                 .flex_col()
-                .p(padding)
+                .p(inner_padding)
                 .bg(surface.background)
                 .rounded(surface.radius)
                 .border(border_width)
@@ -286,7 +286,7 @@ impl RenderOnce for InteractiveSurface {
                                     .shadow(hover_shadow)
                             })
                         })
-                        .active(move |style| style.bg(pressed))
+                        .active(move |style| style.bg(pressed).shadow_none())
                 })
                 .when_some(self.on_click.filter(|_| enabled), |element, handler| {
                     element.on_click(handler)
@@ -298,6 +298,19 @@ impl RenderOnce for InteractiveSurface {
                 .refine_style(&layout_style(style))
                 .test_support()
         }
+    }
+}
+
+pub(super) fn inner_radius(outer: Pixels, border: Pixels) -> Pixels {
+    (outer - border).max(Pixels::ZERO)
+}
+
+fn selected_padding(theme: &AppTheme, padding: Pixels, selected: bool, border: Pixels) -> Pixels {
+    if selected {
+        let delta = theme.style.focus_ring_width() - border;
+        (padding - delta).max(Pixels::ZERO)
+    } else {
+        padding
     }
 }
 
@@ -421,7 +434,7 @@ mod tests {
 
     use super::{
         Surface, SurfaceShadow, SurfaceVariant, clips_surface_content, inner_layout_style,
-        layout_style, outer_layout_style, surface_styles,
+        inner_radius, layout_style, outer_layout_style, selected_padding, surface_styles,
     };
     use gpui_kit::component::v_flex;
     use gpui_kit::test::TestWindowExt as _;
@@ -470,6 +483,23 @@ mod tests {
             px(12.),
             &StyleRefinement::default().overflow_x_hidden()
         ));
+    }
+
+    #[test]
+    fn inner_radius_clamps_when_the_border_exceeds_the_outer_radius() {
+        assert_eq!(inner_radius(px(8.), px(1.)), px(7.));
+        assert_eq!(inner_radius(px(1.), px(2.)), Pixels::ZERO);
+    }
+
+    #[test]
+    fn interactive_selection_compensates_padding_for_the_border_growth() {
+        let theme = theme();
+        let padding = px(16.);
+        let border = theme.style.border.width;
+        let selected = selected_padding(&theme, padding, true, border);
+        assert_eq!(selected + theme.style.focus_ring_width(), padding + border);
+        assert_eq!(selected_padding(&theme, padding, false, border), padding);
+        assert_eq!(selected_padding(&theme, px(1.), true, Pixels::ZERO), Pixels::ZERO);
     }
 
     #[test]

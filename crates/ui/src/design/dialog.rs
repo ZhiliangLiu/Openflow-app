@@ -17,6 +17,7 @@ use theme::{AppTheme, Elevation, TypographyRole};
 use super::ActionButton;
 use super::row::styled_text;
 use super::scroll_region::{contain_vertical_scroll, persistent_scroll_handle};
+use super::surface::inner_radius;
 
 type DialogConfirm = dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool;
 type DialogCancel = dyn Fn(&ClickEvent, &mut Window, &mut App);
@@ -202,7 +203,10 @@ impl DialogActions {
                 .bg(theme.colors.surface.sunken)
                 .border_t(theme.style.border.width)
                 .border_color(theme.colors.border.subtle)
-                .rounded_b(theme.style.radius.overlay);
+                .rounded_b(inner_radius(
+                    theme.style.radius.overlay,
+                    theme.style.border.width,
+                ));
         }
         footer
             .when_some(disabled_reason, |footer, reason| {
@@ -400,8 +404,6 @@ impl AppDialog {
                     move |event, window, cx| contain_vertical_scroll(&scroll, event, window, cx)
                 })
                 .gap(theme.style.space.section_gap)
-                .border_t(theme.style.border.width)
-                .border_color(theme.colors.border.subtle)
                 .pt(theme.style.dialog.body_padding)
                 .pb(theme.style.dialog.body_padding)
                 .when_some(subtitle, |body, subtitle| {
@@ -1322,7 +1324,6 @@ mod tests {
         window.run_until_parked();
         let theme = theme();
         let padding = theme.style.dialog.body_padding;
-        let border = theme.style.border.width;
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
             let body = window
@@ -1334,7 +1335,7 @@ mod tests {
             let probe = window.find("body-probe").bounds();
             let top_gap = probe.origin.y - body.origin.y;
             let bottom_gap = body.origin.y + body.size.height - probe.origin.y - probe.size.height;
-            assert!(((top_gap - border - padding) / px(1.)).abs() < 0.5);
+            assert!(((top_gap - padding) / px(1.)).abs() < 0.5);
             assert!(((bottom_gap - padding) / px(1.)).abs() < 0.5);
         });
     }
