@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use app::{AppHandle, AssetType, WorkspacePath};
 use gpui_kit::Size as GeometrySize;
-use gpui_kit::base::ElementExt as _;
+use gpui_kit::base::{ElementExt as _, Scrollbar, ScrollbarMode};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::text::{TextView, TextViewStyle};
@@ -20,7 +20,9 @@ use crate::agent::markdown_block::{
     styled_plain_text,
 };
 use crate::agent::tool_details::{SkillRead, ToolPresentation, fence_for, single_line_summary};
-use crate::agent::transcript::{TranscriptModel, readable_references_text};
+use crate::agent::transcript::{
+    TranscriptModel, TRANSCRIPT_USER_BUBBLE_WIDTH_RATIO, readable_references_text,
+};
 use crate::builtin_names::{builtin_skill_description, builtin_skill_name};
 use crate::design::icons::{Concept, concept, status};
 use crate::design::media::attachment::AttachmentChip;
@@ -205,6 +207,7 @@ fn render_attachments(
     if view.attachments.is_empty() {
         return None;
     }
+    let theme = cx.global::<AppTheme>();
     let images = Rc::new(
         message_images(view)
             .into_iter()
@@ -236,8 +239,10 @@ fn render_attachments(
         .collect::<Vec<_>>();
     Some(
         h_flex()
+            .w_full()
+            .justify_end()
             .flex_wrap()
-            .gap_2()
+            .gap(theme.style.space.control_gap)
             .children(children)
             .into_any_element(),
     )
@@ -319,32 +324,41 @@ pub fn render_user_message_with_snapshot(
     let content = readable_references_text(&view.content, snapshot);
     let theme = cx.global::<AppTheme>();
     let attachments = render_attachments(view, thumbnails, app, scale, cx);
+    let has_text = !content.trim().is_empty();
     let mentions = render_mentions(&view.mentions, on_mention, cx);
-    let body = styled_plain_text(
-        ElementId::Name(format!("agent-user-message-{}-text", view.id).into()),
-        SharedString::from(content),
-        TypographyRole::Body,
-        theme.colors.text.primary,
-        selection,
-        cx,
-    )
-    .fit_content();
-    h_flex()
+    let has_bubble = has_text || !view.mentions.is_empty();
+    let bubble = has_bubble.then(|| {
+        v_flex()
+            .max_w(relative(TRANSCRIPT_USER_BUBBLE_WIDTH_RATIO))
+            .min_w_0()
+            .gap(theme.style.space.field_detail_gap)
+            .px(theme.style.space.section_gap)
+            .py(theme.style.space.control_gap + theme.style.space.field_detail_gap)
+            .rounded(theme.style.radius.card)
+            .bg(theme.colors.surface.panel.blend(theme.colors.accent.subtle))
+            .children(mentions)
+            .when(has_text, |bubble| {
+                bubble.child(div().min_w_0().child(
+                    styled_plain_text(
+                        ElementId::Name(format!("agent-user-message-{}-text", view.id).into()),
+                        SharedString::from(content),
+                        TypographyRole::Body,
+                        theme.colors.text.primary,
+                        selection,
+                        cx,
+                    )
+                    .fit_content(),
+                ))
+            })
+            .into_any_element()
+    });
+    v_flex()
         .w_full()
-        .justify_end()
-        .child(
-            v_flex()
-                .max_w(relative(0.85))
-                .min_w_0()
-                .gap_1()
-                .px(theme.style.space.section_gap)
-                .py(theme.style.space.control_gap + theme.style.space.control_padding_x / 2.)
-                .rounded(theme.style.radius.card)
-                .bg(theme.colors.surface.panel.blend(theme.colors.accent.subtle))
-                .children(mentions)
-                .child(div().min_w_0().child(body))
-                .children(attachments),
-        )
+        .min_w_0()
+        .items_end()
+        .gap(theme.style.space.control_gap)
+        .when_some(bubble, |column, bubble| column.child(bubble))
+        .when_some(attachments, |column, attachments| column.child(attachments))
         .into_any_element()
 }
 
@@ -498,10 +512,8 @@ pub(crate) fn render_thinking_detail_chunk(
     v_flex()
         .w_full()
         .min_w_0()
-        .gap_2()
-        .pl(theme.style.space.panel_padding)
-        .border_l_1()
-        .border_color(theme.colors.border.subtle)
+        .gap(theme.style.space.control_gap)
+        .pl(theme.style.space.panel_padding + theme.style.space.field_detail_gap)
         .child(body)
         .when(show_more, |column| {
             column.child(
@@ -855,10 +867,25 @@ pub(crate) fn render_tool_call(
         .items_center()
         .child(StatusDot::new(tone))
         .when(skill_read, |summary| {
+            let label = skill_summary(presentation);
+            let tooltip = label.clone();
             summary.child(
-                typography(div().flex_1().min_w_0(), TypographyRole::Control, size, cx)
-                    .truncate()
-                    .child(skill_summary(presentation)),
+                typography(
+                    div()
+                        .id(ElementId::Name(
+                            format!("agent-tool-skill-summary-{}", tool.id).into(),
+                        ))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(SharedString::from(tooltip.clone())).build(window, cx)
+                        }),
+                    TypographyRole::Control,
+                    size,
+                    cx,
+                )
+                .child(label),
             )
         })
         .when(!skill_read, |summary| {
@@ -872,14 +899,23 @@ pub(crate) fn render_tool_call(
                 .map(single_line_summary)
                 .filter(|target| !target.is_empty() && target.as_str() != display_name.trim());
             let has_summary = presentation.summary.is_some();
+            let has_target = target.is_some();
+            let label_tooltip = display_name.clone();
             summary
                 .child(
                     typography(
                         div()
+                            .id(ElementId::Name(
+                                format!("agent-tool-label-{}", tool.id).into(),
+                            ))
                             .min_w_0()
                             .truncate()
-                            .when(has_summary, |label| label.flex_1())
-                            .when(!has_summary, |label| label.flex_shrink_0()),
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(SharedString::from(label_tooltip.clone()))
+                                    .build(window, cx)
+                            })
+                            .when(has_summary || !has_target, |label| label.flex_1())
+                            .when(!has_summary && has_target, |label| label.flex_shrink_0()),
                         TypographyRole::Control,
                         size,
                         cx,
@@ -887,13 +923,22 @@ pub(crate) fn render_tool_call(
                     .child(display_name),
                 )
                 .when_some(target, |summary, target| {
+                    let target_tooltip = target.clone();
                     summary.child(
                         typography(
                             div()
+                                .id(ElementId::Name(
+                                    format!("agent-tool-target-{}", tool.id).into(),
+                                ))
+                                .flex_1()
                                 .min_w_0()
-                                .truncate()
-                                .when(has_summary, |label| label.flex_shrink_0())
-                                .when(!has_summary, |label| label.flex_1()),
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis_start()
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(SharedString::from(target_tooltip.clone()))
+                                        .build(window, cx)
+                                }),
                             TypographyRole::Metadata,
                             size,
                             cx,
@@ -998,10 +1043,8 @@ pub(crate) fn render_tool_detail_chunk(
     v_flex()
         .w_full()
         .min_w_0()
-        .gap_2()
-        .pl(theme.style.space.panel_padding)
-        .border_l_1()
-        .border_color(theme.colors.border.subtle)
+        .gap(theme.style.space.control_gap)
+        .pl(theme.style.space.panel_padding + theme.style.space.field_detail_gap)
         .child(body)
         .when(show_more, |column| {
             column.child(
@@ -1479,10 +1522,17 @@ pub fn render_approval_with_max_height(
     let natural_height = match (measured.header, body_height, measured.footer) {
         (Some(header), Some(body), Some(footer)) => {
             let children = if has_detail { 3. } else { 2. };
+            let detail_edge = if has_detail {
+                theme.style.border.divider_width
+            } else {
+                Pixels::ZERO
+            };
             Some(
                 header
                     + body
                     + footer
+                    + detail_edge
+                    + theme.style.border.width * 2.
                     + theme.style.space.panel_padding * 2.
                     + theme.style.space.control_gap * (children - 1.),
             )
@@ -1511,17 +1561,36 @@ pub fn render_approval_with_max_height(
         card = card.max_h(max_height);
     }
     if let Some(detail) = detail {
+        let scroll_id = format!("agent-approval-body-scroll-{id}");
+        let scroll = persistent_scroll_handle(
+            ElementId::from(format!("{scroll_id}-scroll-handle")),
+            window,
+            cx,
+        );
         card = card.child(
             div()
+                .relative()
                 .w_full()
                 .min_w_0()
                 .flex_auto()
                 .min_h_0()
                 .child(
-                    ScrollRegion::new(format!("agent-approval-body-scroll-{id}"))
+                    ScrollRegion::new(scroll_id.clone())
+                        .scroll_handle(scroll.clone())
                         .header_edge(true)
                         .footer_edge(true)
-                        .child(detail),
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .pr(Scrollbar::width())
+                                .child(detail),
+                        ),
+                )
+                .child(
+                    Scrollbar::vertical(&scroll)
+                        .id(ElementId::from(format!("{scroll_id}-bar")))
+                        .mode(ScrollbarMode::Always),
                 ),
         );
     }

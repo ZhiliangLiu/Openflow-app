@@ -3,7 +3,7 @@ use rust_i18n::t;
 use serde_json::Value;
 
 pub(crate) const PREVIEW_MAX_BYTES: usize = 8_192;
-pub(crate) const PREVIEW_MAX_LINES: usize = 200;
+pub(crate) const PREVIEW_MAX_LINES: usize = 12;
 const JSON_WRAP_COLUMNS: usize = 96;
 const LEGACY_QUESTION_SUMMARY_CHARS: usize = 96;
 
@@ -268,8 +268,7 @@ pub(crate) fn truncate_preview(text: &str) -> (String, bool) {
     let mut end = 0;
     let mut lines = 0;
     for (offset, ch) in text.char_indices() {
-        if offset + ch.len_utf8() > PREVIEW_MAX_BYTES || (lines >= PREVIEW_MAX_LINES && ch == '\n')
-        {
+        if offset + ch.len_utf8() > PREVIEW_MAX_BYTES || lines >= PREVIEW_MAX_LINES {
             break;
         }
         if ch == '\n' {
@@ -291,6 +290,9 @@ pub(crate) fn format_tool(tool: &ToolCallView, skills: &[SkillEntry]) -> ToolPre
         "requestInput" => request_input_presentation(tool).unwrap_or_else(|| generic_presentation(tool)),
         _ => generic_presentation(tool),
     };
+    if presentation.target.is_none() {
+        presentation.target = safe_target(&tool.name, &tool.arguments);
+    }
     if matches!(tool.status, ToolStatus::Error | ToolStatus::Interrupted) {
         presentation.error = tool
             .result
@@ -347,27 +349,7 @@ fn skill_presentation(tool: &ToolCallView, skills: &[SkillEntry]) -> ToolPresent
 
 fn command_presentation(tool: &ToolCallView) -> ToolPresentation {
     let mut presentation = ToolPresentation::empty();
-    let command = match tool.name.as_str() {
-        "ls" => {
-            let path = tool
-                .arguments
-                .get("path")
-                .and_then(Value::as_str)
-                .unwrap_or(".");
-            format!("ls {path}")
-        }
-        "write_stdin" => {
-            let session = tool
-                .arguments
-                .get("session_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            format!("write_stdin {session}")
-        }
-        _ => command_line(&tool.arguments),
-    };
-    let summary = single_line_summary(&command);
-    presentation.target = (!summary.is_empty()).then_some(summary);
+    let command = command_line(&tool.arguments);
     if matches!(tool.name.as_str(), "exec_command" | "shell") && !command.trim().is_empty() {
         presentation.sections.push(ToolSection::new(
             SectionLabel::Command,
@@ -462,8 +444,7 @@ fn patch_presentation(tool: &ToolCallView) -> ToolPresentation {
         presentation.target = presentation
             .files
             .first()
-            .map(|file| file.path.clone())
-            .or_else(|| Some(t!("agent.tool.name.apply_patch").to_string()));
+            .map(|file| file.path.clone());
         if !patch.is_empty() {
             presentation.sections.push(ToolSection::new(
                 SectionLabel::Diff,
@@ -493,7 +474,8 @@ fn patch_presentation(tool: &ToolCallView) -> ToolPresentation {
         } else {
             PatchChange::Updated
         };
-        presentation.target = Some(path.clone());
+        let summary = single_line_summary(&path);
+        presentation.target = (!summary.is_empty()).then_some(summary);
         presentation.files.push(PatchEntry {
             path,
             change,
@@ -767,6 +749,25 @@ fn generic_presentation(tool: &ToolCallView) -> ToolPresentation {
             .push(ToolSection::new(SectionLabel::Result, language, content));
     }
     presentation
+}
+
+fn safe_target(name: &str, arguments: &Value) -> Option<String> {
+    match name {
+        "read" | "edit" => argument_text(arguments, &["path", "file_path"]),
+        "ls" | "grep" | "find" => argument_text(arguments, &["path"]),
+        "write_stdin" => argument_text(arguments, &["session_id"]),
+        _ => None,
+    }
+}
+
+fn argument_text(arguments: &Value, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| {
+        arguments
+            .get(*key)
+            .and_then(Value::as_str)
+            .map(single_line_summary)
+            .filter(|value| !value.is_empty())
+    })
 }
 
 pub(crate) fn parse_patch(patch: &str) -> Vec<PatchEntry> {
@@ -1123,14 +1124,11 @@ mod tests {
     }
 
     #[test]
-    fn multiline_commands_keep_a_single_line_target_and_full_command_section() {
+    fn multiline_commands_stay_out_of_the_collapsed_target() {
         let command = "python3 -c \"\nfor i in [1, 5, 8]:\n    print(i)\n\"";
         for name in ["exec_command", "shell"] {
             let presentation = format_tool(&tool(name, json!({"cmd": command}), None), &[]);
-            let target = presentation.target.as_deref().unwrap_or_default();
-            assert!(!target.contains('\n'));
-            assert!(!target.contains('\r'));
-            assert_eq!(target, single_line_summary(command));
+            assert_eq!(presentation.target, None);
             assert_eq!(presentation.sections.len(), 1);
             assert_eq!(presentation.sections[0].label, SectionLabel::Command);
             assert_eq!(presentation.sections[0].language, CodeLanguage::Text);
@@ -1161,15 +1159,174 @@ mod tests {
         assert_eq!(stdout, "");
         assert_eq!(stderr, "");
         let presentation = format_tool(&tool("ls", json!({"path": "docs"}), Some("one\ntwo")), &[]);
-        assert_eq!(presentation.target.as_deref(), Some("ls docs"));
+        assert_eq!(presentation.target.as_deref(), Some("docs"));
         assert_eq!(presentation.sections[0].content, "one\ntwo");
     }
 
     #[test]
-    fn command_target_trims_whitespace_and_crlf_while_section_keeps_full_command() {
+    fn known_tools_expose_safe_targets_and_unknown_tools_keep_none() {
+        let read = format_tool(&tool("read", json!({"path": "entities/linxiao.xml"}), None), &[]);
+        assert_eq!(read.target.as_deref(), Some("entities/linxiao.xml"));
+        let edit = format_tool(&tool("edit", json!({"path": "docs/script.md"}), None), &[]);
+        assert_eq!(edit.target.as_deref(), Some("docs/script.md"));
+        let write = format_tool(
+            &tool("write", json!({"path": "docs/new.md", "content": "hello"}), None),
+            &[],
+        );
+        assert_eq!(write.target.as_deref(), Some("docs/new.md"));
+        let patch = format_tool(
+            &tool(
+                "apply_patch",
+                json!({"patch": "*** Add File: docs/new.md\n+hello"}),
+                None,
+            ),
+            &[],
+        );
+        assert_eq!(patch.target.as_deref(), Some("docs/new.md"));
+        let grep = format_tool(
+            &tool("grep", json!({"pattern": "雨夜", "path": "docs"}), None),
+            &[],
+        );
+        assert_eq!(grep.target.as_deref(), Some("docs"));
+        let grep_pattern_only =
+            format_tool(&tool("grep", json!({"pattern": "secret-token"}), None), &[]);
+        assert_eq!(grep_pattern_only.target, None);
+        let find = format_tool(
+            &tool("find", json!({"pattern": "shot", "path": "nodes"}), None),
+            &[],
+        );
+        assert_eq!(find.target.as_deref(), Some("nodes"));
+        let find_all = format_tool(
+            &tool("find", json!({"pattern": "*", "path": "nodes"}), None),
+            &[],
+        );
+        assert_eq!(find_all.target.as_deref(), Some("nodes"));
+        let find_pattern_only =
+            format_tool(&tool("find", json!({"pattern": "secret-token"}), None), &[]);
+        assert_eq!(find_pattern_only.target, None);
+        let search = format_tool(&tool("web_search", json!({"query": "openflow docs"}), None), &[]);
+        assert_eq!(search.target, None);
+        let fetch = format_tool(
+            &tool(
+                "web_fetch",
+                json!({"url": "https://user:pass@example.com/a/b?token=secret#part"}),
+                None,
+            ),
+            &[],
+        );
+        assert_eq!(fetch.target, None);
+        let local = format_tool(
+            &tool("web_fetch", json!({"url": "file:///etc/passwd"}), None),
+            &[],
+        );
+        assert_eq!(local.target, None);
+        let browser = format_tool(
+            &tool("browser", json!({"action": "navigate", "url": "https://example.com/p?q=1"}), None),
+            &[],
+        );
+        assert_eq!(browser.target, None);
+        let browser_snapshot = format_tool(&tool("browser", json!({"action": "snapshot"}), None), &[]);
+        assert_eq!(browser_snapshot.target, None);
+        let spawn = format_tool(
+            &tool("spawn_agent", json!({"task": "Review the shots", "name": "review"}), None),
+            &[],
+        );
+        assert_eq!(spawn.target, None);
+        let wait = format_tool(
+            &tool("wait_agent", json!({"targets": ["a.jsonl", "b.jsonl"]}), None),
+            &[],
+        );
+        assert_eq!(wait.target, None);
+        let report = format_tool(&tool("report", json!({"content": "secret"}), None), &[]);
+        assert_eq!(report.target, None);
+        let plan = format_tool(
+            &tool("update_plan", json!({"plan": [{"step": "x", "status": "pending"}]}), None),
+            &[],
+        );
+        assert_eq!(plan.target, None);
+        let unknown = format_tool(
+            &tool("custom_tool", json!({"path": "secret.txt"}), Some("{\"ok\": true}")),
+            &[],
+        );
+        assert_eq!(unknown.target, None);
+    }
+
+    #[test]
+    fn file_targets_keep_backslash_unicode_and_long_paths_verbatim() {
+        let long_path = format!("{}/linxiao.xml", "very-long-directory/".repeat(8));
+        for path in [
+            "entities/linxiao.xml",
+            r"docs\script.md",
+            "场景/雨夜客栈/林霄.xml",
+            long_path.as_str(),
+        ] {
+            for name in ["read", "edit", "ls", "grep", "find"] {
+                let presentation = format_tool(&tool(name, json!({"path": path}), None), &[]);
+                assert_eq!(presentation.target.as_deref(), Some(path), "{name}: {path}");
+            }
+        }
+        let unknown = format_tool(
+            &tool("custom", json!({"path": "entities/linxiao.xml"}), None),
+            &[],
+        );
+        assert_eq!(unknown.target, None);
+    }
+
+    #[test]
+    fn command_targets_never_expose_command_text_or_environment_values() {
+        let command = "curl -H \"Authorization: Bearer sk-secret\" --token top-secret https://example.com";
+        let presentation = format_tool(
+            &tool("exec_command", json!({"cmd": command}), None),
+            &[],
+        );
+        assert_eq!(presentation.target, None);
+        assert_eq!(presentation.sections[0].content, command);
+        let env = format_tool(
+            &tool(
+                "shell",
+                json!({"cmd": "export OPENAI_API_KEY=sk-env-secret && echo ok"}),
+                None,
+            ),
+            &[],
+        );
+        assert_eq!(env.target, None);
+        assert_eq!(
+            env.sections[0].content,
+            "export OPENAI_API_KEY=sk-env-secret && echo ok"
+        );
+        let normal = format_tool(
+            &tool("shell", json!({"cmd": "git commit -m \"fix token refresh\""}), None),
+            &[],
+        );
+        assert_eq!(normal.target, None);
+        assert_eq!(
+            normal.sections[0].content,
+            "git commit -m \"fix token refresh\""
+        );
+    }
+
+    #[test]
+    fn previews_fold_after_twelve_lines_until_show_more() {
+        let text = "line\n".repeat(super::PREVIEW_MAX_LINES + 1);
+        let (preview, truncated) = truncate_preview(&text);
+        assert!(truncated);
+        assert_eq!(preview, "line\n".repeat(super::PREVIEW_MAX_LINES));
+        let short = "line\n".repeat(super::PREVIEW_MAX_LINES - 1);
+        let (preview, truncated) = truncate_preview(&short);
+        assert!(!truncated);
+        assert_eq!(preview, short);
+        let mut complete = "line\n".repeat(super::PREVIEW_MAX_LINES - 1);
+        complete.push_str("last");
+        let (preview, truncated) = truncate_preview(&complete);
+        assert!(!truncated);
+        assert_eq!(preview, complete);
+    }
+
+    #[test]
+    fn command_targets_stay_empty_while_sections_keep_full_commands() {
         let command = "  echo hello  \r\n";
         let presentation = format_tool(&tool("exec_command", json!({"cmd": command}), None), &[]);
-        assert_eq!(presentation.target.as_deref(), Some("echo hello"));
+        assert_eq!(presentation.target, None);
         assert_eq!(presentation.sections.len(), 1);
         assert_eq!(presentation.sections[0].label, SectionLabel::Command);
         assert_eq!(presentation.sections[0].content, command);
