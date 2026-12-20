@@ -2,7 +2,7 @@
 
 A script is for the actors, the director, and the production, not the storyboard. It writes only **what can be seen and heard**; it does not write camera position, focal length, camera movement, or edit points—those belong to shot design. This document covers only format and pre-handoff self-check, not whether the drama is well written.
 
-Write the script in the project content language. This document uses the English marker set; in a Chinese-language project, use the corresponding standard Chinese script markers and keep one marker set throughout. Character counts in this file refer to the project language and are calibrated for Chinese scripts.
+Write the script in the project content language. This document uses the English marker set; in a Chinese-language project, use the corresponding standard Chinese script markers and keep one marker set throughout. Character counts in this file refer to the project language and are calibrated for Chinese scripts. Save scripts as Openflow documents under `docs/**/*.md` with YAML front matter and `{#anchor}` headings (`protocol/doc`), and start from the `doc/script-scene` template with `read_template("doc/script-scene")`.
 
 ## 1. Overall structure
 
@@ -51,18 +51,16 @@ When the setting changes, write a new scene header; do not replace a cut with "l
 
 ## 4. Action lines
 
-Start with `△`, one thing per line. **Must satisfy**: it is visible; if removed, the character's judgment or next step would change.
-
-May be written: actions and reactions (pushing the door, letting go, stepping back half a step); objects and space (the letter pressed under the cup, the door open only a crack); transitions (the light goes out, the car drives out of frame); details that directly serve the conflict (a one-second pause before signing). Do not write: inner thoughts ("his heart sank" → change to an action or a pause); judgments that cannot be filmed ("she realized he was lying" → change to her reaction); camera language (close-up, push in, cut to); performance adjectives (angrily, awkwardly). Turn abstract emotion into visible changes in bodies and objects: "anger" as "knuckles turn white, the bottom of the cup slams hard onto the table"; "shock" as "pupils contract slightly, the papers in hand slide to the floor". Aura release, ability triggers, or exaggerated reactions in motion comics (only when the project's art style allows) are likewise written with `△` as visible forms and light/shadow results; do not paste post-production tags such as `[Effect]` or `[Chibi]`. Do not smuggle in `[Close-up]`, `[BGM]`, `[Sound effect]`, or `(OS)` tags. If one `△` stuffs five things, split it.
+Start each action line with `△`, one thing per line; write only what can be seen or heard, with one visible change per line, and split a line that stacks several actions. Do not write camera language (close-up, push in, cut to), shot sizes, performance adjectives (angrily, awkwardly), or post-production tags. Aura release, ability triggers, or exaggerated reactions in motion comics (only when the project's art style allows) are written with `△` as visible forms and light/shadow results; do not paste `[Effect]` or `[Chibi]`. Do not smuggle in `[Close-up]`, `[BGM]`, `[Sound effect]`, or `(OS)` tags.
 
 ## 5. Dialogue and sound-source markers
 
 Format: `Character name: line`
 
-- Write words a person can say aloud, not long written sentences. Keep single lines short, leaving room for voice acting, breathing, and the other party's reaction; fast-paced vertical short dramas regularly use short lines under 15 characters (the hard single-line limit is the 38 characters checked in section 8, D01), and one line should ideally complete both "the attack and defense of the moment + incidentally delivering information".
-- Do not explain actions inside a line; actions belong to `△`. If a line needs a reaction, start a new line with `△`. Between every 3–5 lines, intersperse a visible action or reaction change; do not line up a dozen dry lines of dialogue.
-- Express tone with actions as much as possible; only when it really cannot be expressed, add a short parenthesis **after the character name**: `The attendant (in a low voice): The window is about to close.` Do not write the parenthesis into the line body.
-- **Monologue and diegetic sound in moderation**: realistic short dramas use `inner voice` and `narration` sparingly, preferring to externalize through action; motion comics may moderately use `inner voice` or `narration` to speed up information delivery (within one or two tenths of the episode), but no more than 2 consecutive lines at a time. Diegetic sounds that drive the plot (a glass shattering, a door lock popping open) are written into `△`; the score is left to post-production, and the script body does not paste `[BGM]` or `[Sound effect]` tags.
+- Keep single lines short, leaving room for voice acting, breathing, and the other party's reaction; fast-paced vertical short dramas regularly use short lines under 15 characters (the hard single-line limit is the 38 characters checked in section 7, D01).
+- Do not explain actions inside a line; actions belong to `△`. If a line needs a reaction, start a new line with `△`.
+- Express tone with actions when possible; when a short parenthesis is needed, put it after the character name: `The attendant (in a low voice): The window is about to close.` Do not write the parenthesis into the line body.
+- Diegetic sounds that drive the plot are written into `△`; the score is left to post-production, and the script body does not paste `[BGM]` or `[Sound effect]` tags.
 
 **Sound-source markers** are written in the character-name position, using one set throughout the film:
 
@@ -86,48 +84,27 @@ On-screen text quotes the verbatim text with English double quotes, without tran
 
 ## 6. Writing multiple episodes
 
-- One `Episode N` section per episode; scene numbers restart from 1 in each episode, no continuous numbering across episodes.
-- **Enter the drama directly in the first 3 lines**: the first `△` and the first line directly pick up the previous episode's hook or cut into the conflict of the moment; do not write ineffective transitions such as greeting at the door or pleasantries while sitting down. For actions continuing across episodes, repeat the starting state once in the next episode; do not assume the reader remembers.
-- The end of an episode is the last line of the last scene: stop on an unfinished action, a just-thrown bombshell line, or a sharply changed reaction, leaving the problem the character must face next; do not write a summarizing exclamation, and do not add `[Cut to black]`, `[Beat]`, or a "suspense note".
+One `Episode N` section per episode; scene numbers restart from 1 in each episode, with no continuous numbering across episodes. An episode ends at the last line of the last scene. For duration and visible-beat estimation, use `references/methods/segmentationAndAssembly.md`.
 
-## 7. Duration estimation
+## 7. Pre-handoff self-check
 
-Use this table to estimate the rhythm only when you have a synopsis and no details yet; when complete dialogue and actions exist, estimate by actually expanding and adding item by item. A visible beat = each `△`, line, and sound-source marker counts as one beat; line character counts exclude punctuation and parentheses.
-
-| Film length | Visible beats | Line character limit (approx.) |
-|---|---|---|
-| 60 seconds | 12–24 | 300 |
-| 90 seconds | 18–36 | 440 |
-| 120 seconds | 24–48 | 580 |
-| 180 seconds | 36–72 | 850 |
-| 240 seconds | 48–96 | 1100 |
-
-If the beats are below the range, usually some scene was written as one sentence; if above, check whether you are rushing through scenes. Including `△`, the whole text of a 60–120 second vertical short-drama episode commonly runs 300–550 characters (dialogue about 60–70%), and a 90–180 second motion comic commonly runs 400–750 characters.
-
-## 8. Pre-handoff self-check
-
-Go through every item before handing off. The thresholds are hints, not a pass line: the plot may be denser or quieter when it needs to be, but you must know which line you crossed. Passing everything does not mean the drama is good.
+Go through every item before handing off. The thresholds are hints, not a pass line: the story may be denser or quieter when it needs to be, but you must know which line you crossed. Passing everything does not mean the drama is good.
 
 | Number | Check | Threshold / handling |
 |---|---|---|
-| S01 | Every scene has a scene header | Add one in the form `1-1 Day · Interior Location` if missing |
-| S02 | Scenes per episode | If more than 6, check scene by scene whether the value changed; if not, merge; if it did, keep it and bear the production cost |
+| S01 | Every scene has a scene header in the form `1-1 Day · Interior Location` | Add one if missing |
 | F01 | Every scene has `Characters:` | Fill it in |
 | F02 | Every scene has `Cast:` and it matches `Characters:` | Fill in and align |
 | V01 | There are `△` lines | If the whole episode has no `△`, add visible basis for performance, space, or transition |
 | V02 | Single `△` | If over about 80 characters, split into clearer performance or shot emphasis |
-| T01 | Visible beats below the section 7 lower limit | Intentional blank space may be ignored; otherwise add drama |
-| T02 | Visible beats above the section 7 upper limit | Check whether you are rushing through scenes |
-| T03 | Total line character count over the section 7 upper limit | Do a test read to confirm the voice acting can fit it |
 | D01 | Single line | If over about 38 characters, do a test read to confirm room for voice acting, breathing, and the other party's reaction |
 | D02 | Parenthetical tone in the line body | Change to a visible action, or move it after the character name |
-| C01 | Speakers in a single scene | If more than 5, check staging, talking over each other, and intelligibility |
 
 Also check four things: scene numbers restart from 1 and are consecutive within each episode; the same character has the same name throughout the film; the same location has the same name in the script and the asset table (word for word—"fourth-floor corridor" and "fourth-floor corridor of Building 7" count as two names); numbers such as house numbers and order numbers use the same notation in the script and the asset table (do not mix spelled-out words and Arabic numerals).
 
-**The self-check result must be handed over.** When submitting the script, write the result on a new line after the script body, writing a number or basis for each item, for example "Self-check: S01 all four scenes have scene headers; S02 4 scenes; T01/T02 visible beats 34 (90-second range 18–36); T03 lines about 190 characters; D01 longest line 22 characters; F01, F02, C01 unchecked". For items that failed, write the reason or how it was changed; write "unchecked" when unsure, and do not casually write "all passed"; count numbers line by line; use "about" only for numbers counted line by line with an error within one tenth; if not counted line by line, write "unchecked" and do not estimate a plausible-looking number. This line does not go into the script body.
+When submitting the script, write the self-check result on a new line after the script body, giving a number or basis for each item, for example "Self-check: S01 all four scenes have scene headers; F01 every scene has Characters; F02 Cast matches Characters in every scene; V01 every scene has △ lines; V02 longest △ is 42 characters; D01 longest line is 22 characters; D02 unchecked". For items that failed, write the reason or how it was changed; write "unchecked" when unsure, and do not casually write "all passed"; count numbers line by line; use "about" only for numbers counted line by line with an error within one tenth; if not counted line by line, write "unchecked" and do not estimate a plausible-looking number. This line does not go into the script body.
 
-## 9. Example
+## 8. Example
 
 ```text
 Episode 2

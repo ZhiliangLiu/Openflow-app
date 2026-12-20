@@ -5,7 +5,7 @@ Answer only one thing: can this dish be made right now, and how appetising does 
 ## Applies / does not apply
 
 - Applies: one dish, one drink, or one staple food from raw to done, with visible steps in between; quick version 15–60 seconds, tutorial version 60–180 seconds.
-- Does not apply: telling the story of a restaurant → `venueVisit.md`; a piece of cookware → `productUnboxing.md`; principle only → `../educationalVideos/scienceExplainer.md`; finished product already made and only shot prettily → `../ecommerceAds/productVideo.md`.
+- Does not apply: telling the story of a restaurant → `references/sop/foodAndLifestyle/venueVisit.md`; a piece of cookware → `references/sop/foodAndLifestyle/productUnboxing.md`; principle only → `references/sop/educationalVideos/scienceExplainer.md`; finished product already made and only shot prettily → `references/sop/ecommerceAds/productVideo.md`.
 - Criterion: do you capture at least two visible changes between raw ingredients and the finished dish? Only the finished dish and plating belongs to product video.
 
 ## Must ask before starting
@@ -24,15 +24,15 @@ Conservative defaults if unanswered: 60-second quick version, grams for key rati
 - Three hard constraints: step granularity is set by "can the change be seen" (two hours of marinating with no image becomes one shot; three seconds of oil splattering gets full time); difficult points must stay; the finished dish and the process are the same dish.
 - Sound is location sound first—oil, water, knife, spatula—with restrained narration and low music; it must be understandable with the sound off. Attach sounds of ingredients hitting the pan, stir-frying, reducing sauce, and plating segment by segment.
 - Key ratios, heat, and time are on screen and match the real thing; write uncertain ones as ranges. Safety: separate raw and cooked, put overnight and storage conditions on screen, and give one note for open flame and high-temperature oil.
-- Shared writing, reference-sheet, lighting and sound rules follow [script and voice-over](../../methods/scriptsAndNarration.md), [asset design](../../methods/assetDesign.md), [light and color](../../methods/lightingAndColor.md) and [sound](../../methods/sound.md).
+- Reference sheets for pickups keep raw ingredients (cut, size, colour) and the finished cooked dish as the same dish with unchanged colour and portion; the pans/countertop location sheet fixes where the camera is, which side the fire is on, and where hands enter; hands stay the same person with the same cuffs; seasonings and measuring tools need no sheet, and a marked measuring spoon is more credible than "to taste".
+- Set white balance separately for food so cool ambient light does not turn the food's true colour grey—yellow looks yellow and red looks red; cold light above a stove drains colour quickly.
+- Shooting has two tracks: fixed camera for the whole process + handheld pickups, with at least one close-up per step. When a key step is hidden in the pan by camera height or steam, add a low side angle or shoot later when steam is lighter.
+- Methods: [script and voice-over](references/methods/scriptsAndNarration.md), [asset design](references/methods/assetDesign.md), [light and color](references/methods/lightingAndColor.md), [sound](references/methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 
 - Real cooking processes are always shot live; generation only fills angles that cannot be captured—cross-sections, microscopic changes, moments that cannot be reproduced. Temperature, time, and weight readings must be shot live, with the instrument screen or scale in frame; never generate readings because a fake reading fakes the recipe.
-- Reference sheets for pickups keep raw ingredients (cut, size, colour) and the finished cooked dish as the same dish with unchanged colour and portion; the pans/countertop location sheet fixes where the camera is, which side the fire is on, and where hands enter; hands stay the same person with the same cuffs; seasonings and measuring tools need no sheet, and a marked measuring spoon is more credible than "to taste".
-- Set white balance separately for food so cool ambient light does not turn the food's true colour grey—yellow looks yellow and red looks red; cold light above a stove drains colour quickly.
-- Shooting has two tracks: fixed camera for the whole process + handheld pickups, with at least one close-up per step. When a key step is hidden in the pan by camera height or steam, add a low side angle or shoot later when steam is lighter.
-- Pitfalls: looks like a recipe PPT without appetite evidence—add entry shots like bite open, cheese pull, sauce pour and open on the moment it hits the pan; food looks grey because white balance followed the room (set white balance for food); following fails because only "to taste" was given—give grams and time for key items; hands change person (fix one pair of hands); no wok sound because all music—record key sounds separately; subtitle says "low heat" while the flame is high—match subtitles to the actual heat shown or reshoot.
+- Pitfalls: looks like a recipe slideshow without appetite evidence—add entry shots like bite open, cheese pull, sauce pour and open on the moment it hits the pan; food looks grey because white balance followed the room (set white balance for food); following fails because only "to taste" was given—give grams and time for key items; hands change person (fix one pair of hands); no wok sound because all music—record key sounds separately; subtitle says "low heat" while the flame is high—match subtitles to the actual heat shown or reshoot.
 
 ## Assets and reference sheets
 

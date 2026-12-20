@@ -5,7 +5,7 @@ Deliver the few moments in a day that cannot happen again: the scene is uncontro
 ## Applies / does not apply
 
 - Applies: a full-day wedding record, engagement and return-home visit, anniversary shorts, same-day highlight reels, a full version for elders, a warm-up coming-of-age album, a love-story retrospective.
-- Does not apply: wedding photos (not video); corporate events → `eventOpening.md`; a single person's story → `personalDocumentary.md`; a fictional wedding plot → `../shortDrama/portraitDrama.md`.
+- Does not apply: wedding photos (not video); corporate events → `references/sop/documentariesAndEvents/eventOpening.md`; a single person's story → `references/sop/documentariesAndEvents/personalDocumentary.md`; a fictional wedding plot → `references/sop/shortDrama/portraitDrama.md`.
 - Criterion: did every moment in this film really happen? Add fictional plot and performance and it is no longer a documentary.
 
 ## Must ask before starting
@@ -24,14 +24,15 @@ Conservative defaults if unanswered: two camera positions, a 3-minute highlight 
 - Same-day highlight structure (3:30 baseline): Sound first → Three fast shots → Emotional peak → Close. Open on a line of vows or a burst of laughter before the picture; makeup, leaving, entrance and other fast shots; the handover or kiss slowed down with no decorative captions; close with fast cuts of guest farewells and group photos landing date and place for the last 2–3 seconds, held.
 - Sync sound first: vows, elders speaking, and laughter must not be covered by music—pull the music out of the vows section. Full subtitles for vows and interviews with dialect notes; check every name and form of address against an identity table built with the couple. Plan backwards so cards are copied as the ceremony ends and the highlight is cut while copying.
 - One color temperature for the whole wedding so shots cut together as one day; keep the camera away from direct LED spill and set white balance on the face, because screen light turns skin red. The first 30 seconds show a specific person doing a specific thing; include one shot of the parents and one silence that makes people stop.
-- Shared writing, reference-sheet, lighting and sound rules follow [script and voice-over](../../methods/scriptsAndNarration.md), [asset design](../../methods/assetDesign.md), [light and color](../../methods/lightingAndColor.md) and [sound](../../methods/sound.md).
+- Keep the must-get shots list on its own page (for example the mother's hands adjusting the veil, one complete vow sentence, both sets of parents together, a chair left empty after guests leave), so the second camera stays on family reactions rather than the stage.
+- Delivery safety: two backups on different devices in a format the venue player reads, test-played in full on the playback device in advance.
+- Methods: [script and voice-over](references/methods/scriptsAndNarration.md), [asset design](references/methods/assetDesign.md), [light and color](references/methods/lightingAndColor.md), [sound](references/methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 
 - Real people are filmed only and do not enter the generation pool; no sheets for people. Keep marriage certificates, household registration books, ring engravings, and guest lists as real material or omit them, because a generated document would be fabricated evidence.
 - Generation only fills insert shots that were not filmed, each marked "reconstruction". Location main views are made only for pickup inserts; pickup prompts write only scene, space, opening state, light, and sound—a generated person or performance would be a fake guest.
-- Keep the must-get shots list on its own page (for example the mother's hands adjusting the veil, one complete vow sentence, both sets of parents together, a chair left empty after guests leave), so the second camera stays on family reactions rather than the stage.
-- Delivery safety: two backups on different devices in a format the venue player reads, test-played in full on the playback device in advance. Pitfalls: time split evenly across segments (reorder by emotion—lengthen ceremony and parents, compress toasts); music covering vows (pull music out of the vows section); cameras only on the couple (keep a camera on parents and guests); wrong forms of address (use an identity table checked by the couple); red faces from LED spill (keep the camera out of direct spill and white balance on the face); guest noise covering vows (clip a lavalier and record vows on a separate track).
+- Pitfalls: time split evenly across segments → reorder by emotion—lengthen ceremony and parents, compress toasts; music covering vows → pull music out of the vows section; cameras only on the couple → keep a camera on parents and guests; wrong forms of address → use an identity table checked by the couple; red faces from LED spill → keep the camera out of direct spill and white balance on the face; guest noise covering vows → clip a lavalier and record vows on a separate track.
 
 ## Assets and reference sheets
 

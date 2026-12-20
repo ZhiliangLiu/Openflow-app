@@ -9,7 +9,7 @@ metadata:
 
 # Generation Node XML Protocol (`canvases/<canvas>/nodes/<id>.xml`)
 
-One XML file is one generation node and one canvas card. Canvas nodes live under `canvases/<canvas>/nodes/<id>.xml` and are scoped to that canvas; Inspector scratch nodes use the same format under `.openflow/scratch/<session>/` and are owned by the app, so agents must not write there. Node IDs are unique within their scope; the same ID may exist in different canvases. Reference syntax, selectors, and scope rules are owned by [protocol/mentions](../mentions/SKILL.md).
+One XML file is one generation node and one canvas card. Canvas nodes live under `canvases/<canvas>/nodes/<id>.xml` and are scoped to that canvas; Inspector scratch nodes use the same format under `.openflow/scratch/<session>/` and are owned by the app, so agents must not write there. Node IDs are unique within their scope; the same ID may exist in different canvases. Reference syntax, selectors, and scope rules are owned by `protocol/mentions`.
 
 ## Schema
 
@@ -26,7 +26,7 @@ One XML file is one generation node and one canvas card. Canvas nodes live under
      - Roles: `first-frame`, `last-frame`, `reference-image`, `style-reference`, `inpaint-mask`, `control-depth`, `control-pose`, `reference-video`, `voice-reference`, `audio-reference`, `background-audio`, `lip-sync-audio`, `system-context`, `attachment`, and `sequence`.
      - `target` is a semantic address without `@{...}`, for example `shot01#last`, `linxiao/default`, or `media:imports/a.mp4#first`. It resolves in the node's canvas scope (same-canvas nodes first, then Global).
      - `<inputs>` is for structured slots. `sequence` is ordering only: it passes no media slot or prompt text, creates no execution dependency, conflicts with no model role rule, and drives storyboard/canvas order. Keep narrative references inline in `<prompt>` instead of duplicating them in `<inputs>`.
-     - Models with mutually exclusive role groups (for example MiniMax H3 with separate first/last-frame and reference modes, Seedance 2.5, Google Gemini Omni 1.2) reject `first-frame`/`last-frame` combined with `reference-image`/`reference-video`/`audio-reference` on the same node.
+     - Some models reject combining `first-frame`/`last-frame` with `reference-image`/`reference-video`/`audio-reference` on the same node; role exclusivity is declared by the active model schema and Inspector capability strip.
   4. Required `<prompt>...</prompt>` with semantic `@{...}` references only; never hand-write model-native markers. Escape `&` as `&amp;` and `<` as `&lt;`. The one literal-text exception is the local title-card model: with `<params provider="openflow-local" model="title-card" />`, `<prompt>` is the exact on-screen text and must not contain `@{...}` references.
   5. Optional `<markers>` on `<video-gen>` and `<audio-gen>` only.
      - Point marker: `<marker id="<id>" name="<label>" t="3800ms" />`.
@@ -35,7 +35,9 @@ One XML file is one generation node and one canvas card. Canvas nodes live under
 
 ## Prompt references
 
-Write references only as semantic `@{...}`. The compiler expands them and renders model-native markers automatically; see [protocol/mentions](../mentions/SKILL.md) for addresses and selectors. Image, video, and audio generation prompts never reference documents or document sections; write the needed script or storyboard content directly in `<prompt>`. Document references belong in text generation nodes only, where `@{<doc-id>}` or `@{<doc-id>/<anchor>}` expands the document or section body. A referenced upstream node needs no adopted output yet: the dependency is projected automatically, cascade runs execute upstream layers first, and preview shows pending upstream slots. A single-node run with a pending upstream reference stops with `upstream_output_pending`.
+Write references only as semantic `@{...}`. The compiler expands them and renders model-native markers automatically; see `protocol/mentions` for addresses and selectors. Image, video, and audio generation prompts never reference documents or document sections; write the needed script or storyboard content directly in `<prompt>`. Document references belong in text generation nodes only, where `@{<doc-id>}` or `@{<doc-id>/<anchor>}` expands the document or section body.
+
+A referenced upstream node needs no adopted output yet: the dependency is projected automatically, cascade runs execute upstream layers first, and preview shows pending upstream slots. A single-node run with a pending upstream reference stops with `upstream_output_pending`.
 
 Saving a generated result back to an entity is always an explicit user action (Save to entity); never add a delivery element or entity-writeback edge to a node.
 
@@ -66,19 +68,9 @@ Saving a generated result back to an entity is always an explicit user action (S
 </video-gen>
 ```
 
-```xml
-<video-gen id="title-card-01" name="Title card">
-  <params provider="openflow-local" model="title-card" duration="4" layout="center" />
-  <inputs>
-    <ref role="first-frame" target="shot01#last" />
-  </inputs>
-  <prompt>Twenty years earlier</prompt>
-</video-gen>
-```
+For title-card parameters and examples, see `video-prompting` reference `references/title-card.md`.
 
-Local title cards (`openflow-local` / `title-card`) are always available free of charge, use literal `<prompt>` text with no `@{...}` references (an empty prompt draws no text), and accept at most one `first-frame` background image. Their parameter keys keep schema-style underscores (`font_size`, `text_color`, `text_style`, `background_color`, `fade_in`, `fade_out`, `text_fade`), and `ratio` defaults to the project `creative_defaults.aspect_ratio` when unset (fallback `16:9`). See [video-prompting · Local title cards](../../video-prompting/SKILL.md#local-title-cards) for all parameter keys, defaults, and examples.
-
-For reference-sheet nodes, use `@{<entity>#desc}` (or `@{<entity>/<variant>#desc}`) in `<prompt>` instead of copying description text. For multi-segment chaining and the per-clip `first-frame` versus `reference-image` decision, read [long-video-chaining](../../long-video-chaining/SKILL.md).
+For reference-sheet nodes, use `@{<entity>#desc}` (or `@{<entity>/<variant>#desc}`) in `<prompt>` instead of copying description text. For multi-segment chaining and the per-clip `first-frame` versus `reference-image` decision, read `long-video-chaining`.
 
 ## Common errors
 

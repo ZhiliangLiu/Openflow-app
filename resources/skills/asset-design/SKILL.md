@@ -1,6 +1,6 @@
 ---
 name: asset-design
-description: 'Extract, define, and maintain reusable Library entities (character, location, prop, style, voice) under entities/**/*.xml and their canvas reference-sheet generation nodes in Openflow V3.'
+description: 'Extract, define, and maintain reusable Library entities (character, location, prop, style, voice) under entities/**/*.xml and their reference-sheet nodes, including recognizable character/location/prop/style design rules. Use for "create a character sheet", "design this character/location/prop", "add a costume or injury variant", "lock the project visual style", or "extract assets from the script".'
 metadata:
   version: "3.0.0"
   displayName: Asset design
@@ -15,15 +15,68 @@ Use when creating or updating global Library entities under `entities/**/*.xml` 
 
 ## Route the work
 
-Read `protocol/entity` before editing `entities/**/*.xml`, and `protocol/gen-node` and `protocol/mentions` before writing nodes. Run `semantic_query` first to avoid duplicate IDs or aliases, passing `canvas` when checking nodes in a production unit. Load the matching craft skill for the work (`character-design`, `environment-design`, `prop-design`, `visual-style`), `reference-analysis`/`reference-binding` for inspecting references and choosing roles, and `image-prompting` for prompt wording. Full production is owned by `workflow` (`references/methods/assetDesign.md`).
+Read `protocol/entity` before editing `entities/**/*.xml`, and `protocol/gen-node` and `protocol/mentions` before writing nodes. Run `semantic_query` first to avoid duplicate IDs or aliases, passing `canvas` when checking nodes in a production unit.
+
+Load `image-prompting` for prompt wording, `visual-review` for inspecting references, and `shot-craft` for camera or shot light decisions; full production is owned by `workflow` (`references/methods/assetDesign.md`).
 
 ## Rules
 
-- **Entity kinds:** `character` for recurring roles (not one-off background extras appearing in two or fewer shots), `location` for recurring spaces, `prop` for story-critical objects, `style` for project-wide art direction, `voice` for audio/TTS speaker profiles.
+- **Entity kinds:** `character` for recurring roles; single-episode characters with a face and role do not become Library entities—`>= 2` segments gets one reference image named with the episode number, otherwise describe in words. `location` for recurring spaces; `prop` for story-critical objects; `style` for project-wide art direction; `voice` for TTS/speaker profiles.
 - **Variants:** keep base appearance in `<variant id="default">`; create named variants for costume, age, damage or style subsets. Write each state as a delta from its most recent prior state, carrying forward still-valid changes; one state per image, each with a new name. Keep core identity traits fixed across variants.
-- **Sheets:** character turnaround (head close-up plus front, right-side 90° and back full-body views) or front portrait; location 3/4 wide empty establishing view; prop 2×2 sheet (front, right side 90°, back, material detail). Keep story text, numbers, signs and license plates exact; exclude watermarks and annotation labels. A sheet owns only identity, space or object — its backdrop, panel layout, neutral pose and studio light never carry into shots.
-- **Reference-sheet nodes:** in `<prompt>` reference the entity with `@{<entity>#desc}` or `@{<entity>/<variant>#desc}` instead of copying description text or using bare `@{<entity>}` (bare also binds the primary image). For a non-default variant that must preserve `default`, bind `<ref role="reference-image" target="<entity>/default#image" />` with an unbraced target. Never create image-generation nodes for `voice` entities.
-- **Inspection and media:** inspect existing reference images with `view_reference` before reusing or revising them; reuse a visible correctly mapped image before asking for a missing one, and never claim inspection from names or metadata or describe an unviewed target state as fact.
+- **Sheet layouts:** character turnaround (head close-up plus front, right-side 90° and back full-body views) or front portrait; location 3/4 wide empty establishing view; prop 2×2 sheet (front, right side 90°, back, material detail). See `workflow` reference `references/methods/formatRules/assets.md` for sheet formats.
+- **Sheet exclusions and ownership:** keep story text, numbers, signs and license plates exact; exclude watermarks, annotation labels and hands/holders, otherwise shots inherit flat studio light, grids, or neutral backdrops. A sheet owns only identity, space or object — its backdrop, panel layout, neutral pose and studio light never carry into shots.
+- **Reference-sheet nodes:** follow `protocol/gen-node` and `protocol/mentions`; in `<prompt>` reference the entity with the description selector instead of copying description text or using a bare reference (bare references also bind the primary image).
+- For a non-default variant that must preserve `default`, bind the `default` primary image as a `reference-image` input with an unbraced target. Never create image-generation nodes for `voice` entities.
+- **Inspection and media:** inspect existing reference images before reusing or revising them as `visual-review` describes, reusing a visible correctly mapped image before asking for a missing one; a filename or description never proves what an image shows, so never claim inspection from names or metadata or describe an unviewed target state as fact.
+
+## Design rules
+
+### Characters
+
+- **Identity anchors:** write observable, reusable design facts, not a biography. Keep identity recognizable across expressions, actions, angles and shot sizes through face structure, age presentation, skin/fur, hair base, build, proportions, silhouette and stable marks.
+- **State and variants:** state changes with story time (outfit, hair styling, wetness, dirt, wounds, carried items, active effects) and follows a plot event, not a rendering change. Record original state, trigger, new state and duration; change a variant from the previous state, not the master, and keep momentary expression or pose in shots.
+- **Face vocabulary:** replace vague praise with visible structure and choose a few recognition anchors that read at normal shot size; do not stack jewelry, scars and accessories. Keep stable asymmetry fixed and never mirror it in reverse shots. The reference image is the primary face source; a shot prompt needs only this frame's few anchors and state the image does not show.
+- **Recognition and public looks:** for look-alikes, give distinct visible who-is-who differences (silhouette, mass, clothing, standing position) so assets and prompts cannot swap them. A public identity's normal sheet draws the public look with at most one subtle hint; a revealed look is a separate variant, and glow, aura and trigger effects stay out of normal sheets.
+- **Face safety:** the face is a no-touch zone in retouching: do not reshape, beautify, smooth skin, slim the face, change age or relight.
+
+### Locations
+
+- **One master, then sub-areas:** fix one complete traversable spatial master first — boundaries, orientation, entries/exits, fixed structures, terrain and height changes — before framing. One asset image contains one location; if too wide for one readable image, declare a sub-area.
+- Sub-areas take only a bounded part of the master and inherit its structure, orientation and fixed furnishings, stating only local additions, occlusions and access; a new camera position or shot size never creates a new master.
+- **Landmarks and relations:** choose stable, distinguishable named anchors (distinct names for multiple doors and windows) and write relations from anchors, not free-floating left/right. Include at least one grabbable blocking anchor with place and height.
+- Keep landmarks consistent across shots and sub-areas; do not move furniture or doors for camera convenience. Record dimension anchors as known facts, proposed design targets, or body-scale relations, never as measurements guessed from an uncalibrated still.
+- **Place, sources and light:** specify materials, wear/use marks, color range and era/region cues; record where windows, doors, lamps, fireplaces and practical sources sit (and whether switchable), plus one coherent source direction for the master view.
+- A location reference owns architecture, materials, geography, landmarks and source positions — not shot camera angle, framing, cropping, action or final grade; shot light belongs to `shot-craft`. Keep inherent base colors separate from time-of-day casts: a night state changes lighting facts, not the wall's base color.
+- **Location sheet:** one wide 3/4 view with foreground/midground/background layers, clear architectural read, one light logic and real surface wear; exclude people, human shadows, story animals, actions, non-fixed plot props, labels, dimension lines and watermarks. If a usable location image exists, preserve its layout and materials rather than re-imagining the room.
+
+### Props
+
+- **Function and story facts:** design backward from use; state what the audience must recognize, what action the prop enables and what state change drives the scene. Check earlier character/location designs for the same object before inventing one; do not let art decide unrevealed content (the content of an unknown letter's text).
+- Preserve exact story text, numbers, logos, engraving and marks character for character; write blank surfaces rather than vague text, and keep numbers in the same notation as script and asset table.
+- **Construction and scale:** give overall size and approximate weight as known facts or proposed design targets, then the parts that make the action work: grip positions, openings, lids/hinges/latches, connections, edge thickness, capacity, rigid/flexible parts and text/label area.
+- Fix recurring dimensions affecting recognition or handling, name materials/craft compatible with era/place/operation, and mark proposed dimensions, weight or capacity as proposals, not script facts or readings from uncalibrated stills.
+- **Handling anchor:** name who holds what, where each finger/palm contacts, carried orientation, one/two-hand support, and where the weight rests before and after transfer.
+- Match grip to structure: fingers curl around or through an open loop while a palm supports a flat base; never force a whole hand through a small loop or solid body, and a heavy vessel needs a second hand or surface. One hand holds one thing unless a combined grip is shown.
+- For a shared prop, state both contacts and weight transfer: the receiver supports before the giver releases; after an obvious release, the next pose opens after release.
+- **Persistent details and states:** put wear where use happens, not evenly spread scratches; keep color, material, chips, repairs and missing parts as persistent identifiers across shots, and keep base surface color on the prop asset rather than shot light or grade.
+- Create variants only for story-changing states (intact/damaged, full/empty, open/closed, wet/dry, clean/soiled, repaired/lost), written from the previous state and carrying forward still-valid damage; one image per state, no overwriting. Momentary handling or pose is not a variant.
+- **Prop sheet:** use the 2×2 sheet (front, right side 90°, back, structure/material detail) or the confirmed project layout; keep identity, scale, material, color and state identical across views, and let the detail panel enlarge existing structure without inventing parts.
+- Use a neutral clean background and even product-style light; exclude hands, people, holders, story scene, labels, rulers and watermarks, otherwise shots inherit flat studio light, grids, or neutral backdrops.
+- The prop sheet owns shape, scale, material and state, not placement, holder or background/light; in the shot state real size (known/proposed), hand contact/orientation and relation to a body landmark or same-depth object.
+
+### Visual style
+
+- **Axis locking:** a word, image or reference is a pointer, not a style. Choose the axes — medium and craft, realism/stylization, shape and line, body proportions, palette system, material/texture rendering, finish/edge treatment, composition habits, period feel, tone, boundary/camera-language habits — and write one observable value per axis.
+- The style text must still make sense after the pointer is removed.
+- **Positive boundaries:** use one project language and state the desired look positively rather than listing what to avoid, because negatives pull unwanted concepts into every asset. Keep story characters, locations, props, dialogue, plot, in-shot camera moves and a shot's light setup out of style text.
+- Palette may be fixed as proportion plus real color names, and proportions are proposed design targets, not measurements read from uncalibrated stills.
+- **Style entity under `entities/`:** the full style-determination, confirmation and freezing procedure is owned by `workflow` reference `references/globalStyle.md`; use it for production sign-off. Use a user `@template` if supplied, otherwise `style/art-direction` via `read_template`.
+- Save the approved text under `entities/<style-id>.xml` per `protocol/entity`, one axis per line so images can select axes, and use a named variant for frequent subsets. Reference `@{<style-id>}` or `@{<style-id>/<variant>}`, never paste style paragraphs or scatter rules into notes.
+- Confirm authorization before computing a style confirmation image, revise text and regenerate that one image rather than rolling variants, and let the user adopt.
+- **Apply selectively:** choose relevant axes by image type using `workflow` reference `references/methods/formatRules/assets.md`; do not paste the whole block into a prop sheet needing no lighting axis.
+- Style decides enduring rendering and palette — not a shot's key light source, elevation, shadows, exposure priority, allowed highlights or time-of-day cast, which belong to `shot-craft` and the location's real sources.
+- A style reference owns texture, line, tone, grain and grading treatment, not identity, gear, blocking, action, optics or light direction. For night or unusual light, keep the style treatment and change lighting facts rather than restyling the film for one scene.
+- In shots preserve medium, line, proportions, palette relationships, material response and finish, changing only framing, action, light and scene color ratios. If something drifts, fill an empty axis or remove a contradictory value instead of adding synonyms; fix identity or blocking at its own layer.
 
 ## Default Templates
 
@@ -41,6 +94,6 @@ Confirm compute-consuming image batches with the user before generating. Node cr
   <inputs>
     <ref role="reference-image" target="alice/default#image" />
   </inputs>
-  <prompt>@{alice/winter#desc} Horizontal character reference sheet: head close-up, front full body, right-side 90° full body and back full body of the same woman; consistent face, build and winter clothing; hands empty; neutral grey background.</prompt>
+  <prompt>@{alice/winter#desc} Horizontal character reference sheet: head close-up, front full body, right-side 90° full body and back full body of the same woman; consistent face, build and winter clothing; hands empty; neutral gray background.</prompt>
 </image-gen>
 ```

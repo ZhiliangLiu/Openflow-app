@@ -9,7 +9,7 @@ metadata:
 
 # Document Protocol (`docs/**/*.md`)
 
-Documents are global Library objects under `docs/`, visible from every canvas. A document holds no generation recipes or model parameters; write executable recipes as generation nodes under [protocol/gen-node](../gen-node/SKILL.md).
+Documents are global Library objects under `docs/`, visible from every canvas. A document holds no generation recipes or model parameters; write executable recipes as generation nodes under `protocol/gen-node`.
 
 ## Front matter
 
@@ -29,7 +29,8 @@ Unknown keys, duplicate keys, YAML tags or anchors, YAML alias references, and m
 - A heading is addressable only when it ends with an explicit ` {#<id>}` anchor, for example `## Opening {#s01}`; `@{<doc-id>/<anchor>}` targets that section and `@{<doc-id>}` targets the document root, valid only in text generation node prompts and documents. A heading without an anchor cannot be referenced. Keep referenced anchors stable.
 - A section starts at its heading and ends at the next heading of the same or higher level or the end of the file; nested sections can each be addressed. The visible heading text before the anchor is the section name.
 - Phrases that look like references inside fenced code, indented code, inline code, HTML, and link destinations are not references. Write a literal `@{` in Markdown as `\@{`.
-- References follow [protocol/mentions](../mentions/SKILL.md). Text generation nodes may reference documents and sections with `@{<doc-id>}` or `@{<doc-id>/<anchor>}`; image, video, and audio generation prompts never reference documents or document sections. A reference from a document to a generation node is diagnosed as `project_model.ref.scope_violation` (or `project_model.ref.root_missing` after the node moves); fix it by removing the document reference.
+- References follow `protocol/mentions`. Text generation nodes may reference documents and sections with `@{<doc-id>}` or `@{<doc-id>/<anchor>}`; image, video, and audio generation prompts never reference documents or document sections.
+- A reference from a document to a generation node is diagnosed as `project_model.ref.scope_violation` (or `project_model.ref.root_missing` after the node moves); fix it by removing the document reference.
 
 ## Minimal example
 
