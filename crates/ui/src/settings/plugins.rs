@@ -7,11 +7,11 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Disableable as _, Icon};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{AnyWindowHandle, AppContext as _, *};
 use rust_i18n::t;
-use theme::{AppTheme, TypographyRole};
+use theme::{AppTheme, Category, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
 use crate::design::{
@@ -603,7 +603,8 @@ impl PluginsSettingsPage {
         if let Some(alert) = self.availability_alert(cx) {
             return alert;
         }
-        let plugins = self.app_state.read(cx).plugins().to_vec();
+        let mut plugins = self.app_state.read(cx).plugins().to_vec();
+        plugin_ui::sort_installed_plugins(&mut plugins);
         let count = plugins.len();
         let count_label = if count == 1 {
             t!("plugins.count_one", count = count)
@@ -711,12 +712,7 @@ impl PluginsSettingsPage {
         let theme = cx.global::<AppTheme>().clone();
         let plugin_id = summary.plugin().clone();
         let name = SharedString::from(summary.name().to_owned());
-        let description = t!(
-            "plugins.card.meta",
-            id = summary.plugin().as_str(),
-            version = summary.version().to_string()
-        )
-        .into_owned();
+        let description = plugin_ui::plugin_summary_description(summary);
         let focus = self.row_focus.get(&plugin_id);
         let configure_focus = focus.map(|focus| focus.configure.clone());
         let menu_focus = focus.map(|focus| focus.menu.clone());
@@ -823,14 +819,16 @@ impl PluginsSettingsPage {
         });
         let mut control = h_flex()
             .items_center()
+            .justify_end()
             .flex_wrap()
-            .gap(theme.style.space.control_gap);
+            .gap(theme.style.space.control_gap)
+            .child(plugin_ui::plugin_state_badge(summary));
         if let Some(configure) = configure {
             control = control.child(configure);
         }
         control = control.child(switch).child(menu);
         SettingRow::new(name)
-            .description(SharedString::from(description))
+            .description(description)
             .divider(divider)
             .control(control)
             .into_any_element()
@@ -844,12 +842,7 @@ impl PluginsSettingsPage {
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
-        let meta = t!(
-            "plugins.card.meta",
-            id = summary.plugin().as_str(),
-            version = summary.version().to_string()
-        )
-        .into_owned();
+        let meta = plugin_ui::plugin_summary_meta(summary);
         let mut body = v_flex()
             .w_full()
             .min_w_0()
@@ -861,12 +854,35 @@ impl PluginsSettingsPage {
                     .items_center()
                     .gap(theme.style.space.control_gap)
                     .child(
-                        typography(div(), TypographyRole::Caption, size, cx)
-                            .text_color(theme.colors.text.muted)
-                            .child(SharedString::from(meta)),
+                        Icon::new(concept(Concept::Plugins))
+                            .small()
+                            .flex_shrink_0()
+                            .text_color(theme.category(Category::Tool)),
+                    )
+                    .child(
+                        typography(
+                            div().flex_1().min_w_0().whitespace_normal(),
+                            TypographyRole::Caption,
+                            size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.muted)
+                        .child(meta),
                     )
                     .child(plugin_ui::plugin_state_badge(summary)),
             );
+        if let Some(hint) = plugin_ui::plugin_faulted_hint(summary) {
+            body = body.child(
+                typography(
+                    div().w_full().min_w_0().whitespace_normal(),
+                    TypographyRole::Caption,
+                    size,
+                    cx,
+                )
+                .text_color(theme.colors.status.danger)
+                .child(hint),
+            );
+        }
         if self.pending.is_some() {
             body = body.child(
                 h_flex()

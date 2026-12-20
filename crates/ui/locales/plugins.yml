@@ -35,6 +35,9 @@ plugins.empty.description:
 plugins.card.meta:
   en: '%{id} · %{version}'
   zh-CN: '%{id} · %{version}'
+plugins.card.meta_faulted:
+  en: '%{id} · %{version} · %{hint}'
+  zh-CN: '%{id} · %{version} · %{hint}'
 plugins.card.configure:
   en: 'Configure…'
   zh-CN: '配置…'
@@ -116,6 +119,9 @@ plugins.permission.source:
 plugins.permission.id:
   en: 'Plugin ID'
   zh-CN: '插件 ID'
+plugins.permission.version:
+  en: 'Version'
+  zh-CN: '版本'
 plugins.permission.digest:
   en: 'SHA-256'
   zh-CN: 'SHA-256'
@@ -197,9 +203,15 @@ plugins.action.title:
 plugins.action.body:
   en: '%{plugin} will read this node and send its content to these addresses:'
   zh-CN: '%{plugin} 将读取此节点并将内容发送至以下地址：'
+plugins.action.plugin:
+  en: 'Plugin'
+  zh-CN: '插件'
 plugins.action.node:
   en: 'Node'
   zh-CN: '节点'
+plugins.action.destinations:
+  en: 'Destinations'
+  zh-CN: '目标地址'
 plugins.action.confirm:
   en: 'Run action'
   zh-CN: '运行操作'
