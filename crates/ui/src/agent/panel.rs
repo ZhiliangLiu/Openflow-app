@@ -5814,7 +5814,7 @@ impl AgentPanel {
             .w_full()
             .min_w_0()
             .gap(theme.style.space.field_detail_gap)
-            .when(overflowing, |content| content.pr(scrollbar_gutter))
+            .pr(scrollbar_gutter)
             .when_some(intro, |content, intro| content.child(intro))
             .child(fields_section)
             .when_some(hint_caption, |content, hint| content.child(hint))
@@ -5899,12 +5899,36 @@ impl AgentPanel {
             .min_w_0()
             .min_h_0()
             .flex_1()
-            .px(theme.style.space.control_gap)
             .py(theme.style.space.field_detail_gap)
             .gap(theme.style.space.field_detail_gap)
-            .child(body)
-            .when_some(error_caption, |card, error| card.child(error))
-            .child(footer);
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex_1()
+                    .pl(theme.style.space.control_gap)
+                    .pr((theme.style.space.control_gap - scrollbar_gutter).max(Pixels::ZERO))
+                    .child(body),
+            )
+            .when_some(error_caption, |card, error| {
+                card.child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .flex_shrink_0()
+                        .px(theme.style.space.control_gap)
+                        .child(error),
+                )
+            })
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .px(theme.style.space.control_gap)
+                    .child(footer),
+            );
         let surface = Surface::new()
             .variant(SurfaceVariant::Raised)
             .flex_shrink_0()
@@ -11522,7 +11546,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn question_card_keeps_first_option_clear_of_pinned_actions_and_reserves_its_scrollbar_gutter_only_when_overflowing(
+    fn question_card_keeps_first_option_clear_of_pinned_actions_with_a_stable_scrollbar_gutter(
         cx: &mut TestAppContext,
     ) {
         let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
@@ -11597,6 +11621,11 @@ mod tests {
             primary.top() >= viewport.bottom(),
             "the pinned action row stays below the scroll viewport: {primary:?} vs {viewport:?}"
         );
+        assert!(
+            (option.right() - (viewport.right() - gutter)).abs() <= px(0.5),
+            "the reserved gutter sits beside the first option: {option:?} inside {viewport:?}"
+        );
+        let overflowing_option_width = option.size.width;
 
         window.simulate_resize(size(px(312.), px(1600.)));
         settle(window);
@@ -11617,11 +11646,15 @@ mod tests {
         });
         assert!(
             max_offset.y == px(0.),
-            "a fitting question body hides its scrollbar"
+            "a fitting question body needs no scrolling"
         );
         assert!(
-            (option.right() - viewport.right()).abs() <= px(0.5),
-            "the gutter is only reserved when the question body overflows: {option:?} inside {viewport:?}"
+            (option.size.width - overflowing_option_width).abs() <= px(0.5),
+            "the content width stays stable between overflowing and fitting bodies: {option:?} vs {overflowing_option_width:?}"
+        );
+        assert!(
+            (option.right() - (viewport.right() - gutter)).abs() <= px(0.5),
+            "the scrollbar gutter stays reserved beside the fitting content: {option:?} inside {viewport:?}"
         );
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
