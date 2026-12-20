@@ -8226,7 +8226,11 @@ fn card_content(
         );
     let plain_media = card.card_type() == SemanticCardType::Media;
     let audio_media = plain_media && card.media_kind() == Some(MediaNodeKind::Audio);
-    let thumbnail_aspect = if audio_media {
+    let generating_audio =
+        generating && card.generation() == Some(SemanticGenerationCategory::Audio);
+    let thumbnail_aspect = if generating && card.generation().is_some() {
+        None
+    } else if audio_media {
         Some(AUDIO_MEDIA_ASPECT)
     } else {
         thumbnail_aspect
@@ -8247,7 +8251,7 @@ fn card_content(
         meta: !plain_media && card.address().is_some(),
         status: card_status_present(card, generating),
         thumbnail_aspect,
-        compact_strip: audio_media,
+        compact_strip: audio_media || generating_audio,
     }
 }
 
@@ -8342,8 +8346,10 @@ fn card_type_label(card: &SemanticCard) -> SharedString {
 fn card_status_color(tone: StatusTone, theme: &AppTheme) -> Hsla {
     match tone {
         StatusTone::Neutral => theme.colors.text.secondary,
-        StatusTone::Info | StatusTone::Success | StatusTone::Warning | StatusTone::Danger
-        | StatusTone::Running => tone.color(theme),
+        StatusTone::Running => theme.colors.accent.text,
+        StatusTone::Info | StatusTone::Success | StatusTone::Warning | StatusTone::Danger => {
+            tone.color(theme)
+        }
     }
 }
 
@@ -8518,6 +8524,7 @@ fn card_title_row(
     metrics: &CardMetrics,
     color: Hsla,
     status_tone: Option<StatusTone>,
+    status_label: Option<&SharedString>,
     panel: &WeakEntity<SemanticCanvasPanel>,
     rename_input: Option<&Entity<InputState>>,
     cx: &App,
@@ -8580,13 +8587,27 @@ fn card_title_row(
                 .text_color(color),
         )
         .when_some(status_tone, |icon, tone| {
-            icon.child(
-                div()
-                    .absolute()
-                    .right(px(-metrics.em * 0.12))
-                    .bottom(px(-metrics.em * 0.12))
-                    .child(card_status_dot(tone, metrics, cx.global::<AppTheme>())),
-            )
+            let dot = card_status_dot(tone, metrics, cx.global::<AppTheme>());
+            let marker = div()
+                .absolute()
+                .right(px(-metrics.em * 0.12))
+                .bottom(px(-metrics.em * 0.12));
+            let marker = match status_label {
+                Some(label) => {
+                    let tooltip_label = label.clone();
+                    marker
+                        .id(semantic_card_element_id("semantic-card-title-status", card.id()))
+                        .role(Role::Status)
+                        .aria_label(label.clone())
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(tooltip_label.clone()).build(window, cx)
+                        })
+                        .child(dot)
+                        .into_any_element()
+                }
+                None => marker.child(dot).into_any_element(),
+            };
+            icon.child(marker)
         });
     h_flex()
         .w_full()
@@ -9035,6 +9056,16 @@ fn semantic_card_element(
     let title = card.title().clone();
     let status_display = card_status_display(card, active_generation);
     let status_tone = status_display.as_ref().map(|(tone, _)| *tone);
+    let status_text_shown = status_display.is_some()
+        && matches!(plan.tier, CardTier::Compact | CardTier::Full)
+        && plan
+            .rows
+            .iter()
+            .any(|row| row.kind == CardRowKind::Meta);
+    let status_dot_label = status_display
+        .as_ref()
+        .map(|(_, label)| label)
+        .filter(|_| !status_text_shown);
     let mut thumbnail = thumbnail;
     let mut body = v_flex().w_full().min_w_0().gap(px(metrics.gap));
     match plan.tier {
@@ -9046,6 +9077,7 @@ fn semantic_card_element(
                     metrics,
                     color,
                     status_tone,
+                    status_dot_label,
                     &panel,
                     Some(input),
                     cx,
@@ -9114,6 +9146,7 @@ fn semantic_card_element(
                     metrics,
                     color,
                     status_tone,
+                    status_dot_label,
                     &panel,
                     rename_input,
                     cx,
@@ -9129,6 +9162,7 @@ fn semantic_card_element(
                         metrics,
                         color,
                         status_tone,
+                        status_dot_label,
                         &panel,
                         rename_input,
                         cx,
@@ -9263,6 +9297,7 @@ fn semantic_card_element(
                             metrics,
                             cx,
                         )
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.colors.text.primary)
                         .tooltip(move |window, cx| {
                             Tooltip::new(overlay_tooltip.clone()).build(window, cx)
@@ -9272,12 +9307,15 @@ fn semantic_card_element(
             )
         })
         .when_some(
-            status_tone.filter(|_| {
+            status_display.as_ref().filter(|_| {
                 !plain_media
                     && (plan.tier == CardTier::Glyph
                         || (plan.tier == CardTier::Minimal && plan.title_overlay))
             }),
-            |card_element, tone| {
+            |card_element, display| {
+                let tone = display.0;
+                let label = display.1.clone();
+                let tooltip_label = label.clone();
                 card_element.child(
                     div()
                         .id(semantic_card_element_id(
@@ -9285,6 +9323,11 @@ fn semantic_card_element(
                             card.id(),
                         ))
                         .test_support()
+                        .role(Role::Status)
+                        .aria_label(label)
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(tooltip_label.clone()).build(window, cx)
+                        })
                         .absolute()
                         .top_0()
                         .left_0()
@@ -10416,7 +10459,7 @@ mod tests {
     }
 
     #[test]
-    fn generation_status_labels_cover_missing_locked_and_active_states() {
+    fn generation_status_labels_cover_missing_invalid_locked_and_active_states() {
         let mut card = reference_card(Some(SemanticGenerationCategory::Image), None);
         card.status = SemanticCardStatus::Missing;
         let content = card_content(&card, false, None);
@@ -10431,7 +10474,30 @@ mod tests {
         card.status = SemanticCardStatus::Ready;
         assert!(!card_content(&card, false, None).status);
         assert!(card_status_display(&card, None).is_none());
+        card.status = SemanticCardStatus::Neutral;
+        assert!(!card_content(&card, false, None).status);
+        assert!(card_status_display(&card, None).is_none());
+        card.status = SemanticCardStatus::Invalid;
+        assert!(card_content(&card, false, None).status);
+        let (tone, label) = card_status_display(&card, None).expect("invalid status");
+        assert_eq!(tone, StatusTone::Danger);
+        assert_eq!(
+            label.to_string(),
+            t!("canvas.semantic.status.invalid").to_string()
+        );
+        card.status = SemanticCardStatus::Missing;
         card.locked = true;
+        let (tone, label) = card_status_display(&card, None).expect("locked missing status");
+        assert_eq!(tone, StatusTone::Neutral);
+        assert_eq!(
+            label.to_string(),
+            format!(
+                "{} · {}",
+                t!("canvas.semantic.status.missing"),
+                t!("canvas.semantic.status.locked")
+            )
+        );
+        card.status = SemanticCardStatus::Ready;
         assert!(card_content(&card, false, None).status);
         let (tone, label) = card_status_display(&card, None).expect("locked status");
         assert_eq!(tone, StatusTone::Neutral);
@@ -10448,6 +10514,21 @@ mod tests {
         let (tone, label) = card_status_display(&card, Some(&active)).expect("active status");
         assert_eq!(tone, StatusTone::Running);
         assert_eq!(label, active.indicator_text());
+    }
+
+    #[test]
+    fn generation_placeholders_keep_category_aspects_and_ready_results_keep_their_own() {
+        let audio = reference_card(Some(SemanticGenerationCategory::Audio), None);
+        assert!(!card_content(&audio, false, None).compact_strip);
+        let active_audio = card_content(&audio, true, None);
+        assert!(active_audio.compact_strip);
+        assert_eq!(active_audio.thumbnail_aspect, None);
+        let image = reference_card(Some(SemanticGenerationCategory::Image), None);
+        let active_image = card_content(&image, true, Some(0.75));
+        assert_eq!(active_image.thumbnail_aspect, None);
+        assert!(!active_image.compact_strip);
+        let ready_image = card_content(&image, false, Some(0.75));
+        assert_eq!(ready_image.thumbnail_aspect, Some(0.75));
     }
 
     #[test]

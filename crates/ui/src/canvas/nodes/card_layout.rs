@@ -457,10 +457,13 @@ mod tests {
         let (video_aspect, video_height) = height_for(None, false);
         let (audio_aspect, audio_height) =
             height_for(Some(super::AUDIO_MEDIA_ASPECT), true);
+        let (audio_default_aspect, audio_default_height) = height_for(None, true);
         assert!((video_aspect - 16.0 / 9.0).abs() < 0.001);
         assert!((audio_aspect - super::AUDIO_MEDIA_ASPECT).abs() < 0.001);
+        assert!((audio_default_aspect - super::AUDIO_MEDIA_ASPECT).abs() < 0.001);
         assert!((video_height - width * 9.0 / 16.0).abs() < 0.001);
         assert!((audio_height - width / super::AUDIO_MEDIA_ASPECT).abs() < 0.001);
+        assert!((audio_default_height - width / super::AUDIO_MEDIA_ASPECT).abs() < 0.001);
         assert!(audio_height < video_height);
         let (clamped_image, _) = height_for(Some(4.0), false);
         assert!((clamped_image - 16.0 / 9.0).abs() < 0.001);
