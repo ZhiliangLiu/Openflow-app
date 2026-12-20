@@ -1183,7 +1183,7 @@ fn render_row(
                         .when_some(stage, |row, stage| {
                             row.child(
                                 typography(div().truncate(), TypographyRole::Caption, size, cx)
-                                    .flex_shrink_0()
+                                    .min_w_0()
                                     .text_color(colors.text.secondary)
                                     .child(format!("{SOURCE_SEPARATOR}{stage}")),
                             )
@@ -1436,6 +1436,14 @@ fn task_display_title(name: &str, task_type: TaskType, source: &TaskSource) -> S
     }
 }
 
+fn active_stage_label(state: &TaskState, progress: Option<&TaskProgress>) -> Option<String> {
+    if !is_active(state) {
+        return None;
+    }
+    let stage = localize_stage(progress?.stage()?);
+    (!stage.is_empty()).then_some(stage)
+}
+
 pub(crate) fn task_identity_title(task: &TaskSnapshot) -> String {
     if generation_task_action(task.state(), task.task_type())
         && let Some(title) = task_generation_title(task)
@@ -1447,11 +1455,7 @@ pub(crate) fn task_identity_title(task: &TaskSnapshot) -> String {
     if title != type_label {
         return title;
     }
-    if let Some(stage) = task
-        .progress()
-        .and_then(|progress| progress.stage())
-        .map(localize_stage)
-        && !stage.is_empty()
+    if let Some(stage) = active_stage_label(task.state(), task.progress())
         && stage != title
     {
         return format!("{title}{SOURCE_SEPARATOR}{stage}");
@@ -1464,8 +1468,8 @@ pub(crate) fn task_phase_label(
     identity: &str,
     state_label: &str,
 ) -> Option<String> {
-    let stage = localize_stage(task.progress()?.stage()?);
-    if stage.is_empty() || stage == state_label {
+    let stage = active_stage_label(task.state(), task.progress())?;
+    if stage == state_label {
         return None;
     }
     let identity_parts = identity.split(SOURCE_SEPARATOR).collect::<Vec<_>>();
@@ -1593,12 +1597,13 @@ fn finished_within_retention(finished: Instant, now: Instant) -> bool {
 mod tests {
     use super::{
         FINISHED_TASK_RETENTION, SOURCE_SEPARATOR, TaskCenterPopover, TaskFollowUp, TaskGroup,
-        finished_within_retention, generation_task_action, group_tasks, is_active, is_clearable,
-        needs_attention, popover_max_height, popover_width, result_is_openable, resume_available,
-        source_detail_label, task_display_title, task_elapsed_label, task_failure_reason,
-        task_follow_up, task_generation_title, task_group, task_identity_title, task_phase_label,
-        task_progress_percent, task_result_unknown_accepted, task_result_unknown_detail,
-        task_source_label, task_state_label, task_type_icon, task_type_label,
+        active_stage_label, finished_within_retention, generation_task_action, group_tasks,
+        is_active, is_clearable, needs_attention, popover_max_height, popover_width,
+        result_is_openable, resume_available, source_detail_label, task_display_title,
+        task_elapsed_label, task_failure_reason, task_follow_up, task_generation_title, task_group,
+        task_identity_title, task_phase_label, task_progress_percent, task_result_unknown_accepted,
+        task_result_unknown_detail, task_source_label, task_state_label, task_type_icon,
+        task_type_label, task_type_label_for_name,
     };
     use app::test_support::TestAppHarness;
     use app::{
@@ -1741,6 +1746,34 @@ mod tests {
             task_display_title("", TaskType::ProviderSetup, &TaskSource::default()),
             type_label
         );
+        assert_eq!(
+            task_type_label_for_name("Semantic run", TaskType::Other),
+            rust_i18n::t!("tasks.type.canvas_run").into_owned()
+        );
+        assert_eq!(
+            task_display_title("Semantic run", TaskType::Other, &source),
+            format!(
+                "{}{SOURCE_SEPARATOR}Launch",
+                rust_i18n::t!("tasks.type.canvas_run")
+            )
+        );
+    }
+
+    #[test]
+    fn stage_labels_belong_to_active_tasks_only() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let progress = TaskProgress::new(TaskId::new())
+            .with_stage(app::StageCode::from_static("providers.downloading"));
+        assert!(active_stage_label(&TaskState::Queued, Some(&progress)).is_some());
+        assert!(active_stage_label(&TaskState::Running, Some(&progress)).is_some());
+        assert_eq!(
+            active_stage_label(&TaskState::Succeeded, Some(&progress)),
+            None
+        );
+        let failed = TaskState::Failed(AppError::new(ErrorCode::from_static(
+            "providers.task_failed",
+        )));
+        assert_eq!(active_stage_label(&failed, Some(&progress)), None);
     }
 
     #[test]
