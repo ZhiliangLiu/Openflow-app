@@ -264,7 +264,7 @@ Typical uses:
 
 ## Run Bar and Candidate Takes
 
-The **Generation run** bar coordinates layered planning, pricing, execution, and take selection for multi-node runs across upstream and downstream dependencies. The bar stays hidden while idle so the bottom-left of the canvas remains clear; click `Run selected` in the top bar when at least one generation node is selected, or `Run all` when no generation node is selected, to open it with a plan for those targets (every generation node on the current canvas for `Run all`). In the compact layout the top-bar action shows `Run` and its tooltip names the scope. Generating a single node from the Inspector does not open this bar.
+The **Generation run** bar coordinates layered planning, pricing, execution, and take selection for multi-node runs across upstream and downstream dependencies. The bar stays hidden while idle so the bottom-left of the canvas remains clear; click `Run selected` in the top bar when at least one generation node is selected, or `Run all` when no generation node is selected, to open it with a plan for those targets (every generation node on the current canvas for `Run all`). In every layout the top-bar action names the scope in its visible label. Generating a single node from the Inspector does not open this bar.
 
 ![Generation Recipe, Run Bar, and Candidate Takes](../assets/screenshots/en/semantic-generation.png)
 

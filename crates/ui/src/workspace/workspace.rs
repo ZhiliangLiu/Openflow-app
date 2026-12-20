@@ -3746,6 +3746,7 @@ impl WorkspaceShell {
                 .variant(TabsVariant::Solid)
                 .menu(true)
                 .menu_label(t!("workspace.tabs.more"))
+                .menu_icon(concept(Concept::Collapse))
                 .max_width(px(232.))
                 .selected_index(self.tabs.active_index())
                 .min_h(layout.workspace_tab_strip_height)
@@ -5038,28 +5039,17 @@ fn resolve_run_scope(
     }
 }
 
-fn run_action_keys(
-    scope: WorkspaceRunScope,
-    compact: bool,
-) -> (&'static str, &'static str) {
-    match (scope, compact) {
-        (WorkspaceRunScope::Selected, false) => (
+fn run_action_keys(scope: WorkspaceRunScope) -> (&'static str, &'static str) {
+    match scope {
+        WorkspaceRunScope::Selected => (
             "workspace.titlebar.run_selected",
             "workspace.titlebar.run_selected_tooltip",
         ),
-        (WorkspaceRunScope::Selected, true) => (
-            "workspace.titlebar.run",
-            "workspace.titlebar.run_selected_tooltip",
-        ),
-        (WorkspaceRunScope::All, false) => (
+        WorkspaceRunScope::All => (
             "workspace.titlebar.run_all",
             "workspace.titlebar.run_all_tooltip",
         ),
-        (WorkspaceRunScope::All, true) => (
-            "workspace.titlebar.run",
-            "workspace.titlebar.run_all_tooltip",
-        ),
-        (WorkspaceRunScope::None, _) => (
+        WorkspaceRunScope::None => (
             "workspace.titlebar.run",
             "workspace.titlebar.run_empty_tooltip",
         ),
@@ -5068,12 +5058,11 @@ fn run_action_keys(
 
 fn run_action_copy(
     scope: WorkspaceRunScope,
-    compact: bool,
     show_search: bool,
     canvas_mode: bool,
     canvas_available: bool,
 ) -> (&'static str, &'static str) {
-    let (label_key, tooltip_key) = run_action_keys(scope, compact);
+    let (label_key, tooltip_key) = run_action_keys(scope);
     let tooltip_key = if show_search {
         "workspace.titlebar.run_search_open"
     } else if !canvas_mode || !canvas_available {
@@ -5082,6 +5071,30 @@ fn run_action_copy(
         tooltip_key
     };
     (label_key, tooltip_key)
+}
+
+fn run_scope_label(label: SharedString, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    let labels = [
+        run_action_keys(WorkspaceRunScope::None).0,
+        run_action_keys(WorkspaceRunScope::All).0,
+        run_action_keys(WorkspaceRunScope::Selected).0,
+    ];
+    let reserve = labels.map(|key| SharedString::from(t!(key).into_owned()));
+    typography(
+        div().flex().flex_col().items_center().whitespace_nowrap(),
+        TypographyRole::Button,
+        size,
+        cx,
+    )
+    .children(
+        reserve
+            .into_iter()
+            .map(|text| div().h_0().invisible().child(text)),
+    )
+    .child(label)
+    .into_any_element()
 }
 
 fn run_workspace_action(
@@ -5421,7 +5434,6 @@ impl Render for WorkspaceShell {
         let run_scope = self.run_scope(cx);
         let (run_label_key, run_tooltip_key) = run_action_copy(
             run_scope,
-            compact,
             self.show_search,
             self.mode == CenterMode::Canvas,
             self.semantic_canvas.is_some(),
@@ -5445,7 +5457,7 @@ impl Render for WorkspaceShell {
             )
             .when(!drawer_primary, |button| button.primary())
             .icon(concept(Concept::Run))
-            .label(run_label)
+            .child(run_scope_label(run_label, cx))
             .tooltip(run_tooltip.clone())
             .accessibility_label(run_tooltip)
             .on_click(cx.listener(|this, _, _, cx| this.run_canvas(cx)))
@@ -5635,6 +5647,21 @@ impl Render for WorkspaceShell {
                 cx,
             )
             + theme.style.layout.workspace_tab_strip_gap;
+        let tab_label_reserve = scaled(
+            theme
+                .style
+                .typography(TypographyRole::Button, theme.style.default_size)
+                .size
+                * 4.,
+            cx,
+        );
+        let tab_strip_min_width = tab_menu_min_width
+            + scaled(theme.style.size_metrics(ControlSize::Small).button_height, cx)
+            + scaled(theme.style.size_metrics(theme.style.default_size).icon, cx)
+            + theme.style.space.field_gap * 2.
+            + theme.style.space.control_gap * 2.
+            + theme.style.space.field_detail_gap
+            + tab_label_reserve;
         let title_bar = h_flex()
             .h(theme.style.layout.workspace_top_bar_height)
             .flex_shrink_0()
@@ -5682,7 +5709,7 @@ impl Render for WorkspaceShell {
             .child(
                 h_flex()
                     .flex_1()
-                    .min_w(tab_menu_min_width)
+                    .min_w(tab_strip_min_width)
                     .h_full()
                     .items_start()
                     .overflow_hidden()
@@ -6285,40 +6312,26 @@ mod tests {
     }
 
     #[test]
-    fn run_action_copy_names_the_true_scope_with_a_compact_fallback() {
+    fn run_action_copy_names_the_true_scope_in_every_layout() {
         assert_eq!(
-            run_action_keys(WorkspaceRunScope::Selected, false),
+            run_action_keys(WorkspaceRunScope::Selected),
             (
                 "workspace.titlebar.run_selected",
                 "workspace.titlebar.run_selected_tooltip"
             )
         );
         assert_eq!(
-            run_action_keys(WorkspaceRunScope::All, false),
+            run_action_keys(WorkspaceRunScope::All),
             (
                 "workspace.titlebar.run_all",
                 "workspace.titlebar.run_all_tooltip"
             )
         );
         assert_eq!(
-            run_action_keys(WorkspaceRunScope::None, false),
+            run_action_keys(WorkspaceRunScope::None),
             (
                 "workspace.titlebar.run",
                 "workspace.titlebar.run_empty_tooltip"
-            )
-        );
-        assert_eq!(
-            run_action_keys(WorkspaceRunScope::Selected, true),
-            (
-                "workspace.titlebar.run",
-                "workspace.titlebar.run_selected_tooltip"
-            )
-        );
-        assert_eq!(
-            run_action_keys(WorkspaceRunScope::All, true),
-            (
-                "workspace.titlebar.run",
-                "workspace.titlebar.run_all_tooltip"
             )
         );
     }
@@ -6326,42 +6339,35 @@ mod tests {
     #[test]
     fn run_action_copy_explains_unavailable_states_before_scope() {
         assert_eq!(
-            run_action_copy(WorkspaceRunScope::Selected, false, true, true, true),
+            run_action_copy(WorkspaceRunScope::Selected, true, true, true),
             (
                 "workspace.titlebar.run_selected",
                 "workspace.titlebar.run_search_open"
             )
         );
         assert_eq!(
-            run_action_copy(WorkspaceRunScope::All, false, false, false, true),
+            run_action_copy(WorkspaceRunScope::All, false, false, true),
             (
                 "workspace.titlebar.run_all",
                 "workspace.titlebar.run_requires_canvas"
             )
         );
         assert_eq!(
-            run_action_copy(WorkspaceRunScope::All, true, false, false, true),
+            run_action_copy(WorkspaceRunScope::None, false, true, false),
             (
                 "workspace.titlebar.run",
                 "workspace.titlebar.run_requires_canvas"
             )
         );
         assert_eq!(
-            run_action_copy(WorkspaceRunScope::None, false, false, true, false),
+            run_action_copy(WorkspaceRunScope::Selected, false, true, true),
             (
-                "workspace.titlebar.run",
-                "workspace.titlebar.run_requires_canvas"
-            )
-        );
-        assert_eq!(
-            run_action_copy(WorkspaceRunScope::Selected, true, false, true, true),
-            (
-                "workspace.titlebar.run",
+                "workspace.titlebar.run_selected",
                 "workspace.titlebar.run_selected_tooltip"
             )
         );
         assert_eq!(
-            run_action_copy(WorkspaceRunScope::All, false, false, true, true),
+            run_action_copy(WorkspaceRunScope::All, false, true, true),
             (
                 "workspace.titlebar.run_all",
                 "workspace.titlebar.run_all_tooltip"
@@ -6372,11 +6378,13 @@ mod tests {
     #[test]
     fn workspace_header_reserves_tab_overflow_and_refreshes_run_chrome() {
         let source = include_str!("workspace.rs");
-        assert!(source.contains(".min_w(tab_menu_min_width)"));
+        assert!(source.contains(".min_w(tab_strip_min_width)"));
         assert!(source.contains(".flex_shrink(1.)"));
         assert!(source.contains("this.sync_run_chrome(cx);"));
         assert!(source.contains("self.observed_run_chrome = None;"));
         assert!(source.contains("let tab_menu_min_width ="));
+        assert!(source.contains("let tab_label_reserve ="));
+        assert!(source.contains("let tab_strip_min_width ="));
     }
 
     #[test]
@@ -6543,6 +6551,7 @@ mod tests {
         assert!(source.contains(".menu(true)"));
         let menu_label = concat!(".menu_label(t!(\"workspace.tabs.", "more\"))");
         assert!(source.contains(menu_label));
+        assert!(source.contains(".menu_icon(concept(Concept::Collapse))"));
         let tab_item = concat!("TabItem::new(SharedString::from(", "label))");
         assert!(source.contains(tab_item));
         let icon = concat!(".icon(Icon::new(", "icon))");
@@ -6565,6 +6574,7 @@ mod tests {
     fn workspace_run_button_announces_scope_in_tooltip_and_accessibility_label() {
         let source = include_str!("workspace.rs");
         assert!(source.contains(".accessibility_label(run_tooltip)"));
+        assert!(source.contains(".child(run_scope_label(run_label, cx))"));
         assert!(source.contains("\"workspace.titlebar.run_selected\""));
         assert!(source.contains("\"workspace.titlebar.run_all\""));
         assert!(source.contains("\"workspace.titlebar.run_empty_tooltip\""));
