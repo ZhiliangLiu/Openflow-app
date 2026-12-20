@@ -60,11 +60,11 @@ Examples: `@{linxiao}` (default variant), `@{linxiao/elder#desc}`, `@{shot01#las
 
 - `@{<entity>#desc}` or `@{<entity>/<variant>#desc}` expands only the description and binds no media; use it when the prompt should reference the entity by description without attaching its media.
 - Bare `@{<entity>}` or `@{<entity>/<variant>}` binds the primary media and expands text: in image/video prompts a Character entity compiles to the model's native slot marker followed by the visual description with no name, while text prompts and non-character entities keep the name and description.
-- For a character's first appearance in an image/video prompt, write `@{<id>#image}` (or bare `@{<id>}`) plus one fixed visual anchor phrase (hair, outfit, build) and reuse it verbatim across shots; afterwards refer by pronoun or visual role (`她`, `红衣女子`), never by name. Media models read bare names as drawable text or visual cues, so names appear only inside quoted spoken lines; a Character's `#name` is for text prompts and quoted dialogue only, and nicknames with literal meaning or diminutives (`小X`) never appear outside dialogue.
-- `<ref role="reference-image" target="<entity>/default#image" />` in `<inputs>` binds only the primary image; see [protocol/gen-node](../gen-node/SKILL.md) for `<inputs>` and [protocol/canvas](../canvas/SKILL.md) for derived cards and the reference rail.
+- In image/video prompts a bare Character reference compiles to the marker plus visual description with no name; a Character's `#name` is for text prompts and quoted dialogue only and warns outside quotes. For prompt-writing anchor phrasing, see `image-prompting` and `workflow` reference `references/methods/promptWriting.md`.
+- `<ref role="reference-image" target="<entity>/default#image" />` in `<inputs>` binds only the primary image; see `protocol/gen-node` for `<inputs>` and `protocol/canvas` for derived cards and the reference rail.
 
 ## Authoring
 
 - Write semantic `@{...}` references in XML and Markdown source. Never hand-write model-native markers such as `{{ref 1}}`, `<Picture 1>`, `<Video 1>`, `<image1>`, `<<<image_1>>>`, or `Image 1`; the compiler renders the model's syntax automatically.
-- `<inputs>` targets use the same address grammar without `@{...}`; see [protocol/gen-node](../gen-node/SKILL.md).
-- For multi-segment chaining and handover frames, read [long-video-chaining](../../long-video-chaining/SKILL.md).
+- `<inputs>` targets use the same address grammar without `@{...}`; see `protocol/gen-node`.
+- For multi-segment chaining and handover frames, read `long-video-chaining`.

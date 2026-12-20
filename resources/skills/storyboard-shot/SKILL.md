@@ -1,6 +1,6 @@
 ---
 name: storyboard-shot
-description: 'Break scripts into shot tables in docs/ and materialize approved shots as generation nodes on a canvas.'
+description: 'Break scripts into shot tables in docs/ and materialize approved shots as generation nodes on a canvas. Use for "create a storyboard", "break this script into shots", "write a shot list", or "turn approved shots into canvas nodes".'
 metadata:
   version: "3.0.0"
   displayName: Storyboard and shot design
@@ -9,16 +9,32 @@ metadata:
 
 # Storyboard & Shot Design
 
-Use for converting confirmed scripts into structured shot tables as global Library documents under `docs/**/*.md`, and translating approved shots into generation nodes under `canvases/<canvas>/nodes/<id>.xml` on the production unit's canvas. Scripts never reference shots; image, video and audio generation prompts never reference documents or sections — write needed script and storyboard content directly into the prompt.
+Use for converting confirmed scripts into structured shot tables as global Library documents under `docs/**/*.md`, and translating approved shots into generation nodes under `canvases/<canvas>/nodes/<id>.xml` on the production unit's canvas. Scripts never reference shots; media prompts never reference documents or sections — write needed script and storyboard content directly into the prompt.
 
 ## Rules
 
 1. Read `protocol/doc`, `protocol/gen-node` and `protocol/mentions` before writing files. Run `semantic_query` to verify referenced entity/document IDs; pass `canvas` when checking nodes on a production-unit canvas.
-2. Write the shot table as Markdown under `docs/` with required front matter (`id`, `kind: storyboard` or the script's document, `name`). Required columns per shot: shot ID, duration, shot size, camera angle, camera movement, visible action, dialogue/audio cue, referenced assets (`@{...}`). Keep dialogue in its original language.
-3. Write the shot's action, dialogue and continuity notes directly into `<prompt>`; document references belong in text generation nodes only, and never write a shot reference into a document. A prompt-only edit or prompt-help proposal changes only prompt text — it never rewrites the approved storyboard, creates a node, generates or retries.
-4. Continuity and state: read the relevant script/storyboard, previous events, current and next beats and last relevant appearances even if nonadjacent. Use `narrative-continuity` when shots cross scenes, revisit nonadjacent characters/props, use flashbacks or follow approved changes; track persistent versus temporary states and actual footage versus intent. Use `shot-continuity` when a shot follows a cut, reverse angle or handover to match screen direction, camera motion, pose, contact, wardrobe/prop state, light direction, landmarks and entry/exit framing; inspect adopted frames with `video-analysis` and never assume `#last` is crisp. Use `performance-direction` for expressions/gaze/dialogue reactions and `motion-design` for weight/contact/object motion when detailed direction is needed; load `cinematography`, `spatial-composition` or `character-blocking` only when designing that dimension. These are conditional loads, not prerequisites for reading this skill.
-5. Keep camera position, focal length and cut points in the storyboard and shot nodes, not in the base script. Reference confirmed Library entities via `@{id}` or `@{id/variant}` instead of duplicating appearance paragraphs; use `reference-binding` for selectors or input roles.
-6. Materialize each approved shot as one generation node XML under `canvases/<canvas>/nodes/<id>.xml` on its production-unit canvas; keep prompt and `<inputs>` self-contained and never copy node IDs to another canvas (promote results into an entity variant instead). Wait for user confirmation of the shot table before generating keyframe or video batches; generation and extra retries need explicit compute authorization, and check actual frames with `visual-review` before acceptance.
+2. Write the shot table as Markdown under `docs/` with front matter required by `protocol/doc`. Required columns per shot: shot ID, duration, shot size, camera angle, camera movement, visible action, dialogue/audio cue, referenced assets (`@{...}`). Keep dialogue in its original language, because translating alters spoken lines and lip-sync timing.
+3. Follow `protocol/mentions` scope rules: write the shot's action, dialogue and continuity notes directly into `<prompt>`, and never write a shot reference into a document. A prompt-only edit or prompt-help proposal changes only prompt text — it never rewrites the approved storyboard, creates a node, generates or retries.
+4. Keep camera position, focal length and cut points in the storyboard and shot nodes, not in the base script. Reference confirmed Library entities instead of duplicating appearance paragraphs; see `protocol/mentions` and `protocol/gen-node` for selectors and input roles.
+5. Materialize each approved shot as one generation node XML under `canvases/<canvas>/nodes/<id>.xml` on its production-unit canvas; keep prompt and `<inputs>` self-contained and never copy node IDs to another canvas (promote results into an entity variant instead).
+6. Wait for user confirmation of the shot table before generating keyframe or video batches; generation and extra retries need explicit compute authorization, and check actual frames with `visual-review` before acceptance.
+
+## Routing
+
+Route craft and continuity work conditionally; these pointers are not prerequisites for reading this skill.
+
+| Need | Read |
+|---|---|
+| Story state, nonadjacent reappearances, flashbacks, approved changes, footage versus intent | `continuity` |
+| Adjacent cuts, reverse angles, handover matching, screen direction, pose/contact, wardrobe/prop state, light direction, landmarks, entry/exit framing | `continuity` |
+| Inspecting adopted frames before acceptance and diagnosing failed dimensions | `visual-review` |
+| Camera, lens, framing, geography, lighting, blocking, scale, performance and motion detail | `shot-craft` |
+| Dependent-shot wording and model-specific video prompt format | `video-prompting` |
+| Multi-segment chaining, opening-role decisions and clean handover frames | `long-video-chaining` |
+| Composing multi-reference opening stills or image prompt wording | `image-prompting` |
+
+Inspect adopted frames with `visual-review` before acceptance; never assume `#last` is crisp, because tail frames often suffer motion blur, smear, or turned-away faces.
 
 ## Default Templates
 

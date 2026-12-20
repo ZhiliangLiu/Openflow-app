@@ -24,8 +24,9 @@ Global Library objects live in `entities/**/*.xml` and `docs/**/*.md`; they are 
   - `previz`: `data.src` (`scenes/<scene-id>/scene.json`), optional `data.name`.
 - Node IDs are unique across `layout` and `nodes`. The canvas stores no edges, viewport, selection, or generation recipes.
 - One XML file `nodes/<id>.xml` is one generation card, derived from its semantic node and paired with the `layout` entry keyed by the same ID. A generation node without a layout entry is auto-placed; stale layout entries are ignored by projection and pruned when the canvas is saved.
-- Creating a generation node writes its XML file; it appears as a card automatically, and moving it creates or updates its layout entry. Deleting a generation card trashes the node file and its results; deleting a free-form card removes it from `nodes`. Pasting a generation card clones the node file with a new scoped ID and layout entry. A node ID rename updates layout keys in every canvas that stores the node.
-- Viewport is app-local project state, not canvas JSON. Dependency lines for entities and upstream nodes are projected from node XML `<inputs>` and prompt `@{...}` references; document references in text generation nodes expand into the prompt and have no projection line. See [protocol/mentions](../mentions/SKILL.md) and [protocol/gen-node](../gen-node/SKILL.md).
+- Creating a generation node writes its XML file; it appears as a card automatically, and moving it creates or updates its layout entry. Deleting a generation card trashes the node file and its results; deleting a free-form card removes it from `nodes`.
+- Pasting a generation card clones the node file with a new scoped ID and layout entry. A node ID rename updates layout keys in every canvas that stores the node.
+- Viewport is app-local project state, not canvas JSON. Dependency lines for entities and upstream nodes are projected from node XML `<inputs>` and prompt `@{...}` references; document references in text generation nodes expand into the prompt and have no projection line. See `protocol/mentions` and `protocol/gen-node`.
 
 ## Canvas tools
 
