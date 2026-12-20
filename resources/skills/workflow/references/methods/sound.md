@@ -43,7 +43,7 @@ The dialogue block states four facts: **who speaks, in what time window, who sta
 
 ## 6. Score and music
 
-Shot prompts write on-location ambience, diegetic sound, and in-frame voices; score is added in post at S6, and prompts state "music added in post". When an in-frame source plays (radio, street musician), write it in sound events as sourced sound and keep score separate; use `Only on-location ambience and diegetic sound: ...` for the rest. When score counts as this shot's storytelling (beat cuts, music video, lyric version), set the track and beat points at project level; in the shot write only how action aligns to the beat and do not let the model compose. Music sources and TTS voices are recorded as workflow preferences in the project `AGENTS.md`; ask when not set. MiniMax H3's `non_diegetic_music: N/A` syntax is owned by `references/methods/formatRules/minimaxH3.md`.
+Shot prompts write positive diegetic-sound wording for on-location ambience, diegetic sound, and in-frame voices (`Only on-location ambience and diegetic sound: ...`); score belongs to S6. When an in-frame source plays (radio, street musician), write it in sound events as sourced sound. When score counts as this shot's storytelling (beat cuts, music video, lyric version), set the track and beat points at project level; in the shot write only how action aligns to the beat and do not let the model compose. Music sources and TTS voices are recorded as workflow preferences in the project `AGENTS.md`; ask when not set. MiniMax H3's `non_diegetic_music: N/A` syntax is owned by `references/methods/formatRules/minimaxH3.md`.
 
 ## 7. How script sound markers become sound
 
@@ -58,13 +58,13 @@ Shot prompts write on-location ambience, diegetic sound, and in-frame voices; sc
 
 ## 8. Ready-to-use wording
 
-**Audio block** (laid out item by item by material, with time points as they actually are in this shot): room tone as a list of sources; timed sound events with seconds in time order, one per item; the single loudest moment on its second; three distance layers from far to close; ending receding to the remaining sources; and `Only on-location ambience and diegetic sound: [named sources and timed events]; music added in post.`
+**Audio block** (laid out item by item by material, with time points as they actually are in this shot): room tone as a list of sources; timed sound events with seconds in time order, one per item; the single loudest moment on its second; three distance layers from far to close; ending receding to the remaining sources; and `Only on-location ambience and diegetic sound: [named sources and timed events].`
 
 **Ending constants** (choose one per shot and paste verbatim):
 
-- `Only on-location ambience and diegetic sound: room tone, timed effects, and breath; music added in post.`
-- `Everything except the written dialogue is on-location sync sound; music added in post.`
-- `Only the written dialogue is spoken; all other sound is on-location ambience and diegetic sound; music added in post.`
+- `Only on-location ambience and diegetic sound: room tone, timed effects, and breath.`
+- `Everything except the written dialogue is on-location sync sound.`
+- `Only the written dialogue is spoken; all other sound is on-location ambience and diegetic sound.`
 
 ## 9. S6: dubbing, sound effects, subtitles
 

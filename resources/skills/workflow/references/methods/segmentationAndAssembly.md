@@ -10,7 +10,17 @@ How many actions the user gives: one = **single shot**; a back-and-forth dialogu
 
 ## 2. Estimate duration and clip count
 
-**Duration = sum of components + maximum of parallel parts + sequential chaining**, not character count times a coefficient. Estimate five components: saying the dialogue, completing the action, recognizing on-screen information, the reaction pause, and the transition. Overlapping parts take the maximum; parts that must be watched before reacting add in sequence. With only a synopsis, estimate a range from visible beats (`△` action lines and dialogue lines each count as one beat) using the visible-beat table in `references/methods/formatRules/script.md` section 7 and state the assumption.
+**Duration = sum of components + maximum of parallel parts + sequential chaining**, not character count times a coefficient. Estimate five components: saying the dialogue, completing the action, recognizing on-screen information, the reaction pause, and the transition. Overlapping parts take the maximum; parts that must be watched before reacting add in sequence. With only a synopsis, estimate a range from visible beats (`△`, dialogue line, and sound-source marker each count as one beat; line character counts exclude punctuation and parentheses) using this starting table and state the assumption:
+
+| Film length | Visible beats | Line character limit (approx.) |
+|---|---|---|
+| 60 seconds | 12–24 | 300 |
+| 90 seconds | 18–36 | 440 |
+| 120 seconds | 24–48 | 580 |
+| 180 seconds | 36–72 | 850 |
+| 240 seconds | 48–96 | 1100 |
+
+If the beats are below the range, usually some scene was written as one sentence; if above, check whether scenes are rushed. Including `△`, a 60–120 second vertical short-drama episode commonly runs 300–550 characters (dialogue about 60–70%), and a 90–180 second motion comic commonly runs 400–750.
 
 Record four durations separately: time the story needs, the model's per-generation cap, total duration of generated material, and final edit duration.
 
