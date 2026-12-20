@@ -484,7 +484,7 @@ fn input_section(
     let reasoning_full = SharedString::from(
         t!("agent.reasoning.trigger", level = reasoning_label.as_str()).into_owned(),
     );
-    let permission_label = t!("agent.permission.ask").into_owned();
+    let permission_label = SharedString::from(t!("agent.permission.ask").into_owned());
     let permission_description = t!("agent.permission.ask_description").into_owned();
     let permission_tooltip = SharedString::from(
         t!(
@@ -564,7 +564,7 @@ fn input_section(
                         .tooltip(permission_tooltip)
                         .accessibility_label(permission_accessibility)
                         .dropdown_menu(move |menu, _, _| {
-                            menu.item(PopupMenuItem::new(permission_label))
+                            menu.item(PopupMenuItem::new(permission_label.clone()))
                         }),
                 )
                 .child(div().flex_1())
