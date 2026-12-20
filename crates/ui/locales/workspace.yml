@@ -5,6 +5,21 @@ workspace.titlebar.share:
 workspace.titlebar.run:
   en: 'Run'
   zh-CN: '运行'
+workspace.titlebar.run_all:
+  en: 'Run all'
+  zh-CN: '全部运行'
+workspace.titlebar.run_selected:
+  en: 'Run selected'
+  zh-CN: '运行所选'
+workspace.titlebar.run_all_tooltip:
+  en: 'Run every generation node on this canvas'
+  zh-CN: '运行当前画布上的全部生成节点'
+workspace.titlebar.run_selected_tooltip:
+  en: 'Run selected generation nodes'
+  zh-CN: '运行所选生成节点'
+workspace.titlebar.run_empty_tooltip:
+  en: 'No generation nodes on this canvas'
+  zh-CN: '当前画布没有生成节点'
 workspace.titlebar.run_search_open:
   en: 'Close workspace search first'
   zh-CN: '请先关闭工作区全文搜索'

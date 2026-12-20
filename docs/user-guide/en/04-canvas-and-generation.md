@@ -264,13 +264,13 @@ Typical uses:
 
 ## Run Bar and Candidate Takes
 
-The **Generation run** bar coordinates layered planning, pricing, execution, and take selection for multi-node runs across upstream and downstream dependencies. The bar stays hidden while idle so the bottom-left of the canvas remains clear; click `Run` in the top bar to open it with a plan for the selected generation nodes (or every generation node on the canvas when nothing is selected). Generating a single node from the Inspector does not open this bar.
+The **Generation run** bar coordinates layered planning, pricing, execution, and take selection for multi-node runs across upstream and downstream dependencies. The bar stays hidden while idle so the bottom-left of the canvas remains clear; click `Run selected` in the top bar when generation nodes are selected, or `Run all` when no generation node is selected, to open it with a plan for those targets (every generation node on the current canvas for `Run all`). In the compact layout the top-bar action shows `Run` and its tooltip names the scope. Generating a single node from the Inspector does not open this bar.
 
 ![Generation Recipe, Run Bar, and Candidate Takes](../assets/screenshots/en/semantic-generation.png)
 
 ### Planning and Layered Execution
 
-1. Select generation nodes on the canvas and click `Run` in the top bar. The Run Bar opens and plans immediately for the selected targets, including required upstream generation nodes.
+1. Select generation nodes on the canvas and click `Run selected` in the top bar, or leave no generation node selected and click `Run all`. The Run Bar opens and plans immediately for the selected targets (or every generation node on the current canvas), including required upstream generation nodes.
 2. Openflow groups planned nodes into topological layers (`Layer N · M nodes`), schedules every selected unlocked target and required upstream generation node, reports locked nodes as `Skipped: locked`, and summarizes estimated costs (`quoted` vs `unknown`, or `Waiting for upstream`). A node with an error-level diagnostic shows `Will not run until fixed` together with the localized diagnostic message instead of `Will run`; a prerequisite still waiting for an upstream output shows `Waiting for the upstream node`.
 3. Click `Run` to execute every planned layer in order, feeding adopted outputs into the next layer. Blocked nodes fail with their diagnostic and block their descendants while independent branches still run. When the plan has more than one layer, the checkbox `Pause after each layer` appears next to the button and is unchecked by default; enable it to pause after each layer finishes (`Layer N finished. Choose takes, then continue.`) so you can inspect and adopt candidate takes before clicking `Continue` to submit the next layer. Plans with only one layer do not show the checkbox. When no scheduled node can run, the button and checkbox stay disabled and the hover tooltip reads `Fix the blocked nodes before running`.
 
