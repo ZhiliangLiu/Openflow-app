@@ -241,7 +241,7 @@ shows = "AI Assistant 思考链与工具调用展开视图：单行顶部栏；�
 id = "assistant-approval-question"
 route = "assistant-approval-question"
 chapter = "06-ai-assistant-skills-and-templates.md"
-shows = "AI Assistant 审批与交互确认视图：单行顶部栏；运行中的交互确认提示卡（方案说明、Look/Details 分段、选项、推荐徽标与固定的 Skip/Next 操作）；运行中 Stop 输入框、提及托盘、模型与思考选择器。"
+shows = "AI Assistant 审批与交互确认视图：单行顶部栏；运行中的交互确认提示卡（方案说明、Look/Details 分段、选项、推荐徽标、细分隔线下方固定的 Skip/Next 操作，溢出时静止显示的细垂直滚动条与预留间距）；运行中 Stop 输入框、提及托盘、模型与思考选择器。"
 
 [[screenshot]]
 id = "assistant-history"
@@ -253,7 +253,7 @@ shows = "AI Assistant 会话历史抽屉：按时间列出项目内的历史对�
 id = "skills-tab"
 route = "skills-tab"
 chapter = "06-ai-assistant-skills-and-templates.md"
-shows = "Workspace 左侧栏 Skills 标签页：列出内置与项目级可复用技能（视频制作工作流、资产设计、分镜与镜头设计等），点击即可打开或供助手按需调用。"
+shows = "Workspace 左侧栏 Skills 标签页：列出整合后的内置技能及本地化名称与完整描述（视频制作工作流、资产设计、分镜与镜头设计等），点击即可打开或供助手按需调用。"
 
 [[screenshot]]
 id = "templates-tab-preview"
