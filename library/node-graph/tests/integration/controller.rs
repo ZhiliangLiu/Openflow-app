@@ -300,6 +300,30 @@ fn reveal_bounds_is_a_no_op_when_clear_and_pans_only_as_needed(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn reveal_bounds_pans_required_bounds_without_zooming_out_for_an_oversized_neighbor(
+    cx: &mut TestAppContext,
+) {
+    let (host, cx) = open_host(cx, Vec::new(), Vec::new());
+    let controller = GraphController::new();
+    attach(
+        &host,
+        cx,
+        &controller,
+        Bounds::new(host_point(0.0, 0.0), size(px(400.0), px(300.0))),
+    );
+    let required = Rect::new(Point::new(350.0, 50.0), Size::new(100.0, 80.0));
+    let oversized = Rect::new(Point::new(50.0, 50.0), Size::new(380.0, 280.0));
+    cx.update(|window, _| {
+        controller.reveal_bounds_with_required(oversized, required, 8.0, 1.0, &[], window)
+    });
+    frame(cx);
+    let viewport = host.read_with(cx, |host, _| host.viewport);
+    assert_close(viewport.zoom, 1.0);
+    assert_close(viewport.offset.x, -64.0);
+    assert_close(viewport.offset.y, 0.0);
+}
+
+#[gpui_kit::test]
 fn fit_with_max_zoom_clamps_small_selection_to_cap(cx: &mut TestAppContext) {
     let (host, cx) = open_host(cx, vec![node("a", 0.0, 0.0, 40.0, 30.0)], Vec::new());
     let controller = GraphController::new();

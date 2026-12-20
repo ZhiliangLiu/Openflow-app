@@ -462,6 +462,7 @@ pub(crate) fn center_viewport(
 
 const REVEAL_CLEARANCE_PX: f32 = 6.0;
 
+#[cfg(test)]
 pub(crate) fn reveal_viewport(
     target: Rect,
     from: Viewport,
@@ -471,8 +472,21 @@ pub(crate) fn reveal_viewport(
     margin: f32,
     occluders: &[Rect],
 ) -> Viewport {
+    reveal_viewport_with_required(target, target, from, view, range, insets, margin, occluders)
+}
+
+pub(crate) fn reveal_viewport_with_required(
+    preferred: Rect,
+    required: Rect,
+    from: Viewport,
+    view: Size,
+    range: ZoomRange,
+    insets: ViewportInsets,
+    margin: f32,
+    occluders: &[Rect],
+) -> Viewport {
     if !valid_view_size(view)
-        || !valid_rect(target)
+        || !valid_rect(required)
         || !from.zoom.is_finite()
         || from.zoom <= 0.0
         || !from.offset.x.is_finite()
@@ -480,6 +494,11 @@ pub(crate) fn reveal_viewport(
     {
         return from;
     }
+    let preferred = if valid_rect(preferred) {
+        preferred
+    } else {
+        required
+    };
     let margin = if margin.is_finite() { margin.max(0.0) } else { 0.0 };
     let padding = margin + REVEAL_CLEARANCE_PX;
     let safe = inset_rect(Rect::new(Point::new(0.0, 0.0), view), insets, padding);
@@ -493,13 +512,25 @@ pub(crate) fn reveal_viewport(
         .collect();
     let free = free_rectangles(safe, &inflated);
     if free.is_empty() {
-        return fit_viewport(target, view, 0.0, range.with_max_zoom(from.zoom), insets);
+        return fit_viewport(required, view, 0.0, range.with_max_zoom(from.zoom), insets);
     }
+    if let Some(viewport) = pan_target_within_free(preferred, from, &free) {
+        return viewport;
+    }
+    if preferred != required
+        && let Some(viewport) = pan_target_within_free(required, from, &free)
+    {
+        return viewport;
+    }
+    zoom_out_to_fit(required, from, range, &free)
+}
+
+fn pan_target_within_free(target: Rect, from: Viewport, free: &[Rect]) -> Option<Viewport> {
     let current = world_to_screen(from, target.origin);
     let target_width = target.size.width * from.zoom;
     let target_height = target.size.height * from.zoom;
     let mut pan: Option<(f32, Point)> = None;
-    for rect in &free {
+    for rect in free {
         if rect.size.width < target_width || rect.size.height < target_height {
             continue;
         }
@@ -514,20 +545,22 @@ pub(crate) fn reveal_viewport(
             pan = Some((distance, Point::new(placed_x, placed_y)));
         }
     }
-    if let Some((_, placed)) = pan {
-        let dx = placed.x - current.x;
-        let dy = placed.y - current.y;
-        if dx.abs() <= f32::EPSILON && dy.abs() <= f32::EPSILON {
-            return from;
-        }
-        return Viewport {
-            offset: Point::new(from.offset.x + dx, from.offset.y + dy),
-            zoom: from.zoom,
-        };
+    let (_, placed) = pan?;
+    let dx = placed.x - current.x;
+    let dy = placed.y - current.y;
+    if dx.abs() <= f32::EPSILON && dy.abs() <= f32::EPSILON {
+        return Some(from);
     }
+    Some(Viewport {
+        offset: Point::new(from.offset.x + dx, from.offset.y + dy),
+        zoom: from.zoom,
+    })
+}
+
+fn zoom_out_to_fit(target: Rect, from: Viewport, range: ZoomRange, free: &[Rect]) -> Viewport {
     let capped = range.with_max_zoom(from.zoom);
     let mut best: Option<(f32, f32, Viewport)> = None;
-    for rect in &free {
+    for rect in free {
         let fit_x = if target.size.width > 0.0 {
             rect.size.width / target.size.width
         } else {
@@ -1054,5 +1087,56 @@ mod tests {
             && screen_target.origin.y < inflated.bottom()
             && inflated.origin.y < screen_target.bottom();
         assert!(!overlaps);
+    }
+
+    #[test]
+    fn reveal_viewport_keeps_zoom_when_only_the_required_bounds_fit() {
+        let range = ZoomRange::from_config(&GraphConfig::default());
+        let view = Size::new(400.0, 300.0);
+        let from = Viewport {
+            offset: Point::new(0.0, 0.0),
+            zoom: 1.0,
+        };
+        let required = Rect::new(Point::new(50.0, 50.0), Size::new(100.0, 80.0));
+        let oversized = Rect::new(Point::new(50.0, 50.0), Size::new(380.0, 280.0));
+        let fitted = reveal_viewport_with_required(
+            oversized,
+            required,
+            from,
+            view,
+            range,
+            ViewportInsets::default(),
+            8.0,
+            &[],
+        );
+        assert_eq!(fitted, from);
+        let required_clipped = Rect::new(Point::new(350.0, 50.0), Size::new(100.0, 80.0));
+        let panned = reveal_viewport_with_required(
+            oversized,
+            required_clipped,
+            from,
+            view,
+            range,
+            ViewportInsets::default(),
+            8.0,
+            &[],
+        );
+        assert_close(panned.zoom, 1.0, 1e-6);
+        assert_close(panned.offset.x, -64.0, 1e-3);
+        assert_close(panned.offset.y, 0.0, 1e-3);
+        let preferred_clipped = Rect::new(Point::new(350.0, 50.0), Size::new(100.0, 80.0));
+        let preferred_panned = reveal_viewport_with_required(
+            preferred_clipped,
+            required,
+            from,
+            view,
+            range,
+            ViewportInsets::default(),
+            8.0,
+            &[],
+        );
+        assert_close(preferred_panned.zoom, 1.0, 1e-6);
+        assert_close(preferred_panned.offset.x, -64.0, 1e-3);
+        assert_close(preferred_panned.offset.y, 0.0, 1e-3);
     }
 }

@@ -26,7 +26,7 @@ use crate::viewport::ViewportInsets;
 use crate::viewport::ZoomRange;
 use crate::viewport::center_viewport;
 use crate::viewport::fit_viewport;
-use crate::viewport::reveal_viewport;
+use crate::viewport::reveal_viewport_with_required;
 use crate::viewport::screen_to_world;
 use crate::viewport::world_to_screen;
 
@@ -51,6 +51,7 @@ enum ViewportRequest {
     Fit(Option<Vec<NodeId>>, f32, f32),
     Reveal {
         bounds: Rect,
+        required: Rect,
         margin: f32,
         max_zoom: f32,
         occluders: Vec<Rect>,
@@ -99,12 +100,14 @@ impl ViewportTransition {
             }
             ViewportRequest::Reveal {
                 bounds,
+                required,
                 margin,
                 max_zoom,
                 occluders,
             } => {
-                let viewport = reveal_viewport(
+                let viewport = reveal_viewport_with_required(
                     bounds,
+                    required,
                     from,
                     view,
                     range.with_max_zoom(max_zoom),
@@ -250,9 +253,22 @@ impl GraphController {
         occluders: &[Rect],
         window: &Window,
     ) {
+        self.reveal_bounds_with_required(bounds, bounds, margin, max_zoom, occluders, window);
+    }
+
+    pub fn reveal_bounds_with_required(
+        &self,
+        bounds: Rect,
+        required: Rect,
+        margin: f32,
+        max_zoom: f32,
+        occluders: &[Rect],
+        window: &Window,
+    ) {
         self.request(
             ViewportRequest::Reveal {
                 bounds,
+                required,
                 margin,
                 max_zoom,
                 occluders: occluders.to_vec(),

@@ -3986,17 +3986,20 @@ impl SemanticCanvasPanel {
             app::Viewport::MIN_ZOOM as f32,
             app::Viewport::MAX_ZOOM as f32,
         );
+        self.clear_candidate_reveal();
         cx.notify();
     }
 
     pub fn set_viewport(&mut self, viewport: Viewport, cx: &mut Context<Self>) {
         self.viewport = viewport;
+        self.clear_candidate_reveal();
         cx.notify();
     }
 
     pub fn pan_viewport(&mut self, delta_x: f32, delta_y: f32, cx: &mut Context<Self>) {
         self.viewport.offset.x += delta_x;
         self.viewport.offset.y += delta_y;
+        self.clear_candidate_reveal();
         cx.notify();
     }
 
@@ -4005,6 +4008,7 @@ impl SemanticCanvasPanel {
             return;
         }
         self.viewport.zoom = zoom.clamp(0.2, 8.0);
+        self.clear_candidate_reveal();
         cx.notify();
     }
 
@@ -4415,6 +4419,7 @@ impl SemanticCanvasPanel {
             && let Some(key) = selection_targets.first().cloned()
         {
             if self.candidate_node.as_ref() != Some(&key) {
+                let strip_was_open = self.candidate_strip.is_some();
                 let app_state = self.app_state.clone();
                 let strip = cx.new(|cx| CandidateStrip::new(app_state, key.clone(), cx));
                 let panel_weak = cx.weak_entity();
@@ -4434,7 +4439,11 @@ impl SemanticCanvasPanel {
                     Some(cx.observe(&strip, |_, _, cx| cx.notify()));
                 self.candidate_strip = Some(strip);
                 self.candidate_node = Some(key);
-                self.arm_candidate_reveal();
+                if strip_was_open {
+                    self.clear_candidate_reveal();
+                } else {
+                    self.arm_candidate_reveal();
+                }
             }
         } else {
             self.candidate_strip = None;
@@ -4495,24 +4504,14 @@ impl SemanticCanvasPanel {
             let graph = self.graph.read(cx);
             let selected_bounds = node_bounds(graph, &selected_id);
             let expanded_bounds = reveal_target_bounds(graph, &selected_id, &self.projection);
-            match (selected_bounds, expanded_bounds) {
-                (Some(selected), Some(expanded)) => {
-                    let available_width =
-                        (self.insets.visible_width(surface_width) - margin * 2.0).max(0.0);
-                    let available_height = (surface_height - margin * 2.0).max(0.0);
-                    let zoom = self.viewport.zoom;
-                    if expanded.size.width * zoom <= available_width
-                        && expanded.size.height * zoom <= available_height
-                    {
-                        Some(expanded)
-                    } else {
-                        Some(selected)
-                    }
-                }
-                _ => None,
-            }
+            selected_bounds.map(|selected_bounds| {
+                (
+                    expanded_bounds.unwrap_or(selected_bounds),
+                    selected_bounds,
+                )
+            })
         };
-        let Some(target_bounds) = target_bounds else {
+        let Some((target_bounds, selected_bounds)) = target_bounds else {
             self.clear_candidate_reveal();
             return;
         };
@@ -4523,8 +4522,14 @@ impl SemanticCanvasPanel {
         );
         let max_zoom = self.viewport.zoom;
         self.clear_candidate_reveal();
-        self.controller
-            .reveal_bounds(target_bounds, margin, max_zoom, &occluders, window);
+        self.controller.reveal_bounds_with_required(
+            target_bounds,
+            selected_bounds,
+            margin,
+            max_zoom,
+            &occluders,
+            window,
+        );
     }
 
     fn reveal_occluders(
