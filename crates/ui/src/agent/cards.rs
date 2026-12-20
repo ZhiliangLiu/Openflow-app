@@ -1522,10 +1522,16 @@ pub fn render_approval_with_max_height(
     let natural_height = match (measured.header, body_height, measured.footer) {
         (Some(header), Some(body), Some(footer)) => {
             let children = if has_detail { 3. } else { 2. };
+            let detail_edge = if has_detail {
+                theme.style.border.divider_width
+            } else {
+                Pixels::ZERO
+            };
             Some(
                 header
                     + body
                     + footer
+                    + detail_edge
                     + theme.style.space.panel_padding * 2.
                     + theme.style.space.control_gap * (children - 1.),
             )
@@ -1572,7 +1578,13 @@ pub fn render_approval_with_max_height(
                         .scroll_handle(scroll.clone())
                         .header_edge(true)
                         .footer_edge(true)
-                        .child(detail),
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .pr(Scrollbar::width())
+                                .child(detail),
+                        ),
                 )
                 .child(
                     Scrollbar::vertical(&scroll)
