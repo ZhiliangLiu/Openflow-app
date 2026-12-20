@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{InputState, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::{Disableable, Icon, IndexPath, Selectable, Sizable, Size, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
@@ -237,6 +237,123 @@ fn rule_number_text(value: f64) -> String {
 
 fn short_digest(digest: &str) -> String {
     digest.chars().take(12).collect()
+}
+
+fn selected_discovered_toggle(selected: &mut BTreeSet<String>, id: &str) -> bool {
+    if selected.remove(id) {
+        false
+    } else {
+        selected.insert(id.to_owned());
+        true
+    }
+}
+
+fn table_label_cell(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Div {
+    let text = text.into();
+    let tooltip = text.clone();
+    div()
+        .id(ElementId::Name(id.into()))
+        .min_w_0()
+        .truncate()
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
+        })
+        .child(text)
+}
+
+fn media_status_tooltip(
+    descriptor: &app::ProviderDescriptor,
+    missing_fields: &[String],
+    source: &app::MediaProviderSource,
+) -> Option<String> {
+    let missing = (!missing_fields.is_empty()).then(|| {
+        t!(
+            "models.media.missing_fields",
+            fields = missing_fields_label(descriptor, missing_fields)
+        )
+        .into_owned()
+    });
+    let reason = source_reason(source).map(|reason| crate::i18n::localize_error(reason).message);
+    match (missing, reason) {
+        (Some(missing), Some(reason)) => Some(format!("{missing}\n{reason}")),
+        (Some(message), None) | (None, Some(message)) => Some(message),
+        (None, None) => None,
+    }
+}
+
+fn balance_value_text(balance: &app::ProviderBalance) -> String {
+    t!(
+        "models.media.balance_value",
+        amount = format::cost(balance.balance, "", false),
+        unit = balance.unit.clone()
+    )
+    .into_owned()
+}
+
+fn balance_detail_item(
+    balance: Option<&app::ProviderBalance>,
+    stale: bool,
+    cx: &App,
+) -> Option<Div> {
+    let balance = balance?;
+    let mut value = v_flex().min_w_0().gap_0p5();
+    value = value.child(detail_text_value(
+        balance_value_text(balance),
+        TypographyRole::Metadata,
+        false,
+        cx,
+    ));
+    if stale {
+        value = value.child(caption(t!("models.media.balance_stale"), cx));
+    }
+    Some(detail_item(t!("models.media.balance"), value, cx))
+}
+
+fn is_default_text_model(
+    first_model: Option<(&str, &str)>,
+    provider_id: &str,
+    model_id: &str,
+) -> bool {
+    first_model == Some((provider_id, model_id))
+}
+
+fn rule_number_bounds_hint(minimum: Option<f64>, maximum: Option<f64>) -> Option<String> {
+    match (minimum, maximum) {
+        (Some(minimum), Some(maximum)) => Some(
+            t!(
+                "models.media.number_range",
+                minimum = rule_number_text(minimum),
+                maximum = rule_number_text(maximum)
+            )
+            .into_owned(),
+        ),
+        (Some(minimum), None) => Some(
+            t!(
+                "models.media.number_min",
+                minimum = rule_number_text(minimum)
+            )
+            .into_owned(),
+        ),
+        (None, Some(maximum)) => Some(
+            t!(
+                "models.media.number_max",
+                maximum = rule_number_text(maximum)
+            )
+            .into_owned(),
+        ),
+        (None, None) => None,
+    }
+}
+
+fn parse_cost_reminder_amount(text: &str) -> Result<f64, SharedString> {
+    match text.trim().parse::<f64>() {
+        Ok(amount) if amount.is_finite() && amount >= 0.0 => Ok(amount),
+        _ => Err(crate::i18n::localize_code(
+            "providers.invalid_cost_reminder",
+            &serde_json::Map::new(),
+        )
+        .into()),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -474,7 +591,7 @@ fn detail_text_value(
 ) -> Div {
     let theme = cx.global::<AppTheme>();
     let value: SharedString = value.into();
-    typography(div(), role, theme.style.default_size, cx)
+    typography(div().w_full().min_w_0().whitespace_normal(), role, theme.style.default_size, cx)
         .text_color(if muted {
             theme.colors.text.muted
         } else {
@@ -698,6 +815,20 @@ impl DiscoveredModels {
             .cloned()
             .collect()
     }
+
+    fn toggle_model(&mut self, id: &str, cx: &mut Context<Self>) {
+        selected_discovered_toggle(&mut self.selected, id);
+        cx.notify();
+    }
+
+    fn set_model_selected(&mut self, id: &str, selected: bool, cx: &mut Context<Self>) {
+        if selected {
+            self.selected.insert(id.to_owned());
+        } else {
+            self.selected.remove(id);
+        }
+        cx.notify();
+    }
 }
 
 impl Render for DiscoveredModels {
@@ -718,6 +849,7 @@ impl Render for DiscoveredModels {
             view = view.child(caption(t!("models.text.fetching"), cx));
         }
         if !self.discovering && count > 0 {
+            let theme = cx.global::<AppTheme>().clone();
             view = view
                 .child(
                     h_flex()
@@ -730,12 +862,12 @@ impl Render for DiscoveredModels {
                             typography(
                                 div().truncate(),
                                 TypographyRole::Caption,
-                                cx.global::<AppTheme>().style.default_size,
+                                theme.style.default_size,
                                 cx,
                             )
                             .flex_1()
                             .min_w_0()
-                            .text_color(cx.global::<AppTheme>().colors.text.secondary)
+                            .text_color(theme.colors.text.secondary)
                             .child(localize_count("models.text.found_models", count)),
                         )
                         .child(
@@ -763,24 +895,99 @@ impl Render for DiscoveredModels {
                                     let model = this.models.get(index)?;
                                     let id = model.id.clone();
                                     let checked = this.selected.contains(&id);
+                                    let label = model.label.clone();
+                                    let label_tooltip = model.label.clone();
+                                    let id_tooltip = model.id.clone();
                                     Some(
                                         Row::new(format!("text-discovered-row-{}", model.id))
+                                            .multiline()
+                                            .label(model.label.clone())
+                                            .hide_label()
                                             .leading(
                                                 CheckboxField::new(
                                                     format!("text-discovered-{id}"),
                                                     checked,
                                                 )
-                                                .accessibility_label(model.label.clone()),
+                                                .accessibility_label(model.label.clone())
+                                                .on_change(cx.listener({
+                                                    let id = id.clone();
+                                                    move |this, checked, _, cx| {
+                                                        this.set_model_selected(
+                                                            &id, *checked, cx,
+                                                        );
+                                                    }
+                                                })),
                                             )
-                                            .child(model.label.clone())
-                                            .child(caption(model.id.clone(), cx))
+                                            .child(
+                                                v_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .gap_0p5()
+                                                    .child(
+                                                        div()
+                                                            .id(ElementId::Name(
+                                                                format!(
+                                                                    "text-discovered-label-{id}"
+                                                                )
+                                                                .into(),
+                                                            ))
+                                                            .w_full()
+                                                            .min_w_0()
+                                                            .tooltip(move |window, cx| {
+                                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                                    label_tooltip.clone(),
+                                                                )
+                                                                .build(window, cx)
+                                                            })
+                                                            .child(
+                                                                typography(
+                                                                    div()
+                                                                        .w_full()
+                                                                        .min_w_0()
+                                                                        .truncate(),
+                                                                    TypographyRole::Control,
+                                                                    cx.global::<AppTheme>().style.default_size,
+                                                                    cx,
+                                                                )
+                                                                .text_color(cx.global::<AppTheme>().colors.text.primary)
+                                                                .child(label),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id(ElementId::Name(
+                                                                format!(
+                                                                    "text-discovered-id-{id}"
+                                                                )
+                                                                .into(),
+                                                            ))
+                                                            .w_full()
+                                                            .min_w_0()
+                                                            .tooltip(move |window, cx| {
+                                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                                    id_tooltip.clone(),
+                                                                )
+                                                                .build(window, cx)
+                                                            })
+                                                            .child(
+                                                                typography(
+                                                                    div()
+                                                                        .w_full()
+                                                                        .min_w_0()
+                                                                        .truncate(),
+                                                                    TypographyRole::Caption,
+                                                                    cx.global::<AppTheme>().style.default_size,
+                                                                    cx,
+                                                                )
+                                                                .text_color(cx.global::<AppTheme>().colors.text.muted)
+                                                                .child(model.id.clone()),
+                                                            ),
+                                                    ),
+                                            )
                                             .on_click(cx.listener({
                                                 let id = id.clone();
                                                 move |this, _, _, cx| {
-                                                    if !this.selected.remove(&id) {
-                                                        this.selected.insert(id.clone());
-                                                    }
-                                                    cx.notify();
+                                                    this.toggle_model(&id, cx);
                                                 }
                                             }))
                                             .into_any_element(),
@@ -806,10 +1013,20 @@ impl Render for DiscoveredModels {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProviderField {
+    Id,
+    Label,
+    Url,
+    Headers,
+    Key,
+}
+
 struct ProviderEditor {
     app_state: Entity<AppState>,
     revision: app::SettingsRevision,
     original: Option<app::ProviderConfig>,
+    has_api_key: bool,
     provider_id: Entity<InputState>,
     label: Entity<InputState>,
     url: Entity<InputState>,
@@ -820,6 +1037,10 @@ struct ProviderEditor {
     body_scroll: ScrollHandle,
     scrolled_discovery_generation: u64,
     error: Option<SharedString>,
+    id_error: Option<SharedString>,
+    label_error: Option<SharedString>,
+    url_error: Option<SharedString>,
+    headers_error: Option<SharedString>,
     key_error: Option<SharedString>,
     key_rejection_generation: u64,
     submitting: bool,
@@ -827,6 +1048,7 @@ struct ProviderEditor {
     window_handle: AnyWindowHandle,
     _subscription: Subscription,
     _discovery_observation: Subscription,
+    _input_subscriptions: Vec<Subscription>,
 }
 
 #[derive(Clone, Debug)]
@@ -841,6 +1063,7 @@ impl ProviderEditor {
         app_state: Entity<AppState>,
         revision: app::SettingsRevision,
         original: Option<app::ProviderConfig>,
+        has_api_key: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -883,10 +1106,58 @@ impl ProviderEditor {
             }
             cx.notify();
         });
+        let input_subscriptions = vec![
+            cx.subscribe(&provider_id, |editor, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change)
+                    && (editor.id_error.is_some() || editor.error.is_some())
+                {
+                    editor.id_error = None;
+                    editor.error = None;
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&label, |editor, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change)
+                    && (editor.label_error.is_some() || editor.error.is_some())
+                {
+                    editor.label_error = None;
+                    editor.error = None;
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&url, |editor, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change)
+                    && (editor.url_error.is_some() || editor.error.is_some())
+                {
+                    editor.url_error = None;
+                    editor.error = None;
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&headers, |editor, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change)
+                    && (editor.headers_error.is_some() || editor.error.is_some())
+                {
+                    editor.headers_error = None;
+                    editor.error = None;
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&key, |editor, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change)
+                    && (editor.key_error.is_some() || editor.error.is_some())
+                {
+                    editor.key_error = None;
+                    editor.error = None;
+                    cx.notify();
+                }
+            }),
+        ];
         Self {
             app_state,
             revision,
             original,
+            has_api_key,
             provider_id,
             label,
             url,
@@ -897,6 +1168,10 @@ impl ProviderEditor {
             body_scroll: ScrollHandle::new(),
             scrolled_discovery_generation: 0,
             error: None,
+            id_error: None,
+            label_error: None,
+            url_error: None,
+            headers_error: None,
             key_error: None,
             key_rejection_generation: 0,
             submitting: false,
@@ -904,29 +1179,52 @@ impl ProviderEditor {
             window_handle: window.window_handle(),
             _subscription: subscription,
             _discovery_observation: discovery_observation,
+            _input_subscriptions: input_subscriptions,
         }
     }
 
-    fn form_config(&mut self, cx: &App) -> Option<app::ProviderConfig> {
+    fn form_config(&mut self, cx: &App) -> Result<app::ProviderConfig, ProviderField> {
+        self.error = None;
+        self.id_error = None;
+        self.label_error = None;
+        self.url_error = None;
+        self.headers_error = None;
         let id = self.provider_id.read(cx).value().trim().to_owned();
         let label = self.label.read(cx).value().trim().to_owned();
-        if id.is_empty() || label.is_empty() {
-            self.error = Some(t!("models.text.err_id_empty").into_owned().into());
-            return None;
+        let mut first_invalid = None;
+        if id.is_empty() {
+            self.id_error = Some(t!("models.media.field_required").into_owned().into());
+            first_invalid = Some(ProviderField::Id);
         }
-        let Ok(api_url) = self.url.read(cx).value().trim().parse::<url::Url>() else {
-            self.error = Some(
-                crate::i18n::localize_code("providers.invalid_config", &serde_json::Map::new())
-                    .into(),
-            );
-            return None;
+        if label.is_empty() {
+            self.label_error = Some(t!("models.media.field_required").into_owned().into());
+            first_invalid.get_or_insert(ProviderField::Label);
+        }
+        let api_url = match self.url.read(cx).value().trim().parse::<url::Url>() {
+            Ok(api_url) => Some(api_url),
+            Err(_) => {
+                self.url_error = Some(
+                    crate::i18n::localize_code("providers.invalid_config", &serde_json::Map::new())
+                        .into(),
+                );
+                first_invalid.get_or_insert(ProviderField::Url);
+                None
+            }
         };
         let headers = match parse_request_headers(&self.headers.read(cx).value()) {
-            Ok(headers) => headers,
+            Ok(headers) => Some(headers),
             Err(problem) => {
-                self.error = Some(header_problem_message(problem).into());
-                return None;
+                self.headers_error = Some(header_problem_message(problem).into());
+                first_invalid.get_or_insert(ProviderField::Headers);
+                None
             }
+        };
+        if let Some(field) = first_invalid {
+            return Err(field);
+        }
+        let (api_url, headers) = match (api_url, headers) {
+            (Some(api_url), Some(headers)) => (api_url, headers),
+            _ => return Err(ProviderField::Url),
         };
         let mut config = self.original.clone().unwrap_or_else(|| {
             app::ProviderConfig::new(id.clone(), api_url.clone(), self.protocol)
@@ -936,8 +1234,18 @@ impl ProviderEditor {
         config.api_url = api_url;
         config.protocol = self.protocol;
         config.headers = headers;
-        self.error = None;
-        Some(config)
+        Ok(config)
+    }
+
+    fn focus_field(&self, field: ProviderField, window: &mut Window, cx: &mut App) {
+        let handle = match field {
+            ProviderField::Id => self.provider_id.read(cx).focus_handle(cx),
+            ProviderField::Label => self.label.read(cx).focus_handle(cx),
+            ProviderField::Url => self.url.read(cx).focus_handle(cx),
+            ProviderField::Headers => self.headers.read(cx).focus_handle(cx),
+            ProviderField::Key => self.key.read(cx).focus_handle(cx),
+        };
+        window.focus(&handle, cx);
     }
 
     fn api_key(&self, cx: &App) -> Option<String> {
@@ -962,12 +1270,17 @@ impl ProviderEditor {
         true
     }
 
-    fn discover(&mut self, cx: &mut Context<Self>) {
-        let Some(config) = self.form_config(cx) else {
-            cx.notify();
-            return;
+    fn discover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let config = match self.form_config(cx) {
+            Ok(config) => config,
+            Err(field) => {
+                self.focus_field(field, window, cx);
+                cx.notify();
+                return;
+            }
         };
         if !self.validate_key(cx) {
+            self.focus_field(ProviderField::Key, window, cx);
             return;
         }
         let mut draft = app::TextProviderDraft::new(config);
@@ -983,9 +1296,12 @@ impl ProviderEditor {
         if models.is_empty() {
             return;
         }
-        let Some(mut config) = self.form_config(cx) else {
-            cx.notify();
-            return;
+        let mut config = match self.form_config(cx) {
+            Ok(config) => config,
+            Err(_) => {
+                cx.notify();
+                return;
+            }
         };
         if !self.validate_key(cx) {
             return;
@@ -1022,6 +1338,13 @@ impl ProviderEditor {
         self.submitting = true;
         self.error = None;
         cx.notify();
+        let key_provided = matches!(
+            &change,
+            app::TextProviderChange::Upsert {
+                api_key: Some(key),
+                ..
+            } if !key.trim().is_empty()
+        );
         let handle = self.app_state.read(cx).handle().clone();
         let revision = self.revision.clone();
         let window_handle = self.window_handle;
@@ -1039,6 +1362,9 @@ impl ProviderEditor {
                     match result {
                         Ok(settings) => {
                             editor.revision = settings.revision().clone();
+                            if key_provided {
+                                editor.has_api_key = true;
+                            }
                             if let Some(config) = persisted {
                                 editor.original = Some(config);
                             }
@@ -1049,6 +1375,7 @@ impl ProviderEditor {
                         }
                         Err(error) => {
                             editor.error = Some(crate::i18n::localize_error(&error).message.into());
+                            editor.body_scroll.scroll_to_top_of_item(0);
                             ErrorCenter::report("settings.models", error, cx);
                         }
                     }
@@ -1061,15 +1388,20 @@ impl ProviderEditor {
         .detach();
     }
 
-    fn submit(&mut self, cx: &mut Context<Self>) -> bool {
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.submitting {
             return false;
         }
-        let Some(config) = self.form_config(cx) else {
-            cx.notify();
-            return false;
+        let config = match self.form_config(cx) {
+            Ok(config) => config,
+            Err(field) => {
+                self.focus_field(field, window, cx);
+                cx.notify();
+                return false;
+            }
         };
         if !self.validate_key(cx) {
+            self.focus_field(ProviderField::Key, window, cx);
             return false;
         }
         let api_key = self.api_key(cx);
@@ -1129,15 +1461,15 @@ impl Render for ProviderEditor {
             .label(ActionState::Idle, t!("models.text.fetch_models"))
             .label(
                 ActionState::Running { progress: None },
-                t!("models.text.fetching"),
+                t!("models.text.stop_fetch"),
             )
             .label(ActionState::Failed, t!("models.text.retry_fetch"))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 if this.discovered.read(cx).discovering {
                     this.discovered
                         .update(cx, |discovered, cx| discovered.stop(cx));
                 } else {
-                    this.discover(cx);
+                    this.discover(window, cx);
                 }
             }));
         let models = v_flex()
@@ -1168,20 +1500,39 @@ impl Render for ProviderEditor {
                     .text_color(theme.colors.text.secondary),
             )
             .child(self.discovered.clone());
+        let provider_id_field = {
+            let mut field =
+                Field::new(t!("models.text.provider_id")).error(self.id_error.clone());
+            if !editing {
+                field = field.required();
+            }
+            field.child(
+                InputField::new(&self.provider_id)
+                    .read_only(editing)
+                    .invalid(self.id_error.is_some())
+                    .aria_label(t!("models.text.provider_id").into_owned()),
+            )
+        };
         v_flex()
             .w_full()
             .min_w_0()
-            .gap(theme.style.space.section_gap)
+            .gap(theme.style.space.field_gap)
+            .when_some(self.error.clone(), |view, error| {
+                view.child(
+                    InlineAlert::new("text-provider-error", error).tone(StatusTone::Danger),
+                )
+            })
+            .child(provider_id_field)
             .child(
-                Field::new(t!("models.text.provider_id")).required().child(
-                    InputField::new(&self.provider_id)
-                        .read_only(editing)
-                        .aria_label(t!("models.text.provider_id").into_owned()),
-                ),
+                Field::new(t!("models.text.label"))
+                    .required()
+                    .error(self.label_error.clone())
+                    .child(
+                        InputField::new(&self.label)
+                            .invalid(self.label_error.is_some())
+                            .aria_label(t!("models.text.label").into_owned()),
+                    ),
             )
-            .child(Field::new(t!("models.text.label")).required().child(
-                InputField::new(&self.label).aria_label(t!("models.text.label").into_owned()),
-            ))
             .child(
                 Field::new(t!("models.text.protocol")).child(protocol.on_change(cx.listener(
                     |this, protocol, _, cx| {
@@ -1190,11 +1541,18 @@ impl Render for ProviderEditor {
                     },
                 ))),
             )
-            .child(Field::new(t!("models.text.base_url")).required().child(
-                InputField::new(&self.url).aria_label(t!("models.text.base_url").into_owned()),
-            ))
+            .child(
+                Field::new(t!("models.text.base_url"))
+                    .required()
+                    .error(self.url_error.clone())
+                    .child(
+                        InputField::new(&self.url)
+                            .invalid(self.url_error.is_some())
+                            .aria_label(t!("models.text.base_url").into_owned()),
+                    ),
+            )
             .child({
-                let key_hint = if editing {
+                let key_hint = if editing && self.has_api_key {
                     t!("models.text.api_key_keep")
                 } else {
                     t!("models.text.api_key_new_hint")
@@ -1214,15 +1572,17 @@ impl Render for ProviderEditor {
             .child(
                 Field::new(t!("models.text.headers"))
                     .description(t!("models.text.headers_hint"))
+                    .error(self.headers_error.clone())
                     .child(
                         TextareaField::new(&self.headers)
+                            .invalid(self.headers_error.is_some())
                             .h(px(80.0))
                             .aria_label(t!("models.text.headers").into_owned()),
                     ),
             )
             .child(models)
-            .when_some(self.error.clone(), |view, error| {
-                view.child(InlineAlert::new("text-provider-error", error).tone(StatusTone::Danger))
+            .when(self.submitting, |view| {
+                view.child(caption(t!("settings.editor.saving"), cx))
             })
     }
 }
@@ -1232,6 +1592,15 @@ enum ReasoningMode {
     Inherit,
     Disabled,
     Custom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModelField {
+    ModelId,
+    Label,
+    ContextWindow,
+    MaxOutput,
+    Reasoning,
 }
 
 struct ModelEditor {
@@ -1247,10 +1616,16 @@ struct ModelEditor {
     mode: ReasoningMode,
     levels: BTreeSet<app::ThinkingLevel>,
     wires: Vec<(app::ThinkingLevel, Entity<InputState>)>,
+    body_scroll: ScrollHandle,
     error: Option<SharedString>,
+    model_id_error: Option<SharedString>,
+    label_error: Option<SharedString>,
+    context_window_error: Option<SharedString>,
+    max_output_error: Option<SharedString>,
     submitting: bool,
     dismissed: bool,
     window_handle: AnyWindowHandle,
+    _input_subscriptions: Vec<Subscription>,
 }
 
 #[derive(Clone, Debug)]
@@ -1319,6 +1694,21 @@ impl ModelEditor {
             }
             wires.push((level, input));
         }
+        let mut input_subscriptions = Vec::new();
+        for input in [&model_id, &label, &context_window, &max_output]
+            .into_iter()
+            .chain(wires.iter().map(|(_, input)| input))
+        {
+            input_subscriptions.push(cx.subscribe(
+                input,
+                |editor: &mut Self, _, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) && editor.has_errors() {
+                        editor.clear_errors();
+                        cx.notify();
+                    }
+                },
+            ));
+        }
         Self {
             app_state,
             revision,
@@ -1332,67 +1722,112 @@ impl ModelEditor {
             mode,
             levels,
             wires,
+            body_scroll: ScrollHandle::new(),
             error: None,
+            model_id_error: None,
+            label_error: None,
+            context_window_error: None,
+            max_output_error: None,
             submitting: false,
             dismissed: false,
             window_handle: window.window_handle(),
+            _input_subscriptions: input_subscriptions,
         }
     }
 
-    fn reasoning_efforts(&mut self, cx: &App) -> Option<app::ReasoningEfforts> {
+    fn has_errors(&self) -> bool {
+        self.error.is_some()
+            || self.model_id_error.is_some()
+            || self.label_error.is_some()
+            || self.context_window_error.is_some()
+            || self.max_output_error.is_some()
+    }
+
+    fn clear_errors(&mut self) {
+        self.error = None;
+        self.model_id_error = None;
+        self.label_error = None;
+        self.context_window_error = None;
+        self.max_output_error = None;
+    }
+
+    fn reasoning_efforts(&mut self, cx: &App) -> Result<app::ReasoningEfforts, ModelField> {
         match self.mode {
-            ReasoningMode::Inherit => Some(app::ReasoningEfforts::Inherit),
-            ReasoningMode::Disabled => Some(app::ReasoningEfforts::Disabled),
+            ReasoningMode::Inherit => Ok(app::ReasoningEfforts::Inherit),
+            ReasoningMode::Disabled => Ok(app::ReasoningEfforts::Disabled),
             ReasoningMode::Custom => {
-                if self.levels.is_empty()
+                let mut invalid = self.levels.is_empty()
                     || self
                         .levels
                         .iter()
-                        .all(|level| *level == app::ThinkingLevel::Off)
-                {
-                    self.error = Some(t!("models.text.err_reasoning").into_owned().into());
-                    return None;
-                }
+                        .all(|level| *level == app::ThinkingLevel::Off);
                 let mut explicit: BTreeMap<app::ThinkingLevel, Option<String>> = BTreeMap::new();
-                for (level, input) in &self.wires {
-                    if !self.levels.contains(level) {
-                        continue;
+                if !invalid {
+                    for (level, input) in &self.wires {
+                        if !self.levels.contains(level) {
+                            continue;
+                        }
+                        let wire = input.read(cx).value().trim().to_owned();
+                        if *level != app::ThinkingLevel::Off && wire.is_empty() {
+                            invalid = true;
+                            break;
+                        }
+                        explicit.insert(*level, if wire.is_empty() { None } else { Some(wire) });
                     }
-                    let wire = input.read(cx).value().trim().to_owned();
-                    if *level != app::ThinkingLevel::Off && wire.is_empty() {
-                        self.error = Some(t!("models.text.err_reasoning").into_owned().into());
-                        return None;
-                    }
-                    explicit.insert(*level, if wire.is_empty() { None } else { Some(wire) });
                 }
-                Some(app::ReasoningEfforts::explicit(explicit))
+                if invalid {
+                    self.error = Some(t!("models.text.err_reasoning").into_owned().into());
+                    return Err(ModelField::Reasoning);
+                }
+                Ok(app::ReasoningEfforts::explicit(explicit))
             }
         }
     }
 
-    fn build_model(&mut self, cx: &App) -> Option<app::ModelConfig> {
+    fn build_model(&mut self, cx: &App) -> Result<app::ModelConfig, ModelField> {
+        self.clear_errors();
         let id = match self.original.as_ref() {
             Some(model) => model.id.clone(),
             None => self.model_id.read(cx).value().trim().to_owned(),
         };
         let label = self.label.read(cx).value().trim().to_owned();
-        if id.is_empty() || label.is_empty() {
-            self.error = Some(t!("models.text.err_id_empty").into_owned().into());
-            return None;
+        let required: SharedString = t!("models.media.field_required").into_owned().into();
+        if self.original.is_none() && id.is_empty() {
+            self.model_id_error = Some(required.clone());
+        }
+        if label.is_empty() {
+            self.label_error = Some(required);
+        }
+        if let Some(field) = if self.model_id_error.is_some() {
+            Some(ModelField::ModelId)
+        } else {
+            self.label_error.is_some().then_some(ModelField::Label)
+        } {
+            return Err(field);
         }
         if self.original.is_none() && self.config.models.iter().any(|existing| existing.id == id) {
-            self.error = Some(t!("models.text.err_model_dup").into_owned().into());
-            return None;
+            self.model_id_error = Some(t!("models.text.err_model_dup").into_owned().into());
+            return Err(ModelField::ModelId);
         }
-        let (context_window, max_output_tokens) = match (
-            parse_optional_tokens(&self.context_window.read(cx).value()),
-            parse_optional_tokens(&self.max_output.read(cx).value()),
-        ) {
-            (Some(context_window), Some(max_output_tokens)) => (context_window, max_output_tokens),
-            _ => {
-                self.error = Some(t!("models.text.err_tokens").into_owned().into());
-                return None;
+        let context_window = parse_optional_tokens(&self.context_window.read(cx).value());
+        let max_output_tokens = parse_optional_tokens(&self.max_output.read(cx).value());
+        if context_window.is_none() || max_output_tokens.is_none() {
+            let token_error: SharedString = t!("models.text.err_tokens").into_owned().into();
+            if context_window.is_none() {
+                self.context_window_error = Some(token_error.clone());
             }
+            if max_output_tokens.is_none() {
+                self.max_output_error = Some(token_error);
+            }
+            return Err(if context_window.is_none() {
+                ModelField::ContextWindow
+            } else {
+                ModelField::MaxOutput
+            });
+        }
+        let (context_window, max_output_tokens) = match (context_window, max_output_tokens) {
+            (Some(context_window), Some(max_output_tokens)) => (context_window, max_output_tokens),
+            _ => return Err(ModelField::ContextWindow),
         };
         let reasoning_efforts = self.reasoning_efforts(cx)?;
         let mut model = self
@@ -1403,17 +1838,52 @@ impl ModelEditor {
         model.context_window = context_window;
         model.max_output_tokens = max_output_tokens;
         model.reasoning_efforts = reasoning_efforts;
-        self.error = None;
-        Some(model)
+        Ok(model)
     }
 
-    fn submit(&mut self, cx: &mut Context<Self>) -> bool {
+    fn focus_validation(&self, field: ModelField, window: &mut Window, cx: &mut App) {
+        if field == ModelField::Reasoning {
+            let target = self
+                .wires
+                .iter()
+                .find(|(level, input)| {
+                    self.levels.contains(level)
+                        && *level != app::ThinkingLevel::Off
+                        && input.read(cx).value().trim().is_empty()
+                })
+                .map(|(_, input)| input.clone())
+                .or_else(|| self.wires.first().map(|(_, input)| input.clone()));
+            if let Some(input) = target {
+                let handle = input.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
+            }
+            return;
+        }
+        let input = match field {
+            ModelField::ModelId => self.model_id.clone(),
+            ModelField::Label => self.label.clone(),
+            ModelField::ContextWindow => self.context_window.clone(),
+            ModelField::MaxOutput => self.max_output.clone(),
+            ModelField::Reasoning => return,
+        };
+        let handle = input.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.submitting {
             return false;
         }
-        let Some(model) = self.build_model(cx) else {
-            cx.notify();
-            return false;
+        let model = match self.build_model(cx) {
+            Ok(model) => model,
+            Err(field) => {
+                self.focus_validation(field, window, cx);
+                if field == ModelField::Reasoning {
+                    self.body_scroll.scroll_to_top_of_item(0);
+                }
+                cx.notify();
+                return false;
+            }
         };
         let change = match &self.original {
             Some(_) => app::TextProviderChange::UpdateModel {
@@ -1456,6 +1926,7 @@ impl ModelEditor {
                         }
                         Err(error) => {
                             editor.error = Some(crate::i18n::localize_error(&error).message.into());
+                            editor.body_scroll.scroll_to_top_of_item(0);
                             ErrorCenter::report("settings.models", error, cx);
                         }
                     }
@@ -1494,6 +1965,7 @@ impl Render for ModelEditor {
         }
         let reasoning = reasoning.on_change(cx.listener(|this, mode, _, cx| {
             this.mode = *mode;
+            this.error = None;
             cx.notify();
         }));
         let mut reasoning_field = Field::new(t!("models.text.table.reasoning")).child(reasoning);
@@ -1521,6 +1993,7 @@ impl Render for ModelEditor {
                                             } else {
                                                 this.levels.remove(&level);
                                             }
+                                            this.error = None;
                                             cx.notify();
                                         });
                                     }
@@ -1537,27 +2010,42 @@ impl Render for ModelEditor {
                 }),
             ));
         }
-        let tokens = |input: &Entity<InputState>, label: String| {
-            NumberField::new(input).flex_1().aria_label(label)
+        let tokens = |input: &Entity<InputState>, label: String, invalid: bool| {
+            NumberField::new(input)
+                .invalid(invalid)
+                .flex_1()
+                .aria_label(label)
         };
         v_flex()
             .w_full()
             .min_w_0()
-            .gap(theme.style.space.section_gap)
+            .gap(theme.style.space.field_gap)
+            .when_some(self.error.clone(), |view, error| {
+                view.child(InlineAlert::new("text-model-error", error).tone(StatusTone::Danger))
+            })
             .child({
-                let mut field = Field::new(t!("models.text.model_id"));
+                let mut field =
+                    Field::new(t!("models.text.model_id")).error(self.model_id_error.clone());
                 if !editing {
                     field = field.required();
                 }
                 field.child(
                     InputField::new(&self.model_id)
                         .read_only(editing)
+                        .invalid(self.model_id_error.is_some())
                         .aria_label(t!("models.text.model_id").into_owned()),
                 )
             })
-            .child(Field::new(t!("models.text.model_label")).required().child(
-                InputField::new(&self.label).aria_label(t!("models.text.model_label").into_owned()),
-            ))
+            .child(
+                Field::new(t!("models.text.model_label"))
+                    .required()
+                    .error(self.label_error.clone())
+                    .child(
+                        InputField::new(&self.label)
+                            .invalid(self.label_error.is_some())
+                            .aria_label(t!("models.text.model_label").into_owned()),
+                    ),
+            )
             .child(
                 v_flex()
                     .w_full()
@@ -1565,20 +2053,30 @@ impl Render for ModelEditor {
                     .gap(theme.style.space.field_detail_gap)
                     .child(
                         FieldRow::new()
-                            .child(Field::new(t!("models.text.table.context")).child(tokens(
-                                &self.context_window,
-                                t!("models.text.table.context").into_owned(),
-                            )))
-                            .child(Field::new(t!("models.text.table.max_output")).child(tokens(
-                                &self.max_output,
-                                t!("models.text.table.max_output").into_owned(),
-                            ))),
+                            .child(
+                                Field::new(t!("models.text.table.context"))
+                                    .error(self.context_window_error.clone())
+                                    .child(tokens(
+                                        &self.context_window,
+                                        t!("models.text.table.context").into_owned(),
+                                        self.context_window_error.is_some(),
+                                    )),
+                            )
+                            .child(
+                                Field::new(t!("models.text.table.max_output"))
+                                    .error(self.max_output_error.clone())
+                                    .child(tokens(
+                                        &self.max_output,
+                                        t!("models.text.table.max_output").into_owned(),
+                                        self.max_output_error.is_some(),
+                                    )),
+                            ),
                     )
                     .child(caption(t!("models.text.token_limits_hint"), cx)),
             )
             .child(reasoning_field)
-            .when_some(self.error.clone(), |view, error| {
-                view.child(InlineAlert::new("text-model-error", error).tone(StatusTone::Danger))
+            .when(self.submitting, |view| {
+                view.child(caption(t!("settings.editor.saving"), cx))
             })
     }
 }
@@ -1722,7 +2220,7 @@ impl TextModelsPage {
 
     fn open_provider_editor(
         &mut self,
-        provider: Option<app::ProviderConfig>,
+        provider: Option<(app::ProviderConfig, bool)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1730,11 +2228,23 @@ impl TextModelsPage {
             return;
         };
         let revision = settings.revision().clone();
-        let editing = provider
+        let (original, has_api_key) = match provider {
+            Some((config, has_api_key)) => (Some(config), has_api_key),
+            None => (None, false),
+        };
+        let editing = original
             .as_ref()
             .map(|config| (config.id.clone(), config.label.clone()));
-        let editor = cx
-            .new(|cx| ProviderEditor::new(self.app_state.clone(), revision, provider, window, cx));
+        let editor = cx.new(|cx| {
+            ProviderEditor::new(
+                self.app_state.clone(),
+                revision,
+                original,
+                has_api_key,
+                window,
+                cx,
+            )
+        });
         let body_scroll = editor.read(cx).body_scroll.clone();
         let page = cx.entity();
         self._editor_subscription = Some(cx.subscribe(
@@ -1750,12 +2260,14 @@ impl TextModelsPage {
             None => t!("models.text.add_provider_title").into_owned(),
         };
         window.open_app_dialog(cx, move |_, cx| {
+            let submitting = editor.read(cx).submitting;
             let mut actions = DialogActions::new()
                 .cancel(t!("shell.action.cancel"))
-                .primary(t!("doc.action.save"));
+                .primary(t!("doc.action.save"))
+                .primary_disabled(submitting);
             if let Some((provider_id, name)) = editing.clone() {
                 let page = page.clone();
-                let delete = action_button("text-provider-delete", true, cx)
+                let delete = action_button("text-provider-delete", !submitting, cx)
                     .outline()
                     .danger()
                     .label(t!("models.delete_provider.action"))
@@ -1781,7 +2293,9 @@ impl TextModelsPage {
                 .title(title.clone())
                 .child(editor.clone())
                 .actions(actions)
-                .on_confirm(move |_, _, cx| confirm.update(cx, |editor, cx| editor.submit(cx)))
+                .on_confirm(move |_, window, cx| {
+                    confirm.update(cx, |editor, cx| editor.submit(window, cx))
+                })
                 .on_cancel(move |_, _, cx| {
                     cancel.update(cx, |editor, _| editor.dismissed = true);
                 })
@@ -1806,6 +2320,7 @@ impl TextModelsPage {
         let editor = cx.new(|cx| {
             ModelEditor::new(self.app_state.clone(), revision, config, model, window, cx)
         });
+        let body_scroll = editor.read(cx).body_scroll.clone();
         self._editor_subscription =
             Some(cx.subscribe(&editor, |page, _, _: &ModelEditorEvent, cx| {
                 page.reload(cx);
@@ -1817,20 +2332,25 @@ impl TextModelsPage {
         } else {
             t!("models.text.add_model_title").into_owned()
         };
-        window.open_app_dialog(cx, move |_, _| {
+        window.open_app_dialog(cx, move |_, cx| {
+            let submitting = editor.read(cx).submitting;
             let confirm = editor.clone();
             let cancel = editor.clone();
             AppDialog::new("text-model-editor")
                 .variant(DialogVariant::Form)
                 .size(DialogSize::Medium)
+                .body_scroll(body_scroll.clone())
                 .title(title.clone())
                 .child(editor.clone())
                 .actions(
                     DialogActions::new()
                         .cancel(t!("shell.action.cancel"))
-                        .primary(t!("doc.action.save")),
+                        .primary(t!("doc.action.save"))
+                        .primary_disabled(submitting),
                 )
-                .on_confirm(move |_, _, cx| confirm.update(cx, |editor, cx| editor.submit(cx)))
+                .on_confirm(move |_, window, cx| {
+                    confirm.update(cx, |editor, cx| editor.submit(window, cx))
+                })
                 .on_cancel(move |_, _, cx| {
                     cancel.update(cx, |editor, _| editor.dismissed = true);
                 })
@@ -1845,7 +2365,9 @@ impl TextModelsPage {
         if self.settings.is_none() {
             return Err("text provider settings are not loaded".to_owned());
         }
-        let provider = self.selected_entry().map(|entry| entry.config().clone());
+        let provider = self
+            .selected_entry()
+            .map(|entry| (entry.config().clone(), entry.has_api_key()));
         self.open_provider_editor(provider, window, cx);
         Ok(())
     }
@@ -1960,8 +2482,14 @@ impl TextModelsPage {
             let id = model.id.clone();
             let selected = self.selected_model.as_deref() == Some(id.as_str());
             let mut row = TableRow::new(format!("text-model-row-{id}"))
-                .cell(model.label.clone())
-                .cell(config.label.clone());
+                .cell(table_label_cell(
+                    format!("text-model-name-{id}"),
+                    model.label.clone(),
+                ))
+                .cell(table_label_cell(
+                    format!("text-model-provider-{id}"),
+                    config.label.clone(),
+                ));
             row = match model.context_window {
                 Some(value) => row.cell(format::tokens(value)),
                 None => row.empty_cell(),
@@ -1971,7 +2499,10 @@ impl TextModelsPage {
                 None => row.empty_cell(),
             };
             row = row
-                .cell(reasoning_summary(&model.reasoning_efforts))
+                .cell(table_label_cell(
+                    format!("text-model-reasoning-{id}"),
+                    reasoning_summary(&model.reasoning_efforts),
+                ))
                 .selected(selected)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if this.selected_model.as_ref() != Some(&id) {
@@ -2006,22 +2537,53 @@ impl TextModelsPage {
                 .into_any_element();
         };
         let reasoning = reasoning_summary(&model.reasoning_efforts);
+        let first_model = self.settings.as_ref().and_then(|settings| {
+            let entry = settings.providers().first()?;
+            Some((
+                entry.config().id.as_str(),
+                entry.config().models.first()?.id.as_str(),
+            ))
+        });
+        let is_default = is_default_text_model(first_model, &entry.config().id, &model.id);
         let edit = action_button("text-model-edit", true, cx)
             .label(t!("models.text.edit_model"))
             .on_click(cx.listener(|this, _, window, cx| {
                 let model = this.selected_model_config().map(|(_, model)| model.clone());
                 this.open_model_editor(model, window, cx);
             }));
+        let header_actions = h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(theme.style.space.control_gap)
+            .when(is_default, |row| {
+                row.child(StatusBadge::new(
+                    StatusTone::Neutral,
+                    t!("agent.model.default"),
+                ))
+            })
+            .child(edit);
         Surface::new()
             .w_full()
             .gap(gap)
-            .child(SectionHeader::new(model.label.clone()).trailing(edit))
+            .child(
+                SectionHeader::new(model.label.clone()).trailing(header_actions),
+            )
             .child(detail_grid(
                 &theme,
                 vec![
                     detail_item(
                         t!("models.text.model_id"),
                         detail_text_value(model.id.clone(), TypographyRole::Code, false, cx),
+                        cx,
+                    ),
+                    detail_item(
+                        t!("models.text.provider_id"),
+                        detail_text_value(
+                            entry.config().id.clone(),
+                            TypographyRole::Code,
+                            false,
+                            cx,
+                        ),
                         cx,
                     ),
                     detail_item(
@@ -2032,6 +2594,11 @@ impl TextModelsPage {
                             false,
                             cx,
                         ),
+                        cx,
+                    ),
+                    detail_item(
+                        t!("models.text.table.reasoning"),
+                        detail_text_value(reasoning, TypographyRole::Body, false, cx),
                         cx,
                     ),
                     detail_item(
@@ -2052,11 +2619,6 @@ impl TextModelsPage {
                             model.max_output_tokens.is_none(),
                             cx,
                         ),
-                        cx,
-                    ),
-                    detail_item(
-                        t!("models.text.table.reasoning"),
-                        detail_text_value(reasoning, TypographyRole::Body, false, cx),
                         cx,
                     ),
                 ],
@@ -2094,7 +2656,8 @@ impl TextModelsPage {
             let label = entry.config().label.clone();
             chips = chips.child({
                 let selected = selected_provider.as_deref() == Some(id.as_str());
-                FilterChip::new(format!("text-provider-{id}"), label)
+                FilterChip::new(format!("text-provider-{id}"), label.clone())
+                    .tooltip(label)
                     .selected(selected)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let changed = this.selected_provider.as_ref() != Some(&id);
@@ -2123,7 +2686,9 @@ impl TextModelsPage {
                 action_button("text-provider-edit", selected_provider.is_some(), cx)
                     .label(t!("models.text.edit_provider"))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        let provider = this.selected_entry().map(|entry| entry.config().clone());
+                        let provider = this
+                            .selected_entry()
+                            .map(|entry| (entry.config().clone(), entry.has_api_key()));
                         this.open_provider_editor(provider, window, cx);
                     })),
             )
@@ -2155,6 +2720,30 @@ impl TextModelsPage {
                 )
                 .into_any_element(),
         };
+        let card = Surface::new()
+            .padding(Pixels::ZERO)
+            .child(
+                div().p(theme.style.space.panel_padding).child(
+                    SectionHeader::new(t!("models.text.providers_title")).trailing(add_provider),
+                ),
+            )
+            .when(has_providers, |surface| {
+                surface.child(
+                    div()
+                        .px(theme.style.space.panel_padding)
+                        .pb(theme.style.space.panel_padding)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .gap(theme.style.space.control_gap)
+                                .child(chips)
+                                .child(provider_actions),
+                        ),
+                )
+            })
+            .child(body);
         let mut page = v_flex()
             .w_full()
             .min_w_0()
@@ -2164,37 +2753,7 @@ impl TextModelsPage {
                 Some(caption(localize_count("models.count", model_count), cx).into_any_element()),
                 None,
                 cx,
-            ))
-            .child(
-                Surface::new()
-                    .padding(Pixels::ZERO)
-                    .child(
-                        div().p(theme.style.space.panel_padding).child(
-                            SectionHeader::new(t!("models.text.providers_title"))
-                                .trailing(add_provider),
-                        ),
-                    )
-                    .when(has_providers, |surface| {
-                        surface.child(
-                            div()
-                                .px(theme.style.space.panel_padding)
-                                .pb(theme.style.space.panel_padding)
-                                .child(
-                                    h_flex()
-                                        .w_full()
-                                        .min_w_0()
-                                        .items_center()
-                                        .gap(theme.style.space.control_gap)
-                                        .child(chips)
-                                        .child(provider_actions),
-                                ),
-                        )
-                    })
-                    .child(body),
-            );
-        if let Some(detail) = detail {
-            page = page.child(detail);
-        }
+            ));
         if let Some(notice) = self.notice.clone() {
             page = page
                 .child(InlineAlert::new("text-models-notice", notice).tone(StatusTone::Success));
@@ -2207,6 +2766,10 @@ impl TextModelsPage {
                 alert = alert.detail(detail);
             }
             page = page.child(alert);
+        }
+        page = page.child(card);
+        if let Some(detail) = detail {
+            page = page.child(detail);
         }
         page.into_any_element()
     }
@@ -2245,6 +2808,7 @@ enum RuleField {
         label: String,
         required: bool,
         select: Entity<SelectState<Vec<SettingsChoice<String>>>>,
+        error: Option<SharedString>,
     },
 }
 
@@ -2260,8 +2824,34 @@ impl RuleField {
 
     fn set_error(&mut self, message: Option<SharedString>) {
         match self {
-            RuleField::Input { error, .. } | RuleField::Number { error, .. } => *error = message,
-            RuleField::Boolean { .. } | RuleField::Select { .. } => {}
+            RuleField::Input { error, .. }
+            | RuleField::Number { error, .. }
+            | RuleField::Select { error, .. } => *error = message,
+            RuleField::Boolean { .. } => {}
+        }
+    }
+
+    fn has_error(&self) -> bool {
+        match self {
+            RuleField::Input { error, .. }
+            | RuleField::Number { error, .. }
+            | RuleField::Select { error, .. } => error.is_some(),
+            RuleField::Boolean { .. } => false,
+        }
+    }
+
+    fn focus(&self, window: &mut Window, cx: &mut App) {
+        match self {
+            RuleField::Input { input, .. } | RuleField::Number { input, .. } => {
+                let input = input.clone();
+                let handle = input.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
+            }
+            RuleField::Select { select, .. } => {
+                let select = select.clone();
+                select.update(cx, |select, cx| select.focus(window, cx));
+            }
+            RuleField::Boolean { .. } => {}
         }
     }
 
@@ -2350,12 +2940,10 @@ impl RuleField {
                 if *required {
                     field_view = field_view.required();
                 }
-                if let (Some(minimum), Some(maximum)) = (minimum, maximum) {
-                    field_view = field_view.description(t!(
-                        "models.media.number_range",
-                        minimum = rule_number_text(*minimum),
-                        maximum = rule_number_text(*maximum)
-                    ));
+                if error.is_none()
+                    && let Some(hint) = rule_number_bounds_hint(*minimum, *maximum)
+                {
+                    field_view = field_view.description(hint);
                 }
                 field_view
                     .child(
@@ -2393,13 +2981,26 @@ impl RuleField {
                     }
                 })
                 .into_any_element(),
-            RuleField::Select { label, select, .. } => Field::new(label.clone())
-                .child(
-                    SelectField::new(select)
-                        .accessibility_label(SharedString::from(label.clone()))
-                        .w_full(),
-                )
-                .into_any_element(),
+            RuleField::Select {
+                label,
+                required,
+                select,
+                error,
+                ..
+            } => {
+                let mut field_view = Field::new(label.clone()).error(error.clone());
+                if *required {
+                    field_view = field_view.required();
+                }
+                field_view
+                    .child(
+                        SelectField::new(select)
+                            .invalid(error.is_some())
+                            .accessibility_label(SharedString::from(label.clone()))
+                            .w_full(),
+                    )
+                    .into_any_element()
+            }
         }
     }
 }
@@ -2414,6 +3015,7 @@ struct ConfigureEditor {
     has_api_key: bool,
     fields: Vec<RuleField>,
     key: Entity<InputState>,
+    body_scroll: ScrollHandle,
     error: Option<app::AppError>,
     pending_loopback_origin: Option<String>,
     pending_loopback_base_url: Option<String>,
@@ -2533,6 +3135,7 @@ impl ConfigureEditor {
                         label,
                         required,
                         select,
+                        error: None,
                     });
                 }
                 _ => {}
@@ -2552,6 +3155,7 @@ impl ConfigureEditor {
             has_api_key: entry.has_api_key(),
             fields,
             key,
+            body_scroll: ScrollHandle::new(),
             error: None,
             pending_loopback_origin: None,
             pending_loopback_base_url: None,
@@ -2589,11 +3193,14 @@ impl ConfigureEditor {
         valid.then_some(values)
     }
 
-    fn submit(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.submitting {
             return false;
         }
         let Some(values) = self.collect(cx) else {
+            if let Some(field) = self.fields.iter().find(|field| field.has_error()) {
+                field.focus(window, cx);
+            }
             cx.notify();
             return false;
         };
@@ -2684,10 +3291,12 @@ impl ConfigureEditor {
                     self.pending_loopback_base_url = submitted_base_url;
                     self.allow_loopback = false;
                     self.error = None;
+                    self.body_scroll.scroll_to_bottom();
                     cx.notify();
                     return;
                 }
                 self.error = Some(error.clone());
+                self.body_scroll.scroll_to_top_of_item(0);
                 ErrorCenter::report("settings.models", error, cx);
                 cx.notify();
             }
@@ -2717,7 +3326,16 @@ impl Render for ConfigureEditor {
         let mut view = v_flex()
             .w_full()
             .min_w_0()
-            .gap(theme.style.space.section_gap);
+            .gap(theme.style.space.field_gap);
+        if let Some(error) = self.error.as_ref() {
+            let localized = crate::i18n::localize_error(error);
+            let mut alert = InlineAlert::new("media-configure-error", localized.message)
+                .tone(StatusTone::Danger);
+            if let Some(detail) = localized.external_quote {
+                alert = alert.detail(detail);
+            }
+            view = view.child(alert);
+        }
         for (index, field) in self.fields.iter().enumerate() {
             view = view.child(field.render(index, window, cx));
         }
@@ -2765,15 +3383,6 @@ impl Render for ConfigureEditor {
                     ),
             );
         }
-        if let Some(error) = self.error.as_ref() {
-            let localized = crate::i18n::localize_error(error);
-            let mut alert = InlineAlert::new("media-configure-error", localized.message)
-                .tone(StatusTone::Danger);
-            if let Some(detail) = localized.external_quote {
-                alert = alert.detail(detail);
-            }
-            view = view.child(alert);
-        }
         if self.submitting {
             view = view.child(caption(t!("settings.editor.saving"), cx));
         }
@@ -2790,6 +3399,7 @@ struct AddProviderDialog {
     load_error: Option<app::AppError>,
     submit_error: Option<app::AppError>,
     local_error: Option<SharedString>,
+    body_scroll: ScrollHandle,
     submitting: bool,
     dismissed: bool,
     window_handle: AnyWindowHandle,
@@ -2812,6 +3422,7 @@ impl AddProviderDialog {
             load_error: None,
             submit_error: None,
             local_error: None,
+            body_scroll: ScrollHandle::new(),
             submitting: false,
             dismissed: false,
             window_handle: window.window_handle(),
@@ -2871,6 +3482,7 @@ impl AddProviderDialog {
         }
         let Some(choice) = self.selected_choice() else {
             self.local_error = Some(t!("models.media.add_provider_select").into_owned().into());
+            self.body_scroll.scroll_to_top_of_item(0);
             cx.notify();
             return false;
         };
@@ -2887,6 +3499,7 @@ impl AddProviderDialog {
             self.submit_error = Some(app::AppError::new(app::ErrorCode::from_static(
                 "providers.source_disabled",
             )));
+            self.body_scroll.scroll_to_top_of_item(0);
             cx.notify();
             return false;
         };
@@ -2894,6 +3507,7 @@ impl AddProviderDialog {
             self.submit_error = Some(app::AppError::new(app::ErrorCode::from_static(
                 "app.settings_unavailable",
             )));
+            self.body_scroll.scroll_to_top_of_item(0);
             cx.notify();
             return false;
         };
@@ -2981,6 +3595,7 @@ impl AddProviderDialog {
             }
             Err(error) => {
                 self.submit_error = Some(error);
+                self.body_scroll.scroll_to_top_of_item(0);
                 cx.notify();
             }
         }
@@ -3003,6 +3618,20 @@ impl Render for AddProviderDialog {
             .w_full()
             .min_w_0()
             .gap(theme.style.space.section_gap);
+        if let Some(error) = self.submit_error.as_ref() {
+            let localized = crate::i18n::localize_error(error);
+            let mut alert = InlineAlert::new("media-add-provider-error", localized.message)
+                .tone(StatusTone::Danger);
+            if let Some(detail) = localized.external_quote {
+                alert = alert.detail(detail);
+            }
+            view = view.child(alert);
+        }
+        if let Some(error) = self.local_error.clone() {
+            view = view.child(
+                InlineAlert::new("media-add-provider-local-error", error).tone(StatusTone::Warning),
+            );
+        }
         match body {
             AddProviderBody::Loading => {
                 view = view.child(caption(t!("models.media.add_provider_loading"), cx));
@@ -3054,13 +3683,18 @@ impl Render for AddProviderDialog {
                             choice.models().len(),
                         );
                         let selected = self.selected == Some(index);
+                        let label_tooltip = label.clone();
+                        let plugin_tooltip = plugin.clone();
+                        let choice_id = format!(
+                            "media-add-provider-choice-{}-{}",
+                            choice.plugin().as_str(),
+                            choice.provider_id()
+                        );
                         rows = rows.child(
-                            Row::new(format!(
-                                "media-add-provider-choice-{}-{}",
-                                choice.plugin().as_str(),
-                                choice.provider_id()
-                            ))
+                            Row::new(choice_id.clone())
                             .multiline()
+                            .label(label.clone())
+                            .hide_label()
                             .selected(selected)
                             .leading(
                                 Icon::new(concept(if selected {
@@ -3077,10 +3711,53 @@ impl Render for AddProviderDialog {
                             )
                             .child(
                                 v_flex()
+                                    .flex_1()
                                     .min_w_0()
                                     .gap_0p5()
-                                    .child(label)
-                                    .child(caption(plugin, cx)),
+                                    .child(
+                                        div()
+                                            .id(ElementId::Name(
+                                                format!("{choice_id}-label").into(),
+                                            ))
+                                            .w_full()
+                                            .min_w_0()
+                                            .tooltip(move |window, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    label_tooltip.clone(),
+                                                )
+                                                .build(window, cx)
+                                            })
+                                            .child(
+                                                typography(
+                                                    div().w_full().min_w_0().truncate(),
+                                                    TypographyRole::Control,
+                                                    theme.style.default_size,
+                                                    cx,
+                                                )
+                                                .text_color(theme.colors.text.primary)
+                                                .child(label),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(ElementId::Name(
+                                                format!("{choice_id}-plugin").into(),
+                                            ))
+                                            .w_full()
+                                            .min_w_0()
+                                            .tooltip(move |window, cx| {
+                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                    plugin_tooltip.clone(),
+                                                )
+                                                .build(window, cx)
+                                            })
+                                            .child(
+                                                caption(plugin, cx)
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .truncate(),
+                                            ),
+                                    ),
                             )
                             .trailing(
                                 h_flex()
@@ -3107,20 +3784,6 @@ impl Render for AddProviderDialog {
                     view = view.child(rows);
                 }
             }
-        }
-        if let Some(error) = self.submit_error.as_ref() {
-            let localized = crate::i18n::localize_error(error);
-            let mut alert = InlineAlert::new("media-add-provider-error", localized.message)
-                .tone(StatusTone::Danger);
-            if let Some(detail) = localized.external_quote {
-                alert = alert.detail(detail);
-            }
-            view = view.child(alert);
-        }
-        if let Some(error) = self.local_error.clone() {
-            view = view.child(
-                InlineAlert::new("media-add-provider-local-error", error).tone(StatusTone::Warning),
-            );
         }
         if self.submitting {
             view = view.child(caption(t!("settings.editor.saving"), cx));
@@ -3210,7 +3873,7 @@ impl LegacyDeleteEditor {
         }
     }
 
-    fn submit(&mut self, cx: &mut Context<Self>) -> bool {
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let confirmation = self.confirmation.read(cx).value().trim().to_owned();
         if confirmation != self.file_name {
             self.error = Some(
@@ -3218,6 +3881,8 @@ impl LegacyDeleteEditor {
                     .into_owned()
                     .into(),
             );
+            let handle = self.confirmation.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
             cx.notify();
             return false;
         }
@@ -3234,30 +3899,28 @@ impl LegacyDeleteEditor {
 impl Render for LegacyDeleteEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
-        let mut view = v_flex()
+        v_flex()
             .w_full()
             .min_w_0()
-            .gap(theme.style.space.section_gap)
+            .gap(theme.style.space.field_gap)
             .child(
                 Field::new(t!(
                     "models.media.legacy_delete_hint",
                     file = self.file_name.clone()
                 ))
+                .error(self.error.clone())
                 .child(
-                    InputField::new(&self.confirmation).aria_label(
-                        t!(
-                            "models.media.legacy_delete_hint",
-                            file = self.file_name.clone()
-                        )
-                        .into_owned(),
-                    ),
+                    InputField::new(&self.confirmation)
+                        .invalid(self.error.is_some())
+                        .aria_label(
+                            t!(
+                                "models.media.legacy_delete_hint",
+                                file = self.file_name.clone()
+                            )
+                            .into_owned(),
+                        ),
                 ),
-            );
-        if let Some(error) = self.error.clone() {
-            view =
-                view.child(InlineAlert::new("legacy-delete-error", error).tone(StatusTone::Danger));
-        }
-        view
+            )
     }
 }
 
@@ -3268,6 +3931,7 @@ struct CostReminderEditor {
     amount: Entity<InputState>,
     error: Option<SharedString>,
     page: WeakEntity<MediaModelsPage>,
+    _subscription: Subscription,
 }
 
 impl CostReminderEditor {
@@ -3282,6 +3946,12 @@ impl CostReminderEditor {
         let amount = cx.new(|cx| {
             InputState::new(window, cx).default_value(format::cost(reminder.amount, "", false))
         });
+        let subscription = cx.subscribe(&amount, |editor, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) && editor.error.is_some() {
+                editor.error = None;
+                cx.notify();
+            }
+        });
         Self {
             provider,
             supports_price,
@@ -3289,18 +3959,18 @@ impl CostReminderEditor {
             amount,
             error: None,
             page,
+            _subscription: subscription,
         }
     }
 
-    fn submit(&mut self, cx: &mut Context<Self>) -> bool {
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let amount_text = self.amount.read(cx).value().to_string();
-        let amount = match amount_text.trim().parse::<f64>() {
-            Ok(amount) if amount.is_finite() && amount >= 0.0 => amount,
-            _ => {
-                self.error = Some(
-                    crate::i18n::localize_code("providers.invalid_config", &serde_json::Map::new())
-                        .into(),
-                );
+        let amount = match parse_cost_reminder_amount(&amount_text) {
+            Ok(amount) => amount,
+            Err(error) => {
+                self.error = Some(error);
+                let handle = self.amount.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
                 cx.notify();
                 return false;
             }
@@ -3323,7 +3993,7 @@ impl Render for CostReminderEditor {
         v_flex()
             .w_full()
             .min_w_0()
-            .gap(theme.style.space.section_gap)
+            .gap(theme.style.space.field_gap)
             .when(!self.supports_price, |view| {
                 view.child(caption(t!("models.media.price_unknown"), cx))
             })
@@ -3337,20 +4007,24 @@ impl Render for CostReminderEditor {
                     })),
             )
             .child(
-                Field::new(t!("models.media.reminder_amount")).child(
-                    InputField::new(&self.amount)
-                        .prefix(
-                            typography(div(), TypographyRole::Body, theme.style.default_size, cx)
+                Field::new(t!("models.media.reminder_amount"))
+                    .error(self.error.clone())
+                    .child(
+                        InputField::new(&self.amount)
+                            .prefix(
+                                typography(
+                                    div(),
+                                    TypographyRole::Body,
+                                    theme.style.default_size,
+                                    cx,
+                                )
                                 .text_color(theme.colors.text.secondary)
                                 .child(t!("models.media.currency_symbol")),
-                        )
-                        .invalid(self.error.is_some())
-                        .aria_label(t!("models.media.reminder_amount").into_owned()),
-                ),
+                            )
+                            .invalid(self.error.is_some())
+                            .aria_label(t!("models.media.reminder_amount").into_owned()),
+                    ),
             )
-            .when_some(self.error.clone(), |view, error| {
-                view.child(InlineAlert::new("media-reminder-error", error).tone(StatusTone::Danger))
-            })
     }
 }
 
@@ -3688,7 +4362,9 @@ impl MediaModelsPage {
                         .cancel(t!("shell.action.cancel"))
                         .primary(t!("models.media.legacy_delete_action")),
                 )
-                .on_confirm(move |_, _, cx| confirm.update(cx, |editor, cx| editor.submit(cx)))
+                .on_confirm(move |_, window, cx| {
+                    confirm.update(cx, |editor, cx| editor.submit(window, cx))
+                })
         });
     }
 
@@ -3726,19 +4402,23 @@ impl MediaModelsPage {
         let page = cx.entity().downgrade();
         let editor =
             cx.new(|cx| ConfigureEditor::new(entry, revision, app_state, page, window, cx));
+        let body_scroll = editor.read(cx).body_scroll.clone();
         let title = t!("models.media.configure_title_named", provider = label).into_owned();
-        window.open_app_dialog(cx, move |_, _| {
+        window.open_app_dialog(cx, move |_, cx| {
+            let submitting = editor.read(cx).submitting;
             let confirm = editor.clone();
             let cancel = editor.clone();
             AppDialog::new("media-provider-configure")
                 .variant(DialogVariant::Form)
                 .size(DialogSize::Large)
+                .body_scroll(body_scroll.clone())
                 .title(title.clone())
                 .child(editor.clone())
                 .actions(
                     DialogActions::new()
                         .cancel(t!("shell.action.cancel"))
-                        .primary(t!("doc.action.save")),
+                        .primary(t!("doc.action.save"))
+                        .primary_disabled(submitting),
                 )
                 .on_confirm(move |_, window, cx| {
                     confirm.update(cx, |editor, cx| editor.submit(window, cx))
@@ -3754,19 +4434,23 @@ impl MediaModelsPage {
         let page = cx.entity().downgrade();
         let dialog = cx.new(|cx| AddProviderDialog::new(app_state, page, window, cx));
         self.add_provider_dialog = Some(dialog.clone());
-        window.open_app_dialog(cx, move |_, _| {
+        let body_scroll = dialog.read(cx).body_scroll.clone();
+        window.open_app_dialog(cx, move |_, cx| {
+            let submitting = dialog.read(cx).submitting;
             let confirm = dialog.clone();
             let cancel = dialog.clone();
             AppDialog::new("media-add-provider")
                 .variant(DialogVariant::Form)
                 .size(DialogSize::Large)
+                .body_scroll(body_scroll.clone())
                 .title(t!("models.media.add_provider_title"))
                 .subtitle(t!("models.media.use_plugin_provider"))
                 .child(dialog.clone())
                 .actions(
                     DialogActions::new()
                         .cancel(t!("shell.action.cancel"))
-                        .primary(t!("models.media.add_provider_action")),
+                        .primary(t!("models.media.add_provider_action"))
+                        .primary_disabled(submitting),
                 )
                 .on_confirm(move |_, window, cx| {
                     confirm.update(cx, |dialog, cx| dialog.submit(window, cx))
@@ -4043,7 +4727,9 @@ impl MediaModelsPage {
                         .cancel(t!("shell.action.cancel"))
                         .primary(t!("doc.action.save")),
                 )
-                .on_confirm(move |_, _, cx| confirm.update(cx, |editor, cx| editor.submit(cx)))
+                .on_confirm(move |_, window, cx| {
+                    confirm.update(cx, |editor, cx| editor.submit(window, cx))
+                })
         });
     }
 
@@ -4195,32 +4881,31 @@ impl MediaModelsPage {
                 media_type,
             );
             let status = availability_badge(availability);
+            let status_details = media_status_tooltip(
+                entry.descriptor(),
+                entry.missing_fields(),
+                entry.source(),
+            );
             let status_cell = div()
                 .id(SharedString::from(format!(
                     "media-model-status-{provider}-{model_id}"
                 )))
                 .min_w_0()
                 .child(StatusBadge::new(status.0, status.1))
-                .when(!entry.missing_fields().is_empty(), |cell| {
-                    let details = t!(
-                        "models.media.missing_fields",
-                        fields = missing_fields_label(entry.descriptor(), entry.missing_fields())
-                    )
-                    .into_owned();
+                .when_some(status_details, |cell, details| {
                     cell.tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(details.clone())
                             .build(window, cx)
                     })
                 });
             let row = TableRow::new(format!("media-model-row-{provider}-{model_id}"))
-                .cell(crate::i18n::model_display_name(
-                    &provider,
-                    &model.id,
-                    &model.label,
+                .cell(table_label_cell(
+                    format!("media-model-name-{provider}-{model_id}"),
+                    crate::i18n::model_display_name(&provider, &model.id, &model.label),
                 ))
-                .cell(crate::i18n::provider_display_name(
-                    &provider,
-                    &entry.descriptor().label,
+                .cell(table_label_cell(
+                    format!("media-model-provider-{provider}-{model_id}"),
+                    crate::i18n::provider_display_name(&provider, &entry.descriptor().label),
                 ))
                 .cell(
                     media_type
@@ -4266,23 +4951,31 @@ impl MediaModelsPage {
                     !entry.missing_fields().is_empty(),
                 );
                 let status = availability_badge(availability);
-                let missing = entry.missing_fields();
-                let mut status_cell = v_flex().min_w_0().gap_0p5();
-                status_cell = status_cell.child(StatusBadge::new(status.0, status.1));
-                if !missing.is_empty() {
-                    status_cell = status_cell.child(caption(
-                        t!(
-                            "models.media.missing_fields",
-                            fields = missing_fields_label(entry.descriptor(), missing)
-                        ),
-                        cx,
-                    ));
-                }
+                let status_details = media_status_tooltip(
+                    entry.descriptor(),
+                    entry.missing_fields(),
+                    entry.source(),
+                );
+                let status_cell = div()
+                    .id(SharedString::from(format!(
+                        "media-provider-status-{provider}"
+                    )))
+                    .min_w_0()
+                    .child(StatusBadge::new(status.0, status.1))
+                    .when_some(status_details, |cell, details| {
+                        cell.tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(details.clone())
+                                .build(window, cx)
+                        })
+                    });
                 let row = TableRow::new(format!("media-provider-row-{provider}"))
                     .cell(MISSING_VALUE.to_owned())
-                    .cell(crate::i18n::provider_display_name(
-                        &provider,
-                        &entry.descriptor().label,
+                    .cell(table_label_cell(
+                        format!("media-provider-name-{provider}"),
+                        crate::i18n::provider_display_name(
+                            &provider,
+                            &entry.descriptor().label,
+                        ),
                     ))
                     .cell(MISSING_VALUE.to_owned())
                     .cell(status_cell)
@@ -4353,6 +5046,17 @@ impl MediaModelsPage {
             let localized = crate::i18n::localize_error(reason);
             (localized.message, localized.external_quote)
         });
+        let supports_balance = entry.descriptor().supports_balance;
+        let balance = self
+            .balance
+            .as_ref()
+            .filter(|(balance_provider, _)| balance_provider == provider)
+            .map(|(_, balance)| balance);
+        let balance_stale = self.balance_stale
+            && self
+                .balance
+                .as_ref()
+                .is_some_and(|(balance_provider, _)| balance_provider == provider);
         let mut status_value = v_flex().min_w_0().gap_0p5();
         status_value = status_value.child(StatusBadge::new(status.0, status.1));
         if !missing.is_empty() {
@@ -4360,6 +5064,9 @@ impl MediaModelsPage {
                 t!("models.media.missing_fields", fields = missing),
                 cx,
             ));
+        }
+        if !supports_balance {
+            status_value = status_value.child(caption(t!("models.media.balance_unsupported"), cx));
         }
         let mut items = vec![
             detail_item(
@@ -4399,6 +5106,9 @@ impl MediaModelsPage {
             ));
         }
         items.push(detail_item(t!("models.media.status"), status_value, cx));
+        if let Some(balance) = balance_detail_item(balance, balance_stale, cx) {
+            items.push(balance);
+        }
         let mut detail = Surface::new()
             .w_full()
             .gap(gap)
@@ -4437,7 +5147,13 @@ impl MediaModelsPage {
         let requires_secret = entry.descriptor().requires_secret;
         let has_api_key = entry.has_api_key();
         let refresh_tooltip = if !ready {
-            Some(t!("models.media.configure_first").into_owned())
+            if !entry.missing_fields().is_empty() {
+                Some(t!("models.media.configure_first").into_owned())
+            } else {
+                source_reason(entry.source())
+                    .map(|reason| crate::i18n::localize_error(reason).message)
+                    .or_else(|| Some(t!("models.media.configure_first").into_owned()))
+            }
         } else if !supports_balance {
             Some(t!("models.media.balance_unsupported").into_owned())
         } else {
@@ -4497,77 +5213,85 @@ impl MediaModelsPage {
                     this.open_delete_provider(provider.clone(), label.clone(), window, cx);
                 }))
         });
+        let mut destructive_actions: Vec<AnyElement> = Vec::new();
+        if let Some(clear) = clear {
+            destructive_actions.push(clear.into_any_element());
+        }
+        if let Some(delete) = delete {
+            destructive_actions.push(delete.into_any_element());
+        }
+        let normal_actions = FormActions::new().secondary(
+            h_flex()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .flex_wrap()
+                .children(rebind_actions)
+                .child(
+                    action_button("media-configure", true, cx)
+                        .label(t!("models.media.configure"))
+                        .on_click(cx.listener({
+                            let provider = provider.clone();
+                            move |this, _, window, cx| {
+                                this.open_configure_dialog(provider.clone(), window, cx);
+                            }
+                        })),
+                )
+                .child(
+                    action_button("media-balance-refresh", ready && supports_balance, cx)
+                        .when_some(refresh_tooltip, |button, tooltip| button.tooltip(tooltip))
+                        .label(t!("models.media.refresh_balance"))
+                        .on_click(cx.listener({
+                            let provider = provider.clone();
+                            move |this, _, _, cx| this.refresh_balance(provider.clone(), cx)
+                        })),
+                )
+                .child(
+                    action_button("media-reminder", true, cx)
+                        .label(t!("models.media.cost_reminder"))
+                        .on_click(cx.listener({
+                            let provider = provider.clone();
+                            let reminder = entry.cost_reminder();
+                            move |this, _, window, cx| {
+                                this.open_reminder_dialog(
+                                    provider.clone(),
+                                    supports_price,
+                                    reminder.clone(),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        })),
+                ),
+        );
+        let mut actions = v_flex()
+            .w_full()
+            .gap(theme.style.space.control_gap)
+            .child(normal_actions);
+        if !destructive_actions.is_empty() {
+            actions = actions.child(
+                v_flex()
+                    .w_full()
+                    .gap(theme.style.space.control_gap)
+                    .pt(theme.style.space.control_gap)
+                    .border_t(theme.style.border.divider_width)
+                    .border_color(theme.border_hairline())
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_end()
+                            .gap(theme.style.space.control_gap)
+                            .flex_wrap()
+                            .children(destructive_actions),
+                    ),
+            );
+        }
         div()
             .w_full()
             .pt(theme.style.space.control_gap)
             .border_t(theme.style.border.divider_width)
             .border_color(theme.border_hairline())
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap(theme.style.space.control_gap)
-                    .child(
-                        FormActions::new().secondary(
-                            h_flex()
-                                .gap(theme.style.space.control_gap)
-                                .flex_wrap()
-                                .children(rebind_actions)
-                                .child(
-                                    action_button("media-configure", true, cx)
-                                        .label(t!("models.media.configure"))
-                                        .on_click(cx.listener({
-                                            let provider = provider.clone();
-                                            move |this, _, window, cx| {
-                                                this.open_configure_dialog(
-                                                    provider.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            }
-                                        })),
-                                )
-                                .child(
-                                    action_button(
-                                        "media-balance-refresh",
-                                        ready && supports_balance,
-                                        cx,
-                                    )
-                                    .when_some(refresh_tooltip, |button, tooltip| {
-                                        button.tooltip(tooltip)
-                                    })
-                                    .label(t!("models.media.refresh_balance"))
-                                    .on_click(cx.listener({
-                                        let provider = provider.clone();
-                                        move |this, _, _, cx| {
-                                            this.refresh_balance(provider.clone(), cx)
-                                        }
-                                    })),
-                                )
-                                .child(
-                                    action_button("media-reminder", true, cx)
-                                        .label(t!("models.media.cost_reminder"))
-                                        .on_click(cx.listener({
-                                            let provider = provider.clone();
-                                            let reminder = entry.cost_reminder();
-                                            move |this, _, window, cx| {
-                                                this.open_reminder_dialog(
-                                                    provider.clone(),
-                                                    supports_price,
-                                                    reminder.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            }
-                                        })),
-                                )
-                                .when_some(clear, |actions, clear| actions.child(clear))
-                                .when_some(delete, |actions, delete| actions.child(delete)),
-                        ),
-                    )
-                    .when(!supports_balance, |actions| {
-                        actions.child(caption(t!("models.media.balance_unsupported"), cx))
-                    }),
-            )
+            .child(actions)
             .into_any_element()
     }
 
@@ -4616,14 +5340,7 @@ impl MediaModelsPage {
             .balance
             .as_ref()
             .filter(|(balance_provider, _)| balance_provider == provider)
-            .map(|(_, balance)| {
-                t!(
-                    "models.media.balance_value",
-                    amount = format::cost(balance.balance, "", false),
-                    unit = balance.unit.clone()
-                )
-                .into_owned()
-            });
+            .map(|(_, balance)| balance);
         let balance_stale = self.balance_stale
             && self
                 .balance
@@ -4695,18 +5412,8 @@ impl MediaModelsPage {
             ));
         }
         items.push(detail_item(t!("models.media.status"), status_value, cx));
-        if let Some(balance) = balance {
-            let mut balance_value = v_flex().min_w_0().gap_0p5();
-            balance_value = balance_value.child(detail_text_value(
-                balance,
-                TypographyRole::Metadata,
-                false,
-                cx,
-            ));
-            if balance_stale {
-                balance_value = balance_value.child(caption(t!("models.media.balance_stale"), cx));
-            }
-            items.push(detail_item(t!("models.media.balance"), balance_value, cx));
+        if let Some(balance) = balance_detail_item(balance, balance_stale, cx) {
+            items.push(balance);
         }
         let mut detail = Surface::new()
             .w_full()
@@ -4792,7 +5499,21 @@ impl MediaModelsPage {
                 Some(caption(localize_count("models.count", model_count), cx).into_any_element()),
                 Some(add_provider.into_any_element()),
                 cx,
-            ))
+            ));
+        if let Some(notice) = self.notice.clone() {
+            page = page
+                .child(InlineAlert::new("media-models-notice", notice).tone(StatusTone::Success));
+        }
+        if let Some(error) = self.error.as_ref() {
+            let localized = crate::i18n::localize_error(error);
+            let mut alert =
+                InlineAlert::new("media-models-error", localized.message).tone(StatusTone::Danger);
+            if let Some(detail) = localized.external_quote {
+                alert = alert.detail(detail);
+            }
+            page = page.child(alert);
+        }
+        page = page
             .child(
                 Surface::new()
                     .padding(Pixels::ZERO)
@@ -4889,19 +5610,6 @@ impl MediaModelsPage {
                     .child(rows),
             );
         }
-        if let Some(notice) = self.notice.clone() {
-            page = page
-                .child(InlineAlert::new("media-models-notice", notice).tone(StatusTone::Success));
-        }
-        if let Some(error) = self.error.as_ref() {
-            let localized = crate::i18n::localize_error(error);
-            let mut alert =
-                InlineAlert::new("media-models-error", localized.message).tone(StatusTone::Danger);
-            if let Some(detail) = localized.external_quote {
-                alert = alert.detail(detail);
-            }
-            page = page.child(alert);
-        }
         page.into_any_element()
     }
 }
@@ -4930,10 +5638,11 @@ mod tests {
 
     use super::{
         AddProviderBody, HeaderProblem, MediaAvailability, MediaModelsPage, RuleNumberError,
-        TextModelsPage, add_provider_body, format_legacy_config_keys, media_availability,
-        model_availability, parse_request_headers, parse_rule_number, reserved_rule_field,
-        selected_discovered_count, short_digest, source_disabled, truncate_sha256,
-        valid_api_key_header,
+        TextModelsPage, add_provider_body, format_legacy_config_keys, is_default_text_model,
+        media_availability, media_status_tooltip, model_availability, parse_cost_reminder_amount,
+        parse_request_headers, parse_rule_number, reserved_rule_field, rule_number_bounds_hint,
+        selected_discovered_count, selected_discovered_toggle, short_digest, source_disabled,
+        truncate_sha256, valid_api_key_header,
     };
     use crate::state::AppState;
 
@@ -5363,6 +6072,77 @@ mod tests {
             selected_discovered_count(&models, &BTreeSet::from(["a".to_owned(), "b".to_owned()])),
             2
         );
+    }
+
+    #[test]
+    fn discovered_selection_toggles_by_domain_id() {
+        let mut selected = BTreeSet::new();
+        assert!(selected_discovered_toggle(&mut selected, "model-a"));
+        assert!(selected.contains("model-a"));
+        assert!(!selected_discovered_toggle(&mut selected, "model-a"));
+        assert!(!selected.contains("model-a"));
+    }
+
+    #[test]
+    fn default_text_model_is_the_first_configured_model() {
+        assert!(is_default_text_model(Some(("provider", "model")), "provider", "model"));
+        assert!(!is_default_text_model(Some(("provider", "model")), "provider", "other"));
+        assert!(!is_default_text_model(Some(("provider", "model")), "other", "model"));
+        assert!(!is_default_text_model(None, "provider", "model"));
+    }
+
+    #[test]
+    fn rule_number_bounds_hint_covers_one_or_both_bounds() {
+        let _guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        assert_eq!(
+            rule_number_bounds_hint(Some(1.0), Some(60.0)).as_deref(),
+            Some("Enter a number between 1 and 60.")
+        );
+        assert_eq!(
+            rule_number_bounds_hint(Some(1.0), None).as_deref(),
+            Some("Enter a number no less than 1.")
+        );
+        assert_eq!(
+            rule_number_bounds_hint(None, Some(60.0)).as_deref(),
+            Some("Enter a number no greater than 60.")
+        );
+        assert_eq!(rule_number_bounds_hint(None, None), None);
+    }
+
+    #[test]
+    fn cost_reminder_amount_errors_use_the_cost_reminder_message() {
+        let _guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        assert!(matches!(parse_cost_reminder_amount(" 30 "), Ok(value) if value == 30.0));
+        assert!(matches!(parse_cost_reminder_amount("0"), Ok(value) if value == 0.0));
+        let expected = crate::i18n::localize_code(
+            "providers.invalid_cost_reminder",
+            &serde_json::Map::new(),
+        );
+        for invalid in ["-1", "nan", "inf", "12x"] {
+            let error = parse_cost_reminder_amount(invalid).expect_err("invalid amount");
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn media_status_tooltip_explains_missing_fields_and_disabled_sources() {
+        let _guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let descriptor = app::ProviderDescriptor::new("provider", "Provider", "1.0.0");
+        assert_eq!(
+            media_status_tooltip(&descriptor, &[], &app::MediaProviderSource::Builtin),
+            None
+        );
+        let missing = media_status_tooltip(
+            &descriptor,
+            &["apiKey".to_owned()],
+            &app::MediaProviderSource::Builtin,
+        );
+        assert_eq!(missing.as_deref(), Some("Missing: API key"));
+        let disabled = app::MediaProviderSource::Unavailable {
+            reason: app::AppError::new(app::ErrorCode::from_static("providers.source_disabled")),
+        };
+        let tooltip = media_status_tooltip(&descriptor, &[], &disabled).expect("source tooltip");
+        assert!(tooltip.contains("source for this provider is disabled"));
     }
 
     #[test]
