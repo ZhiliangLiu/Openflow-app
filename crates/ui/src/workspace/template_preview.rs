@@ -9,8 +9,8 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement as _,
-    IntoElement, Overflow, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled as _, Window, div,
+    IntoElement, Overflow, ParentElement as _, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window, div,
 };
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
@@ -20,10 +20,21 @@ use crate::design::icons::{Concept, concept};
 use crate::design::toast::Toast;
 use crate::design::{
     EmptyState, EmptyStateVariant, IconButton, InlineAlert, ScrollRegion, StatusTone, Surface,
-    SurfaceVariant, action_button, typography,
+    SurfaceVariant, action_button, text_scale, typography,
 };
+use crate::format;
 use crate::i18n::localize_error;
 use crate::state::AppState;
+
+const PREVIEW_PATH_MAX_CHARS: usize = 40;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PreviewRetry {
+    #[default]
+    Load,
+    OpenEditor,
+    Reveal,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TemplatePreviewEvent {
@@ -39,9 +50,11 @@ pub struct TemplatePreviewPanel {
     focus_handle: FocusHandle,
     template_id: Option<String>,
     document: Option<app::TemplateDocument>,
+    scroll_handle: ScrollHandle,
     loading: bool,
     opening_editor: bool,
     error: Option<app::AppError>,
+    retry: PreviewRetry,
     fetch_generation: u64,
     editor_generation: u64,
     reveal_generation: u64,
@@ -54,9 +67,11 @@ impl TemplatePreviewPanel {
             focus_handle: cx.focus_handle().tab_stop(true),
             template_id: None,
             document: None,
+            scroll_handle: ScrollHandle::new(),
             loading: false,
             opening_editor: false,
             error: None,
+            retry: PreviewRetry::Load,
             fetch_generation: 0,
             editor_generation: 0,
             reveal_generation: 0,
@@ -74,9 +89,11 @@ impl TemplatePreviewPanel {
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.template_id = None;
         self.document = None;
+        self.scroll_handle = ScrollHandle::new();
         self.loading = false;
         self.opening_editor = false;
         self.error = None;
+        self.retry = PreviewRetry::Load;
         self.fetch_generation = self.fetch_generation.wrapping_add(1);
         self.editor_generation = self.editor_generation.wrapping_add(1);
         self.reveal_generation = self.reveal_generation.wrapping_add(1);
@@ -86,9 +103,11 @@ impl TemplatePreviewPanel {
     pub fn open(&mut self, id: String, cx: &mut Context<Self>) {
         self.template_id = Some(id.clone());
         self.document = None;
+        self.scroll_handle = ScrollHandle::new();
         self.loading = true;
         self.opening_editor = false;
         self.error = None;
+        self.retry = PreviewRetry::Load;
         self.editor_generation = self.editor_generation.wrapping_add(1);
         self.reveal_generation = self.reveal_generation.wrapping_add(1);
         cx.notify();
@@ -101,6 +120,7 @@ impl TemplatePreviewPanel {
         };
         self.loading = true;
         self.error = None;
+        self.retry = PreviewRetry::Load;
         cx.notify();
         self.fetch(id, cx);
     }
@@ -122,10 +142,12 @@ impl TemplatePreviewPanel {
                     Ok(document) => {
                         panel.document = Some(document);
                         panel.error = None;
+                        panel.retry = PreviewRetry::Load;
                     }
                     Err(error) => {
                         panel.document = None;
                         panel.error = Some(error);
+                        panel.retry = PreviewRetry::Load;
                     }
                 }
                 cx.notify();
@@ -174,6 +196,7 @@ impl TemplatePreviewPanel {
                             }
                             Err(error) => {
                                 panel.error = Some(error);
+                                panel.retry = PreviewRetry::OpenEditor;
                                 cx.notify();
                             }
                         }
@@ -194,21 +217,39 @@ impl TemplatePreviewPanel {
         let generation = self.reveal_generation;
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
-            if let Err(error) = handle.reveal_template(&id).await
-                && let Err(update_error) = this.update(cx, |panel, cx| {
-                    if panel.reveal_generation != generation
-                        || panel.template_id.as_deref() != Some(id.as_str())
-                    {
-                        return;
+            let result = handle.reveal_template(&id).await;
+            if let Err(update_error) = this.update(cx, |panel, cx| {
+                if panel.reveal_generation != generation
+                    || panel.template_id.as_deref() != Some(id.as_str())
+                {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        if panel.error.take().is_some() {
+                            panel.retry = PreviewRetry::Load;
+                            cx.notify();
+                        }
                     }
-                    panel.error = Some(error);
-                    cx.notify();
-                })
-            {
+                    Err(error) => {
+                        panel.error = Some(error);
+                        panel.retry = PreviewRetry::Reveal;
+                        cx.notify();
+                    }
+                }
+            }) {
                 logging::warn!(reason = ?update_error, "template reveal error dropped");
             }
         })
         .detach();
+    }
+
+    fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.retry {
+            PreviewRetry::Load => self.reload(cx),
+            PreviewRetry::OpenEditor => self.edit_in_local_editor(window, cx),
+            PreviewRetry::Reveal => self.reveal(cx),
+        }
     }
 
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -227,13 +268,15 @@ impl TemplatePreviewPanel {
             .into_any_element();
         }
         if let Some(error) = &self.error {
-            return InlineAlert::new("template-preview-error", localize_error(error).message)
+            let localized = localize_error(error);
+            return InlineAlert::new("template-preview-error", localized.message)
                 .tone(StatusTone::Danger)
+                .when_some(localized.external_quote, |alert, quote| alert.detail(quote))
                 .action(
                     action_button("template-preview-retry", true, cx)
                         .label(t!("agent.retry.button"))
-                        .on_click(cx.listener(|panel, _, _, cx| {
-                            panel.reload(cx);
+                        .on_click(cx.listener(|panel, _, window, cx| {
+                            panel.retry(window, cx);
                         })),
                 )
                 .into_any_element();
@@ -251,6 +294,7 @@ impl TemplatePreviewPanel {
         let highlight = highlight_color(theme.colors.accent.subtle);
         let markdown = preview_markdown(&body, &highlight);
         ScrollRegion::new("template-preview-scroll")
+            .scroll_handle(self.scroll_handle.clone())
             .scrollbar(true)
             .child(
                 Surface::new()
@@ -400,6 +444,10 @@ impl TemplatePreviewPanel {
             )
             .when_some(location, |column, location| {
                 let location_tooltip = SharedString::from(location.clone());
+                let location_label = SharedString::from(preview_path_label(
+                    &location,
+                    text_scale(cx),
+                ));
                 column.child(
                     h_flex()
                         .w_full()
@@ -422,7 +470,7 @@ impl TemplatePreviewPanel {
                                     cx,
                                 )
                                 .text_color(theme.colors.text.muted)
-                                .child(SharedString::from(location)),
+                                .child(location_label),
                             ),
                         )
                         .when(can_reveal, |row| {
@@ -553,6 +601,11 @@ fn template_description(
     };
     let trimmed = description.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn preview_path_label(location: &str, text_scale: f32) -> String {
+    let max_chars = (PREVIEW_PATH_MAX_CHARS as f32 / text_scale.max(1.0)).floor() as usize;
+    format::middle_ellipsis(location, max_chars.max(8))
 }
 
 fn preview_location(scope: app::TemplateScope, location: &str) -> Option<&str> {
@@ -826,6 +879,21 @@ mod tests {
             preview_markdown_style().table.overflow.x,
             Some(Overflow::Scroll)
         );
+    }
+
+    #[test]
+    fn long_custom_template_paths_elide_the_middle_and_keep_the_file_name() {
+        let path = ".agents/templates/custom-category/a-very-long-template-name.md";
+        let label = preview_path_label(path, 1.0);
+        assert_eq!(label.chars().count(), PREVIEW_PATH_MAX_CHARS);
+        assert!(label.starts_with(".agents/"));
+        assert!(label.contains('…'));
+        assert!(label.ends_with("template-name.md"));
+        assert_eq!(
+            preview_path_label("templates/brief.md", 1.0),
+            "templates/brief.md"
+        );
+        assert_eq!(preview_path_label(path, 1.5).chars().count(), 26);
     }
 
     #[test]
