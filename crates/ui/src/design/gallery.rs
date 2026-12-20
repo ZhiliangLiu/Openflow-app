@@ -23,6 +23,7 @@ use crate::format;
 use crate::layout::WindowClass;
 use crate::state::AppState;
 
+use super::icons::{Concept, concept};
 use super::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use super::media::frame::{
     MediaBadge, MediaFit, MediaFrame, MediaItem, MediaMetadata, MediaSource, MediaState,
@@ -32,7 +33,7 @@ use super::{
     ComposerFrame, CountBadge, CoverArt, Disclosure, DropZone, EmptyState, EmptyStateVariant,
     FeatureRow, Field, FieldRow, FilterBar, FloatingToolbar, FormActions, FormSection,
     GenerativeArt, HeroHeader, HeroHeaderVariant, HoldToConfirmButton, IconButton,
-    IconButtonVariant, InlineAlert, MultiStateButton, Row, ScrollRegion, SearchField,
+    IconButtonVariant, InlineAlert, MultiStateButton, PanelHeader, Row, ScrollRegion, SearchField,
     SectionHeader, SegmentedControl, SegmentedItem, SelectionBar, SelectTrigger,
     SelectTriggerVariant, SettingRow, SimpleTable, StageProgress, StatusBadge, StatusBadgeVariant,
     StatusDot, StatusTone, Surface, SurfaceVariant, TableColumn, TableRow, TaskCenterButton,
@@ -51,8 +52,8 @@ impl GalleryPage {
         match self {
             GalleryPage::One if tactile => 1460,
             GalleryPage::One => 1200,
-            GalleryPage::Two if tactile => 3080,
-            GalleryPage::Two => 2780,
+            GalleryPage::Two if tactile => 3210,
+            GalleryPage::Two => 2910,
         }
     }
 }
@@ -188,6 +189,7 @@ impl Render for GalleryView {
                 surface_section(cx, &theme).into_any_element(),
                 collection_section(cx, &theme, window).into_any_element(),
                 layout_section(cx, &theme, window, &self.search).into_any_element(),
+                panel_header_section(cx, &theme).into_any_element(),
                 empty_section(cx, &theme).into_any_element(),
                 expressiveness_section(cx, &theme).into_any_element(),
                 generative_section(cx, &theme, window).into_any_element(),
@@ -1084,6 +1086,75 @@ fn layout_section(
                             .danger()
                             .label(t!("shell.action.close").into_owned()),
                     ),
+            ),
+        theme,
+        cx,
+    )
+}
+
+fn panel_header_section(cx: &App, theme: &AppTheme) -> impl IntoElement {
+    let history = PanelHeader::new("gallery-panel-history-title")
+        .back("gallery-panel-history-back", "Back", |_, _, _| {})
+        .title("History")
+        .title_tooltip("Conversation history")
+        .trailing(
+            action_button("gallery-panel-history-new-chat", true, cx)
+                .icon(Icon::new(concept(Concept::Add)))
+                .label("New chat"),
+        );
+    let conversation = PanelHeader::new("gallery-panel-conversation-title")
+        .title("雨夜推门分镜")
+        .trailing(IconButton::new(
+            "gallery-panel-conversation-new-chat",
+            concept(Concept::Add),
+            "New chat",
+        ))
+        .trailing(IconButton::new(
+            "gallery-panel-conversation-history",
+            concept(Concept::History),
+            "Conversation history",
+        ))
+        .trailing(IconButton::new(
+            "gallery-panel-conversation-menu",
+            concept(Concept::More),
+            "Conversation menu",
+        ));
+    let long = PanelHeader::new("gallery-panel-long-title")
+        .title("A narrow conversation header keeps its trailing actions visible")
+        .trailing(IconButton::new(
+            "gallery-panel-long-menu",
+            concept(Concept::More),
+            "Conversation menu",
+        ));
+    section(
+        "Panel headers",
+        h_flex()
+            .flex_wrap()
+            .items_start()
+            .gap(theme.style.space.control_gap)
+            .child(
+                Surface::new()
+                    .variant(SurfaceVariant::Inset)
+                    .padding(Pixels::ZERO)
+                    .overflow_hidden()
+                    .w(px(360.))
+                    .child(history),
+            )
+            .child(
+                Surface::new()
+                    .variant(SurfaceVariant::Inset)
+                    .padding(Pixels::ZERO)
+                    .overflow_hidden()
+                    .w(px(360.))
+                    .child(conversation),
+            )
+            .child(
+                Surface::new()
+                    .variant(SurfaceVariant::Inset)
+                    .padding(Pixels::ZERO)
+                    .overflow_hidden()
+                    .w(px(260.))
+                    .child(long),
             ),
         theme,
         cx,

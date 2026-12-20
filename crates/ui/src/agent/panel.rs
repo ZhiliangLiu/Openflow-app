@@ -51,10 +51,10 @@ use crate::design::mention_picker::{
 };
 use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, ArtTone, FilterChip, IconButton, InputField, OptionCard, ReferenceAnchor,
-    ReferenceDetails, ReferenceDetailsEvent, Row, ScrollRegion, StageProgress, StatusBadge,
-    StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, SwitchField, TextareaField,
-    action_button, action_button_sized, apply_reference_edit, diagnostic_message,
+    AppMenu, AppMenuItem, ArtTone, FilterChip, IconButton, InputField, OptionCard, PanelHeader,
+    ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent, Row, ScrollRegion, StageProgress,
+    StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, SwitchField,
+    TextareaField, action_button, action_button_sized, apply_reference_edit, diagnostic_message,
     option_media_size_for, reference_chips_with_canvas_candidates, typography,
 };
 use crate::i18n::localize_error;
@@ -4972,6 +4972,7 @@ impl AgentPanel {
         let renaming = file
             .as_ref()
             .and_then(|file| self.history.read(cx).renaming_input_for(file).cloned());
+        let editing = renaming.is_some();
         let panel = cx.weak_entity();
         let rename_label = SharedString::from(t!("agent.history.rename"));
         let running = self.opening || self.run.is_some() || self.session_running;
@@ -4982,154 +4983,109 @@ impl AgentPanel {
             && self.has_session_content(cx);
         let size = control_size(cx);
         let theme = cx.global::<AppTheme>();
-        let border_width = theme.style.border.width;
-        let border_color = theme.colors.border.subtle;
         let rename_line_height = theme
             .style
             .typography(TypographyRole::PanelTitle, size)
             .line_height
             * crate::design::text_scale(cx);
         let rename_text_color = theme.colors.text.primary;
-        h_flex()
-            .h(theme.style.layout.panel_header_height)
-            .flex_shrink_0()
-            .items_center()
-            .justify_between()
-            .gap(theme.style.layout.panel_header_gap)
-            .px(theme.style.layout.panel_header_padding_x)
-            .border_b(border_width)
-            .border_color(border_color)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(theme.style.layout.panel_header_gap)
-                    .when_some(self.parent_file.clone(), |row, parent| {
-                        row.child(
-                            IconButton::new(
-                                "agent-subagent-back",
-                                concept(Concept::Back),
-                                t!("agent.subagent.back").into_owned(),
-                            )
-                            .on_click(cx.listener(
-                                move |panel, _, _, cx| {
-                                    panel.history_open = false;
-                                    panel.open_target(SessionTarget::Existing(parent.clone()), cx);
-                                },
-                            )),
-                        )
-                    })
-                    .map(|row| match renaming {
-                        Some(input) => row.child(
-                            div()
-                                .id("agent-header-rename")
-                                .test_support()
-                                .flex_1()
-                                .min_w_0()
-                                .on_action(cx.listener(|panel, _: &Escape, window, cx| {
-                                    panel.history.update(cx, |history, cx| {
-                                        history.cancel_rename(window, cx);
-                                    });
-                                    cx.stop_propagation();
-                                }))
-                                .on_key_down(|event: &KeyDownEvent, _, cx| {
-                                    if matches!(event.keystroke.key.as_str(), "enter" | "escape") {
-                                        cx.stop_propagation();
-                                    }
-                                })
-                                .child(
-                                    typography(
-                                        Input::new(&input)
-                                            .aria_label(t!("agent.history.rename").into_owned())
-                                            .appearance(false)
-                                            .bordered(false)
-                                            .focus_bordered(false)
-                                            .with_size(size)
-                                            .h(rename_line_height)
-                                            .px_0()
-                                            .py_0(),
-                                        TypographyRole::PanelTitle,
-                                        size,
-                                        cx,
-                                    )
-                                    .text_color(rename_text_color),
-                                ),
-                        ),
-                        None => row.when_some(name, |row, name| {
-                            let tooltip_title = name.clone();
-                            row.child(
-                                typography(
-                                    div()
-                                        .id("agent-header-title")
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .tooltip(move |window, cx| {
-                                            Tooltip::new(tooltip_title.clone()).build(window, cx)
-                                        }),
-                                    TypographyRole::PanelTitle,
-                                    size,
-                                    cx,
-                                )
-                                .child(name),
-                            )
-                        }),
+        PanelHeader::new("agent-header-title")
+            .when_some(self.parent_file.clone(), |header, parent| {
+                header.back(
+                    "agent-subagent-back",
+                    t!("agent.subagent.back"),
+                    cx.listener(move |panel, _, _, cx| {
+                        panel.history_open = false;
+                        panel.open_target(SessionTarget::Existing(parent.clone()), cx);
                     }),
-            )
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(theme.style.space.field_detail_gap)
-                    .child(
-                        IconButton::new(
-                            "agent-new-chat",
-                            concept(Concept::Add),
-                            t!("agent.new_chat"),
-                        )
-                        .on_click(cx.listener(|panel, _, window, cx| {
-                            panel.new_chat(window, cx);
-                        })),
-                    )
-                    .child(
-                        IconButton::new(
-                            "agent-history-button",
-                            concept(Concept::History),
-                            t!("agent.history"),
-                        )
-                        .on_click(
-                            cx.listener(|panel, _, window, cx| panel.open_history(window, cx)),
+                )
+            })
+            .when_some(renaming, |header, input| {
+                header.editor(
+                    div()
+                        .id("agent-header-rename")
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .on_action(cx.listener(|panel, _: &Escape, window, cx| {
+                            panel.history.update(cx, |history, cx| {
+                                history.cancel_rename(window, cx);
+                            });
+                            cx.stop_propagation();
+                        }))
+                        .on_key_down(|event: &KeyDownEvent, _, cx| {
+                            if matches!(event.keystroke.key.as_str(), "enter" | "escape") {
+                                cx.stop_propagation();
+                            }
+                        })
+                        .child(
+                            typography(
+                                Input::new(&input)
+                                    .aria_label(t!("agent.history.rename").into_owned())
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .focus_bordered(false)
+                                    .with_size(size)
+                                    .h(rename_line_height)
+                                    .px_0()
+                                    .py_0(),
+                                TypographyRole::PanelTitle,
+                                size,
+                                cx,
+                            )
+                            .text_color(rename_text_color),
                         ),
-                    )
-                    .child(
-                        IconButton::new(
-                            "agent-session-menu",
-                            concept(Concept::More),
-                            t!("agent.transcript.menu"),
+                )
+            })
+            .when(!editing, |header| {
+                header.when_some(name, |header, name| header.title(name))
+            })
+            .trailing(
+                IconButton::new(
+                    "agent-new-chat",
+                    concept(Concept::Add),
+                    t!("agent.new_chat"),
+                )
+                .on_click(cx.listener(|panel, _, window, cx| {
+                    panel.new_chat(window, cx);
+                })),
+            )
+            .trailing(
+                IconButton::new(
+                    "agent-history-button",
+                    concept(Concept::History),
+                    t!("agent.history"),
+                )
+                .on_click(cx.listener(|panel, _, window, cx| panel.open_history(window, cx))),
+            )
+            .trailing(
+                IconButton::new(
+                    "agent-session-menu",
+                    concept(Concept::More),
+                    t!("agent.transcript.menu"),
+                )
+                .dropdown_menu(move |menu, window, cx| {
+                    let rename_panel = panel.clone();
+                    AppMenu::new()
+                        .item(
+                            AppMenuItem::new(rename_label.clone())
+                                .concept(Concept::Personalization)
+                                .disabled(!can_rename)
+                                .on_select(move |_, window, cx| {
+                                    if let Err(error) =
+                                        rename_panel.update(cx, |panel, cx| {
+                                            panel.start_header_rename(window, cx);
+                                        })
+                                    {
+                                        logging::warn!(
+                                            reason = ?error,
+                                            "agent panel released before header rename"
+                                        );
+                                    }
+                                }),
                         )
-                        .dropdown_menu(move |menu, window, cx| {
-                            let rename_panel = panel.clone();
-                            AppMenu::new()
-                                .item(
-                                    AppMenuItem::new(rename_label.clone())
-                                        .concept(Concept::Personalization)
-                                        .disabled(!can_rename)
-                                        .on_select(move |_, window, cx| {
-                                            if let Err(error) =
-                                                rename_panel.update(cx, |panel, cx| {
-                                                    panel.start_header_rename(window, cx);
-                                                })
-                                            {
-                                                logging::warn!(
-                                                    reason = ?error,
-                                                    "agent panel released before header rename"
-                                                );
-                                            }
-                                        }),
-                                )
-                                .build_in(menu, window, cx)
-                        }),
-                    ),
+                        .build_in(menu, window, cx)
+                }),
             )
     }
 

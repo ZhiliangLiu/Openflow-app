@@ -14,7 +14,8 @@ use theme::{SharedAppTheme, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    CheckboxField, IconButton, InputField, Row, SearchField, action_button_sized, typography,
+    CheckboxField, IconButton, InputField, PanelHeader, Row, SearchField, action_button_sized,
+    typography,
 };
 use crate::i18n::localize_count;
 
@@ -678,8 +679,6 @@ impl Render for ProjectSearchPanel {
         v_flex()
             .size_full()
             .min_h_0()
-            .gap(theme.style.space.section_gap)
-            .p(theme.style.space.panel_padding)
             .bg(theme.colors.surface.panel)
             .capture_action(cx.listener(|this, _: &Escape, _, cx| {
                 if this.query.read(cx).value().is_empty() {
@@ -694,21 +693,9 @@ impl Render for ProjectSearchPanel {
                 }
             }))
             .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap(gap)
-                    .child(
-                        typography(
-                            div().min_w_0().truncate(),
-                            TypographyRole::PanelTitle,
-                            size,
-                            cx,
-                        )
-                        .child(t!("doc.search.title").into_owned()),
-                    )
-                    .child(
+                PanelHeader::new("workspace-search-title")
+                    .title(t!("doc.search.title").into_owned())
+                    .trailing(
                         IconButton::new(
                             "search-close",
                             concept(Concept::Close),
@@ -718,67 +705,13 @@ impl Render for ProjectSearchPanel {
                     ),
             )
             .child(
-                h_flex()
-                    .w_full()
-                    .gap(gap)
-                    .items_center()
-                    .flex_wrap()
-                    .child(
-                        div().flex_1().min_w_32().child(
-                            SearchField::new(&self.query)
-                                .with_size(size)
-                                .disabled(replacing),
-                        ),
-                    )
-                    .child(
-                        CheckboxField::new("search-case-sensitive", self.case_sensitive)
-                            .label(t!("doc.search.case_sensitive").into_owned())
-                            .disabled(self.replacing)
-                            .on_change(move |checked, _, cx| {
-                                if let Some(view) = case_view.upgrade() {
-                                    view.update(cx, |this, cx| {
-                                        this.case_sensitive = *checked;
-                                        this.clear_search(cx);
-                                    });
-                                }
-                            }),
-                    )
-                    .child(
-                        action_button_sized("search-run", can_search, size, cx)
-                            .primary()
-                            .label(t!("doc.search.run"))
-                            .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
-                    )
-                    .when(self.running, |row| {
-                        row.child(
-                            IconButton::new(
-                                "search-stop",
-                                concept(Concept::Stop),
-                                t!("doc.search.stop"),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
-                        )
-                        .child(Icon::new(IconName::LoaderCircle).small().text_color(muted))
-                        .child(
-                            typography(
-                                Label::new(t!("doc.search.running")),
-                                TypographyRole::Caption,
-                                size,
-                                cx,
-                            )
-                            .text_color(muted),
-                        )
-                    }),
-            )
-            .child(
                 v_flex()
+                    .flex_1()
+                    .min_h_0()
                     .w_full()
-                    .gap(theme.style.space.field_label_gap)
-                    .child(
-                        typography(div(), TypographyRole::FieldLabel, size, cx)
-                            .text_color(theme.colors.text.primary)
-                            .child(t!("doc.search.replace_label").into_owned()),
-                    )
+                    .min_w_0()
+                    .gap(theme.style.space.section_gap)
+                    .p(theme.style.space.panel_padding)
                     .child(
                         h_flex()
                             .w_full()
@@ -786,101 +719,164 @@ impl Render for ProjectSearchPanel {
                             .items_center()
                             .flex_wrap()
                             .child(
-                                InputField::new(&self.replacement)
-                                    .with_size(size)
-                                    .disabled(replacing)
-                                    .flex_1()
-                                    .min_w_32(),
+                                div().flex_1().min_w_32().child(
+                                    SearchField::new(&self.query)
+                                        .with_size(size)
+                                        .disabled(replacing),
+                                ),
                             )
                             .child(
-                                action_button_sized(
-                                    "search-replace",
-                                    !self.replacing && self.results.has_selected(),
-                                    size,
-                                    cx,
-                                )
-                                .label(if self.replacing {
-                                    t!("doc.search.replacing")
-                                } else {
-                                    t!(
-                                        "doc.search.confirm_replace",
-                                        matches =
-                                            localize_count("doc.search.match_count", match_count),
-                                        files = localize_count("doc.search.file_count", file_count)
+                                CheckboxField::new("search-case-sensitive", self.case_sensitive)
+                                    .label(t!("doc.search.case_sensitive").into_owned())
+                                    .disabled(self.replacing)
+                                    .on_change(move |checked, _, cx| {
+                                        if let Some(view) = case_view.upgrade() {
+                                            view.update(cx, |this, cx| {
+                                                this.case_sensitive = *checked;
+                                                this.clear_search(cx);
+                                            });
+                                        }
+                                    }),
+                            )
+                            .child(
+                                action_button_sized("search-run", can_search, size, cx)
+                                    .primary()
+                                    .label(t!("doc.search.run"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.search(cx))),
+                            )
+                            .when(self.running, |row| {
+                                row.child(
+                                    IconButton::new(
+                                        "search-stop",
+                                        concept(Concept::Stop),
+                                        t!("doc.search.stop"),
                                     )
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
-                            ),
-                    ),
-            )
-            .when_some(self.notice.as_ref(), |view, notice| {
-                view.child(typography(
-                    Label::new(notice.clone()),
-                    TypographyRole::Caption,
-                    size,
-                    cx,
-                ))
-            })
-            .when_some(self.report.as_ref(), |view, report| {
-                view.child(
-                    typography(
-                        Label::new(t!(
-                            "doc.search.summary",
-                            matches =
-                                localize_count("doc.search.result_count", report.total_matches()),
-                            files = localize_count("doc.search.file_count", report.files().len())
-                        )),
-                        TypographyRole::Caption,
-                        size,
-                        cx,
-                    )
-                    .text_color(muted),
-                )
-            })
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .when(rows.is_empty(), |state| {
-                        state
-                            .size_full()
-                            .items_center()
-                            .justify_center()
-                            .gap(gap)
-                            .child(
-                                Icon::new(concept(Concept::Search))
-                                    .large()
-                                    .text_color(muted),
-                            )
-                            .child(
-                                typography(
-                                    Label::new(empty_message),
-                                    TypographyRole::Control,
-                                    size,
-                                    cx,
+                                    .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
                                 )
-                                .text_color(muted),
+                                .child(Icon::new(IconName::LoaderCircle).small().text_color(muted))
+                                .child(
+                                    typography(
+                                        Label::new(t!("doc.search.running")),
+                                        TypographyRole::Caption,
+                                        size,
+                                        cx,
+                                    )
+                                    .text_color(muted),
+                                )
+                            }),
+                    )
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .gap(theme.style.space.field_label_gap)
+                            .child(
+                                typography(div(), TypographyRole::FieldLabel, size, cx)
+                                    .text_color(theme.colors.text.primary)
+                                    .child(t!("doc.search.replace_label").into_owned()),
                             )
-                    })
-                    .when(!rows.is_empty(), |state| {
-                        state.child(
-                            uniform_list(
-                                "project-search-results",
-                                rows.len(),
-                                move |range, _, cx| {
-                                    range
-                                        .filter_map(|index| {
-                                            rows.get(index).map(|row| {
-                                                result_row(row, panel.clone(), replacing, cx)
-                                            })
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap(gap)
+                                    .items_center()
+                                    .flex_wrap()
+                                    .child(
+                                        InputField::new(&self.replacement)
+                                            .with_size(size)
+                                            .disabled(replacing)
+                                            .flex_1()
+                                            .min_w_32(),
+                                    )
+                                    .child(
+                                        action_button_sized(
+                                            "search-replace",
+                                            !self.replacing && self.results.has_selected(),
+                                            size,
+                                            cx,
+                                        )
+                                        .label(if self.replacing {
+                                            t!("doc.search.replacing")
+                                        } else {
+                                            t!(
+                                                "doc.search.confirm_replace",
+                                                matches =
+                                                    localize_count("doc.search.match_count", match_count),
+                                                files = localize_count("doc.search.file_count", file_count)
+                                            )
                                         })
-                                        .collect::<Vec<AnyElement>>()
-                                },
+                                        .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
+                                    ),
+                            ),
+                    )
+                    .when_some(self.notice.as_ref(), |view, notice| {
+                        view.child(typography(
+                            Label::new(notice.clone()),
+                            TypographyRole::Caption,
+                            size,
+                            cx,
+                        ))
+                    })
+                    .when_some(self.report.as_ref(), |view, report| {
+                        view.child(
+                            typography(
+                                Label::new(t!(
+                                    "doc.search.summary",
+                                    matches =
+                                        localize_count("doc.search.result_count", report.total_matches()),
+                                    files = localize_count("doc.search.file_count", report.files().len())
+                                )),
+                                TypographyRole::Caption,
+                                size,
+                                cx,
                             )
-                            .flex_1()
-                            .min_h_0(),
+                            .text_color(muted),
                         )
-                    }),
+                    })
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .when(rows.is_empty(), |state| {
+                                state
+                                    .size_full()
+                                    .items_center()
+                                    .justify_center()
+                                    .gap(gap)
+                                    .child(
+                                        Icon::new(concept(Concept::Search))
+                                            .large()
+                                            .text_color(muted),
+                                    )
+                                    .child(
+                                        typography(
+                                            Label::new(empty_message),
+                                            TypographyRole::Control,
+                                            size,
+                                            cx,
+                                        )
+                                        .text_color(muted),
+                                    )
+                            })
+                            .when(!rows.is_empty(), |state| {
+                                state.child(
+                                    uniform_list(
+                                        "project-search-results",
+                                        rows.len(),
+                                        move |range, _, cx| {
+                                            range
+                                                .filter_map(|index| {
+                                                    rows.get(index).map(|row| {
+                                                        result_row(row, panel.clone(), replacing, cx)
+                                                    })
+                                                })
+                                                .collect::<Vec<AnyElement>>()
+                                        },
+                                    )
+                                    .flex_1()
+                                    .min_h_0(),
+                                )
+                            }),
+                    )
             )
     }
 }

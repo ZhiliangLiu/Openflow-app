@@ -47,8 +47,9 @@ use super::{
     FormActions, FormSection, GenerativeArt, HeroHeader, HeroHeaderVariant, HoldToConfirmButton,
     HorizontalScroller, IconButton, IconButtonVariant, InlineAlert, InputField, MentionCandidate,
     MentionPicker, MentionState, MultiStateButton, NavItem, NavSection, NumberField,
-    OptionCard, OverlayHeader, OverlayPanel, ReferenceDetailsContent, ReferenceDetailsPanel,
-    ReferenceEditChoice, ReferenceEditCursor, ReferenceEditField, ReferenceEditOptions,
+    OptionCard, OverlayHeader, OverlayPanel, PanelHeader, ReferenceDetailsContent,
+    ReferenceDetailsPanel, ReferenceEditChoice, ReferenceEditCursor, ReferenceEditField,
+    ReferenceEditOptions,
     RollingMode, RollingNumber, Row, ScrollRegion, SearchField, SectionHeader, SegmentedControl,
     SegmentedItem, SelectionBar, SelectField, SelectTrigger, SelectTriggerVariant, SettingRow,
     SimpleTable, SplitPanel, StageProgress,
@@ -157,6 +158,7 @@ pub enum StoryId {
     FeatureAndScroller,
     Split,
     SectionAndToolbar,
+    PanelHeader,
     FilterAndSelection,
     Tabs,
     Menu,
@@ -403,6 +405,15 @@ pub const CATALOG: &[StoryEntry] = &[
         module_path: "design::page::{SectionHeader, FloatingToolbar, ToolbarSeparator}",
         summary: "Section heading hierarchy and floating canvas/viewer toolbars.",
         icon: Concept::Canvas,
+    },
+    StoryEntry {
+        id: StoryId::PanelHeader,
+        name: "PanelHeader",
+        category: StoryCategory::Layout,
+        origin: ComponentOrigin::Custom,
+        module_path: "design::panel_header::PanelHeader",
+        summary: "Compact panel header with optional back navigation, a truncating title with a full tooltip and a nonshrinking trailing action group.",
+        icon: Concept::Sidebar,
     },
     StoryEntry {
         id: StoryId::FilterAndSelection,
@@ -800,6 +811,10 @@ struct PlaygroundProps {
     composer_tray: bool,
     composer_toolbar: bool,
     composer_narrow: bool,
+    panel_header_back: bool,
+    panel_header_long_title: bool,
+    panel_header_trailing: bool,
+    panel_header_narrow: bool,
     segment_full: bool,
     table_mono: bool,
     disclosure_border: bool,
@@ -935,6 +950,10 @@ impl Default for PlaygroundProps {
             composer_tray: true,
             composer_toolbar: true,
             composer_narrow: false,
+            panel_header_back: true,
+            panel_header_long_title: true,
+            panel_header_trailing: true,
+            panel_header_narrow: false,
             segment_full: false,
             table_mono: true,
             disclosure_border: false,
@@ -2640,6 +2659,77 @@ impl ComponentGalleryView {
                                 Icon::new(concept(Concept::Settings)),
                                 "Settings",
                             )),
+                    )
+                    .into_any_element()
+            }
+            StoryId::PanelHeader => {
+                let title = if p.panel_header_long_title {
+                    "A long conversation title that truncates while the full title stays in its tooltip"
+                } else {
+                    "Conversation"
+                };
+                let back_view = cx.entity().downgrade();
+                let header = PanelHeader::new("demo-panel-title")
+                    .title(title)
+                    .when(p.panel_header_back, |header| {
+                        header.back("demo-panel-back", "Back", move |_, _, cx| {
+                            if let Some(view) = back_view.upgrade() {
+                                view.update(cx, |this, cx| {
+                                    this.props.click_count += 1;
+                                    this.props.last_event = SharedString::from("PanelHeader back");
+                                    cx.notify();
+                                });
+                            }
+                        })
+                    })
+                    .when(p.panel_header_trailing, |header| {
+                        header
+                            .trailing(
+                                action_button("demo-panel-new-chat", true, cx)
+                                    .icon(Icon::new(concept(Concept::Add)))
+                                    .label("New chat")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.props.click_count += 1;
+                                        this.props.last_event =
+                                            SharedString::from("PanelHeader New chat");
+                                        cx.notify();
+                                    })),
+                            )
+                            .trailing(
+                                IconButton::new(
+                                    "demo-panel-history",
+                                    concept(Concept::History),
+                                    "Conversation history",
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.props.click_count += 1;
+                                    this.props.last_event =
+                                        SharedString::from("PanelHeader history");
+                                    cx.notify();
+                                })),
+                            )
+                            .trailing(
+                                IconButton::new(
+                                    "demo-panel-menu",
+                                    concept(Concept::More),
+                                    "Conversation menu",
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.props.click_count += 1;
+                                    this.props.last_event =
+                                        SharedString::from("PanelHeader menu");
+                                    cx.notify();
+                                })),
+                            )
+                    });
+                div()
+                    .w(px(if p.panel_header_narrow { 320. } else { 480. }))
+                    .child(
+                        Surface::new()
+                            .variant(SurfaceVariant::Inset)
+                            .padding(gpui_kit::Pixels::ZERO)
+                            .overflow_hidden()
+                            .child(header),
                     )
                     .into_any_element()
             }
@@ -4439,6 +4529,46 @@ impl ComponentGalleryView {
                     |p, v| {
                         p.section_trailing = v;
                     },
+                ),
+            ],
+            StoryId::PanelHeader => vec![
+                self.bool_control_row(
+                    "Back",
+                    "prop-panel-back",
+                    p.panel_header_back,
+                    cx,
+                    |p, v| {
+                        p.panel_header_back = v;
+                    },
+                ),
+                self.bool_control_row(
+                    "Long title",
+                    "prop-panel-long",
+                    p.panel_header_long_title,
+                    cx,
+                    |p, v| {
+                        p.panel_header_long_title = v;
+                    },
+                ),
+                self.bool_control_row(
+                    "Trailing actions",
+                    "prop-panel-trailing",
+                    p.panel_header_trailing,
+                    cx,
+                    |p, v| {
+                        p.panel_header_trailing = v;
+                    },
+                ),
+                self.prop_row(
+                    "Width",
+                    SegmentedControl::new("prop-panel-width", p.panel_header_narrow)
+                        .small()
+                        .item(SegmentedItem::text(true, "Narrow 320"))
+                        .item(SegmentedItem::text(false, "Panel 480"))
+                        .on_change(cx.listener(|this, value: &bool, _, cx| {
+                            this.props.panel_header_narrow = *value;
+                            cx.notify();
+                        })),
                 ),
             ],
             StoryId::FilterAndSelection => vec![

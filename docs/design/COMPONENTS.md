@@ -166,6 +166,7 @@ SegmentedControl::new("projects-view", self.view)
 | OptionCard | Toggle Selected, Recommended, Description, Media, Image first, Missing media, Disabled and Multi. Confirm the radio or checkbox indicator, accent selection fill without content shift, image-first and leading thumbnail layouts, the compact 68 px leading thumbnail used below 420 px of option content width, and the dashed image-off placeholder tooltip. |
 | HeroHeader | Toggle the subtitle and compare both variants. The subtitle uses Body at the theme’s default size. |
 | NavSection | Toggle the Recent title and collapse the sidebar. Expanded titles align with the row icons. |
+| PanelHeader | Toggle Back, Long title, Trailing actions and Width; confirm the back control aligns with the title, the title truncates with the full tooltip, and the trailing action group stays fully visible at Narrow 320. |
 
 Each component lists the tokens it reads, its states and motion, and the existing code it consolidates. Replaced functions are deleted after migration.
 
@@ -209,6 +210,16 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | API | `SectionHeader::new(title).description(…).trailing(…)` |
 | Tokens | `TypographyRole::SectionTitle`, `Body`; `text.primary/secondary` |
 | Replaces | `settings.rs:54` `card_header`; hand-written section titles on home, the AI panel, and document headers |
+
+#### PanelHeader
+
+| Item | Content |
+| --- | --- |
+| Purpose | Compact header for side panels and full-panel views: Assistant conversation, Conversation history and Workspace search |
+| API | `PanelHeader::new(title_id).back(id, label, on_click).title(…).title_tooltip(…).editor(…).trailing(…)` |
+| Tokens | `style.layout.panel_header_height` 44, `panel_header_padding_x` 12, `panel_header_gap` 8; `style.border.width` with `border.subtle`; `TypographyRole::PanelTitle`; `style.space.field_detail_gap` between trailing actions |
+| States and layout | The header stretches across the panel and never shrinks; it has no motion of its own. Optional `.back(…)` renders the leading back `IconButton` with its supplied ID, accessible label and handler. The title fills the middle slot, truncates with an ellipsis and carries a Tooltip naming the full title; `.title_tooltip(…)` supplies a longer name when the visible heading is short, such as `History` / `历史` with `Conversation history` / `会话历史`. `.editor(…)` replaces the title with an inline edit control such as the Assistant rename input while keeping the same slot, and `title_id` remains the tooltip element ID. `.trailing(…)` appends children to one nonshrinking action group, so the title truncates before any action; buttons keep their own IDs, focus, hover, menus and accessibility names |
+| Used by | `crates/ui/src/agent/panel.rs`, `crates/ui/src/agent/history_and_auto.rs`, `crates/ui/src/workspace/search.rs` |
 
 #### FloatingToolbar
 

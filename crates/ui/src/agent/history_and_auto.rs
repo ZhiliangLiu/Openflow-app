@@ -20,8 +20,8 @@ use crate::design::dialog::{
 };
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, IconButton, InlineAlert, Row, SearchField,
-    StatusBadge, StatusBadgeVariant, StatusTone, action_button, typography,
+    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, IconButton, InlineAlert, PanelHeader,
+    Row, SearchField, StatusBadge, StatusBadgeVariant, StatusTone, action_button, typography,
 };
 use crate::i18n::localize_error;
 use crate::state::{AppState, ErrorCenter};
@@ -1212,41 +1212,16 @@ impl Render for HistoryView {
                 cx.stop_propagation();
             }))
             .child(
-                h_flex()
-                    .h(theme.style.layout.panel_header_height)
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap(theme.style.layout.panel_header_gap)
-                    .px(theme.style.layout.panel_header_padding_x)
-                    .border_b(theme.style.border.width)
-                    .border_color(theme.colors.border.subtle)
-                    .child(
-                        IconButton::new(
-                            "agent-history-back",
-                            concept(Concept::Back),
-                            t!("agent.history.back"),
-                        )
-                        .on_click(cx.listener(|view, _, window, cx| view.close(window, cx))),
+                PanelHeader::new("agent-history-title")
+                    .back(
+                        "agent-history-back",
+                        t!("agent.history.back"),
+                        cx.listener(|view, _, window, cx| view.close(window, cx)),
                     )
-                    .child(
-                        typography(
-                            div()
-                                .id("agent-history-title")
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(history_title_tooltip.clone()).build(window, cx)
-                                }),
-                            TypographyRole::PanelTitle,
-                            size,
-                            cx,
-                        )
-                        .child(history_title),
-                    )
-                    .child(
+                    .title(history_title)
+                    .title_tooltip(history_title_tooltip)
+                    .trailing(
                         action_button("agent-history-new-chat", true, cx)
-                            .flex_shrink_0()
                             .icon(Icon::new(concept(Concept::Add)))
                             .label(t!("agent.new_chat"))
                             .on_click(cx.listener(|view, _, window, cx| view.new_chat(window, cx))),
