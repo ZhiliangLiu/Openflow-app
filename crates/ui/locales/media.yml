@@ -260,6 +260,9 @@ media.viewer.compare_title:
 media.viewer.compare_badge:
   en: '%{role} · %{name}'
   zh-CN: '%{role} · %{name}'
+media.viewer.compare_sync:
+  en: 'Zoom & pan linked'
+  zh-CN: '缩放与平移已同步'
 media.viewer.compare_unavailable:
   en: 'Two images are required to compare'
   zh-CN: '需要两张图片才能对比'

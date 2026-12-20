@@ -4974,4 +4974,20 @@ mod tests {
         });
         assert!((compare_zoom(window, &viewer).expect("reset compare") - initial).abs() < 1e-4);
     }
+
+    #[test]
+    fn compare_sync_badge_copy_is_localized_in_both_locales() {
+        let english = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        assert_eq!(
+            crate::i18n::localize_key("media.viewer.compare_sync"),
+            "Zoom & pan linked"
+        );
+        drop(english);
+        let chinese = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        assert_eq!(
+            crate::i18n::localize_key("media.viewer.compare_sync"),
+            "缩放与平移已同步"
+        );
+        drop(chinese);
+    }
 }

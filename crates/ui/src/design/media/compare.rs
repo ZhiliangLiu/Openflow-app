@@ -138,6 +138,10 @@ impl CompareState {
         self.divider_dragging || self.pan_origin.is_some()
     }
 
+    fn at_fit(&self) -> bool {
+        (self.multiplier - 1.).abs() < 1e-4
+    }
+
     pub(crate) fn zoom_level(&self, before: bool, native: Size<f32>) -> Option<f32> {
         let viewport = self.viewport(before)?;
         let viewport_size = Size {
@@ -362,7 +366,7 @@ impl CompareState {
         let Some(fit) = fit_scale(native, viewport_size) else {
             return;
         };
-        if (self.multiplier - 1.).abs() < 1e-4 {
+        if self.at_fit() {
             let factor = 1. / (fit * self.multiplier);
             self.zoom_common(factor, pane_before, native, pointer, cx);
             return;
@@ -379,6 +383,9 @@ impl CompareState {
         native: Size<f32>,
         cx: &mut Context<Self>,
     ) -> bool {
+        if factor <= 1. && self.at_fit() {
+            return false;
+        }
         let Some(viewport) = self.viewport(before) else {
             return false;
         };
@@ -526,9 +533,12 @@ fn handle_pane_scroll(
     if event.modifiers.secondary(cx) {
         let exponent = (delta.y.as_f32() / line_height.as_f32()).clamp(-4., 4.);
         let factor = 1.25f32.powf(exponent);
-        state.update(cx, |state, cx| {
-            state.zoom_common(factor, before, native, event.position, cx)
-        });
+        let blocked = factor <= 1. && state.read(cx).at_fit();
+        if !blocked {
+            state.update(cx, |state, cx| {
+                state.zoom_common(factor, before, native, event.position, cx)
+            });
+        }
         cx.stop_propagation();
         return;
     }
@@ -614,7 +624,13 @@ fn zoomed_plane(
         return None;
     }
     let current = plane_rect(native, viewport, multiplier, offset)?;
-    let target_zoom = (fit * multiplier * factor).clamp(MIN_MANUAL_ZOOM, MAX_MANUAL_ZOOM);
+    let current_zoom = fit * multiplier;
+    let target_zoom = (current_zoom * factor).clamp(MIN_MANUAL_ZOOM, MAX_MANUAL_ZOOM);
+    if (factor >= 1. && target_zoom < current_zoom)
+        || (factor <= 1. && target_zoom > current_zoom)
+    {
+        return None;
+    }
     let next_multiplier = target_zoom / fit;
     let next_width = native.width * fit * next_multiplier;
     let next_height = native.height * fit * next_multiplier;
@@ -1328,6 +1344,7 @@ impl RenderOnce for CompareView {
                     .when(snapshot.panning, |element| element.cursor_grabbing())
                     .child(
                         div()
+                            .id(pane_id(&self.id, "slider-after-group"))
                             .absolute()
                             .inset_0()
                             .role(Role::Group)
@@ -1344,6 +1361,7 @@ impl RenderOnce for CompareView {
                     )
                     .child(
                         div()
+                            .id(pane_id(&self.id, "slider-before-group"))
                             .absolute()
                             .top_0()
                             .left_0()
@@ -1851,6 +1869,29 @@ mod tests {
             assert_eq!(state.multiplier, 1.);
             assert_eq!(state.offset, Point::default());
             assert!((state.zoom_level(true, native).expect("zoom") - 0.25).abs() < 1e-4);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn compare_zoom_stays_at_fit_and_never_inverts_clamped_limits(cx: &mut TestAppContext) {
+        let state = cx.new(CompareState::new);
+        let viewport = compare_viewport(1000., 600.);
+        let normal = extent(2000., 1000.);
+        let huge = extent(20000., 10000.);
+        let small = extent(100., 50.);
+        state.update(cx, |state, cx| {
+            state.observe_viewports(Some(viewport), Some(viewport), cx);
+            assert!(!state.zoom_by_center(0.8, true, normal, cx));
+            assert_eq!(state.multiplier, 1.);
+            assert!(state.zoom_by_center(1.25, true, normal, cx));
+            assert!(state.multiplier > 1.);
+            assert!(state.reset_view(cx));
+            assert!(!state.zoom_by_center(0.8, true, huge, cx));
+            assert_eq!(state.multiplier, 1.);
+            assert_eq!(state.offset, Point::default());
+            assert!(!state.zoom_by_center(1.25, true, small, cx));
+            assert_eq!(state.multiplier, 1.);
+            assert_eq!(state.offset, Point::default());
         });
     }
 }
