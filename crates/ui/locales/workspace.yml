@@ -920,6 +920,15 @@ workspace.inspector.delete_confirm_hint:
 workspace.inspector.delete_confirm_action:
   en: 'Delete permanently'
   zh-CN: '永久删除'
+workspace.inspector.generation.advanced_params:
+  en: 'Advanced parameters'
+  zh-CN: '高级参数'
+workspace.inspector.generation.params_hint:
+  en: 'One key=value per line, for example aspect-ratio=16:9'
+  zh-CN: '每行一个 key=value，例如 aspect-ratio=16:9'
+workspace.inspector.scratch_generation.busy_tooltip:
+  en: 'Wait for the current generation to finish.'
+  zh-CN: '请等待当前生成完成。'
 workspace.tabs.more:
   en: 'All tabs'
   zh-CN: '全部标签页'
