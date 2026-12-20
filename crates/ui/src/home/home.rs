@@ -4336,13 +4336,14 @@ mod tests {
             .map(|directory| format!("home-project-{}", directory.display()))
             .collect::<Vec<_>>();
         window.update(|window, cx| {
-            let cards = card_ids
+            let mut cards = card_ids
                 .iter()
                 .map(|id| {
                     assert_eq!(window.find(id.clone()).role(), Some(Role::Button));
                     window.find(id.clone()).bounds()
                 })
                 .collect::<Vec<_>>();
+            cards.sort_by_key(|bounds| bounds.left());
             let layout = cx.global::<AppTheme>().style.layout;
             let min_card_width = layout.reading_width * (1. / 3.);
             assert_close(cards[0].size.width, cards[1].size.width, "regular card width");
@@ -4367,10 +4368,11 @@ mod tests {
             window.run_until_parked();
         }
         window.update(|window, cx| {
-            let cards = card_ids
+            let mut cards = card_ids
                 .iter()
                 .map(|id| window.find(id.clone()).bounds())
                 .collect::<Vec<_>>();
+            cards.sort_by_key(|bounds| bounds.left());
             let style = cx.global::<AppTheme>().style.clone();
             let min_card_width = style.layout.reading_width * (1. / 3.);
             assert_close(cards[0].size.width, cards[1].size.width, "compact card width");
