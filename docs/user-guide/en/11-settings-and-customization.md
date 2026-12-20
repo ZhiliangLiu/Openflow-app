@@ -14,7 +14,7 @@ Open **Settings** at any time by pressing `Cmd+,` (macOS) or `Ctrl+,` (Windows/L
 | **Appearance** | Style, palette, mode, accent color, interface scale, motion preferences, startup animation, and live preview |
 | **Personalization** | Global **Openflow instructions** (`AGENTS.md`) and shared **Local memory** |
 | **Connectors** | MCP servers, `.mcpb` bundles, A2A teams, Browser/CDP, Web search, and Web fetch (see [Chapter 10](10-models-connectors-and-plugins.md#connectors)) |
-| **Plugins** | Installed plugin list, enable switches, Configure actions that open each plugin's declarative settings page, and uninstall (see [Chapter 10](10-models-connectors-and-plugins.md#plugins-and-local-models)) |
+| **Plugins** | Installed plugin list with `id · version` and status badges, failed-plugin retry hints, enable switches, Configure actions that open each plugin's declarative settings page, and uninstall (see [Chapter 10](10-models-connectors-and-plugins.md#plugins-and-local-models)) |
 | **Developer** | Gated advanced options, including **Assistant system prompt** overrides |
 | **Logs & diagnostics** | Structured log viewer with run scope, time-range, level, and search filters, a summary strip, and redacted diagnostics bundle export |
 | **About** | App version, Apache-2.0 license, GitHub repository link, data directory reveal, and auto-updates |
@@ -105,7 +105,7 @@ Use `Preferences` for language, appearance, notifications, restore last project,
 
 ## Connectors and Plugins
 
-**Settings > Connectors** configures MCP servers, `.mcpb` bundles, A2A teams, Browser/CDP, Web search, and Web fetch. **Settings > Plugins** lists installed plugins, enable switches, overflow menus and **Configure…** for plugins with a settings page; the plugin page opens in place with an **All plugins** back action. The **FFmpeg** row shows **Not available yet** as a dedicated configuration page while Openflow uses FFmpeg and FFprobe from your system PATH (and on macOS also from `/opt/homebrew/bin`, `/usr/local/bin`, and `/opt/local/bin`) for media processing. Local models remain **Not available yet**. See [Chapter 10: Models, Connectors, and Plugins](10-models-connectors-and-plugins.md) for installation and removal details.
+**Settings > Connectors** configures MCP servers, `.mcpb` bundles, A2A teams, Browser/CDP, Web search, and Web fetch. **Settings > Plugins** lists installed plugins with their `id · version` description and status badge, enable switches, overflow menus and **Configure…** for plugins with a settings page; failed plugins include their retry hint in the row description, and the plugin page opens in place with an **All plugins** back action. The **FFmpeg** row shows **Not available yet** as a dedicated configuration page while Openflow uses FFmpeg and FFprobe from your system PATH (and on macOS also from `/opt/homebrew/bin`, `/usr/local/bin`, and `/opt/local/bin`) for media processing. Local models remain **Not available yet**. See [Chapter 10: Models, Connectors, and Plugins](10-models-connectors-and-plugins.md) for installation and removal details.
 
 ---
 
@@ -142,18 +142,19 @@ The page title and export action stay fixed at the top, followed by the canvas p
 - **Level**: **All levels**, **Error**, **Warn**, **Info**, **Debug**, or **Trace**.
 - **Refresh**: re-runs the active query without changing filters.
 - **Search logs**: Filter rows across **Time**, **Level**, **Source**, and **Event**.
+- **Clear filters**: Appears in the filter row whenever the scope, time range, level, or search term differs from the default; it resets all of them and re-runs the query.
 - **Event column**: Shows the registered event name, or the source file and line (for example `crates/ui/src/state/preferences.rs:126`) for an event without a registered name, so a row still points at the code that wrote it.
-- **Expanded row**: Click a row to expand it. The expanded area aligns to the level column with a vertical rule and lists `run_id`, `session_id`, `task_id`, and `project_id` when present, every captured span (`span.run`, `span.plugin`, …) with its fields, and the sanitized event fields.
+- **Expanded row**: Click a row to expand it, or focus the table, select a row with the arrow keys, and press `Enter` or `Space`. The expanded area aligns to the level column with a vertical rule and starts with the **Event** row, which shows the full event or message with a copy button, then lists `run_id`, `session_id`, `task_id`, and `project_id` when present, every captured span (`span.run`, `span.plugin`, …) with its fields, and the sanitized event fields. Each detail row has a copy button that copies its full value and briefly confirms the copy; truncated timestamps, sources, events, detail keys, and detail values show their full text in a wrapped tooltip.
 
-When no rows match the active filters, the empty state names the current scope, time range, level, and keyword, and offers **Clear filters** to reset them all. If the log database has no records yet, it says so instead; if only the default last-hour view is empty, it offers **Show last 7 days**.
+When no rows match the active filters, the empty state names the current scope, time range, level, and keyword, and offers **Clear filters** to reset them all. If the log database has no records yet, it says so instead; if only the default last-hour view is empty, it offers **Show last 7 days**. If the log query fails, the page shows **Could not load logs** with **Try again. If it still fails, restart the app.** and a **Retry** action. If loading older records fails, an inline alert **Could not load older log records. Current rows are unchanged.** offers **Retry** while the already-loaded rows stay unchanged.
 
 ### Log Summary and Drill-Down
 
 A summary strip above the table aggregates the rows that match the current scope, time range, and search text:
 
-- **Total**, **errors**, and **warnings**: record counts. The **{count} errors** and **{count} warnings** chips set the level filter; click the selected chip again to return to **All levels**.
+- **Total**, **errors**, and **warnings**: record counts, with singular forms `1 error` and `1 warning`. The error and warning chips filter by level and show their active state; click the selected chip again to return to **All levels**.
 - **Slow operations**: how many rows carry a duration of at least 1000 ms, together with the largest duration. A **Sampled** marker appears when the summary inspected only the newest 5000 matching rows.
-- **Top errors** and **Slowest**: each group keeps its label and chips together; click a chip to fill the search box with that error code, event, or operation, and click it again to clear the search box and the filter. If a group has more than two entries, **Show all** reveals the rest.
+- **Top errors** and **Slowest**: each group keeps its label and chips together; click a chip to fill the search box with that error code, event, or operation, and click it again to clear the search box and the filter. When a chip's keyword is the active search, that chip is shown selected. If a group has more than two entries, **Show all** reveals the rest.
 - **Pipeline degraded**: appears when the logging pipeline dropped records or failed to write them, with the dropped and failed counts.
 
 ### Canvas Performance Logs
@@ -167,8 +168,8 @@ Canvas performance records use the `canvas.perf` event family.
 ### Exporting a Diagnostics Bundle
 
 1. Click **Export diagnostics…** to open the **Export diagnostics** dialog.
-2. Choose **Scope** (**All records** or **Current run**) and **Time range**.
-3. Click **Export**. Openflow writes a compressed diagnostics bundle into the `exports` folder inside the Openflow log directory and displays the filename and included record count (`{count} log records included`).
+2. Choose **Scope** (**All records** or **Current run**) and **Time range**. The dialog shows the destination hint `The bundle will be saved in the exports folder inside the Openflow log directory.` and the automatic redaction note `API keys, authorization headers, and credential values are redacted automatically.`
+3. Click **Export**. Openflow writes a compressed diagnostics bundle into the `exports` folder inside the Openflow log directory and displays the filename and included record count (`{count} log records included`). If export fails, the header shows `Export failed. Try again.` beside **Retry export**.
 4. Click **Show in Finder** (or **Show in File Explorer** / **Show in file manager**) to locate the bundle.
 
 ![Export diagnostics dialog in Settings Logs and diagnostics](../assets/screenshots/en/settings-logs-export.png)
