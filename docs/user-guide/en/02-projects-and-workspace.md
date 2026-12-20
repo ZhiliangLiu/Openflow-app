@@ -126,8 +126,8 @@ Click the magnifying-glass search icon in the titlebar to open the **Workspace f
 
 - Enter a query, optionally select `Match case`, then press `Enter` or click `Search`. Changing either setting clears the results.
 - Enter replacement text in `Replace with` and check the target files. Verify the file and match counts on the replace button before confirming.
-- Click the close button beside the panel title or press `Esc` to close the search panel. `Esc` leaves an active IME composition untouched; otherwise it clears a non-empty query first and closes the panel when the query is empty. Opening a file from the file tree or search results, or switching between `Canvas`, `Document`, and `Split`, also closes it. While search is open, the status bar hides canvas statistics and `Run` is unavailable.
-- Long file paths and match snippets elide, with tooltips showing the full path or matching line; the results list has a tracked scrollbar that returns to the top when a new report arrives, and matched text stays emphasized.
+- Click the close button beside the panel title or press `Esc` to close the search panel. `Esc` leaves active IME composition untouched in either the query or replacement field; otherwise it clears a non-empty query and its results and returns focus to the query, and closes the panel only when the query is empty. Opening a file from the file tree or search results, or switching between `Canvas`, `Document`, and `Split`, also closes it. While search is open, the status bar hides canvas statistics and `Run` is unavailable.
+- Long file paths and match snippets elide, with tooltips showing the full path or matching line; the results list has a hover scrollbar that returns to the top when a new report arrives, and matched text stays emphasized.
 
 ![Workspace Full-Text Search and Replace](../assets/screenshots/en/workspace-search.png)
 

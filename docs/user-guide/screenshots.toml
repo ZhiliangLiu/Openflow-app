@@ -85,7 +85,7 @@ shows = "Workspace 分栏（Split）模式：中央画布与文档编辑器并�
 id = "workspace-search"
 route = "workspace-search"
 chapter = "02-projects-and-workspace.md"
-shows = "Workspace 全局搜索与替换面板：搜索框、区分大小写开关、替换框、按文件分组的匹配结果及勾选替换操作；文件路径与匹配片段中间省略并在悬停时显示全文，结果列表带跟踪滚动条，新的结果到达时回到顶部。"
+shows = "Workspace 全局搜索与替换面板：搜索框、区分大小写开关、替换框、按文件分组的匹配结果与勾选替换操作，匹配文字强调显示；结果列表带悬停滚动条。"
 
 [[screenshot]]
 id = "workspace-left-assets"
@@ -121,13 +121,13 @@ shows = "Workspace 标签栏右键菜单：关闭当前标签、关闭其他标�
 id = "workspace-version-history"
 overlay = "workspace-version-history"
 chapter = "02-projects-and-workspace.md"
-shows = "Version history 抽屉：overlay 只显示一层 `Version history` 标题；检查点输入 + 带标签的 Create checkpoint 按钮；双行检查点条目（标题 + HEAD 徽章 + 作者/时间/短哈希，悬停时间显示完整保存时间）；选中检查点显示目标身份与恢复前安全说明，变更摘要 pills、受影响文件行（中间省略路径并可悬停查看完整路径）、带行号与自动换行的按文件差异，以及底部 Restore project；空态/加载/错误提供 Retry，单一滚动区带滚动条。"
+shows = "Version history 抽屉：overlay 只显示一层 `Version history` 标题；检查点输入 + 带标签的 Create checkpoint 按钮；双行检查点条目（标题 + HEAD 徽章 + 作者/时间/短哈希）；选中检查点显示目标身份、恢复前安全说明、变更摘要 pills、受影响文件行与底部 Restore project；单一滚动区（悬停滚动条）。"
 
 [[screenshot]]
 id = "workspace-trash"
 overlay = "workspace-trash"
 chapter = "02-projects-and-workspace.md"
-shows = "Trash 抽屉：overlay 只显示一层 `Trash` 标题；条目计数/总大小摘要与保留 7 天提示；All / Candidates / Media / Other 分段筛选与全选，选中时显示已选数量、Deselect、Restore N 与 Delete permanently；按 Today / Yesterday / Earlier 分组的虚拟化列表行（缩略图或类型图标、标题、中间省略的项目相对路径、移入时间、原因 · 大小 · 清理倒计时及悬停删除时间），悬停/聚焦/选中显示主按钮 Restore 与危险描边 Delete permanently；加载时显示 Loading trash… 与骨架行，空态/无匹配/错误提供对应操作，处理中显示 Working on trash items…。"
+shows = "Trash 抽屉：overlay 只显示一层 `Trash` 标题；条目计数/总大小摘要与保留 7 天提示；All / Candidates / Media / Other 分段筛选、全选与 Empty trash；按日期分组的虚拟化列表行，包含缩略图或类型图标、标题、项目相对路径、移入时间与原因 · 大小 · 清理倒计时（最后一天以警告色显示）。"
 
 [[screenshot]]
 id = "semantic-library"
@@ -259,7 +259,7 @@ shows = "Workspace 左侧栏 Skills 标签页：列出内置与项目级可复�
 id = "templates-tab-preview"
 route = "templates-tab-preview"
 chapter = "06-ai-assistant-skills-and-templates.md"
-shows = "左面板 Templates：筛选条、All/Drafting/Fragment、分组与 scope 徽章；Template preview 抽屉只有一层 overlay 标题，预览头部显示内置本地化名称、说明与 Drafting/Fragment、Built-in/Global/Project 标签（自定义模板显示自身名称与说明），内置模板隐藏 `builtin://` 路径、Reveal 与刷新控件，非内置模板显示中间省略的自定义路径、Reveal 与刷新；正文可选中并带滚动条，底部固定编辑/复制编辑、仅 Project 的 Open in workspace 与主按钮 Attach to chat。"
+shows = "左面板 Templates：筛选条、All/Drafting/Fragment、分组与 scope 徽章；Template preview 抽屉只有一层 overlay 标题，预览头部显示内置本地化名称、说明以及 Drafting、Built-in 标签，隐藏路径、Reveal 与刷新控件；正文可选中并可在面板内滚动，底部固定 Copy & edit locally 与主按钮 Attach to chat。"
 
 [[screenshot]]
 id = "previz-view"
@@ -331,25 +331,25 @@ shows = "媒体模型费用提醒设置对话框：启用超过金额提醒并�
 id = "settings-connectors"
 route = "settings-connectors"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "Settings > Connectors：条件化 search credentials、MCP servers 状态与连接测试成功徽章、A2A teams、Browser 路径（绝对路径或留空校验、长路径截断与全文提示）、Web search（1–20）与 Web fetch（1000–100000 字符、1000–60000 ms）范围提示与内联校验、卡片 chrome、保存禁用原因提示与已保存提示、inset 只读摘要；长名称/目标换行与提示，空态使用 Inline EmptyState。"
+shows = "Settings > Connectors：MCP servers 空态与 Add connector…、A2A teams 空态、Browser 可执行文件路径（System default 占位、Choose… 与禁用的 Save）、Web search 与 Web fetch 的数值范围提示及禁用的 Save，以及各卡片布局。"
 
 [[screenshot]]
 id = "settings-add-connector"
 overlay = "settings-add-connector"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "Add connector 对话框：header/body hairline、可折叠 FormSection、Name/Transport、命令或 URL（完整 http(s) 且无用户名/密码/片段校验）、Arguments/Environment、Headers（JSON 对象或每行 Header=值）、Import JSON（一个带 name 的服务器对象、服务器对象数组或 mcpServers 对象，上限 1 MiB，等宽字体）；无效字段显示内联错误、滚动并聚焦首个无效字段。"
+shows = "Add connector 对话框：header/body hairline、可折叠 FormSection、Name（必填）、Transport（stdio）、Launch command（必填）、Arguments、Working directory、Environment variables、折叠的 Import MCP JSON 与底部生效提示。"
 
 [[screenshot]]
 id = "plugins-installed"
 route = "plugins-installed"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "Plugins 路由：按显示名与 ID 排序的示例插件卡片，显示名称（长名称悬停提示）、`id · version`、状态徽章（Enabled/Disabled/Failed/Incompatible）、启用开关、更多操作菜单与 Configure…；运行失败卡片显示停用后再启用的重试提示。"
+shows = "Plugins 路由：按显示名与 ID 排序的示例插件卡片（Example Captions、Example Preferences），显示名称、`id · version`、Enabled 状态徽章、启用开关、更多操作菜单，以及 Example Preferences 的 Configure…。"
 
 [[screenshot]]
 id = "settings-plugins-installed"
 route = "settings-plugins-installed"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "Settings > Plugins 页面：按显示名排序的已安装插件列表行，显示名称、`id · version` 说明（失败插件附加重试提示）、状态徽章、Configure…、启用开关与更多操作菜单。"
+shows = "Settings > Plugins 页面：按显示名排序的已安装插件列表行（Example Captions、Example Preferences），显示名称、`id · version` 说明、Enabled 状态徽章、Configure…、启用开关与更多操作菜单。"
 
 [[screenshot]]
 id = "plugin-permission"
@@ -361,7 +361,7 @@ shows = "插件安装权限审批对话框：标题包含插件名称与版本�
 id = "plugin-action-permission"
 overlay = "plugin-action-permission"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "插件节点操作确认对话框：标题为运行操作，正文显示插件，按 Plugin、Node、Destinations 字段展示节点与精确目标来源地址及发送说明，并提供取消与 Run action。"
+shows = "插件节点操作确认对话框：标题为运行指定操作，正文显示 Plugin、Node 与 Destinations 字段（列出精确目标来源地址及发送说明），并提供取消与 Run action。"
 
 [[screenshot]]
 id = "plugin-uninstall"
@@ -403,13 +403,13 @@ shows = "Settings > Developer（解锁态）：展示 AI 助手系统提示词�
 id = "settings-logs"
 route = "settings-logs-seeded"
 chapter = "11-settings-and-customization.md"
-shows = "Settings > Logs & diagnostics：Scope/时间范围/级别筛选、搜索、条件显示的 Clear filters、Export diagnostics、摘要芯片（含单数错误/警告与选中态）、Time/Level/Source/Event 日志表（seeded fixture，首行展开显示 Event 与明细复制按钮及截断值换行提示）。"
+shows = "Settings > Logs & diagnostics：Scope/时间范围/级别筛选、搜索、Export diagnostics、摘要条（总数、错误/警告计数与热点芯片）、Time/Level/Source/Event 日志表（seeded fixture，首行展开显示 Event 行、明细字段与复制按钮）。"
 
 [[screenshot]]
 id = "settings-logs-export"
 overlay = "settings-logs-export"
 chapter = "11-settings-and-customization.md"
-shows = "诊断包导出对话框：选择 Scope 与时间范围，显示目标 exports 目录提示与自动脱敏说明；导出失败时标题栏显示 Export failed. Try again. 与 Retry export。"
+shows = "诊断包导出对话框：选择 Scope 与时间范围，显示目标 exports 目录提示与带盾牌图标的自动脱敏说明，以及取消与导出按钮。"
 
 [[screenshot]]
 id = "settings-about"
@@ -421,10 +421,10 @@ shows = "Settings > About：Openflow Desktop、版本、Apache-2.0、GitHub 链�
 id = "command-palette"
 overlay = "command-palette"
 chapter = "12-shortcuts-and-troubleshooting.md"
-shows = "Command palette：过滤输入、全局命令列表与右侧快捷键提示；结果名称和文件目录路径中的匹配文字高亮，过长目录路径中间省略并在悬停时显示完整路径，暂不可用命令在原因旁保留弱化快捷键。"
+shows = "Command palette：过滤输入、全局命令列表与右侧快捷键提示，底部显示分组按键提示。"
 
 [[screenshot]]
 id = "quick-open"
 overlay = "quick-open"
 chapter = "12-shortcuts-and-troubleshooting.md"
-shows = "Quick open：当前项目文件搜索，保留文件名并显示中间省略的相对目录（悬停显示完整路径），匹配文字高亮，保留模式标签与快捷键提示。"
+shows = "Quick open：当前项目 Files 模式浮层，显示只读模式标签、占位提示、文件名与相对目录行以及底部快捷键提示。"
