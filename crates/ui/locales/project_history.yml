@@ -134,6 +134,9 @@ project_history.checkpoint.placeholder:
 project_history.checkpoint.disabled_hint:
   en: 'Enter a checkpoint title first.'
   zh-CN: '请先输入检查点标题。'
+project_history.checkpoint.saving:
+  en: 'Creating checkpoint…'
+  zh-CN: '正在创建检查点…'
 project_history.checkpoint.action:
   en: 'Create checkpoint'
   zh-CN: '创建检查点'

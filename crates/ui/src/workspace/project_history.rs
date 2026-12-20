@@ -339,7 +339,14 @@ impl ProjectHistoryPanel {
                 }
                 panel.loading = false;
                 match result {
-                    Ok(page) => panel.apply_page(&page),
+                    Ok(page) => {
+                        panel.apply_page(&page);
+                        if let Some(HistorySelection::Entry(commit)) = panel.selected.clone()
+                            && panel.restored.is_none()
+                        {
+                            panel.start_preview(commit, cx);
+                        }
+                    }
                     Err(error) => {
                         panel.error = Some(localize_error(&error).message.into());
                     }
@@ -517,6 +524,7 @@ impl ProjectHistoryPanel {
                 self.selected_change = None;
                 self.diff = None;
                 self.previewing = false;
+                self.preview_generation = self.preview_generation.wrapping_add(1);
                 cx.notify();
             }
         }
@@ -555,6 +563,10 @@ impl ProjectHistoryPanel {
         self.restored = None;
         self.notice = None;
         self.error = None;
+        self.start_preview(commit, cx);
+    }
+
+    fn start_preview(&mut self, commit: CommitId, cx: &mut Context<Self>) {
         self.previewing = true;
         self.preview_generation = self.preview_generation.wrapping_add(1);
         let generation = self.preview_generation;
@@ -706,14 +718,6 @@ impl ProjectHistoryPanel {
                         panel.plan = None;
                         panel.selected_change = None;
                         panel.diff = None;
-                        panel.notice = Some(
-                            t!(
-                                "project_history.restore.done",
-                                commit = commit.short().to_owned()
-                            )
-                            .into_owned()
-                            .into(),
-                        );
                         panel.refresh(cx);
                     }
                     Err(error) => {
@@ -809,14 +813,6 @@ impl ProjectHistoryPanel {
                         panel.plan = None;
                         panel.selected_change = None;
                         panel.diff = None;
-                        panel.notice = Some(
-                            t!(
-                                "project_history.restore.done",
-                                commit = restored_commit.short().to_owned()
-                            )
-                            .into_owned()
-                            .into(),
-                        );
                         panel.refresh(cx);
                     }
                     Err(error) => {
@@ -1144,6 +1140,10 @@ fn media_counts(plan: &RestorePlan) -> (usize, usize, usize) {
     (from_trash, missing, conflicted)
 }
 
+fn has_restorable_changes(change_count: usize, media_from_trash: usize) -> bool {
+    change_count > 0 || media_from_trash > 0
+}
+
 impl Render for ProjectHistoryPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
@@ -1172,12 +1172,15 @@ impl Render for ProjectHistoryPanel {
                 .into_owned(),
             )
         });
+        let saving_checkpoint = self.saving_checkpoint;
         let title_empty = self.checkpoint_title.read(cx).value().trim().is_empty();
-        let checkpoint_enabled = !title_empty && !self.saving_checkpoint;
-        let checkpoint_hint = if checkpoint_enabled {
-            t!("project_history.checkpoint.action").into_owned()
-        } else {
+        let checkpoint_enabled = !title_empty && !saving_checkpoint;
+        let checkpoint_hint = if saving_checkpoint {
+            t!("project_history.checkpoint.saving").into_owned()
+        } else if title_empty {
             t!("project_history.checkpoint.disabled_hint").into_owned()
+        } else {
+            t!("project_history.checkpoint.action").into_owned()
         };
         let has_more = self.next.is_some();
         let restored = self.restored.clone();
@@ -1189,7 +1192,6 @@ impl Render for ProjectHistoryPanel {
         let notice = self.notice.clone();
         let previewing = self.previewing;
         let restoring = self.restoring;
-        let saving_checkpoint = self.saving_checkpoint;
         let loading = self.loading;
         let diff = self.diff.clone();
 
@@ -1316,7 +1318,7 @@ impl Render for ProjectHistoryPanel {
                 )
             })
             .when(
-                selected.is_none() || (!previewing && !has_plan && !has_restored),
+                selected_entry.is_none() && !previewing && !has_plan && !has_restored,
                 |detail| {
                     detail.child(
                         typography(div(), TypographyRole::Caption, size, cx)
@@ -1487,6 +1489,7 @@ fn render_plan(plan: &RestorePlan, cx: &mut Context<ProjectHistoryPanel>) -> Any
     let size = theme.style.default_size;
     let (added, modified, deleted) = change_counts(plan);
     let (from_trash, missing, conflicted) = media_counts(plan);
+    let has_changes = has_restorable_changes(added + modified + deleted, from_trash);
     let blocked = conflicted > 0;
     v_flex()
         .w_full()
@@ -1541,7 +1544,7 @@ fn render_plan(plan: &RestorePlan, cx: &mut Context<ProjectHistoryPanel>) -> Any
                     .variant(StatusBadgeVariant::Soft),
                 ),
         )
-        .when(added + modified + deleted == 0, |detail| {
+        .when(!has_changes, |detail| {
             detail.child(
                 typography(div(), TypographyRole::Caption, size, cx)
                     .text_color(theme.colors.text.muted)
@@ -1664,10 +1667,10 @@ fn render_restore(
     let theme = cx.global::<AppTheme>().clone();
     let size = theme.style.default_size;
     let (added, modified, deleted) = change_counts(plan);
-    let (_, _, conflicted) = media_counts(plan);
+    let (from_trash, _, conflicted) = media_counts(plan);
     let blocked = conflicted > 0;
     let destructive = deleted > 0;
-    let has_changes = added + modified + deleted > 0 || !plan.media().is_empty();
+    let has_changes = has_restorable_changes(added + modified + deleted, from_trash);
     let restore = {
         let button = action_button(
             "project-history-restore",
@@ -1676,11 +1679,11 @@ fn render_restore(
         )
         .icon(Icon::new(concept(Concept::Restore)))
         .label(t!("project_history.restore.project_action"))
-        .when(blocked, |button| {
-            button.tooltip(t!("project_history.restore.conflict"))
-        })
         .when(!has_changes, |button| {
             button.tooltip(t!("project_history.history.no_changes"))
+        })
+        .when(blocked, |button| {
+            button.tooltip(t!("project_history.restore.conflict"))
         })
         .when(restoring, |button| {
             button.tooltip(t!("project_history.restore.loading"))
@@ -2122,6 +2125,13 @@ mod tests {
         assert_eq!(preview.lines[2].line, Some(2));
         assert_eq!(preview.lines[3].tone, DiffLineTone::Context);
         assert_eq!(preview.lines[3].line, Some(3));
+    }
+
+    #[test]
+    fn restore_requires_file_changes_or_media_from_trash() {
+        assert!(!super::has_restorable_changes(0, 0));
+        assert!(super::has_restorable_changes(1, 0));
+        assert!(super::has_restorable_changes(0, 1));
     }
 
     #[test]

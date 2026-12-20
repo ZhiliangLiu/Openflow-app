@@ -1568,7 +1568,7 @@ fn trash_row_element(
         .w_full()
         .min_w_0()
         .rounded(theme.style.radius.sm)
-        .when(focused && !selected, |wrapper| {
+        .when(focused, |wrapper| {
             wrapper.shadow(theme.focus_ring(
                 FocusRingPlacement::Inset,
                 theme.colors.surface.raised,
