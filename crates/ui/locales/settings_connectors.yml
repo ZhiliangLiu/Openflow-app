@@ -316,11 +316,14 @@ connectors.web_fetch.error_max_chars:
   en: 'Enter a whole number from 1000 to 100000.'
   zh-CN: '请输入 1000 到 100000 之间的整数。'
 connectors.mcp.error_url_invalid:
-  en: 'Enter a full http:// or https:// URL without a username, password or fragment.'
-  zh-CN: '请输入不带用户名、密码或片段的完整 http:// 或 https:// URL。'
+  en: 'Enter a full http:// or https:// URL of at most 8192 characters without a username, password or fragment.'
+  zh-CN: '请输入不超过 8192 个字符、不带用户名、密码或片段的完整 http:// 或 https:// URL。'
 connectors.mcp.error_import_format:
   en: 'Paste valid MCP server JSON: one server object, an array of server objects, or an object containing mcpServers.'
   zh-CN: '请粘贴有效的 MCP 服务器 JSON：一个服务器对象、服务器对象数组，或包含 mcpServers 的对象。'
+connectors.mcp.error_import_count:
+  en: 'Import at most 128 MCP servers at a time.'
+  zh-CN: '一次最多导入 128 个 MCP 服务器。'
 connectors.mcp.test_success:
   en: 'Connection test succeeded.'
   zh-CN: '连接测试成功。'

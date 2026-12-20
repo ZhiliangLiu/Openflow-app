@@ -12,6 +12,7 @@ use gpui_kit::component::{Icon, Selectable as _, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
+use serde_json::{Map, Value};
 use theme::{AppTheme, TypographyRole};
 
 use crate::design::dialog::AppDialogWindowExt;
@@ -29,6 +30,8 @@ use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
 const MAX_NAME_LENGTH: usize = 100;
 const MAX_JSON_BYTES: usize = 1_048_576;
+const MAX_IMPORT_SERVERS: usize = 128;
+const MAX_URL_CHARS: usize = 8_192;
 const TRANSPORT_COLUMN: Pixels = px(160.);
 const STATUS_COLUMN: Pixels = px(120.);
 const MIN_SEARCH_RESULTS: u8 = 1;
@@ -112,13 +115,15 @@ fn url_error(url: &str) -> Option<SharedString> {
     if url.is_empty() {
         return Some(t!("connectors.mcp.error_url").into_owned().into());
     }
-    let valid = url::Url::parse(url).is_ok_and(|parsed| {
-        matches!(parsed.scheme(), "http" | "https")
-            && parsed.host_str().is_some()
-            && parsed.username().is_empty()
-            && parsed.password().is_none()
-            && parsed.fragment().is_none()
-    });
+    let valid = url.chars().count() <= MAX_URL_CHARS
+        && !url.contains('\0')
+        && url::Url::parse(url).is_ok_and(|parsed| {
+            matches!(parsed.scheme(), "http" | "https")
+                && parsed.host_str().is_some()
+                && parsed.username().is_empty()
+                && parsed.password().is_none()
+                && parsed.fragment().is_none()
+        });
     (!valid).then(|| t!("connectors.mcp.error_url_invalid").into_owned().into())
 }
 
@@ -126,38 +131,120 @@ fn import_error(bytes: usize) -> Option<SharedString> {
     (bytes > MAX_JSON_BYTES).then_some(t!("connectors.mcp.error_import").into_owned().into())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImportEntryTag {
+    Missing,
+    Skipped,
+    Supported(&'static str),
+}
+
+fn read_import_tag(object: &Map<String, Value>, key: &str) -> Option<ImportEntryTag> {
+    match object.get(key) {
+        None => Some(ImportEntryTag::Missing),
+        Some(Value::String(value)) => match value.as_str() {
+            "stdio" => Some(ImportEntryTag::Supported("stdio")),
+            "http" | "streamable-http" | "streamable_http" => {
+                Some(ImportEntryTag::Supported("streamable_http"))
+            }
+            "sse" => Some(ImportEntryTag::Skipped),
+            _ => None,
+        },
+        Some(_) => None,
+    }
+}
+
+fn import_entry_tag(object: &Map<String, Value>) -> Option<ImportEntryTag> {
+    let from_type = read_import_tag(object, "type")?;
+    let from_transport = read_import_tag(object, "transport")?;
+    match (from_type, from_transport) {
+        (ImportEntryTag::Missing, ImportEntryTag::Missing) => {
+            Some(ImportEntryTag::Supported(if object.contains_key("url") {
+                "streamable_http"
+            } else {
+                "stdio"
+            }))
+        }
+        (ImportEntryTag::Missing, ImportEntryTag::Skipped)
+        | (ImportEntryTag::Skipped, ImportEntryTag::Missing) => Some(ImportEntryTag::Skipped),
+        (ImportEntryTag::Missing, ImportEntryTag::Supported(tag))
+        | (ImportEntryTag::Supported(tag), ImportEntryTag::Missing) => {
+            Some(ImportEntryTag::Supported(tag))
+        }
+        (ImportEntryTag::Skipped, ImportEntryTag::Skipped) => Some(ImportEntryTag::Skipped),
+        (ImportEntryTag::Supported(left), ImportEntryTag::Supported(right)) if left == right => {
+            Some(ImportEntryTag::Supported(left))
+        }
+        (ImportEntryTag::Supported(_), ImportEntryTag::Supported(_))
+        | (ImportEntryTag::Supported(_), ImportEntryTag::Skipped)
+        | (ImportEntryTag::Skipped, ImportEntryTag::Supported(_)) => None,
+    }
+}
+
+fn import_entry_is_valid(object: &Map<String, Value>, outer_name: Option<&str>) -> bool {
+    match import_entry_tag(object) {
+        Some(ImportEntryTag::Skipped) => true,
+        Some(ImportEntryTag::Supported(_)) => {
+            let name = outer_name.or_else(|| object.get("name").and_then(Value::as_str));
+            name.is_some_and(|name| {
+                let name = name.trim();
+                !name.is_empty()
+                    && name.chars().count() <= MAX_NAME_LENGTH
+                    && !name.contains('\0')
+            })
+        }
+        Some(ImportEntryTag::Missing) | None => false,
+    }
+}
+
 fn import_json_error(source: &str) -> Option<SharedString> {
+    if let Some(error) = import_error(source.len()) {
+        return Some(error);
+    }
     let trimmed = source.trim();
     if trimmed.is_empty() {
         return Some(t!("connectors.mcp.empty_import").into_owned().into());
     }
-    if let Some(error) = import_error(source.len()) {
-        return Some(error);
-    }
     let format_error = || -> SharedString {
         t!("connectors.mcp.error_import_format").into_owned().into()
     };
-    match serde_json::from_str::<serde_json::Value>(trimmed) {
-        Ok(serde_json::Value::Object(object)) => {
+    let count_error = || -> SharedString {
+        t!("connectors.mcp.error_import_count").into_owned().into()
+    };
+    match serde_json::from_str::<Value>(trimmed) {
+        Ok(Value::Object(object)) => {
             if let Some(servers) = object.get("mcpServers") {
-                if servers.as_object().is_none_or(|servers| {
-                    servers.is_empty() || servers.values().any(|server| !server.is_object())
+                let Some(servers) = servers.as_object() else {
+                    return Some(format_error());
+                };
+                if servers.is_empty() {
+                    return Some(format_error());
+                }
+                if servers.len() > MAX_IMPORT_SERVERS {
+                    return Some(count_error());
+                }
+                if servers.iter().any(|(name, server)| {
+                    server
+                        .as_object()
+                        .is_none_or(|server| !import_entry_is_valid(server, Some(name)))
                 }) {
                     return Some(format_error());
                 }
-            } else if !object.get("name").is_some_and(|name| name.is_string()) {
+            } else if !import_entry_is_valid(&object, None) {
                 return Some(format_error());
             }
             None
         }
-        Ok(serde_json::Value::Array(items)) => {
-            if items.is_empty()
-                || items.iter().any(|item| {
-                    !item.as_object().is_some_and(|object| {
-                        object.get("name").is_some_and(|name| name.is_string())
-                    })
-                })
-            {
+        Ok(Value::Array(items)) => {
+            if items.is_empty() {
+                return Some(format_error());
+            }
+            if items.len() > MAX_IMPORT_SERVERS {
+                return Some(count_error());
+            }
+            if items.iter().any(|item| {
+                item.as_object()
+                    .is_none_or(|object| !import_entry_is_valid(object, None))
+            }) {
                 return Some(format_error());
             }
             None
@@ -223,10 +310,10 @@ fn browser_path_error(path: &str) -> Option<SharedString> {
 }
 
 fn save_action_tooltip(changed: bool, busy: bool) -> Option<SharedString> {
-    if busy {
-        Some(t!("connectors.saving").into_owned().into())
-    } else if !changed {
+    if !changed {
         Some(t!("connectors.no_changes").into_owned().into())
+    } else if busy {
+        Some(t!("connectors.saving").into_owned().into())
     } else {
         None
     }
@@ -306,6 +393,43 @@ fn parsed_dirty<T: std::str::FromStr + PartialEq>(current: &str, saved: T) -> bo
         .parse::<T>()
         .ok()
         .is_none_or(|value| value != saved)
+}
+
+fn server_configuration_changed(
+    previous: &app::McpServerView,
+    next: &app::McpServerView,
+) -> bool {
+    previous.name != next.name
+        || previous.enabled != next.enabled
+        || previous.transport != next.transport
+        || previous.bundle_id != next.bundle_id
+        || previous.command != next.command
+        || previous.args != next.args
+        || previous.env != next.env
+        || previous.cwd != next.cwd
+        || previous.url != next.url
+        || previous.headers != next.headers
+}
+
+fn stale_server_ids(
+    previous: &[app::McpServerView],
+    next: &[app::McpServerView],
+) -> Vec<String> {
+    let mut ids = Vec::new();
+    for server in next {
+        let Some(previous) = previous.iter().find(|previous| previous.id == server.id) else {
+            continue;
+        };
+        if server_configuration_changed(previous, server) {
+            ids.push(server.id.clone());
+        }
+    }
+    for server in previous {
+        if !next.iter().any(|current| current.id == server.id) && !ids.contains(&server.id) {
+            ids.push(server.id.clone());
+        }
+    }
+    ids
 }
 
 struct SearchDirty<'a> {
@@ -515,7 +639,7 @@ impl AddConnectorDialog {
             command_error(self.command.read(cx).value().trim())
         };
         let import = if self.errors.import.is_some() {
-            import_json_error(self.import.read(cx).value())
+            import_json_error(&self.import.read(cx).value())
         } else {
             import_error(self.import.read(cx).value().len())
         };
@@ -831,7 +955,7 @@ impl ConnectorsPage {
             cx.subscribe(&browser_path, |page, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     if page.browser_error.is_some() {
-                        page.browser_error = browser_path_error(input.read(cx).value());
+                        page.browser_error = browser_path_error(&input.read(cx).value());
                     }
                     cx.notify();
                 }
@@ -839,7 +963,8 @@ impl ConnectorsPage {
             cx.subscribe(&search_max, |page, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     if page.search_max_error.is_some() {
-                        page.search_max_error = search_max_results_error(input.read(cx).value());
+                        page.search_max_error =
+                            search_max_results_error(&input.read(cx).value());
                     }
                     cx.notify();
                 }
@@ -847,7 +972,7 @@ impl ConnectorsPage {
             cx.subscribe(&search_timeout, |page, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     if page.search_timeout_error.is_some() {
-                        page.search_timeout_error = timeout_error(input.read(cx).value());
+                        page.search_timeout_error = timeout_error(&input.read(cx).value());
                     }
                     cx.notify();
                 }
@@ -857,7 +982,7 @@ impl ConnectorsPage {
             cx.subscribe(&fetch_chars, |page, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     if page.fetch_chars_error.is_some() {
-                        page.fetch_chars_error = fetch_max_chars_error(input.read(cx).value());
+                        page.fetch_chars_error = fetch_max_chars_error(&input.read(cx).value());
                     }
                     cx.notify();
                 }
@@ -865,7 +990,7 @@ impl ConnectorsPage {
             cx.subscribe(&fetch_timeout, |page, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     if page.fetch_timeout_error.is_some() {
-                        page.fetch_timeout_error = timeout_error(input.read(cx).value());
+                        page.fetch_timeout_error = timeout_error(&input.read(cx).value());
                     }
                     cx.notify();
                 }
@@ -947,6 +1072,7 @@ impl ConnectorsPage {
                             if reset_inputs || page.snapshot.is_none() {
                                 page.fill_inputs(&snapshot, cx);
                             }
+                            page.invalidate_stale_test_results(&snapshot);
                             page.snapshot = Some(snapshot);
                             page.prune_test_generations();
                         }
@@ -1071,6 +1197,30 @@ impl ConnectorsPage {
             .retain(|host_id, _| servers.iter().any(|server| &server.id == host_id));
     }
 
+    fn invalidate_stale_test_results(&mut self, next: &app::ConnectorSettingsSnapshot) {
+        let stale = match self.snapshot.as_ref() {
+            Some(previous) => {
+                stale_server_ids(&previous.view().mcp_servers, &next.view().mcp_servers)
+            }
+            None => return,
+        };
+        for host_id in stale {
+            if self.test_error.as_ref().is_some_and(|(id, _)| id == &host_id) {
+                self.test_error = None;
+            }
+            if self
+                .test_success
+                .as_ref()
+                .is_some_and(|(id, _)| id == &host_id)
+            {
+                self.test_success = None;
+            }
+            if let Some(generation) = self.test_generation.get_mut(&host_id) {
+                *generation = generation.saturating_add(1);
+            }
+        }
+    }
+
     fn apply(&mut self, command: app::ConnectorSettingsCommand, cx: &mut Context<Self>) -> bool {
         if self.apply_busy {
             return false;
@@ -1103,6 +1253,7 @@ impl ConnectorsPage {
                     }
                     match result {
                         Ok(snapshot) => {
+                            page.invalidate_stale_test_results(&snapshot);
                             page.snapshot = Some(snapshot);
                             if clears_search_keys {
                                 page.clear_search_keys(cx);
@@ -1956,10 +2107,10 @@ impl Render for ConnectorsPage {
                                     .label(t!("doc.action.save"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         let max_results_problem = search_max_results_error(
-                                            this.search_max.read(cx).value(),
+                                            &this.search_max.read(cx).value(),
                                         );
                                         let timeout_problem = timeout_error(
-                                            this.search_timeout.read(cx).value(),
+                                            &this.search_timeout.read(cx).value(),
                                         );
                                         if max_results_problem.is_some()
                                             || timeout_problem.is_some()
@@ -1982,13 +2133,13 @@ impl Render for ConnectorsPage {
                                         this.search_max_error = None;
                                         this.search_timeout_error = None;
                                         let Some(max_results) = parse_search_max_results(
-                                            this.search_max.read(cx).value(),
+                                            &this.search_max.read(cx).value(),
                                         ) else {
                                             return;
                                         };
-                                        let Some(timeout_ms) =
-                                            parse_timeout_ms(this.search_timeout.read(cx).value())
-                                        else {
+                                        let Some(timeout_ms) = parse_timeout_ms(
+                                            &this.search_timeout.read(cx).value(),
+                                        ) else {
                                             return;
                                         };
                                         let provider = this.selected_search_provider(cx);
@@ -2106,10 +2257,10 @@ impl Render for ConnectorsPage {
                                     .label(t!("doc.action.save"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         let max_chars_problem = fetch_max_chars_error(
-                                            this.fetch_chars.read(cx).value(),
+                                            &this.fetch_chars.read(cx).value(),
                                         );
                                         let timeout_problem = timeout_error(
-                                            this.fetch_timeout.read(cx).value(),
+                                            &this.fetch_timeout.read(cx).value(),
                                         );
                                         if max_chars_problem.is_some()
                                             || timeout_problem.is_some()
@@ -2131,14 +2282,14 @@ impl Render for ConnectorsPage {
                                         }
                                         this.fetch_chars_error = None;
                                         this.fetch_timeout_error = None;
-                                        let Some(max_chars) =
-                                            parse_fetch_max_chars(this.fetch_chars.read(cx).value())
-                                        else {
+                                        let Some(max_chars) = parse_fetch_max_chars(
+                                            &this.fetch_chars.read(cx).value(),
+                                        ) else {
                                             return;
                                         };
-                                        let Some(timeout_ms) =
-                                            parse_timeout_ms(this.fetch_timeout.read(cx).value())
-                                        else {
+                                        let Some(timeout_ms) = parse_timeout_ms(
+                                            &this.fetch_timeout.read(cx).value(),
+                                        ) else {
                                             return;
                                         };
                                         this.apply(
@@ -2251,10 +2402,11 @@ mod tests {
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{
-        ConnectorsPage, MAX_JSON_BYTES, MAX_NAME_LENGTH, SearchDirty, browser_dirty,
-        browser_path_error, command_error, fetch_dirty, fetch_max_chars_error, import_error,
-        import_json_error, name_error, parse_fetch_max_chars, parse_search_max_results,
-        parse_timeout_ms, search_dirty, search_max_results_error, timeout_error, url_error,
+        ConnectorsPage, MAX_IMPORT_SERVERS, MAX_JSON_BYTES, MAX_NAME_LENGTH, MAX_URL_CHARS,
+        SearchDirty, browser_dirty, browser_path_error, command_error, fetch_dirty,
+        fetch_max_chars_error, import_error, import_json_error, name_error, parse_fetch_max_chars,
+        parse_search_max_results, parse_timeout_ms, search_dirty, search_max_results_error,
+        stale_server_ids, timeout_error, url_error,
     };
     use crate::state::AppState;
 
@@ -2324,11 +2476,18 @@ mod tests {
         assert!(url_error("http://127.0.0.1:3000/mcp").is_none());
         assert_eq!(
             url_error("ftp://example.com").as_deref(),
-            Some("Enter a full http:// or https:// URL without a username, password or fragment.")
+            Some(
+                "Enter a full http:// or https:// URL of at most 8192 characters without a username, password or fragment."
+            )
         );
         assert!(url_error("https://user:secret@example.com").is_some());
         assert!(url_error("https://example.com/#tools").is_some());
         assert!(url_error("not a url").is_some());
+        let prefix = "https://example.com/";
+        let longest = format!("{prefix}{}", "a".repeat(MAX_URL_CHARS - prefix.len()));
+        assert!(url_error(&longest).is_none());
+        assert!(url_error(&format!("{longest}a")).is_some());
+        assert!(url_error("https://example.com/a\0b").is_some());
         assert!(browser_path_error("").is_none());
         assert!(browser_path_error("/opt/google/chrome").is_none());
         assert_eq!(
@@ -2410,6 +2569,68 @@ mod tests {
             r#"[{"name":"Project tools","url":"https://example.com/mcp"}]"#
         )
         .is_none());
+        assert!(import_json_error(
+            r#"{"type":"sse","url":"https://example.com/sse"}"#
+        )
+        .is_none());
+        assert!(import_json_error(
+            r#"[{"type":"sse","url":"https://example.com/sse"}]"#
+        )
+        .is_none());
+        assert!(import_json_error(
+            r#"{"mcpServers":{"legacy":{"transport":"sse","url":"https://example.com/sse"}}}"#
+        )
+        .is_none());
+        assert!(import_json_error(
+            r#"{"type":"sse","transport":"stdio","name":"tools","command":"npx"}"#
+        )
+        .is_some());
+        assert!(import_json_error(r#"{"name":"   ","command":"npx"}"#).is_some());
+        assert!(import_json_error(r#"[{"name":"","command":"npx"}]"#).is_some());
+        let long_name = format!(
+            r#"{{"name":"{}","command":"npx"}}"#,
+            "a".repeat(MAX_NAME_LENGTH + 1)
+        );
+        assert!(import_json_error(&long_name).is_some());
+        let entry = r#"{"name":"tools","command":"npx"}"#;
+        let at_limit = format!("[{}]", vec![entry; MAX_IMPORT_SERVERS].join(","));
+        assert!(import_json_error(&at_limit).is_none());
+        let over_limit = format!("[{}]", vec![entry; MAX_IMPORT_SERVERS + 1].join(","));
+        assert_eq!(
+            import_json_error(&over_limit).as_deref(),
+            Some("Import at most 128 MCP servers at a time.")
+        );
+    }
+
+    fn server_view(id: &str, name: &str, enabled: bool, url: &str) -> app::McpServerView {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "name": name,
+            "enabled": enabled,
+            "transport": "streamable_http",
+            "url": url,
+        }))
+        .expect("server view")
+    }
+
+    #[test]
+    fn stale_test_results_follow_server_configuration_changes_and_removals() {
+        let previous = vec![
+            server_view("tools", "Tools", true, "https://example.com/tools"),
+            server_view("search", "Search", true, "https://example.com/search"),
+            server_view("sync", "Sync", true, "https://example.com/sync"),
+            server_view("removed", "Removed", true, "https://example.com/removed"),
+        ];
+        let next = vec![
+            server_view("tools", "Tools", true, "https://example.com/tools"),
+            server_view("search", "Search", false, "https://example.com/search"),
+            server_view("sync", "Sync", true, "https://example.com/sync-v2"),
+            server_view("added", "Added", true, "https://example.com/added"),
+        ];
+        assert_eq!(
+            stale_server_ids(&previous, &next),
+            vec!["search".to_owned(), "sync".to_owned(), "removed".to_owned()]
+        );
     }
 
     #[test]
