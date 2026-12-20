@@ -15,7 +15,7 @@ Track cross-scene story events, persistent and temporary character and prop stat
 
 Read before drafting a script scene, shot table, storyboard, bridge prompt, or any shot that depends on earlier events or states. Recover prior story beats, current and next beats, neighboring shots or scenes, approved changes, and the last relevant appearance of each character or prop even when nonadjacent, using `semantic_query` for script, storyboard, entity, or node IDs, `getCanvas` for same-canvas nodes, and `read` for files.
 
-Do not draft from the previous line alone; re-read a source file that changed or was compacted, and label each fact as script or storyboard fact, proposal, actual adopted footage, approved change, or unknown. A character's belief, rumor, or lie is not story truth; keep unknowns unknown.
+Do not draft from the previous line alone, because a shot can depend on earlier or nonadjacent appearances; re-read a source file that changed or was compacted, because stale context drops state, and label each fact as script or storyboard fact, proposal, actual adopted footage, approved change, or unknown. A character's belief, rumor, or lie is not story truth; keep unknowns unknown.
 
 Record only states that affect the current and next shots:
 
@@ -26,7 +26,11 @@ Record only states that affect the current and next shots:
 
 Write each change as `original state → trigger event → new state → duration or end`. Track characters (position, facing, gaze, hands and held objects, wardrobe, injury or state, knowledge and belief, objective, tactic, beat, relationship stance), props (holder or supporting contact, orientation, condition and contents, count, persistent details), and locations (time, weather, lighting state, furnishings or damage, entries and exits, landmarks, ongoing events). Keep on-screen numbers and text in the established notation; distinct notations are different facts.
 
-Flashbacks, dreams, and alternate timelines are separate contexts with their own state ledger: keep present injuries, props, wardrobe, knowledge, and relationships out of them, restore present state from its last present appearance on return, and label the context in shot notes. Apply an approved change only from its effective point and scope, record `old → new`, update affected later shots and entities within the impact scope, and do not backdate it unless the user asked for a retcon. When an approved change contradicts an already adopted clip, treat it as a new repair decision: state which earlier clips or segments are affected and confirm that scope before generating anything.
+Flashbacks, dreams, and alternate timelines are separate contexts with their own state ledger: keep present injuries, props, wardrobe, knowledge, and relationships out of them, because present state would otherwise leak into them; restore present state from its last present appearance on return, and label the context in shot notes.
+
+Apply an approved change only from its effective point and scope, record `old → new`, update affected later shots and entities within the impact scope, and do not backdate it unless the user asked for a retcon.
+
+When an approved change contradicts an already adopted clip, treat it as a new repair decision: state which earlier clips or segments are affected and confirm that scope before generating anything.
 
 ## Adjacent-shot handover and reprojection
 
@@ -35,7 +39,7 @@ Before drafting a shot that follows a cut, reverse angle, insert, or continuatio
 Match these visible facts across the cut:
 
 - Screen direction and eyeline axis, with world positions and landmarks stable.
-- Pose, weight, and support foot where visible or marked uncertain; on a reverse angle reproject limbs, injuries, held props, and light sides from world positions rather than mirroring frame left/right, and keep anatomical handedness and injuries unmirrored.
+- Pose, weight, and support foot where visible or marked uncertain; on a reverse angle reproject limbs, injuries, held props, and light sides from world positions rather than mirroring frame left/right, and keep anatomical handedness and injuries unmirrored, because a reverse angle changes the view, not which hand holds what or which side is injured.
 - Hand grip, hand side, object support, and transfer state; when cutting on action, carry its direction and approximate velocity so movement continues rather than restarting. For a prop passed between people, the receiving hand contacts and accepts weight before the giver releases, and the next pose opens after release rather than re-staging an earlier grip.
 - Light direction: keep the world source on the same side and recalculate frame-left/right lit sides for the reverse angle from landmarks.
 - Carried performance, gaze target, blink or reaction state, breathing, and hand task from the ending into the start, so a character does not reset to neutral after an emotional beat.
@@ -54,7 +58,7 @@ Script, storyboard, and plan are intent; adopted footage verified through `visua
 
 | Observation | Meaning | Action |
 |---|---|---|
-| Valid realized variation (different but valid pose, timing, contact, or blocking) | The model added a valid detail | Adapt forward cleanly: treat the observed adopted state as current on-screen state, update notes, and have dependent shots match it; do not narrate an unseen intended beat as having happened |
+| Valid realized variation (different but valid pose, timing, contact, or blocking) | The model added a valid detail | Adapt forward cleanly: treat the observed adopted state as current on-screen state, update notes, and have dependent shots match it; do not narrate an unseen intended beat as having happened, because the audience saw only the adopted state |
 | Generation error (drifted or swapped face, missing or extra key prop, wrong plot event) | Defective footage, not story canon | Never adopt as canon; flag the actual-versus-intent conflict and confirm with the user whether to repair with compute authorization or adapt around it, plus which earlier clips or segments are affected |
 
 For an approved repair, confirm the scope of compute authorization, anchor dependent shots to the repaired footage after re-inspection, and record the choice so later shots match the adopted state. Where an earlier clean handover frame is used, trim the outgoing clip or state the intentional overlap so motion does not jump backward.
