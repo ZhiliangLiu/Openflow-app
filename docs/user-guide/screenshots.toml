@@ -97,7 +97,7 @@ shows = "Workspace 左侧栏 Assets 标签页：展示项目内素材入口状�
 id = "workspace-file-tree-context-menu"
 overlay = "workspace-file-tree-context-menu"
 chapter = "02-projects-and-workspace.md"
-shows = "Workspace 左侧文件树右键菜单：新建文件/文件夹、重命名、复制路径与移入回收站等快捷操作。"
+shows = "Workspace 左侧文件树 `canvases` 行右键菜单：新建文件/文件夹、重命名、删除、在访达中显示与刷新文件树。"
 
 [[screenshot]]
 id = "workspace-file-rename"
@@ -163,7 +163,7 @@ shows = "Workspace 右面板 Inspector（场景检查器视图）：展示场景
 id = "semantic-canvas"
 route = "semantic-canvas"
 chapter = "04-canvas-and-generation.md"
-shows = "Semantic Canvas：无全宽画布 header；左上浮动 Add node 工具条；实体引用卡与生成节点（类目色条、单一边框）；Input/Prompt Bezier 边；左/下角唯一实时缩放；圆角浮动 MiniMap；底部紧凑单行 Run Bar。"
+shows = "Semantic Canvas：单行顶部栏与 Run 范围按钮；无全宽画布 header；左上浮动 Add node/Arrange canvas 工具条；实体引用卡与生成节点卡片（类目色条、单一边框、Full 元信息行显示本地化类型 · ID 与状态）；Input/Prompt Bezier 边；左/下角唯一实时缩放；圆角浮动 MiniMap；右面板 Assistant 空对话欢迎态。"
 
 [[screenshot]]
 id = "canvas-add-node-menu"
@@ -175,7 +175,7 @@ shows = "工具栏打开的 Add node 菜单：内容自适应宽度；Media 子�
 id = "semantic-generation"
 route = "semantic-generation"
 chapter = "04-canvas-and-generation.md"
-shows = "选中生成节点的画布：Inspector 中的 generation recipe（typed 参数）、Run Bar 的 plan/gate/outcome 区域限高滚动、Run 按钮与每层完成后暂停选项、Candidate takes 条。"
+shows = "选中生成节点的画布：单行顶部栏的 Run 范围按钮；Inspector 中聚焦的生成配方（可编辑名称、类型与状态、用于实体链接、提示词、供应商/模型、输入槽位与参数、保存配方/预览编译、底部生成文本按钮）；左侧画布与浮动 MiniMap。"
 
 [[screenshot]]
 id = "canvas-context-menu"
@@ -229,19 +229,19 @@ shows = "Background tasks 浮层：固定 header、`Clear completed`、关闭 `�
 id = "assistant-panel"
 route = "assistant-panel"
 chapter = "06-ai-assistant-skills-and-templates.md"
-shows = "Workspace 右面板 Assistant：真实对话轮次；`@{}` 引用显示为可读名称（代码跨度保留原文）；默认上下文提及在 pending 托盘、不占用输入缓冲；消息下方 Copy / Fork from here 操作行；紧凑的思考与工具行；Outline/Primary 发送态；header 菜单。"
+shows = "Workspace 右面板 Assistant：单行顶部栏与真实对话轮次；可读引用芯片与消息下方 Copy / Fork from here 操作行；统一输入框中的待发送提及托盘、模型与思考选择器、权限/上下文控件及更新后的占位提示；Outline 发送态；标题栏右侧 New chat / 会话历史 / 会话菜单。"
 
 [[screenshot]]
 id = "assistant-thinking-tools"
 route = "assistant-thinking-tools"
 chapter = "06-ai-assistant-skills-and-templates.md"
-shows = "AI Assistant 思考链与工具调用展开视图：可展开的思考链（ThinkingCard）、展开的 `read_file` 工具调用参数与 JSON 结果、命令执行输出卡片、多步执行计划进度条（PlanChecklist）以及子代理状态行。"
+shows = "AI Assistant 思考链与工具调用展开视图：单行顶部栏；展开的思考链（Thought for N s）、展开的 `Read file` 工具调用参数与 JSON 结果、命令执行输出卡片、更新后的输入框占位提示与工具栏。"
 
 [[screenshot]]
 id = "assistant-approval-question"
 route = "assistant-approval-question"
 chapter = "06-ai-assistant-skills-and-templates.md"
-shows = "AI Assistant 审批与交互确认视图：运行中工具调用、交互确认提示行、文件补丁审批卡（含变更文件与增删行数统计）与命令执行审批卡（含工作目录、原因与拒绝/中止/批准按钮）。"
+shows = "AI Assistant 审批与交互确认视图：单行顶部栏；运行中的交互确认提示卡（方案说明、Look/Details 分段、选项、推荐徽标与固定的 Skip/Next 操作）；运行中 Stop 输入框、提及托盘、模型与思考选择器。"
 
 [[screenshot]]
 id = "assistant-history"
