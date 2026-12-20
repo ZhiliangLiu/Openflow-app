@@ -3,25 +3,26 @@ use std::ops::Range;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::text::TextView;
+use gpui_kit::component::text::{TextView, TextViewStyle};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, Entity, EventEmitter, FocusHandle, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div,
+    IntoElement, Overflow, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled as _, Window, div,
 };
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::builtin_names::builtin_template_name;
+use crate::builtin_names::{builtin_template_description, builtin_template_name};
 use crate::design::icons::{Concept, concept};
 use crate::design::toast::Toast;
 use crate::design::{
-    EmptyState, EmptyStateVariant, IconButton, InlineAlert, ScrollRegion, StatusTone,
-    action_button, typography,
+    EmptyState, EmptyStateVariant, IconButton, InlineAlert, ScrollRegion, StatusTone, Surface,
+    SurfaceVariant, action_button, typography,
 };
 use crate::i18n::localize_error;
-use crate::shell::root::control_size;
 use crate::state::AppState;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,7 +217,7 @@ impl TemplatePreviewPanel {
         let muted = theme.colors.text.muted;
         if self.loading {
             return typography(
-                div().p(theme.style.space.control_gap),
+                div().w_full().p(theme.style.space.panel_padding),
                 TypographyRole::Caption,
                 size,
                 cx,
@@ -250,16 +251,16 @@ impl TemplatePreviewPanel {
         let highlight = highlight_color(theme.colors.accent.subtle);
         let markdown = preview_markdown(&body, &highlight);
         ScrollRegion::new("template-preview-scroll")
+            .scrollbar(true)
             .child(
-                div()
+                Surface::new()
+                    .variant(SurfaceVariant::Inset)
+                    .padding(theme.style.space.panel_padding)
                     .w_full()
-                    .p(theme.style.space.panel_padding)
-                    .rounded(theme.style.radius.md)
-                    .bg(theme.colors.surface.sunken)
-                    .border(theme.style.border.width)
-                    .border_color(theme.colors.border.subtle)
+                    .min_w_0()
                     .child(typography(
                         TextView::markdown("template-preview-body", markdown)
+                            .style(preview_markdown_style())
                             .selectable(true)
                             .w_full()
                             .min_w_0(),
@@ -270,167 +271,160 @@ impl TemplatePreviewPanel {
             )
             .into_any_element()
     }
-}
 
-impl Render for TemplatePreviewPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_identity(
+        &self,
+        entry: &app::TemplateEntry,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
-        let muted = theme.colors.text.muted;
-        let entry = self
-            .document
-            .as_ref()
-            .map(|document| document.entry().clone());
-        let is_builtin = entry
-            .as_ref()
-            .is_some_and(|entry| entry.scope() == app::TemplateScope::Builtin);
-        let title = entry.as_ref().map(|entry| {
-            SharedString::from(template_display_name(
-                entry.scope(),
-                entry.id(),
-                entry.display_name(),
-            ))
-        });
-        let kind_label = entry.as_ref().map(|entry| match entry.kind() {
+        let title = SharedString::from(template_display_name(
+            entry.scope(),
+            entry.id(),
+            entry.display_name(),
+        ));
+        let description = template_description(entry.scope(), entry.id(), entry.description())
+            .map(SharedString::from);
+        let kind_label = match entry.kind() {
             app::TemplateKind::Drafting => t!("file_tree.template.kind.drafting").into_owned(),
             app::TemplateKind::Fragment => t!("file_tree.template.kind.fragment").into_owned(),
-        });
-        let scope_label = entry.as_ref().map(|entry| match entry.scope() {
+        };
+        let scope_label = match entry.scope() {
             app::TemplateScope::Builtin => t!("file_tree.template.scope.builtin").into_owned(),
             app::TemplateScope::Global => t!("file_tree.template.scope.global").into_owned(),
             app::TemplateScope::Project => t!("file_tree.template.scope.project").into_owned(),
-        });
-        let location = entry.as_ref().and_then(|entry| {
-            preview_location(entry.scope(), entry.location())
-                .map(|location| SharedString::from(location.to_owned()))
-        });
-        let show_refresh = entry
-            .as_ref()
-            .is_none_or(|entry| refresh_visible(entry.scope()));
-        let project_doc_path = entry.as_ref().and_then(|entry| {
-            (entry.scope() == app::TemplateScope::Project)
-                .then(|| app::WorkspacePath::parse(entry.location()).ok())
-                .flatten()
-        });
-        let can_reveal = entry
-            .as_ref()
-            .is_some_and(|entry| entry.scope() != app::TemplateScope::Builtin);
-        let edit_label = if is_builtin {
-            t!("file_tree.template.action.copy_and_edit").into_owned()
-        } else {
-            t!("file_tree.template.action.edit_external").into_owned()
         };
-        let template_id = entry.as_ref().map(|entry| entry.id().to_owned());
-        let opening_editor = self.opening_editor;
-        let btn_size = control_size(cx);
+        let location = preview_location(entry.scope(), entry.location()).map(str::to_owned);
+        let can_reveal = entry.scope() != app::TemplateScope::Builtin;
+        let show_refresh = refresh_visible(entry.scope());
+        let refresh_label = SharedString::from(t!("file_tree.action.refresh").into_owned());
+        let refresh_tooltip = if self.loading {
+            SharedString::from(t!("file_tree.action.refreshing").into_owned())
+        } else {
+            refresh_label.clone()
+        };
+        let title_tooltip = title.clone();
 
         v_flex()
-            .id("template-preview-panel")
-            .size_full()
-            .min_h_0()
-            .gap(theme.style.space.section_gap)
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .gap(theme.style.space.control_gap)
             .child(
                 v_flex()
-                    .gap(theme.style.space.control_gap)
-                    .when_some(title, |col, title| {
-                        col.child(
-                            h_flex()
-                                .w_full()
-                                .min_w_0()
-                                .items_center()
-                                .gap(theme.style.space.control_gap)
-                                .child(
-                                    typography(
-                                        div().flex_1().min_w_0().truncate(),
-                                        TypographyRole::PanelTitle,
-                                        size,
-                                        cx,
-                                    )
-                                    .child(title),
+                    .w_full()
+                    .min_w_0()
+                    .gap(theme.style.space.field_detail_gap)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(theme.style.space.control_gap)
+                            .child(
+                                typography(
+                                    div()
+                                        .id("template-preview-title")
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(title_tooltip.clone()).build(window, cx)
+                                        }),
+                                    TypographyRole::PanelTitle,
+                                    size,
+                                    cx,
                                 )
-                                .when_some(kind_label, |row, label| {
-                                    row.child(
-                                        Tag::new()
-                                            .outline()
-                                            .with_size(Size::XSmall)
-                                            .child(SharedString::from(label)),
+                                .text_color(theme.colors.text.primary)
+                                .child(title),
+                            )
+                            .when(show_refresh, |row| {
+                                row.child(
+                                    IconButton::new(
+                                        "template-preview-refresh",
+                                        Icon::new(concept(Concept::Retry)),
+                                        refresh_label,
                                     )
-                                })
-                                .when_some(scope_label, |row, label| {
-                                    row.child(
-                                        Tag::new()
-                                            .outline()
-                                            .with_size(Size::XSmall)
-                                            .child(SharedString::from(label)),
-                                    )
-                                })
-                                .when(show_refresh, |row| {
-                                    row.child(
-                                        IconButton::new(
-                                            "template-preview-refresh",
-                                            Icon::new(concept(Concept::Retry)),
-                                            t!("file_tree.action.refresh").into_owned(),
-                                        )
-                                        .disabled(self.loading || self.template_id.is_none())
-                                        .with_size(Size::Small)
-                                        .on_click(
-                                            cx.listener(|panel, _, _, cx| {
-                                                panel.reload(cx);
-                                            }),
-                                        ),
-                                    )
-                                }),
-                        )
-                    })
-                    .when_some(location, |col, path| {
-                        col.child(
+                                    .disabled(self.loading || self.template_id.is_none())
+                                    .tooltip(refresh_tooltip)
+                                    .with_size(Size::Small)
+                                    .on_click(cx.listener(|panel, _, _, cx| {
+                                        panel.reload(cx);
+                                    })),
+                                )
+                            }),
+                    )
+                    .when_some(description, |column, description| {
+                        let description_tooltip = description.clone();
+                        column.child(
                             typography(
-                                div().min_w_0().truncate(),
-                                TypographyRole::Metadata,
+                                div()
+                                    .id("template-preview-description")
+                                    .w_full()
+                                    .min_w_0()
+                                    .line_clamp(2)
+                                    .whitespace_normal()
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(description_tooltip.clone())
+                                            .build(window, cx)
+                                    }),
+                                TypographyRole::Body,
                                 size,
                                 cx,
                             )
-                            .text_color(muted)
-                            .child(path),
+                            .text_color(theme.colors.text.secondary)
+                            .child(description),
                         )
                     }),
             )
-            .child(v_flex().flex_1().min_h_0().child(self.render_body(cx)))
-            .when_some(template_id, |col, id| {
-                let attach_id = id.clone();
-                col.child(
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        Tag::new()
+                            .outline()
+                            .with_size(Size::XSmall)
+                            .child(SharedString::from(kind_label)),
+                    )
+                    .child(
+                        Tag::new()
+                            .outline()
+                            .with_size(Size::XSmall)
+                            .child(SharedString::from(scope_label)),
+                    ),
+            )
+            .when_some(location, |column, location| {
+                let location_tooltip = SharedString::from(location.clone());
+                column.child(
                     h_flex()
-                        .flex_wrap()
+                        .w_full()
+                        .min_w_0()
                         .items_center()
                         .gap(theme.style.space.control_gap)
                         .child(
-                            action_button("template-preview-attach", true, cx)
-                                .primary()
-                                .with_size(btn_size)
-                                .label(t!("file_tree.template.action.attach"))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.emit(TemplatePreviewEvent::Insert(attach_id.clone()));
-                                })),
+                            div().flex_1().min_w_0().child(
+                                typography(
+                                    div()
+                                        .id("template-preview-location")
+                                        .w_full()
+                                        .min_w_0()
+                                        .truncate()
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(location_tooltip.clone()).build(window, cx)
+                                        }),
+                                    TypographyRole::Code,
+                                    size,
+                                    cx,
+                                )
+                                .text_color(theme.colors.text.muted)
+                                .child(SharedString::from(location)),
+                            ),
                         )
-                        .child(
-                            action_button("template-preview-edit-external", !opening_editor, cx)
-                                .with_size(btn_size)
-                                .label(edit_label)
-                                .on_click(cx.listener(|panel, _, window, cx| {
-                                    panel.edit_in_local_editor(window, cx);
-                                })),
-                        )
-                        .when_some(project_doc_path, |row, path| {
-                            row.child(
-                                action_button("template-preview-open-doc", true, cx)
-                                    .ghost()
-                                    .with_size(btn_size)
-                                    .label(t!("file_tree.template.action.open_in_workspace"))
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(TemplatePreviewEvent::OpenDocument(path.clone()));
-                                    })),
-                            )
-                        })
                         .when(can_reveal, |row| {
                             row.child(
                                 IconButton::new(
@@ -439,14 +433,103 @@ impl Render for TemplatePreviewPanel {
                                     t!("file_tree.action.reveal").into_owned(),
                                 )
                                 .with_size(Size::Small)
-                                .on_click(cx.listener(
-                                    |panel, _, _, cx| {
-                                        panel.reveal(cx);
-                                    },
-                                )),
+                                .on_click(cx.listener(|panel, _, _, cx| {
+                                    panel.reveal(cx);
+                                })),
                             )
                         }),
                 )
+            })
+            .into_any_element()
+    }
+
+    fn render_actions(
+        &self,
+        entry: &app::TemplateEntry,
+        template_id: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let edit_label = if entry.scope() == app::TemplateScope::Builtin {
+            t!("file_tree.template.action.copy_and_edit").into_owned()
+        } else {
+            t!("file_tree.template.action.edit_external").into_owned()
+        };
+        let project_doc_path = (entry.scope() == app::TemplateScope::Project)
+            .then(|| app::WorkspacePath::parse(entry.location()).ok())
+            .flatten();
+        let attach_id = template_id;
+        let opening_editor = self.opening_editor;
+
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .flex_shrink_0()
+            .gap(theme.style.space.control_gap)
+            .pt(theme.style.space.control_gap)
+            .border_t(theme.style.border.width)
+            .border_color(theme.colors.border.subtle)
+            .child(
+                action_button("template-preview-edit-external", !opening_editor, cx)
+                    .loading(opening_editor)
+                    .w_full()
+                    .label(edit_label)
+                    .on_click(cx.listener(|panel, _, window, cx| {
+                        panel.edit_in_local_editor(window, cx);
+                    })),
+            )
+            .when_some(project_doc_path, |footer, path| {
+                footer.child(
+                    action_button("template-preview-open-doc", true, cx)
+                        .ghost()
+                        .w_full()
+                        .label(t!("file_tree.template.action.open_in_workspace"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(TemplatePreviewEvent::OpenDocument(path.clone()));
+                        })),
+                )
+            })
+            .child(
+                action_button("template-preview-attach", true, cx)
+                    .primary()
+                    .icon(Icon::new(concept(Concept::Add)))
+                    .w_full()
+                    .label(t!("file_tree.template.action.attach"))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(TemplatePreviewEvent::Insert(attach_id.clone()));
+                    })),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for TemplatePreviewPanel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let entry = self
+            .document
+            .as_ref()
+            .map(|document| document.entry().clone());
+        v_flex()
+            .id("template-preview-panel")
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .gap(theme.style.space.section_gap)
+            .when_some(entry.as_ref(), |panel, entry| {
+                panel.child(self.render_identity(entry, cx))
+            })
+            .child(
+                v_flex()
+                    .w_full()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(self.render_body(cx)),
+            )
+            .when_some(entry.as_ref(), |panel, entry| {
+                let template_id = entry.id().to_owned();
+                panel.child(self.render_actions(entry, template_id, cx))
             })
     }
 }
@@ -456,6 +539,20 @@ fn template_display_name(scope: app::TemplateScope, id: &str, source_name: &str)
         return builtin_template_name(id, source_name);
     }
     source_name.to_owned()
+}
+
+fn template_description(
+    scope: app::TemplateScope,
+    id: &str,
+    source_description: &str,
+) -> Option<String> {
+    let description = if scope == app::TemplateScope::Builtin {
+        builtin_template_description(id, source_description)
+    } else {
+        source_description.to_owned()
+    };
+    let trimmed = description.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 fn preview_location(scope: app::TemplateScope, location: &str) -> Option<&str> {
@@ -483,6 +580,12 @@ fn highlight_color(color: Hsla) -> String {
 
 fn color_channel(value: f32) -> u8 {
     (value.clamp(0., 1.) * 255.).round() as u8
+}
+
+fn preview_markdown_style() -> TextViewStyle {
+    let mut table = StyleRefinement::default();
+    table.overflow.x = Some(Overflow::Scroll);
+    TextViewStyle::default().table(table)
 }
 
 fn preview_markdown(body: &str, highlight: &str) -> String {
@@ -667,6 +770,62 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn template_descriptions_are_localized_for_builtins_and_trimmed_for_custom() {
+        let locales = [
+            (
+                LocalePreference::En,
+                "Structured realistic character appearance and personality skeleton for entity <desc>.",
+            ),
+            (
+                LocalePreference::ZhCn,
+                "用于实体 <desc> 的结构化写实人物外貌与性格骨架。",
+            ),
+        ];
+        for (locale, expected_description) in locales {
+            let _locale_guard = scope_locale(locale, None);
+            assert_eq!(
+                template_description(
+                    app::TemplateScope::Builtin,
+                    "character/profile",
+                    "Source description"
+                )
+                .as_deref(),
+                Some(expected_description)
+            );
+            assert_eq!(
+                template_description(
+                    app::TemplateScope::Builtin,
+                    "unknown/template",
+                    "Source description"
+                )
+                .as_deref(),
+                Some("Source description")
+            );
+            assert_eq!(
+                template_description(
+                    app::TemplateScope::Global,
+                    "character/profile",
+                    "  Custom description  "
+                )
+                .as_deref(),
+                Some("Custom description")
+            );
+            assert_eq!(
+                template_description(app::TemplateScope::Project, "custom/brief", "   "),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn wide_markdown_tables_scroll_horizontally_in_preview() {
+        assert_eq!(
+            preview_markdown_style().table.overflow.x,
+            Some(Overflow::Scroll)
+        );
     }
 
     #[test]
