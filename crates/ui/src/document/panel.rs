@@ -8,7 +8,7 @@ use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Editor, EditorState, GutterStyle, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{Icon, Selectable as _, Sizable};
+use gpui_kit::component::{Icon, Selectable as _, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rich_text::{
@@ -2225,7 +2225,6 @@ impl DocumentPanel {
     fn toolbar(
         &self,
         measured: Entity<MeasuredToolbarWidths>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = SharedAppTheme::get(cx);
@@ -2575,7 +2574,7 @@ impl Render for DocumentPanel {
             .size_full()
             .min_h_0()
             .bg(colors.surface.canvas)
-            .child(self.toolbar(measured, window, cx))
+            .child(self.toolbar(measured, cx))
             .child(body)
     }
 }
