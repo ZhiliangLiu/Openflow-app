@@ -4,9 +4,10 @@ use std::time::Duration;
 
 use app::{AppHandle, AssetType};
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _, Size};
 use gpui_kit::{
@@ -18,6 +19,7 @@ use rust_i18n::t;
 use theme::{AppTheme, MediaBackdrop, ResolvedMode, StyleTheme, TypographyRole};
 
 use crate::bench_fixtures::{SNAPSHOT_MEDIA_HEIGHT, SNAPSHOT_MEDIA_WIDTH, generated_png};
+use crate::format;
 use crate::layout::WindowClass;
 use crate::state::AppState;
 
@@ -497,6 +499,41 @@ fn input_section(
     let permission_accessibility = SharedString::from(
         t!("agent.permission.trigger_label", name = permission_label.as_str()).into_owned(),
     );
+    let usage_percent = format::percentage(9);
+    let usage_used = format::tokens(18_000);
+    let usage_limit = format::tokens(200_000);
+    let usage_label = SharedString::from(
+        t!(
+            "agent.context.label",
+            percent = usage_percent.as_str(),
+            used = usage_used.as_str(),
+            limit = usage_limit.as_str()
+        )
+        .into_owned(),
+    );
+    let composer_usage = Button::new("gallery-composer-usage")
+        .ghost()
+        .compact()
+        .with_size(Size::Small)
+        .accessibility_label(usage_label.clone())
+        .tooltip(usage_label.clone())
+        .child(
+            ProgressCircle::new("gallery-composer-context")
+                .small()
+                .value(9.)
+                .color(theme.colors.text.muted)
+                .accessibility_label(usage_label),
+        )
+        .child(
+            typography(
+                div(),
+                TypographyRole::Metadata,
+                theme.style.default_size,
+                cx,
+            )
+            .text_color(theme.colors.text.muted)
+            .child(SharedString::from(usage_percent)),
+        );
     let composer_gap = theme.style.space.field_detail_gap;
     let composer_toolbar = v_flex()
         .w_full()
@@ -546,14 +583,7 @@ fn input_section(
                                 t!("agent.reasoning.high").into_owned(),
                             ))
                         }),
-                ),
-        )
-        .child(
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .gap(composer_gap)
+                )
                 .child(
                     SelectTrigger::new("gallery-composer-permission")
                         .variant(SelectTriggerVariant::Ghost)
@@ -566,7 +596,15 @@ fn input_section(
                         .dropdown_menu(move |menu, _, _| {
                             menu.item(PopupMenuItem::new(permission_label.clone()))
                         }),
-                )
+                ),
+        )
+        .child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(composer_gap)
+                .child(composer_usage)
                 .child(div().flex_1())
                 .child(
                     action_button("gallery-composer-send", true, cx)

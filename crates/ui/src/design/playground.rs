@@ -7,9 +7,10 @@ use crate::assets::{EmptyArtScene, empty_art_path};
 use gpui_kit::base::{
     ReduceMotionPreference, ResizableState, Side, h_flex, set_reduce_motion_preference, v_flex,
 };
-use gpui_kit::component::button::{ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _, Size};
@@ -1709,7 +1710,7 @@ impl ComponentGalleryView {
                             cx,
                         )
                         .text_color(theme.colors.text.muted)
-                        .child("Continue… @ to mention nodes or files, / for skills"),
+                        .child(t!("agent.composer.placeholder").into_owned()),
                     );
                 let tray = h_flex()
                     .flex_wrap()
@@ -1726,48 +1727,129 @@ impl ComponentGalleryView {
                             .with_size(Size::Small)
                             .child("rain-coat.png"),
                     );
-                let toolbar = h_flex()
+                let model_label = SharedString::from(
+                    t!("agent.model.trigger", model = "qwen3.8-flash-next").into_owned(),
+                );
+                let reasoning_label = SharedString::from(t!("agent.reasoning.high").into_owned());
+                let reasoning_full = SharedString::from(
+                    t!("agent.reasoning.trigger", level = reasoning_label.as_str()).into_owned(),
+                );
+                let permission_label = SharedString::from(t!("agent.permission.ask").into_owned());
+                let permission_description = t!("agent.permission.ask_description").into_owned();
+                let permission_tooltip = SharedString::from(
+                    t!(
+                        "agent.permission.tooltip",
+                        name = permission_label.as_str(),
+                        description = permission_description.as_str()
+                    )
+                    .into_owned(),
+                );
+                let permission_accessibility = SharedString::from(
+                    t!("agent.permission.trigger_label", name = permission_label.as_str())
+                        .into_owned(),
+                );
+                let usage_percent = crate::format::percentage(9);
+                let usage_used = crate::format::tokens(18_000);
+                let usage_limit = crate::format::tokens(200_000);
+                let usage_label = SharedString::from(
+                    t!(
+                        "agent.context.label",
+                        percent = usage_percent.as_str(),
+                        used = usage_used.as_str(),
+                        limit = usage_limit.as_str()
+                    )
+                    .into_owned(),
+                );
+                let model_trigger = SelectTrigger::new("demo-composer-model")
+                    .variant(SelectTriggerVariant::Ghost)
+                    .with_size(Size::Small)
+                    .icon(Icon::new(concept(Concept::Model)))
+                    .label("qwen3.8-flash-next")
+                    .tooltip(model_label.clone())
+                    .accessibility_label(model_label)
+                    .selected(true)
+                    .dropdown_menu(|menu, _, _| {
+                        menu.item(PopupMenuItem::new("qwen3.8-flash-next"))
+                    });
+                let reasoning_trigger = SelectTrigger::new("demo-composer-reasoning")
+                    .variant(SelectTriggerVariant::Ghost)
+                    .with_size(Size::Small)
+                    .icon(Icon::new(concept(Concept::Thinking)))
+                    .when(!narrow, |trigger| trigger.label(reasoning_label))
+                    .tooltip(reasoning_full.clone())
+                    .accessibility_label(reasoning_full)
+                    .selected(true)
+                    .dropdown_menu(|menu, _, _| {
+                        menu.item(PopupMenuItem::new(
+                            t!("agent.reasoning.high").into_owned(),
+                        ))
+                    });
+                let permission_trigger = SelectTrigger::new("demo-composer-permission")
+                    .variant(SelectTriggerVariant::Ghost)
+                    .with_size(Size::Small)
+                    .icon(Icon::new(concept(Concept::PermissionAsk)))
+                    .tooltip(permission_tooltip)
+                    .accessibility_label(permission_accessibility)
+                    .dropdown_menu(move |menu, _, _| {
+                        menu.item(PopupMenuItem::new(permission_label.clone()))
+                    });
+                let usage = Button::new("demo-composer-usage")
+                    .ghost()
+                    .compact()
+                    .with_size(Size::Small)
+                    .accessibility_label(usage_label.clone())
+                    .tooltip(usage_label.clone())
+                    .child(
+                        ProgressCircle::new("demo-composer-context")
+                            .small()
+                            .value(9.)
+                            .color(theme.colors.text.muted)
+                            .accessibility_label(usage_label),
+                    )
+                    .child(
+                        typography(
+                            div(),
+                            TypographyRole::Metadata,
+                            theme.style.default_size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.muted)
+                        .child(SharedString::from(usage_percent)),
+                    );
+                let toolbar = v_flex()
                     .w_full()
                     .min_w_0()
-                    .flex_wrap()
-                    .items_center()
                     .gap(gap)
                     .child(
-                        SelectTrigger::new("demo-composer-model")
-                            .variant(SelectTriggerVariant::Ghost)
-                            .with_size(Size::Small)
-                            .icon(Icon::new(concept(Concept::Model)))
-                            .label("qwen3.8-flash-next")
-                            .tooltip("Model: qwen3.8-flash-next")
-                            .accessibility_label("Model: qwen3.8-flash-next")
-                            .selected(true)
-                            .dropdown_menu(|menu, _, _| {
-                                menu.item(PopupMenuItem::new("qwen3.8-flash-next"))
-                            }),
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(gap)
+                            .child(div().flex_1().min_w_0().child(model_trigger))
+                            .child(reasoning_trigger)
+                            .child(permission_trigger),
                     )
                     .child(
-                        SelectTrigger::new("demo-composer-permission")
-                            .variant(SelectTriggerVariant::Ghost)
-                            .with_size(Size::Small)
-                            .icon(Icon::new(concept(Concept::PermissionAsk)))
-                            .tooltip(
-                                "Ask for approval: Ask before running commands outside the sandbox or that need approval.",
-                            )
-                            .accessibility_label("Execution permission: Ask for approval")
-                            .dropdown_menu(|menu, _, _| {
-                                menu.item(PopupMenuItem::new("Ask for approval"))
-                            }),
-                    )
-                    .child(
-                        action_button("demo-composer-send", true, cx)
-                            .primary()
-                            .small()
-                            .label("Send")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.props.click_count += 1;
-                                this.props.last_event = SharedString::from("Composer action");
-                                cx.notify();
-                            })),
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(gap)
+                            .child(usage)
+                            .child(div().flex_1())
+                            .child(
+                                action_button("demo-composer-send", true, cx)
+                                    .primary()
+                                    .small()
+                                    .label(t!("agent.composer.send").into_owned())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.props.click_count += 1;
+                                        this.props.last_event =
+                                            SharedString::from("Composer action");
+                                        cx.notify();
+                                    })),
+                            ),
                     );
                 let frame = ComposerFrame::new("demo-composer-frame")
                     .focused(focused)

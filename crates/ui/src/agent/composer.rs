@@ -46,6 +46,7 @@ const CONTEXT_WARNING_PERCENT: f64 = 80.;
 const CONTEXT_LIMIT_PRESETS: [u64; 5] = [32_000, 64_000, 128_000, 200_000, 500_000];
 const COMPOSER_TOOLBAR_SINGLE_ROW_MIN_WIDTH: f32 = 620.;
 const COMPOSER_TOOLBAR_LABELS_MIN_WIDTH: f32 = 340.;
+const COMPOSER_USAGE_PERCENT_MIN_WIDTH: f32 = 260.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ComposerToolbarLayout {
@@ -66,6 +67,10 @@ fn composer_toolbar_layout(width: Option<Pixels>, cx: &App) -> ComposerToolbarLa
     } else {
         ComposerToolbarLayout::Compact
     }
+}
+
+fn composer_usage_percent_visible(width: Option<Pixels>, scale: f32) -> bool {
+    width.is_some_and(|width| width >= px(COMPOSER_USAGE_PERCENT_MIN_WIDTH) * scale)
 }
 
 fn context_warning(usage: &app::ContextUsage) -> bool {
@@ -2350,9 +2355,16 @@ impl Composer {
             )
             .when(show_percent, |button| {
                 button.child(
-                    typography(div(), TypographyRole::Metadata, size, cx)
-                        .text_color(readout_color)
-                        .child(percent_label),
+                    typography(
+                        div()
+                            .id("agent-composer-context-percent")
+                            .test_support(),
+                        TypographyRole::Metadata,
+                        size,
+                        cx,
+                    )
+                    .text_color(readout_color)
+                    .child(percent_label),
                 )
             })
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, window, cx| {
@@ -2546,12 +2558,14 @@ impl Composer {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let show_labels = layout != ComposerToolbarLayout::Compact;
+        let show_usage_percent =
+            composer_usage_percent_visible(self.toolbar_width, text_scale(cx));
         let gap = theme.style.space.field_detail_gap;
         let model_selector = (!self.models.is_empty()).then(|| self.render_model_selector(cx));
         let reasoning_selector = self.render_reasoning_selector(show_labels, cx);
         let permission_selector =
             self.render_permission_selector(layout == ComposerToolbarLayout::SingleRow, cx);
-        let context_usage = self.render_context_usage(show_labels, cx);
+        let context_usage = self.render_context_usage(show_usage_percent, cx);
         let action = div()
             .id("agent-composer-action-slot")
             .flex_shrink_0()
@@ -2617,7 +2631,12 @@ impl Composer {
                         .min_w_0()
                         .items_center()
                         .gap(gap)
-                        .when_some(context_usage, |row, usage| row.child(usage))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .when_some(context_usage, |slot, usage| slot.child(usage)),
+                        )
                         .child(action),
                 )
                 .into_any_element(),
@@ -3174,8 +3193,9 @@ mod tests {
     use super::{
         AtTrigger, AtTriggerKind, COMPOSER_MAX_ROWS, Composer, ComposerEvent, ComposerModel,
         EnterAction, MentionContext, PendingMention, RemoteMentionRequest, SendButtonStyle,
-        auto_context_limit_checked, context_limit_in_range, context_limit_presets,
-        context_usage_summary, context_warning, custom_context_limit_value, enter_action,
+        auto_context_limit_checked, composer_usage_percent_visible, context_limit_in_range,
+        context_limit_presets, context_usage_summary, context_warning,
+        custom_context_limit_value, enter_action,
         has_real_input, matches_skill, model_max_context_available, outgoing_text, parse_at_trigger,
         parse_context_limit_input, parse_slash_trigger, permission_color, permission_icon_concept,
         push_pending_mention, refinement_acceptance, send_button_style, unified_candidates,
@@ -3192,6 +3212,15 @@ mod tests {
             compact_at,
             percent,
         }
+    }
+
+    #[test]
+    fn composer_usage_percent_needs_room_and_scales_with_text() {
+        assert!(!composer_usage_percent_visible(None, 1.));
+        assert!(composer_usage_percent_visible(Some(px(278.)), 1.));
+        assert!(!composer_usage_percent_visible(Some(px(258.)), 1.));
+        assert!(!composer_usage_percent_visible(Some(px(278.)), 1.25));
+        assert!(composer_usage_percent_visible(Some(px(358.)), 1.25));
     }
 
     #[test]
@@ -4820,6 +4849,63 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn composer_compact_usage_shows_percentage_beside_the_ring_when_room_permits(
+        cx: &mut TestAppContext,
+    ) {
+        let _english = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        install_test_theme(cx);
+        let (composer, window) = composer_at_width(cx, px(320.));
+        configure_toolbar_models(&composer, window);
+        composer.update_in(window, |composer, _window, cx| {
+            composer.set_context_usage(
+                Some(app::ContextUsage {
+                    tokens: 18_240,
+                    context_window: 200_000,
+                    model_context_window: 200_000,
+                    session_context_limit: app::ContextLimit::Auto,
+                    input_budget: 168_000,
+                    compact_at: 152_000,
+                    percent: 9.12,
+                }),
+                cx,
+            );
+        });
+        settle(window);
+        let idle_frame = bounds_of(window, "agent-composer-frame");
+        let idle_usage = bounds_of(window, "agent-context-usage");
+        let idle_ring = bounds_of(window, "agent-composer-context");
+        let idle_percent = bounds_of(window, "agent-composer-context-percent");
+        let idle_action = bounds_of(window, "agent-composer-action-slot");
+        assert!(idle_percent.size.width > Pixels::ZERO);
+        assert!(idle_percent.left() >= idle_ring.right());
+        assert!(idle_percent.right() <= idle_usage.right());
+        assert!(idle_action.left() >= idle_usage.right());
+        assert!(idle_action.right() <= idle_frame.right());
+
+        composer.update_in(window, |composer, _window, cx| composer.set_running(true, cx));
+        settle(window);
+        let busy_frame = bounds_of(window, "agent-composer-frame");
+        let busy_usage = bounds_of(window, "agent-context-usage");
+        let busy_percent = bounds_of(window, "agent-composer-context-percent");
+        let busy_action = bounds_of(window, "agent-composer-action-slot");
+        let (border, frame_padding) = window.update(|_, cx| {
+            let style = &cx.global::<AppTheme>().style;
+            (style.border.width, style.space.field_detail_gap)
+        });
+        assert!(busy_percent.size.width > Pixels::ZERO);
+        assert!(busy_percent.right() <= busy_usage.right());
+        assert!(busy_action.left() >= busy_usage.right());
+        assert!(
+            (busy_frame.right() - border - frame_padding - busy_action.right()).abs() <= px(1.),
+            "busy actions keep their full width before the percentage is dropped"
+        );
+        assert_eq!(
+            busy_frame.size.height, idle_frame.size.height,
+            "showing the usage percentage adds no height"
+        );
+    }
+
+    #[gpui_kit::test]
     fn composer_compact_busy_toolbar_fits_a_narrow_panel_at_large_text(cx: &mut TestAppContext) {
         let _chinese = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
         install_test_theme(cx);
@@ -4858,6 +4944,12 @@ mod tests {
         assert!(action.size.width > Pixels::ZERO);
         assert!(permission.size.width > Pixels::ZERO);
         assert!(readout.size.width > Pixels::ZERO);
+        assert!(
+            window.update(|window, _| window
+                .try_find("agent-composer-context-percent")
+                .is_none()),
+            "large text drops the percentage before the actions can overflow"
+        );
         assert!(action.bottom() <= frame.bottom() - border - frame_padding + px(1.));
     }
 
