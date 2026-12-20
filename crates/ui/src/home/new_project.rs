@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui_kit::Size as GeometrySize;
-use gpui_kit::base::{TestSupportExt as _, TestTextExt as _, h_flex, v_flex};
+use gpui_kit::base::{
+    Scrollbar, ScrollbarMode, TestSupportExt as _, TestTextExt as _, h_flex, v_flex,
+};
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -130,7 +131,6 @@ impl CreationPresets {
 }
 
 const LANGUAGE_CHOICES: [&str; 4] = ["zh-CN", "en", "ja", "ko"];
-const SCROLL_CUE_FADE_BANDS: usize = 6;
 
 fn language_choice_index(language: &str) -> usize {
     LANGUAGE_CHOICES
@@ -1811,99 +1811,6 @@ fn model_task_key(task: app::ModelTask) -> &'static str {
     }
 }
 
-fn scroll_cue_thumb(
-    offset: Pixels,
-    max_scroll: Pixels,
-    content_bounds: Bounds<Pixels>,
-    inset: Pixels,
-    min_length: Pixels,
-    width: Pixels,
-) -> Option<Bounds<Pixels>> {
-    if max_scroll <= Pixels::ZERO
-        || content_bounds.size.height <= Pixels::ZERO
-        || content_bounds.size.width <= Pixels::ZERO
-        || width <= Pixels::ZERO
-    {
-        return None;
-    }
-    let track_height = (content_bounds.size.height - inset * 2.).max(Pixels::ZERO);
-    if track_height <= Pixels::ZERO {
-        return None;
-    }
-    let total_height = f32::from(content_bounds.size.height) + f32::from(max_scroll);
-    let visible_ratio = f32::from(content_bounds.size.height) / total_height;
-    let thumb_height = (track_height * visible_ratio).max(min_length).min(track_height);
-    let progress = (f32::from(-offset) / f32::from(max_scroll)).clamp(0., 1.);
-    let top = content_bounds.origin.y + inset + (track_height - thumb_height) * progress;
-    let left = content_bounds.right() - inset - width;
-    Some(Bounds::new(
-        point(left, top),
-        GeometrySize::new(width, thumb_height),
-    ))
-}
-
-fn paint_new_project_scroll_cue(scroll: &ScrollHandle, theme: &AppTheme, window: &mut Window) {
-    let max_scroll = scroll.max_offset().y;
-    if max_scroll <= Pixels::ZERO {
-        return;
-    }
-    let viewport = scroll.bounds();
-    let body_inset = theme.style.dialog.body_padding;
-    let content_width = (viewport.size.width - body_inset * 2.).max(Pixels::ZERO);
-    if content_width <= Pixels::ZERO || viewport.size.height <= Pixels::ZERO {
-        return;
-    }
-    let content_bounds = Bounds::new(
-        point(viewport.origin.x + body_inset, viewport.origin.y),
-        GeometrySize::new(content_width, viewport.size.height),
-    );
-    let offset = scroll.offset().y;
-    let fade_height = theme
-        .style
-        .space
-        .panel_padding
-        .min(viewport.size.height * 0.25);
-    if fade_height > Pixels::ZERO {
-        let band_height = fade_height * (1. / SCROLL_CUE_FADE_BANDS as f32);
-        if offset < Pixels::ZERO {
-            for index in 0..SCROLL_CUE_FADE_BANDS {
-                let alpha = 1. - index as f32 / SCROLL_CUE_FADE_BANDS as f32;
-                let origin = point(
-                    content_bounds.origin.x,
-                    content_bounds.origin.y + band_height * index as f32,
-                );
-                window.paint_quad(fill(
-                    Bounds::new(origin, GeometrySize::new(content_width, band_height)),
-                    theme.colors.surface.raised.opacity(alpha),
-                ));
-            }
-        }
-        if offset > -max_scroll {
-            for index in 0..SCROLL_CUE_FADE_BANDS {
-                let alpha = (index as f32 + 1.) / SCROLL_CUE_FADE_BANDS as f32;
-                let origin = point(
-                    content_bounds.origin.x,
-                    content_bounds.bottom() - fade_height + band_height * index as f32,
-                );
-                window.paint_quad(fill(
-                    Bounds::new(origin, GeometrySize::new(content_width, band_height)),
-                    theme.colors.surface.raised.opacity(alpha),
-                ));
-            }
-        }
-    }
-    let inset = theme.style.space.field_detail_gap;
-    let width = theme.style.border.width * 3.;
-    let min_length = theme.style.size_metrics(theme.style.default_size).icon * 2.;
-    if let Some(thumb) =
-        scroll_cue_thumb(offset, max_scroll, content_bounds, inset, min_length, width)
-    {
-        window.paint_quad(
-            fill(thumb, theme.colors.text.muted.opacity(0.55)).corner_radii(width * 0.5),
-        );
-    }
-}
-
 impl Render for NewProjectDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
@@ -2100,20 +2007,6 @@ impl Render for NewProjectDialog {
             .child(name_field)
             .child(description_field)
             .child(folder_field);
-        let scroll_cue = {
-            let scroll = self.body_scroll.clone();
-            let cue_theme = theme.clone();
-            canvas(
-                |_, _, _| (),
-                move |_, _, window, _cx| {
-                    paint_new_project_scroll_cue(&scroll, &cue_theme, window);
-                },
-            )
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-        };
         v_flex()
             .id("new-project-dialog")
             .relative()
@@ -2150,7 +2043,11 @@ impl Render for NewProjectDialog {
                     .tone(StatusTone::Danger),
                 )
             })
-            .child(scroll_cue)
+            .child(
+                Scrollbar::vertical(&self.body_scroll)
+                    .id("new-project-scrollbar")
+                    .mode(ScrollbarMode::Always),
+            )
     }
 }
 
@@ -2163,8 +2060,8 @@ mod tests {
     use gpui_kit::component::{Root, WindowExt as _};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Bounds, Context, IntoElement, Render, Size as GeometrySize, Styled as _,
-        TestAppContext, Window, div, point, px,
+        AppContext as _, Context, IntoElement, Render, ScrollDelta, Styled as _, TestAppContext,
+        Window, div, point, px, size,
     };
     use theme::{ThemePreference, ThemeRegistry};
 
@@ -2173,7 +2070,7 @@ mod tests {
     use super::{
         CreationDraft, CreationPresets, MigrationResultContent, NewProjectDialog,
         ProjectOpenFailure, SubmissionAction, language_choice_index, open_project_request,
-        scroll_cue_thumb, show_new_project_dialog, submission_action,
+        show_new_project_dialog, submission_action,
     };
     use crate::design::StatusTone;
     use crate::state::AppState;
@@ -2344,28 +2241,59 @@ mod tests {
         });
     }
 
-    #[test]
-    fn new_project_scroll_cue_tracks_an_overflowing_dialog_body() {
-        let viewport = Bounds::new(
-            point(px(10.), px(100.)),
-            GeometrySize::new(px(400.), px(200.)),
-        );
+    #[gpui_kit::test]
+    fn new_project_dialog_body_scrolls_to_lower_fields_at_minimum_window(cx: &mut TestAppContext) {
+        struct DialogHost;
+
+        impl Render for DialogHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full()
+            }
+        }
+
+        let runtime = runtime();
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        install_test_theme(cx);
+        let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        let handle = harness.handle();
+        let app_state = cx.update(|cx| cx.new(|cx| AppState::new(handle, cx)));
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        window.simulate_resize(size(px(960.), px(700.)));
+        window.update(|window, cx| {
+            show_new_project_dialog(None, app_state, window, cx);
+        });
+        window.run_until_parked();
+        let prompt_label = "初始指令（可选）";
+        let before = window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            texts(window)
+                .into_iter()
+                .find(|text| text.text() == prompt_label)
+                .expect("the prompt label is laid out")
+                .bounds()
+        });
+        window.update(|window, cx| {
+            window.scroll(
+                (gpui_kit::ElementId::from("new-project"), "body"),
+                ScrollDelta::Pixels(point(px(0.), px(-400.))),
+                cx,
+            );
+        });
+        window.run_until_parked();
+        let after = window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            texts(window)
+                .into_iter()
+                .find(|text| text.text() == prompt_label)
+                .expect("the prompt label stays laid out after scrolling")
+                .bounds()
+        });
         assert!(
-            scroll_cue_thumb(px(0.), px(0.), viewport, px(4.), px(24.), px(3.)).is_none(),
-            "content that fits shows no scroll cue"
+            after.top() < before.top(),
+            "the overflowing new project dialog body scrolls to its lower fields"
         );
-        let top = scroll_cue_thumb(px(0.), px(200.), viewport, px(4.), px(24.), px(3.))
-            .expect("top thumb");
-        assert_eq!(top.origin.y, px(104.));
-        assert_eq!(top.right(), viewport.right() - px(4.));
-        let middle =
-            scroll_cue_thumb(px(-100.), px(200.), viewport, px(4.), px(24.), px(3.))
-                .expect("middle thumb");
-        assert!(middle.origin.y > top.origin.y);
-        assert!(middle.bottom() < viewport.bottom() - px(4.));
-        let bottom = scroll_cue_thumb(px(-200.), px(200.), viewport, px(4.), px(24.), px(3.))
-            .expect("bottom thumb");
-        assert_eq!(bottom.bottom(), viewport.bottom() - px(4.));
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
     #[test]
