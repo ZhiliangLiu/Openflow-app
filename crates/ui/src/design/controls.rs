@@ -78,6 +78,8 @@ fn field_frame_style(theme: &AppTheme, state: FieldFrameState) -> FieldFrameStyl
         border_width: theme.style.border.width,
         border_color: if state.invalid {
             theme.colors.status.danger
+        } else if state.focused {
+            theme.transparent()
         } else {
             theme.border_control()
         },
@@ -89,8 +91,7 @@ fn field_frame_style(theme: &AppTheme, state: FieldFrameState) -> FieldFrameStyl
     }
 }
 
-pub(crate) fn field_frame(theme: &AppTheme, state: FieldFrameState) -> Div {
-    let tokens = field_frame_style(theme, state);
+fn field_frame_with_style(theme: &AppTheme, state: FieldFrameState, tokens: FieldFrameStyle) -> Div {
     let hover_border = theme.border_strong();
     let has_focus_ring = !tokens.focus_ring.is_empty();
     let focus_ring = tokens.focus_ring;
@@ -110,12 +111,24 @@ pub(crate) fn field_frame(theme: &AppTheme, state: FieldFrameState) -> Div {
         .border_color(tokens.border_color)
         .bg(tokens.background)
         .when(has_focus_ring, move |frame| frame.shadow(focus_ring))
-        .when(!state.disabled && !state.invalid, move |frame| {
+        .when(!state.disabled && !state.invalid && !state.focused, move |frame| {
             frame.hover(move |style| style.border_color(hover_border))
         })
         .when(state.disabled, |frame| {
             frame.capture_any_mouse_down(|_, _, cx| cx.stop_propagation())
         })
+}
+
+pub(crate) fn field_frame(theme: &AppTheme, state: FieldFrameState) -> Div {
+    field_frame_with_style(theme, state, field_frame_style(theme, state))
+}
+
+pub(crate) fn trailing_field_padding(padding_x: Pixels, has_trailing: bool) -> Pixels {
+    if has_trailing {
+        (padding_x - Size::Medium.input_px()).max(Pixels::ZERO)
+    } else {
+        padding_x
+    }
 }
 
 pub(crate) fn inner_height(theme: &AppTheme, height: Pixels) -> Pixels {
@@ -362,6 +375,14 @@ impl RenderOnce for InputField {
             }
         };
         let focused = !disabled && state.read(cx).focus_handle(cx).is_focused(window);
+        let has_suffix = suffix.is_some()
+            || mask_toggle
+            || (cleanable
+                && !disabled
+                && state.read(cx).is_editable()
+                && !state.read(cx).value().is_empty());
+        let padding_x = scaled(metrics.input_padding_x, cx);
+        let trailing_padding = trailing_field_padding(padding_x, has_suffix);
         let color = if disabled {
             theme.colors.text.muted
         } else {
@@ -376,7 +397,8 @@ impl RenderOnce for InputField {
             .bordered(false)
             .focus_ring(false)
             .disabled(disabled)
-            .cleanable(cleanable);
+            .cleanable(cleanable)
+            .gap(scaled(metrics.gap, cx));
         if mask_toggle {
             input = input.mask_toggle();
         }
@@ -410,7 +432,8 @@ impl RenderOnce for InputField {
             },
         )
         .h(scaled(metrics.input_height, cx))
-        .px(scaled(metrics.input_padding_x, cx))
+        .pl(padding_x)
+        .pr(trailing_padding)
         .child(input)
         .refine_style(&layout_style(style))
         .into_any_element()
@@ -657,6 +680,7 @@ where
         let select = Select::new(&state)
             .appearance(false)
             .focus_ring(false)
+            .border(Pixels::ZERO)
             .with_size(projected_kit_size(metrics))
             .disabled(disabled)
             .cleanable(cleanable)
@@ -805,7 +829,8 @@ impl RenderOnce for NumberField {
             .appearance(false)
             .bordered(false)
             .focus_ring(false)
-            .disabled(disabled);
+            .disabled(disabled)
+            .gap(scaled(metrics.gap, cx));
         if let Some(label) = aria_label.clone() {
             input = input.aria_label(label);
         }
@@ -1234,6 +1259,7 @@ impl RenderOnce for SwitchField {
         let size = size.unwrap_or(theme.style.default_size);
         let metrics = switch_field_metrics(&theme.style, size);
         let has_text = label.is_some() || description.is_some();
+        let has_description = description.is_some();
         let focus = window
             .use_keyed_state((id.clone(), "focus"), cx, |_, cx| cx.focus_handle())
             .read(cx)
@@ -1268,12 +1294,12 @@ impl RenderOnce for SwitchField {
             .border_color(if checked {
                 theme.colors.accent.default
             } else {
-                theme.colors.border.default
+                theme.border_control()
             })
             .bg(if checked {
                 theme.colors.accent.default
             } else {
-                theme.colors.state.pressed
+                theme.border_control()
             })
             .p(inset - border)
             .flex()
@@ -1314,6 +1340,9 @@ impl RenderOnce for SwitchField {
                     .border_b(theme.style.border.divider_width)
                     .border_color(theme.border_hairline())
             })
+            .when(!divider && has_description, |switch| {
+                switch.pt(scaled(theme.style.space.row_padding_y, cx))
+            })
             .when(!has_text, |switch| {
                 switch
                     .min_w(scaled(metrics.hit, cx))
@@ -1335,7 +1364,7 @@ impl RenderOnce for SwitchField {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(theme.style.space.field_detail_gap)
+                .gap(scaled(theme.style.space.field_detail_gap / 2., cx))
                 .child(
                     typography(div().min_w_0(), TypographyRole::Control, size, cx)
                         .text_color(theme.colors.text.primary)
@@ -1908,12 +1937,28 @@ impl RenderOnce for SelectTrigger {
             open,
             focus,
         } = self;
+        let focus_handle = focus.clone().unwrap_or_else(|| {
+            window
+                .use_keyed_state(id.clone(), cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone()
+        });
+        let keyboard_focused =
+            !disabled && focus_handle.is_focused(window) && window.last_input_was_keyboard();
         let ghost = variant == SelectTriggerVariant::Ghost;
         let theme = cx.global::<AppTheme>().clone();
         let theme = &theme;
         let size = size.unwrap_or(theme.style.default_size);
         let metrics = theme.style.size_metrics(size);
-        let field = field_frame_style(
+        let rest_field = field_frame_style(
+            theme,
+            FieldFrameState {
+                focused: false,
+                invalid,
+                disabled,
+            },
+        );
+        let focus_field = field_frame_style(
             theme,
             FieldFrameState {
                 focused: true,
@@ -1922,30 +1967,42 @@ impl RenderOnce for SelectTrigger {
             },
         );
         let active = !disabled && (selected || open);
+        let selected_background = theme.colors.state.selected;
+        let hover_overlay = theme.state_layer(theme.transparent(), Interaction::Hover);
+        let pressed_overlay = theme.state_layer(theme.transparent(), Interaction::Pressed);
+        let selected_hover = theme.state_layer(selected_background, Interaction::Hover);
+        let selected_pressed = theme.state_layer(selected_background, Interaction::Pressed);
         let background = if ghost {
             if active {
-                theme.colors.state.selected
+                selected_background
             } else {
                 theme.transparent()
             }
         } else if disabled {
-            field.background
+            rest_field.background
         } else if active {
-            theme.colors.state.selected
+            selected_background
         } else {
-            field.background
+            rest_field.background
         };
+        let field_focus_clear = !ghost && keyboard_focused && !invalid;
         let border_width = if ghost {
             Pixels::ZERO
         } else {
-            field.border_width
+            theme.style.border.width
         };
         let border_color = if ghost {
             theme.transparent()
-        } else if disabled || !active {
-            field.border_color
-        } else {
+        } else if disabled {
+            rest_field.border_color
+        } else if invalid {
+            theme.colors.status.danger
+        } else if field_focus_clear {
+            theme.transparent()
+        } else if active {
             theme.colors.accent.default
+        } else {
+            rest_field.border_color
         };
         let text_color = if disabled {
             theme.colors.text.muted
@@ -1979,14 +2036,12 @@ impl RenderOnce for SelectTrigger {
         let gap = scaled(metrics.gap, cx);
         let icon_size = scaled(metrics.icon, cx);
         let hover_border = theme.border_strong();
-        let hover_background = theme.state_layer(theme.colors.surface.panel, Interaction::Hover);
-        let pressed_background =
-            theme.state_layer(theme.colors.surface.panel, Interaction::Pressed);
+        let accent_border = theme.colors.accent.default;
         let disabled_opacity = theme.style.disabled_opacity();
         let ring = if ghost {
             theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.panel)
         } else {
-            field.focus_ring.clone()
+            focus_field.focus_ring.clone()
         };
         let angle = motion::transition(
             (id.clone(), "select-trigger-chevron"),
@@ -2065,10 +2120,18 @@ impl RenderOnce for SelectTrigger {
             .when(!disabled && !invalid, move |button| {
                 if ghost {
                     button
-                        .hover(move |style| style.bg(hover_background))
-                        .active(move |style| style.bg(pressed_background))
+                        .hover(move |style| {
+                            style.bg(if active { selected_hover } else { hover_overlay })
+                        })
+                        .active(move |style| {
+                            style.bg(if active { selected_pressed } else { pressed_overlay })
+                        })
+                } else if field_focus_clear {
+                    button.hover(move |style| style)
                 } else {
-                    button.hover(move |style| style.border_color(hover_border))
+                    button.hover(move |style| {
+                        style.border_color(if active { accent_border } else { hover_border })
+                    })
                 }
             })
             .when(ghost && disabled, move |button| {
@@ -2143,6 +2206,7 @@ mod tests {
             focused.focus_ring,
             theme.focus_ring(FocusRingPlacement::Inset, theme.colors.surface.sunken)
         );
+        assert_eq!(focused.border_color, theme.transparent());
 
         let invalid = field_frame_style(
             &theme,
@@ -2513,7 +2577,7 @@ mod tests {
             },
         );
         assert_eq!(frame.border_width, theme.style.border.width);
-        assert_eq!(frame.border_color, theme.border_control());
+        assert_eq!(frame.border_color, theme.transparent());
         assert_eq!(
             frame.focus_ring,
             theme.focus_ring(FocusRingPlacement::Inset, theme.colors.surface.sunken)

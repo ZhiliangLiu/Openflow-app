@@ -17,7 +17,7 @@ use super::icons::{Concept, concept};
 use crate::layout::WindowClass;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 
-use super::{focusable_row, typography};
+use super::{focusable_row, scaled, typography};
 
 #[derive(IntoElement)]
 pub struct Field {
@@ -88,10 +88,15 @@ impl RenderOnce for Field {
         });
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
+        let label_gap = scaled(theme.style.space.field_label_gap, cx);
+        let detail_gap = scaled(theme.style.space.field_detail_gap, cx);
         let label = typography(div(), TypographyRole::FieldLabel, size, cx)
             .text_color(theme.colors.text.primary)
             .child(self.label);
-        let mut labels = div().flex().items_center().gap_0p5();
+        let mut labels = div()
+            .flex()
+            .items_center()
+            .gap(scaled(theme.style.space.field_detail_gap / 2., cx));
         labels = labels.child(label);
         if self.required {
             labels = labels.child(
@@ -105,7 +110,7 @@ impl RenderOnce for Field {
         if let Some(description) = self.description {
             details = details.child(
                 typography(div(), TypographyRole::Caption, size, cx)
-                    .pt_1()
+                    .pt(detail_gap)
                     .text_color(theme.colors.text.secondary)
                     .child(description),
             );
@@ -115,7 +120,7 @@ impl RenderOnce for Field {
                 .as_ref()
                 .map_or((1., 1.), |feedback| (feedback.opacity, feedback.height));
             let error = typography(div(), TypographyRole::Caption, size, cx)
-                .pt_1()
+                .pt(detail_gap)
                 .text_color(theme.colors.status.danger)
                 .opacity(opacity)
                 .child(error);
@@ -132,7 +137,7 @@ impl RenderOnce for Field {
             .min_w_0()
             .flex()
             .flex_col()
-            .child(div().flex().flex_col().gap_1p5().child(labels).map(|body| {
+            .child(div().flex().flex_col().gap(label_gap).child(labels).map(|body| {
                 let children = self.children.into_iter().map(hug_checkbox);
                 let offset = feedback
                     .as_ref()
@@ -145,7 +150,7 @@ impl RenderOnce for Field {
                             .left(offset)
                             .flex()
                             .flex_col()
-                            .gap_1p5()
+                            .gap(label_gap)
                             .children(children),
                     ),
                     None => body.children(children),
@@ -317,8 +322,9 @@ impl ParentElement for FieldRow {
 }
 
 impl RenderOnce for FieldRow {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        div().w_full().flex().items_start().gap_3().children(
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let gap = scaled(cx.global::<AppTheme>().style.space.field_gap, cx);
+        div().w_full().flex().items_start().gap(gap).children(
             self.children
                 .into_iter()
                 .map(|child| div().flex_1().min_w_0().child(child)),
@@ -372,6 +378,11 @@ impl RenderOnce for FormSection {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
+        let label_gap = scaled(theme.style.space.field_label_gap, cx);
+        let detail_gap = scaled(theme.style.space.field_detail_gap, cx);
+        let field_gap = scaled(theme.style.space.field_gap, cx);
+        let control_inset = scaled(theme.style.space.control_padding_x, cx);
+        let chevron_size = scaled(theme.style.size_metrics(Size::Small).icon, cx);
         let description_color = theme.colors.text.secondary;
         let expanded = (self.collapsible && self.title.is_some())
             .then(|| window.use_keyed_state((self.id.clone(), "expanded"), cx, |_, _| false));
@@ -385,7 +396,7 @@ impl RenderOnce for FormSection {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap_1p5();
+            .gap(label_gap);
         let collapsible = expanded.is_some();
         let progress = if collapsible {
             motion::transition(
@@ -447,8 +458,8 @@ impl RenderOnce for FormSection {
                         .w_full()
                         .flex()
                         .items_center()
-                        .gap_1p5()
-                        .py_1()
+                        .gap(label_gap)
+                        .py(detail_gap)
                         .cursor_default(),
                     title.clone(),
                     cx,
@@ -465,12 +476,12 @@ impl RenderOnce for FormSection {
                         .w_full()
                         .border_t(theme.style.border.width)
                         .border_color(theme.border_hairline())
-                        .pt(theme.style.space.control_padding_x)
+                        .pt(control_inset)
                         .child(
                             header
                                 .child(
                                     Icon::new(concept(Concept::Expand))
-                                        .with_size(Size::Small)
+                                        .with_size(Size::Size(chevron_size))
                                         .text_color(theme.colors.text.secondary)
                                         .rotate(gpui_kit::radians(FRAC_PI_2 * rotation)),
                                 )
@@ -499,7 +510,7 @@ impl RenderOnce for FormSection {
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap_3()
+                .gap(field_gap)
                 .opacity(opacity)
                 .children(self.children);
             if collapsible {
@@ -554,6 +565,9 @@ impl RenderOnce for SettingRow {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
+        let label_gap = scaled(theme.style.space.field_detail_gap / 2., cx);
+        let row_gap = scaled(theme.style.space.field_gap, cx);
+        let row_padding = scaled(theme.style.space.row_padding_y, cx);
         let compact = WindowClass::from_width(window.viewport_size().width) == WindowClass::Compact;
         let mut label = div()
             .flex()
@@ -561,8 +575,12 @@ impl RenderOnce for SettingRow {
             .when(compact, |label| label.w_full())
             .when(!compact, |label| label.flex_1())
             .min_w_0()
-            .gap_0p5()
-            .child(typography(div(), TypographyRole::Control, size, cx).child(self.title));
+            .gap(label_gap)
+            .child(
+                typography(div(), TypographyRole::Control, size, cx)
+                    .text_color(theme.colors.text.primary)
+                    .child(self.title),
+            );
         if let Some(description) = self.description {
             label = label.child(
                 typography(div(), TypographyRole::Caption, size, cx)
@@ -577,10 +595,10 @@ impl RenderOnce for SettingRow {
             .when(!compact, |row| {
                 row.flex_row().flex_wrap().items_center().justify_between()
             })
-            .gap_3()
-            .pt_2p5()
+            .gap(row_gap)
+            .pt(row_padding)
             .when(self.divider, |row| {
-                row.pb_2p5()
+                row.pb(row_padding)
                     .border_b(theme.style.border.divider_width)
                     .border_color(theme.border_hairline())
             })
@@ -621,14 +639,16 @@ impl FormActions {
 }
 
 impl RenderOnce for FormActions {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let gap = scaled(cx.global::<AppTheme>().style.space.control_gap, cx);
+        let top_gap = scaled(cx.global::<AppTheme>().style.space.field_gap, cx);
         div()
             .w_full()
             .flex()
             .items_center()
             .justify_between()
-            .gap_2()
-            .pt_3()
+            .gap(gap)
+            .pt(top_gap)
             .child(
                 div()
                     .flex_1()
@@ -638,7 +658,7 @@ impl RenderOnce for FormActions {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(gap)
                     .when_some(self.secondary, |actions, action| actions.child(action))
                     .when_some(self.primary, |actions, action| actions.child(action)),
             )

@@ -5,7 +5,9 @@ use std::sync::{Arc, OnceLock};
 
 use gpui_kit::base::h_flex;
 use gpui_kit::base::text::{CodeBlock, TextViewState};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{
+    Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _,
+};
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::text::{TextView, TextViewStyle};
@@ -19,12 +21,14 @@ use gpui_kit::{
     div, size,
 };
 use rust_i18n::t;
-use theme::{AppTheme, Elevation, FocusRingPlacement, ResolvedMode, StyleTheme, TypographyRole};
+use theme::{
+    AppTheme, Elevation, FocusRingPlacement, Interaction, ResolvedMode, StyleTheme, TypographyRole,
+};
 
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 
 use super::icons::{Concept, concept};
-use super::{projected_kit_size, scaled, typography};
+use super::{scaled, typography};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum IconButtonVariant {
@@ -320,11 +324,18 @@ impl RenderOnce for IconButton {
         let button_size = self.size.unwrap_or(theme.style.default_size);
         let metrics = theme.style.size_metrics(button_size);
         let height = scaled(metrics.button_height, cx);
+        let icon_size = scaled(metrics.icon, cx);
         let focus_enabled = !self.disabled && !self.loading;
         let focus_ring = theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.panel);
+        let disabled_icon_color = theme.colors.text.muted.opacity(0.5);
+        let selected_icon_color = theme.colors.accent.text;
         let tooltip = self.tooltip.clone().unwrap_or_else(|| self.label.clone());
+        let ghost = ButtonCustomVariant::new(cx)
+            .foreground(theme.colors.text.primary)
+            .hover(theme.state_layer(theme.transparent(), Interaction::Hover))
+            .active(theme.state_layer(theme.transparent(), Interaction::Pressed));
         let mut button = Button::new(self.id.clone())
-            .with_size(projected_kit_size(metrics))
+            .with_size(Size::Size(icon_size / 0.75))
             .when(self.label_visible, |button| {
                 button
                     .h(height)
@@ -344,7 +355,7 @@ impl RenderOnce for IconButton {
             })
             .accessibility_label(self.label.clone())
             .selected(self.selected)
-            .when(self.selected, |button| {
+            .when(self.selected && !self.disabled, |button| {
                 button
                     .bg(theme.colors.state.selected)
                     .text_color(theme.colors.accent.text)
@@ -362,6 +373,7 @@ impl RenderOnce for IconButton {
             cx,
         );
         button = pressed_button;
+        button = button.when(self.disabled, |button| button.shadow_none());
         let confirmation = self.confirming.as_ref().map(|_| {
             window.use_keyed_state((self.id.clone(), "confirming"), cx, |_, _| None::<Task<()>>)
         });
@@ -401,6 +413,13 @@ impl RenderOnce for IconButton {
                 .transform(Transformation::scale(size(press_scale, press_scale))),
             None => self.icon,
         };
+        let icon = if self.disabled {
+            icon.text_color(disabled_icon_color)
+        } else if self.selected {
+            icon.text_color(selected_icon_color)
+        } else {
+            icon
+        };
         button = button.icon(icon);
         if self.label_visible {
             button = button.child(
@@ -414,7 +433,7 @@ impl RenderOnce for IconButton {
             );
         }
         button = match self.variant {
-            IconButtonVariant::Ghost => button.ghost(),
+            IconButtonVariant::Ghost => button.with_variant(ButtonVariant::Custom(ghost)),
             IconButtonVariant::Outline => button,
         };
         button = match &self.shortcut {

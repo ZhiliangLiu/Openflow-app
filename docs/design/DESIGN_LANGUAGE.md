@@ -117,8 +117,8 @@ The custom palette import format requires exactly 30 tokens (`library/theme/src/
 
 | Token | Derived from | Usage |
 | --- | --- | --- |
-| **NEW** `border.strong` | Resolved `border.default` mixed toward `text.muted`: 35% in Light, 38.5% in Dark | Interactive card hover border, switch off-state track border, segmented control track border |
-| **NEW** `AppTheme::border_control()` | Resolved `border.default` and `text.muted` mixed in sRGB (Light 25% / 75%, Dark 23.4% / 76.6%), then `raise_contrast(..., [surface.sunken, surface.panel, surface.raised], 3.0, mode)` | Resting stroke of Input, Textarea, Select, NumberField, and SelectTrigger (1 px in both styles); built-in values are Graphite Light `#888888` / Dark `#787878`, Paper Light `#8F8577` / Dark `#81786B`, Tide Light `#7E8B9D` / Dark `#6E7A92` |
+| **NEW** `border.strong` | Resolved `border.default` mixed toward `text.muted`: 35% in Light, 38.5% in Dark | Interactive card hover border, segmented control track border |
+| **NEW** `AppTheme::border_control()` | Resolved `border.default` and `text.muted` mixed in sRGB (Light 25% / 75%, Dark 23.4% / 76.6%), then `raise_contrast(..., [surface.sunken, surface.panel, surface.raised], 3.0, mode)` | Resting stroke of Input, Textarea, Select, NumberField, and SelectTrigger, and the neutral off-state track fill and stroke of SwitchField (1 px in both styles); built-in values are Graphite Light `#888888` / Dark `#787878`, Paper Light `#8F8577` / Dark `#81786B`, Tide Light `#7E8B9D` / Dark `#6E7A92` |
 | **NEW** `border.hairline` | `text.primary` at Light 7% / Dark 8% opacity | Row dividers inside a surface, table header bottom line |
 | **NEW** `accent.glow` | `accent.default` at 14% opacity | Glow under active canvas connections, outer glow of selected nodes |
 | **NEW** `AppTheme::home_background() -> Hsla` | Solid `surface.canvas` mixed 65% toward `surface.panel` in Light; mixed 20% toward `surface.raised` in Dark | Populated Home page background; shell panels, node cards, and the workspace canvas keep `surface.panel`, `surface.node`, and `surface.canvas` |

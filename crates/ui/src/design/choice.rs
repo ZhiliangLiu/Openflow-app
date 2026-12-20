@@ -14,7 +14,7 @@ use theme::{
 
 use crate::design::icons::{Concept, concept};
 
-use super::{focusable_row, typography};
+use super::{focusable_row, scaled, typography};
 
 type ClickHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
 
@@ -87,15 +87,27 @@ fn choice_border_width(theme: &AppTheme, selected: bool) -> gpui_kit::Pixels {
     }
 }
 
-fn choice_card_padding(theme: &AppTheme, selected: bool) -> gpui_kit::Pixels {
+fn choice_card_padding(
+    base_padding: gpui_kit::Pixels,
+    theme: &AppTheme,
+    selected: bool,
+) -> gpui_kit::Pixels {
     let border = choice_border_width(theme, selected);
-    (theme.style.space.control_padding_x - (border - theme.style.border.width)).max(gpui_kit::Pixels::ZERO)
+    (base_padding - (border - theme.style.border.width)).max(gpui_kit::Pixels::ZERO)
 }
 
 impl RenderOnce for ChoiceCard {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
+        let gap = scaled(theme.style.space.control_gap, cx);
+        let padding = choice_card_padding(
+            scaled(theme.style.space.control_padding_x, cx),
+            theme,
+            self.selected,
+        );
+        let badge_size = scaled(theme.style.size_metrics(size).icon, cx);
+        let check_size = scaled(theme.style.size_metrics(Size::XSmall).icon, cx);
         let background = if self.selected {
             theme.colors.accent.subtle
         } else {
@@ -120,8 +132,8 @@ impl RenderOnce for ChoiceCard {
             .id(self.id.clone())
             .flex()
             .flex_col()
-            .gap(theme.style.space.control_gap)
-            .p(choice_card_padding(theme, self.selected))
+            .gap(gap)
+            .p(padding)
             .when(self.fill_width, |card| card.w_full())
             .bg(background)
             .rounded(theme.style.radius.card)
@@ -161,7 +173,7 @@ impl RenderOnce for ChoiceCard {
                 .min_w_0()
                 .items_center()
                 .justify_between()
-                .gap_1p5()
+                .gap(scaled(theme.style.space.field_label_gap, cx))
                 .child(
                     typography(div().min_w_0(), TypographyRole::Control, size, cx)
                         .font_weight(label_weight)
@@ -175,12 +187,12 @@ impl RenderOnce for ChoiceCard {
                             .flex_shrink_0()
                             .items_center()
                             .justify_center()
-                            .size(theme.style.size_metrics(size).icon)
+                            .size(badge_size)
                             .rounded_full()
                             .bg(theme.colors.accent.default)
                             .child(
                                 Icon::new(concept(Concept::Copied))
-                                    .with_size(Size::XSmall)
+                                    .with_size(Size::Size(check_size))
                                     .text_color(theme.colors.text.on_accent),
                             ),
                     )
@@ -287,20 +299,22 @@ impl RenderOnce for ColorSwatch {
         let size = self.size.unwrap_or(theme.style.default_size);
         let metrics = swatch_metrics(&theme.style, size);
         let interactive = !self.preview_only;
-        let ring_width = if interactive {
-            metrics.ring
+        let hit = scaled(metrics.hit, cx);
+        let diameter = scaled(metrics.diameter, cx);
+        let ring_gap = if interactive {
+            scaled(metrics.gap, cx)
         } else {
             gpui_kit::Pixels::ZERO
         };
-        let ring_gap = if interactive {
-            metrics.gap
+        let ring_width = if interactive {
+            scaled(metrics.ring, cx)
         } else {
             gpui_kit::Pixels::ZERO
         };
         let visual_size = if interactive {
-            metrics.diameter + (metrics.gap + metrics.ring) * 2.
+            diameter + (ring_gap + ring_width) * 2.
         } else {
-            metrics.diameter
+            diameter
         };
         let ring_color = if self.selected && interactive {
             theme.colors.text.primary
@@ -330,7 +344,7 @@ impl RenderOnce for ColorSwatch {
             .flex()
             .items_center()
             .justify_center()
-            .size(metrics.hit)
+            .size(hit)
             .rounded_full()
             .when(interactive && !self.disabled && !self.selected, |swatch| {
                 swatch.group(group.clone())
@@ -530,8 +544,8 @@ mod tests {
         assert_eq!(choice_border_width(&theme, true), px(2.));
         assert_eq!(choice_border_width(&theme, false), px(1.));
         assert_eq!(
-            choice_card_padding(&theme, true) + px(2.),
-            choice_card_padding(&theme, false) + px(1.)
+            choice_card_padding(theme.style.space.control_padding_x, &theme, true) + px(2.),
+            choice_card_padding(theme.style.space.control_padding_x, &theme, false) + px(1.)
         );
     }
 
