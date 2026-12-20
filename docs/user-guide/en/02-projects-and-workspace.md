@@ -31,11 +31,11 @@ Use the page header to open or create projects and `More actions` beside a card 
 | `Export archive…` | Card / row menu | Exports the project folder as a portable ZIP archive via a background task. |
 | `Show in Finder` / `Show in File Explorer` / `Show in file manager` | Card / row menu | Opens the project directory in your operating system's file manager. |
 | `Relocate…` | Card / row menu or `Folder not found` prompt | Rebinds a moved project folder on disk without losing registration history. |
-| `Delete project…` | Card / row menu | Asks what happens to the folder and shows its path in a single-line monospace row with a copy button; hover the path to see it in full. Leave `Also move the project folder to the Trash` unchecked to remove only the project from Openflow's list and keep the folder and all files on disk. Check it to also move the folder to the system Trash (`Recycle Bin` on Windows), where you can restore it. Close the project first if it is currently open. |
+| `Remove project…` | Card / row menu | Opens the `Remove “<name>”?` confirmation. It explains that the project is removed from Openflow and that its folder stays on disk unless you also move it to the system Trash (`Recycle Bin` on Windows). The folder path appears in a single-line monospace row with a copy button; hover the path to see it in full. Leave `Also move the project folder to the Trash` unchecked to remove only the project from Openflow and keep the folder and all files on disk; check it to also move the folder to the system Trash (`Recycle Bin` on Windows), where you can restore it. Close the project first if it is currently open (`Close this project before removing it.`). |
 
 ![Rename Project Dialog](../assets/screenshots/en/projects-rename.png)
 
-![Delete Project Confirmation Dialog](../assets/screenshots/en/projects-delete.png)
+![Remove Project Confirmation Dialog](../assets/screenshots/en/projects-delete.png)
 
 If you open a folder whose project ID already matches another registered location (`This project already exists elsewhere`), Openflow lets you either **Open as copy** (assigning a distinct copy) or **Relocate original** (updating the existing registration to the new folder).
 
@@ -44,14 +44,16 @@ If you open a folder whose project ID already matches another registered locatio
 Click `New project…` (`Cmd/Ctrl+N`) to configure:
 
 - **Project name** (required) and **Description (optional)**.
-- **Project folder** (`Choose folder…`): Must be a writable directory. If the chosen folder already contains files and you entered an initial prompt, Openflow warns you and offers `Remove prompt and open` to open it as an existing project.
-- **Initial instruction (optional)**: Optional opening brief sent to the AI Assistant immediately after creation.
+- **Project folder** (`Choose folder…`): Must be a writable directory. If the chosen folder already contains files and you entered an initial prompt, Openflow warns `This folder already contains files. Choose an empty folder to create a project, or open it without the initial instruction.` and offers `Open without prompt` to open it as an existing project without sending that initial instruction.
 - **Creative defaults**:
-  - `Aspect ratio`: Two positive integers separated by a colon (for example, `16:9` or `9:16`).
-  - `Resolution`: Short-side pixel tier (for example, `1080p`).
-  - `Frame rate`: Positive integer shown with its unit (for example, `24 fps`).
-  - `Content language`: Choose a common language from the dropdown, or choose `Custom…` to enter a BCP 47 language tag (for example, `en` or `zh-CN`) used for names and prompts.
-- **Default models (optional)**: One dropdown each for `Text`, `Image`, `Video`, and `Audio` tasks. Each lists the configured models that can perform that task as `provider · model`; leave a task at `Not set` to keep its default unassigned. A task with no configured models stays disabled until you add models in `Settings`.
+  - `Aspect ratio`: Choose `16:9`, `9:16`, or `1:1`.
+  - `Resolution`: Choose `720p`, `1080p`, or `2160p`.
+  - `Frame rate`: Choose `24 fps`, `30 fps`, or `60 fps`.
+  - `Content language`: Choose `简体中文`, `English`, `日本語`, `한국어`, or `Custom…`; `Custom…` reveals a field for a BCP 47 language tag (for example, `en` or `zh-CN`) used for names and prompts.
+- **Default models (optional)**: Expand this collapsed section to set one dropdown each for `Text`, `Image`, `Video`, and `Audio` tasks. Each lists the configured models that can perform that task as `provider · model`; leave a task at `Not set` to keep its default unassigned. A task with no configured models stays disabled with a hint to add models in `Settings`.
+- **Initial instruction (optional)**: Optional opening brief sent to the AI Assistant immediately after creation. It is not sent when you choose `Open without prompt` for a non-empty existing folder.
+
+When the new-project form is taller than the window, a draggable native scrollbar appears so you can scroll to Creative defaults, Default models, and Initial instruction.
 
 ![New Project Dialog](../assets/screenshots/en/new-project-dialog.png)
 
@@ -144,7 +146,7 @@ Toggle the left panel with `Cmd/Ctrl+B` (when focus is outside the Rich Text Edi
 | :--- | :--- |
 | `Files` | Hierarchical project file tree with `New file…`, `New folder…`, `Rename…` (`F2`), `Delete…` (`Cmd/Ctrl+Backspace`), `Refresh`, `Reveal in Finder`, and `Filter files and nodes`. The filter field takes its own row, with new file, new folder, refresh, and show hidden files buttons beneath it. `Refresh` keeps the current tree visible while it reloads in the background and shows a spinner until the reload finishes; changes made outside Openflow refresh only the affected folders without showing the spinner; an empty tree states whether the project has no files or the filter matches nothing, and a no-match filter offers `Clear filter`. |
 | `Outline` | Live heading tree for the active document. |
-| `Assets` | Project-scoped media asset status entry point; the empty state offers `Open Asset Library` to manage and import global media files from the top-level `Assets` page. |
+| `Assets` | Embedded project-scoped asset browser with search, folder and type filters, import, selection details, drag-and-drop import, and `Open Asset Library` for the top-level `Assets` page. |
 | `Skills` | Built-in and custom AI skills available to the Assistant. |
 | `Templates` | `Drafting` and `Fragment` templates across `Built-in`, `Global`, and `Project` scopes with side preview. |
 | `Library` | Semantic index of the project's global entities and documents. |
@@ -159,7 +161,7 @@ Right-click a file or folder to select it and open its menu. Press `F2` to renam
 
 ![Workspace File Delete Confirmation Dialog](../assets/screenshots/en/workspace-file-delete-confirm.png)
 
-Switching to the `Assets` tab in the left sidebar shows the project-level assets entry state; click `Open Asset Library` in the empty state (or use the global `Assets` view in the main sidebar) to browse, preview, and organize imported media across projects.
+Switching to the `Assets` tab shows the active project's asset browser directly in the left panel: search assets, switch folders or media types, import with the picker or drag and drop, select items for details, or click `Open Asset Library` to open the full `Assets` page. Assets load when the tab is first opened and refresh each time the tab becomes active. Clicking a card selects it (double-click a media card to preview it, or a folder to enter it); choose `Select assets` to toggle cards in multi-select mode instead. Once a selection is active, the row shows the selected count (`N selected`) with `Deselect` and the `Show details` button for `Preview…`, `Add to canvas`, `Reveal in Finder` (system file manager on other platforms), and `Delete`. Available actions depend on the asset type and whether a canvas is open.
 
 ![Workspace Left Sidebar Assets Tab](../assets/screenshots/en/workspace-left-assets.png)
 

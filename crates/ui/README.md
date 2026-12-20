@@ -62,7 +62,7 @@ cargo run -p ui --example ui_snapshot -- \
 
 Run the same command without `--style` to check the default path; `document.png` must then use the seeded Precision style.
 
-`--routes home-activity` captures Home with the seeded task fixtures, so the activity column shows the finished and failed task entries. The run seeds the tasks and resyncs app state before the capture, then clears the tasks and resyncs again, so no other route or overlay sees the fixture tasks. Capture `home-activity,home` in one invocation and compare the second `home.png` with the `home.png` from a run without `home-activity`; the images match when the fixture state is cleared.
+`--routes home-activity` captures Home with the seeded task fixtures, so the activity column shows the active Task queue rows (two running provider setup rows with progress and one queued row) and the completed, failed, and result-review activity entries. The run seeds the tasks and resyncs app state before the capture, then clears the tasks and resyncs again, so no other route or overlay sees the fixture tasks. Capture `home-activity,home` in one invocation and compare the second `home.png` with the `home.png` from a run without `home-activity`; the images match when the fixture state is cleared.
 
 ### Output Layout
 

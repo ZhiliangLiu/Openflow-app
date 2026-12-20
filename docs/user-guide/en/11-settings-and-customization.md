@@ -4,6 +4,8 @@ This chapter walks through all ten sections of **Settings** so you can tailor Op
 
 Open **Settings** at any time by pressing `Cmd+,` (macOS) or `Ctrl+,` (Windows/Linux), choosing **Openflow > Settings** from the menu bar, or clicking **Settings** in the bottom of the sidebar. Click **Back** to return to your previous view.
 
+The Settings sidebar groups its ten sections under **Application** (General, Appearance, Personalization), **Models & extensions** (Text models, Media models, Connectors, Plugins), and **System** (Developer, Logs & diagnostics, About). When the sidebar has keyboard focus, `Up`/`Down` move through all ten sections across the three groups and wrap between the first and last.
+
 ## Settings Sections Overview
 
 | Section | Purpose |
@@ -77,7 +79,7 @@ Use `Preferences` for language, appearance, notifications, restore last project,
 ### Display and motion
 
 - **Interface scale**: Drag the slider between **85%** and **125%** to scale UI typography and spacing globally.
-- **Reduce motion**: Choose **Follow system**, **On**, or **Off** to adjust animations and transitions across the app.
+- **Reduce motion**: Choose **Follow system**, **On**, or **Off** to reduce animations and transitions across the app.
 - **Startup animation**: Toggle the launch animation shown when Openflow opens.
 - **Reset to default**: Click **Reset to default** to restore factory appearance settings.
 
@@ -97,7 +99,9 @@ Use `Preferences` for language, appearance, notifications, restore last project,
 
 ### Local Memory
 
-- **Enable local memory**: Allows the AI assistant to recall your preferences across workspaces. Turning this toggle off pauses memory usage without deleting the saved text (`Turning memory off keeps the saved text.`).
+Local memory stores the preferences Openflow remembers across chats. When no memory is saved, the card shows an inline empty state with **Edit memory**; the empty editor shows the placeholder `Describe preferences Openflow should remember…`. Enabling local memory makes those preferences available across workspaces, and turning memory off keeps the saved text.
+
+- **Enable local memory**: Use local memory across workspaces. Turning memory off keeps the saved text (`Turning memory off keeps the saved text.`).
 - **Edit memory**: Inspect or edit the saved memory document directly, then click **Save memory**.
 - **Danger zone**: Click **Delete local memory…** and confirm (**Delete local memory**) to permanently erase shared local memory and discard any unsaved memory edits. Your **Openflow instructions** are kept intact. The button is disabled with an explanation when there is no saved local memory to delete.
 

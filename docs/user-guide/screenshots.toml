@@ -19,19 +19,19 @@ size = "1280x800"
 id = "welcome-wizard"
 route = "welcome"
 chapter = "01-getting-started.md"
-shows = "全窗口首次运行向导（Welcome 路由不再显示侧栏）：Welcome to Openflow 标题、语言选择、文本模型设置提示、创建/打开项目动作。"
+shows = "全窗口首次运行向导（Welcome 路由不再显示侧栏）：Welcome to Openflow 标题、语言选择、文本模型设置提示、第一步项目动作（新建项目…、有最近项目时位于其后的继续上次的项目、打开文件夹…）。"
 
 [[screenshot]]
 id = "home-overview"
 route = "home"
 chapter = "01-getting-started.md"
-shows = "Home 页：左侧栏（搜索触发框、页脚分隔线）、中央 composer（项目/文本模型选择器）、四张 Quick start 卡片、Continue creating、Get started checklist、任务队列、Assistant activity。"
+shows = "Home 页：左侧栏（搜索触发框、页脚分隔线）、中央 composer（项目/文本模型选择器）、Continue creating（位于 composer 下方、Quick start 上方）、四张带“新建项目 / 填入提示词”操作标记的 Quick start 卡片、Get started checklist、任务队列、Assistant activity。"
 
 [[screenshot]]
 id = "home-activity"
 route = "home-activity"
 chapter = "01-getting-started.md"
-shows = "Home 页运行中活动视图：任务队列中的进行中与近期完成任务、实时进度条以及 Assistant activity 动态，包含已受理与未受理两条`结果待核对`记录及其计费提示。"
+shows = "Home 页运行中活动视图：任务队列中的进行中与排队中任务（任务身份、排队位次或当前阶段、仅真实进度条与取消按钮）以及 Assistant activity 动态（每个筛选最多 5 条），包含已受理与未受理两条`结果待核对`记录及其计费提示。"
 
 [[screenshot]]
 id = "projects-directory"
@@ -49,13 +49,13 @@ shows = "Projects 目录的重命名项目对话框：项目名称输入框、�
 id = "projects-delete"
 overlay = "projects-delete"
 chapter = "02-projects-and-workspace.md"
-shows = "Projects 目录的删除/移出项目确认对话框：说明移出与磁盘清理后果以及危险确认按钮。"
+shows = "Projects 目录的移除项目确认对话框（`移除“<name>”？`）：说明从 Openflow 移除项目的后果、路径行（单行省略、悬停可查看完整路径并带复制按钮）、默认不勾选的“同时将项目文件夹移到回收站”及勾选/不勾选后果说明和危险确认按钮。"
 
 [[screenshot]]
 id = "new-project-dialog"
 overlay = "new-project"
 chapter = "02-projects-and-workspace.md"
-shows = "New project 对话框：Project name、Description、Choose folder、Creative defaults（Aspect ratio / Resolution / Frame rate / Content language，使用默认尺寸的整宽 SegmentedControl）、Default models。"
+shows = "New project 对话框：Project name、Description、Choose folder、Creative defaults（Aspect ratio / Resolution / Frame rate / Content language，使用默认尺寸的整宽 SegmentedControl）、默认折叠的 Default models、Initial instruction；表单高度超出窗口时显示可拖动的原生滚动条。"
 
 [[screenshot]]
 id = "legacy-migration-dialog"
@@ -91,7 +91,7 @@ shows = "Workspace 全局搜索与替换面板：搜索框、区分大小写开�
 id = "workspace-left-assets"
 route = "workspace-left-assets"
 chapter = "02-projects-and-workspace.md"
-shows = "Workspace 左侧栏 Assets 标签页：展示项目内素材入口状态，引导用户在顶层 Assets 页面管理媒体文件。"
+shows = "Workspace 左侧栏 Assets 标签页：内嵌当前项目的素材浏览器，包含搜索框、文件夹与类型下拉筛选、导入/选择素材/显示详情图标按钮、拖入导入网格、已选数量与取消选择行，以及底部“打开素材库”按钮。"
 
 [[screenshot]]
 id = "workspace-file-tree-context-menu"
@@ -145,7 +145,7 @@ shows = "Workspace 右面板 Inspector：surface.panel、项目 ID 折叠 Disclo
 id = "semantic-inspector-generation"
 route = "semantic-inspector-generation"
 chapter = "03-semantic-library-and-entities.md"
-shows = "Workspace 右面板 Inspector 的实体临时生图区域：提示词、供应商、模型、参数（aspect-ratio）、重新生成与继续到画布按钮，以及内联候选区域。"
+shows = "Workspace 右面板 Inspector 的实体临时生图区域：提示词、供应商、模型、Schema 驱动的参数控件或可编辑的 `key=value` 回退（有 Schema 时可展开`高级参数`）、继续到画布与重新生成按钮，以及内联候选区域；面板较窄时操作行自动换行。"
 
 [[screenshot]]
 id = "semantic-media-inspector"
@@ -175,7 +175,7 @@ shows = "工具栏打开的 Add node 菜单：内容自适应宽度；Media 子�
 id = "semantic-generation"
 route = "semantic-generation"
 chapter = "04-canvas-and-generation.md"
-shows = "选中生成节点的画布：Inspector 中的 generation recipe（typed 参数）、Run Bar 的 plan/gate/outcome 区域限高滚动、Run 按钮与每层完成后暂停选项、Candidate takes 条。"
+shows = "选中生成节点的画布：Inspector 中的 generation recipe（Schema 驱动的参数控件、可展开的`高级参数`无损 `key=value` 编辑器或缺失 Schema 时的直接回退）、Run Bar 的 plan/gate/outcome 区域限高滚动、Run 按钮与每层完成后暂停选项、Candidate takes 条。"
 
 [[screenshot]]
 id = "canvas-context-menu"
@@ -199,31 +199,31 @@ shows = "画布插件节点右键菜单：展示已启用插件向画布节点�
 id = "document-editor"
 route = "document"
 chapter = "05-documents-and-scripts.md"
-shows = "文档编辑器 Rich text 模式：紧凑工具栏（模式在左、动作在右，不再重复文件名；Save 仅 dirty 时出现）、写作面上下 `editor_padding_y`、600 标题、行内引用 pills、storyboard 表格、左侧 Outline。"
+shows = "文档编辑器 Rich text 模式：紧凑工具栏（模式在左、动作在右，不再重复文件名；Save 仅 dirty 时出现；分栏较窄时模式收为选择器，放不下的插入素材/保存/冲突动作进入`更多操作`）、写作面上下 `editor_padding_y`、600 标题、行内引用 pills、storyboard 表格、左侧 Outline。"
 
 [[screenshot]]
 id = "document-source-mode"
 route = "document-source-mode"
 chapter = "05-documents-and-scripts.md"
-shows = "文档编辑器 Source 原文模式：直接展示与编辑原始 Markdown 与 `@{...}` 引用语法，适合精确校对与批量替换。"
+shows = "文档编辑器 Source 原文模式：等宽字体编辑器带左侧行号与聚焦边框高亮，直接展示与编辑原始 Markdown 与 `@{...}` 引用语法，适合精确校对与批量替换。"
 
 [[screenshot]]
 id = "document-preview-mode"
 route = "document-preview-mode"
 chapter = "05-documents-and-scripts.md"
-shows = "文档编辑器 Preview 预览模式：只读排版预览视图，用于审阅最终剧本文本与结构。"
+shows = "文档编辑器 Preview 预览模式：正文在居中的阅读栏中只读排版预览，用于审阅最终剧本文本与结构。"
 
 [[screenshot]]
 id = "document-reference-picker"
 route = "document-reference-picker"
 chapter = "05-documents-and-scripts.md"
-shows = "文档编辑器 + caret 处的 `@` 浮层：标题/快捷键提示分层、预览区 hairline 分隔、分类参考、键盘提示栏；浮层在窗口内翻转/夹取。"
+shows = "文档编辑器 + caret 处的 `@` 浮层：标题栏显示已加载结果数与键盘提示、列表下方预览区以 hairline 分隔并显示所选候选项名称/分类标签/规范地址/可用说明；浮层在窗口内翻转/夹取。"
 
 [[screenshot]]
 id = "task-center"
 overlay = "task-center"
 chapter = "06-ai-assistant-skills-and-templates.md"
-shows = "Background tasks 浮层：固定 header、`Clear completed`、关闭 `×`/Esc；`结果待核对`行显示标题（类型 · 节点）、已受理/未受理详情与计费提示、仅受理时出现的`再查一次`与始终显示的`忽略`；亚秒完成显示 `<1s`；内部滚动、浮起阴影。"
+shows = "Background tasks 浮层：固定 header、`Clear completed`、关闭 `×`/Esc；不再显示进行中/最近分组标题，进行中任务始终排在最近任务之前；任务行显示身份（名称或安全项目/节点/素材来源）、状态、排队位次、进行中任务的当前阶段、去重来源与可用耗时，仅当进行中任务报告比例时显示进度条和百分比，操作按钮在右侧操作行内对齐并可换行；`结果待核对`行显示已受理/未受理详情与计费提示、仅受理时出现的`再查一次`与始终显示的`忽略`；亚秒完成显示 `<1s`；内部悬停滚动条与浮起阴影。"
 
 [[screenshot]]
 id = "assistant-panel"
@@ -271,61 +271,61 @@ shows = "Previz 路由：大幅空预览画布（图标、暂无预览与说明�
 id = "assets-library"
 route = "assets"
 chapter = "09-assets-and-media-viewer.md"
-shows = "Assets：全高网格/行卡片、无永久虚线画廊边框、frameless drop target、去重且零计数淡化的类型筛选、单一计数、紧凑工具栏与分组、统一缩略图状态、右侧详情面板（A1 Close header）。"
+shows = "Assets：全高网格/行卡片、无永久虚线画廊边框、frameless drop target、去重且零计数淡化的类型筛选、单一计数、紧凑工具栏与分组、统一缩略图状态、选中卡片显示勾选标记、右侧详情面板（Close header）与带图标的预览…/添加到画布/在访达中显示/删除操作行，以及多选详情操作与文件夹不显示删除。"
 
 [[screenshot]]
 id = "media-viewer"
 overlay = "media-viewer"
 chapter = "09-assets-and-media-viewer.md"
-shows = "Media viewer：transport 安全留白、等宽时间码、浮层胶囊边框/阴影、统一按钮；顶栏 compare 仅图片、队列上下项；stage 对称留白与柔和阴影；File info 面板。"
+shows = "Media viewer：单图查看器显示缩放比例、可放大后拖拽或滚动平移（可平移时显示抓手光标）、导航箭头悬停或聚焦可见并在首尾带原因禁用，保留胶片条、队列上下项与 File info 面板；顶栏 compare 仅图片。"
 
 [[screenshot]]
 id = "media-viewer-compare"
 overlay = "media-viewer-compare"
 chapter = "09-assets-and-media-viewer.md"
-shows = "Compare images：两侧文件名徽章位于图内、近分隔线淡出；分隔线/手柄方向图标、深色描边、`cursor_col_resize`、宽命中区；对称 stage 留白；顶栏显示双方文件名、队列导航与标准 Exit。"
+shows = "Compare images：顶栏按侧别显示 `Compare: Original · file ↔ Result · file`、共享缩放比例与 `Zoom & pan linked` 徽章，保留队列导航与 `Exit comparison`；并排/滑动对比两侧带无障碍侧别标签，分隔线可拖拽并支持键盘 Left/Right、Home/End，滑动视图支持与并排相同的缩放、平移与双击 Fit/100% 手势，加载失败时显示带侧别身份的本地化状态。"
 
 [[screenshot]]
 id = "settings-text-models"
 route = "settings-text-models"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "Settings > Text models：provider 条、flush 表格（header/内边距/等宽列）、详情卡、三个 footer 动作；没有重复的 header Configure。"
+shows = "Settings > Text models：Providers 卡（唯一 Primary `Add provider…`、供应商筛选 chips 与 `Edit provider…`/`Add model` 操作）、flush 表格（模型/供应商/上下文/最大输出/推理，截断单元格带完整提示）、模型详情卡（Provider ID、成对字段网格、解析出的默认模型徽章与 `Edit model…`）。"
 
 [[screenshot]]
 id = "settings-text-provider-editor"
 overlay = "settings-text-provider-editor"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "文本模型供应商编辑对话框：配置供应商名称、协议类型、Base URL、API Key 与自定义请求头。"
+shows = "文本模型供应商编辑对话框：编辑示例供应商（Provider ID 只读）、显示名称、协议、Base URL、API Key（带本地凭据文件说明或留空保留提示）、自定义请求头、获取模型列表/停止/重试获取按钮与保存状态；缺失必填字段在对应字段下方显示错误并聚焦首个无效字段。"
 
 [[screenshot]]
 id = "settings-text-model-editor"
 overlay = "settings-text-model-editor"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "文本模型编辑对话框：配置模型 ID、显示名称、上下文窗口、最大输出与推理档位。"
+shows = "文本模型编辑对话框：模型 ID（新增必填、编辑只读）、模型名称、上下文窗口、最大输出、共享 token 提示与推理档位；字段错误显示在对应字段下方，推理与后端错误显示在顶部提示中。"
 
 [[screenshot]]
 id = "settings-media-models"
 route = "settings-media-models"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "Settings > Media models：顶部唯一的 Primary “Add provider…”；provider/类型筛选（All/Image/Video/Audio）；表格状态徽章 Ready / Needs configuration / Source disabled / Schema unavailable；详情面板的只读来源徽章、准确 provider/model ID、缺少字段、余额不可用说明，选中音频模型时的 WAV/MP3 与 FFmpeg 提示。"
+shows = "Settings > Media models：顶部唯一的 Primary “Add provider…”；provider/类型筛选（All/Image/Video/Audio）；表格状态徽章 Ready / Needs configuration / Source disabled / Schema unavailable 与说明缺失字段/来源原因的完整悬停提示；详情面板的只读来源徽章、准确 provider/model ID、缺少字段、状态值中的余额不可用说明、供应商与模型详情的余额/过期标注、分隔排布的普通操作行与破坏性操作行，选中音频模型时的 WAV/MP3 与 FFmpeg 提示。"
 
 [[screenshot]]
 id = "settings-media-add-provider"
 route = "settings-media-add-provider"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "Add provider 对话框：已安装且启用的插件媒体供应商行（插件名 · 版本、模型数量、Configured 徽章）、唯一 Primary “Add”、Cancel；加载中/错误+Retry/空态（Open plugin settings）为设计状态。"
+shows = "Add provider 对话框：已安装且启用的插件媒体供应商行（插件名 · 版本、模型数量、Configured 徽章，过长名称截断并带完整提示）、唯一 Primary “Add”、Cancel；加载中/错误+Retry/空态（Open plugin settings）为设计状态，提交错误位于顶部并滚动到可见位置，提交时禁用 Add 并显示“Saving…”。"
 
 [[screenshot]]
 id = "settings-media-configure"
 overlay = "settings-media-configure"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "Configure provider 对话框：标题包含供应商名；input、带范围的 number、boolean 开关、select 四类规则控件；必填标记；仅需密钥时显示的 API key 字段与“Leave empty to keep the stored key.”说明；本机服务供应商首次保存后出现的地址确认 Callout 与“允许连接到此地址”开关。"
+shows = "Configure provider 对话框：标题包含供应商名；input、带范围或单边限制说明的 number、boolean 开关、select 四类规则控件；必填标记（含必填 select）；仅需密钥时显示的 API key 字段与“Leave empty to keep the stored key.”说明；错误聚焦首个无效字段，后端错误位于顶部并滚动到可见位置，本机服务供应商首次保存后出现的地址确认 Callout 与“允许连接到此地址”开关；提交时禁用保存并显示“Saving…”。"
 
 [[screenshot]]
 id = "settings-media-cost-reminder"
 overlay = "settings-media-cost-reminder"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "媒体模型费用提醒设置对话框：启用超过金额提醒并设置费用阈值。"
+shows = "媒体模型费用提醒设置对话框：启用超过金额提醒并设置带货币前缀的费用阈值；无效金额在“金额”字段下方显示错误并保持对话框打开。"
 
 [[screenshot]]
 id = "settings-connectors"
@@ -379,7 +379,7 @@ shows = "清除插件本地数据确认对话框：说明永久删除插件配�
 id = "settings-general"
 route = "settings-general"
 chapter = "11-settings-and-customization.md"
-shows = "Settings > General：Preferences 卡（Language、Appearance mode、Assistant notifications、Expand asset folders）与 Canvas 卡（Connection animation、Connection highlight）；两张卡都有顶部 hairline，末行不重复分隔线。"
+shows = "Settings > General：分组侧边栏（Application、Models & extensions、System）；Preferences 卡（Language、Appearance mode、Assistant notifications、Restore last project on launch、Expand asset folders）与 Canvas 卡（Connection animation、Connection highlight），末行不重复分隔线。"
 
 [[screenshot]]
 id = "settings-appearance"
