@@ -5,7 +5,7 @@ Pair a complete song with a set of images. Test: with the sound off, the picture
 ## Applies / does not apply
 
 - Applies: full-song music videos, usually a few minutes long, with a performance line and a narrative line in parallel or either one alone; also a short chorus cut.
-- Does not apply: fast beat-synced cuts → `beatSyncedMontage.md`; lyrics and typography as the subject → `lyricVideo.md`; stage recordings → live multi-camera editing, not this SOP.
+- Does not apply: fast beat-synced cuts → `references/sop/musicAndMotion/beatSyncedMontage.md`; lyrics and typography as the subject → `references/sop/musicAndMotion/lyricVideo.md`; stage recordings → live multi-camera editing, not this SOP.
 - Structure check: does the picture follow the song's verse, chorus and interlude structure?
 
 ## Must ask before starting
@@ -15,7 +15,7 @@ Pair a complete song with a set of images. Test: with the sound off, the picture
 3. How many scenes and how many looks? — decides scene and costume sheets.
 4. What single visual symbol runs through the whole film? — decides the image that echoes at the opening and close.
 
-If there is no answer, use the full-song long version plus a short chorus cut, one visual symbol, and equal story/performance attention; if the direction between story and performance cannot be drawn out, offer two versions to choose from. State that defaults can be overridden.
+Conservative defaults if unanswered: the full-song long version plus a short chorus cut, one visual symbol, and equal story/performance attention. State they can be overridden. If the direction between story and performance cannot be drawn out, offer two versions to choose from.
 
 ## What makes it work
 
@@ -23,16 +23,15 @@ If there is no answer, use the full-song long version plus a short chorus cut, o
 - Short chorus cut: Intro → Verse → Chorus → Outro. The strongest chorus line repeats with the image escalating once; the outro freezes on the symbol without a fade.
 - Hard constraints: the chorus images escalate in shot size, light, action or scale so the song's peak has a lift; the same symbol appears at least twice (once is decoration, twice is structure); the performance/narrative ratio is fixed in advance and written in the first storyboard row; one outfit belongs to one section so changes read as section markers.
 - Do not just make pretty images unrelated to the song: give events to verses, emotion to choruses and turns to interludes so the picture follows the song's emotional shape.
-- Shared writing, reference-sheet, performance and sound rules follow [story and screenwriting](../../methods/storyDevelopment.md), [asset design](../../methods/assetDesign.md), [performance and action](../../methods/actingAndMovement.md) and [sound](../../methods/sound.md).
+- Use the mastered song as the main track so generated location sound does not fight it; keep generated location sound only in interludes or negative space.
+- Methods: [story and screenwriting](references/methods/storyDevelopment.md), [asset design](references/methods/assetDesign.md), [performance and action](references/methods/actingAndMovement.md), [sound](references/methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 
 - If the singer's face drifts, the whole film falls apart, so keep one singer sheet per outfit and write makeup as a separate line.
 - A symbol prop redescribed in every scene changes shape and color; make one symbol sheet, reference it in every shot, and do not rewrite its appearance.
 - Lyrics, song title and subtitles are always added in post and never go into generation because generated text is unreliable and can alter the words.
-- Lip sync: split by lyric phrase and keep one line per shot because multiple lines in one shot make matching impossible; put only the line sung in that shot into the prompt, not the whole song; shots with no vocals say "lips closed throughout"; keep lip-sync shots separate from narrative shots. If the model cannot sing well, record the song track first, turn off generated audio for lip-sync shots, write mouth shapes against the track, and lay the track in post.
-- Model choice: with many lip-sync shots and audio-visual sync, prefer MiniMax H3; for long takes or high demands on space and light, use Seedance; use only one format per film.
-- Use the mastered song as the main track so generated location sound does not fight it; keep generated location sound only in interludes or negative space. Recompose the vertical version rather than cropping the horizontal, because cropping cuts subjects.
+- Pitfalls: the singer's face drifts → keep one singer sheet per outfit and write makeup as a separate line; a symbol prop changes shape and color → reference one symbol sheet in every shot without rewriting it; generated text alters lyrics → add lyrics, song title, and subtitles in post.
 
 ## Assets and reference sheets
 

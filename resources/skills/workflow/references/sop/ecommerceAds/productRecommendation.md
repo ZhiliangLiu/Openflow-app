@@ -5,7 +5,7 @@ Make people save it, search for it, or visit the store—not buy on the spot. Th
 ## Applies / does not apply
 
 - Applies: sharing content about skincare, home goods, outfits, storage and office gadgets, tools, and cleaning products.
-- Does not apply: the presenter persuading the camera point by point for an on-the-spot conversion → `salesPitch.md`; a pure product display with no presenter → `productVideo.md`; ad placements → `feedAds.md`; brand tone-setting → `brandAds.md`; an unboxing-centric piece → `../foodAndLifestyle/productUnboxing.md`.
+- Does not apply: the presenter persuading the camera point by point for an on-the-spot conversion → `references/sop/ecommerceAds/salesPitch.md`; a pure product display with no presenter → `references/sop/ecommerceAds/productVideo.md`; ad placements → `references/sop/ecommerceAds/feedAds.md`; brand tone-setting → `references/sop/ecommerceAds/brandAds.md`; an unboxing-centric piece → `references/sop/foodAndLifestyle/productUnboxing.md`.
 - Criterion: does it sound like "a friend talking about something he has used", or like "a product page being read aloud"? If it sounds like a product page, go back and rewrite rather than trying to save it with transitions.
 
 ## Must ask before starting
@@ -23,7 +23,7 @@ Conservative defaults if unanswered: 20 seconds, sharing feel, one change per vi
 - Structure (20-second baseline): First screen: problem or result → Usage scene → One real change → Judgement line. The first screen is designed separately, not a frame grabbed from the video, and makes it clear at a glance "this is about my trouble"; do not open on a front product shot. The usage scene is specific about time, place, and identity; the change is a verifiable detail (the desk before and after tidying, battery life, whether it warped after washing); the judgement says who it suits and who it does not, plus one light action.
 - The 15-second version cuts sections, not shots; all four sections stay present. Duration is 15–25 seconds; beyond 30 needs harder information. Hold key images long enough to read (a couple of seconds)—changing the image every second looks rushed and fake. One idea per sentence, with pauses.
 - Three hard constraints: one change per video; saying "who it does not suit" is more credible than "who it suits"; use fewer exaggerated judgements and more concrete feelings. The ending gives a takeaway such as one search term or an explicit save cue, not just a product pose.
-- Shared writing, reference-sheet, lighting and sound rules follow [script and voice-over](../../methods/scriptsAndNarration.md), [asset design](../../methods/assetDesign.md), [light and color](../../methods/lightingAndColor.md) and [sound](../../methods/sound.md).
+- Methods: [script and voice-over](references/methods/scriptsAndNarration.md), [asset design](references/methods/assetDesign.md), [light and color](references/methods/lightingAndColor.md), [sound](references/methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 

@@ -1,8 +1,15 @@
 # Seedance prompt structure
 
-The format of a Seedance video prompt: block order, labels, reference binding, shot markers, lock sentences, capacity, and multi-segment joining. This document covers format only, not how each shot's picture is decided.
+The format of a Seedance video prompt: block order, labels, reference binding, shot markers, lock sentences, capacity, and format-only pre-handoff self-check. This document covers format only, not how each shot's picture is decided.
 
-Inside a generation node XML file under `canvases/<canvas>/nodes/<id>.xml`, always write `@{...}` semantic references in `<prompt>` (never hand-write `{{ref N}}`); Openflow compiles them to the `{{ref N}}` markers shown in the compiled prompt. A cut, reverse angle, or intended time skip does not require same-camera handover wiring.
+Inside a generation node XML file under `canvases/<canvas>/nodes/<id>.xml`, write semantic `@{...}` references in `<prompt>` only; Openflow compiles them to the `{{ref N}}` markers shown in the compiled preview. Never hand-write `{{ref N}}` or other model-native markers in XML source. Source syntax and node structure belong to `protocol/mentions` and `protocol/gen-node`. Source example:
+
+```xml
+<video-gen id="shot01" name="Shot 01">
+  <params />
+  <prompt>【Active references】This segment has 2 references: @{alice/winter#image} is the woman in the dark coat, @{cafe} is the ticket hall. Image and video references control only identity, geometry and appearance, not composition, cropping, camera height or angle.</prompt>
+</video-gen>
+```
 
 The default Seedance prompt body is written in Chinese. The examples here are English equivalents for readability; when the project content language is Chinese, write the full prompt body, labels, and fixed sentences in Chinese, and keep the same block order and rules. An existing English template may keep English labels and body text, but one film uses only one kind.
 
@@ -11,32 +18,32 @@ The default Seedance prompt body is written in Chinese. The examples here are En
 | Part | Rule |
 |---|---|
 | Body language | Chinese for the default Seedance format; an existing English template may keep English. This document shows English equivalents |
-| Block labels | Wrapped in 【】 and written in the project content language; the block names below are the English equivalents. Keep one label language throughout. An existing English template may keep English labels, but one film uses only one kind |
-| Style | Not written. The visual style comes in through reference images (asset images are already produced to the style and fixed); only when this clip has no reference images at all, reference the Library style entity (`@{<style-id>}`) in the first block or add a `【Style】` block when model rules require literal placement, using the style entity description, not counted among the 13 blocks below |
-| Wording | Literal visual language only: what the camera can see (shape, proportion, colour, material, texture, light, pose, motion); no metaphors, similes, idioms, chengyu, or literary epithets, and a noun appears only when that object belongs in frame. Replace abstract quality words (`高级感`, `cinematic`, `beautiful`) with concrete light, lens, material, or framing choices; quoted dialogue is exempt. See the image-prompting literal visual language table |
+| Block labels | `【】` is Seedance's required label wrapper around every block label; write the label text inside in the project content language (the block names below are English equivalents). Keep one label language throughout the film; an existing English template may keep English labels, but one film uses only one kind |
+| Style | Global art style is not written: asset images and reference images already carry the approved style. Block #7 【Style】 is only clip-local visual palette and texture, never the global style; omit it when references carry the clip's palette and texture. Only when this clip has no reference images at all, reference the Library style entity (`@{<style-id>}`) in the first block or use block #7 with the approved style-entity description |
+| Wording | Literal visual language only; see skill `image-prompting` section "Literal visual language". Quoted dialogue is exempt |
 | Dialogue, lyrics, on-screen text | Keep the original language and text; do not translate |
 | Numbers, times, ratios | Write them as they are: `47°`, `0:00–0:03`, `2.39:1` |
-| Generation parameters | Resolution and model are set on the platform and do not go into the body |
+| Generation parameters | Resolution and model are set in the node parameters or Inspector UI and do not go into the body |
 
 ## 2. Block order (13 blocks)
 
-Write the 13 blocks in order and delete any block that does not apply entirely, leaving no empty heading. The order encodes four layers: first establish identity (who, where, how it is shot), then write optics and body (how it is seen, moves, and is lit), then simulation (physics and sound), and finally enforcement (locks and constraints).
+Write the 13 blocks in order: all blocks are required except those marked as omittable; delete an omitted block entirely, leaving no empty heading. The order encodes four layers: first establish identity (who, where, how it is shot), then write optics and body (how it is seen, moves, and is lit), then simulation (physics and sound), and finally enforcement (locks and constraints).
 
-| # | Block | What to write | When it may be omitted |
+| # | Block | What to write | Omit when |
 |---|---|---|---|
-| 1 | 【Scene background】 | Two sentences: what happens + what this clip must deliver | Never omit |
-| 2 | 【Active references】 | Reference summary + per-image responsibilities (see 4) | Omit when there are no references |
-| 3 | 【Shooting mode】 | How many shots, at which second the cuts fall, total duration; aspect ratio see below | Never omit |
+| 1 | 【Scene background】 | Two sentences: what happens + what this clip must deliver | — |
+| 2 | 【Active references】 | Reference summary + per-image responsibilities (see 4) | There are no references |
+| 3 | 【Shooting mode】 | How many shots, at which second the cuts fall, total duration; aspect ratio see below | — |
 | 4 | 【Spatial geography】 | The nine map items: camera position, facing, foreground/midground/background, landmarks, character positions, paths, light direction; scale anchors: one same-depth size comparison per character against a fixed object, in cm | May be abbreviated in a single closed space with no blocking |
-| 5 | 【Opening state】 | One paragraph per shot: each person's position, facing (which side of frame the face and torso point to; which way a directional object such as a car or door faces), what is in their hands, centre of gravity; the in-position lock "all subjects are in position; no one else enters frame afterwards" | Never omit |
-| 6 | 【Optical lens】 | Per shot: viewing angle + camera distance + visible result + lens lock | Omit when there is no lens-language requirement |
-| 7 | 【Style】 | Values specific to this clip: colour ratio, texture of this scene; do not restate the style, and do not write what the reference images already carry | Omit when the reference images already cover it |
-| 8 | 【Camera movement】 | Movement per shot (one main axis per shot), or "camera fixed" | Never omit |
-| 9 | 【Action timeline】 | One paragraph per shot: lock the camera position at the start, 2–5 micro-events with seconds inside, cut points on their own line | Never omit |
-| 10 | 【Lighting】 | Eight items: key light source, direction, which side of the light the camera is on, lit and shadowed sides of the subject, background brightness, exposure priority, allowed highlights, light-to-dark ratio | Never omit |
-| 11 | 【Physics】 | One behaviour sentence per material: write wet and dry separately; contact points, weight, and consequences wait for the next shot | May be omitted for a still-life insert |
-| 12 | 【Audio】 | Room tone + sound events with seconds + distance layers + ending | Never omit (write on-location sound even when there is no sound) |
-| 13 | 【Positive locks】 | Failure prevention for this clip, 10–20 short sentences separated by `·` | Never omit; see 6 and 7 |
+| 5 | 【Opening state】 | One paragraph per shot: each person's position, facing (which side of frame the face and torso point to; which way a directional object such as a car or door faces), what is in their hands, center of gravity; the in-position lock "all subjects are in position; no one else enters frame afterwards" | — |
+| 6 | 【Optical lens】 | Per shot: viewing angle + camera distance + visible result + lens lock | There is no lens-language requirement |
+| 7 | 【Style】 | Clip-local visual palette and texture only: color ratio, surface texture, scene-specific tonal choice; never restate the global art style or what the reference images already carry | References already carry the clip's palette and texture, or no clip-local override is needed (including when references carry the global style) |
+| 8 | 【Camera movement】 | Movement per shot (one main axis per shot), or "camera fixed" | — |
+| 9 | 【Action timeline】 | One paragraph per shot: lock the camera position at the start, 2–5 micro-events with seconds inside, cut points on their own line | — |
+| 10 | 【Lighting】 | Eight items: key light source, direction, which side of the light the camera is on, lit and shadowed sides of the subject, background brightness, exposure priority, allowed highlights, light-to-dark ratio | — |
+| 11 | 【Physics】 | One behavior sentence per material: write wet and dry separately; contact points, weight, and consequences wait for the next shot | A still-life insert |
+| 12 | 【Audio】 | Room tone + sound events with seconds + distance layers + ending | — (write on-location sound even when there is no sound) |
+| 13 | 【Positive locks】 | Failure prevention for this clip, 10–20 short sentences separated by `·` | — (see 6 and 7) |
 
 **Whether to write the aspect ratio**: write it into the shooting mode only when you can guarantee this line always matches the platform's output parameters (make it a project constant and change it together with the platform settings); if you cannot guarantee it, delete it—a wrong ratio is worse than none.
 
@@ -58,17 +65,19 @@ Insert as the shot needs; if not needed, do not write:
 
 ## 4. Reference binding
 
-- Write `{{ref N}}` for every reference; images, videos, and audio **share one numbering scheme**, numbered consecutively in binding order, and each number is used only once. Numbering starts from `{{ref 1}}` in every clip and does not reuse the numbers of the film-wide asset table.
-- Summary line: `This segment has {N} references: {{ref 1}} is {visual role, object or place}, {{ref 2}} is {visual role, object or place}.`
+All `{{ref N}}` examples in this section are compiled preview only — write semantic `@{...}` in XML source.
+
+- Write `@{...}` references in `<prompt>` in intended binding order, and let the compiler number them. In the compiled preview, `{{ref N}}` images, videos, and audio share one numbering scheme, numbered consecutively in binding order, and each number is used only once. Numbering starts from `{{ref 1}}` in every clip and does not reuse the numbers of the film-wide asset table.
+- Summary line (compiled preview only — write semantic `@{...}` in XML source): `This segment has {N} references: {{ref 1}} is {visual role, object or place}, {{ref 2}} is {visual role, object or place}.`
 - Scope sentence (immediately after the summary line, written once): `Image and video references control only identity, geometry and appearance, not composition, cropping, camera height or angle.`
-- Identify a character reference by a stable visual role or appearance description (for example `the woman in the dark gray coat`), never by the character name: media models read bare names as drawable text or visual cues, so names appear only inside quoted spoken dialogue. On first appearance pair the character reference with one fixed visual anchor phrase for hair, outfit, and build, and reuse it verbatim across shots. In XML source a bare character reference compiles to the model marker plus visual description without the name; `#name` is for text prompts and quoted dialogue only.
-- Reference images do not carry size either; scale comes from 【Spatial geography】 and 【Optical lens】 ([scale rules](../shotDesign.md#8-scale)).
-- Per-image responsibility, one to three sentences, stating what it owns and does not own:
+- Identify each reference by a stable visual role or appearance description (for example `the woman in the dark gray coat`), never by a character name outside quoted dialogue; follow `references/methods/promptWriting.md` and `protocol/mentions` for identity wording and visual anchors.
+- Reference images do not carry size; scale comes from 【Spatial geography】 and 【Optical lens】 (`references/methods/shotDesign.md` section 8, scale).
+- Per-image responsibility (compiled preview only — write semantic `@{...}` in XML source), one to three sentences, stating what it owns and does not own:
   - Image: `{{ref N}} — {visual role or object} reference: provides only {face / building and material / object structure}; {camera position and action} come from the prompt.`
   - Video: `{{ref N}} — {visual role or object} reference: provides only {action rhythm / camera movement}; everything else comes from the prompt.`
   - Audio: `{{ref N}} — {audio type}: provides only {timbre / beat}; the picture action syncs to it, not the other way round.`
 - For video and audio references, state the usage: `copy` (reproduce as is) or `reference` (take only the characteristics); in a Chinese prompt use the standard Chinese terms for these two modes.
-- Priority: identity > space and action > optics and light > style. A location reference does not override this shot's camera position, and a style reference does not override identity and light.
+- Reference responsibilities and priority follow `references/methods/promptWriting.md`.
 
 ## 5. Shot markers, cut points and lens locks
 
@@ -78,7 +87,7 @@ Insert as the shot needs; if not needed, do not write:
 | Duration and cut points | Absolute seconds: `hard cut at 0.0 s / 3.5 s / 6.5 s` |
 | Cut types | Only six: hard cut, impact cut, match cut, insert cut, reverse cut, whip cut |
 | Closing statement | `Total duration about {S} s. Shot count {N}. Cut count {M}.` |
-| Writing quantities | Positions use frame percentages (`x36% / y64%`) or the rule of thirds; distances use metres; colour temperature uses K |
+| Writing quantities | Positions use frame percentages (`x36% / y64%`) or the rule of thirds; distances use meters; color temperature uses K |
 
 **Lens lock**: at the start of each shot write `Lens lock: about X° diagonal field of view` and at the end `Lens check: X° held, no drift`, with the same X in both places. A change of viewing angle happens only at a hard cut. **No push, pull, or zoom within a shot**: to go wider, only move the camera backwards while keeping the same focal length; a push or pull wanted in shot design is here turned into "hard cut + moving the camera position forward or back", or is split into two generations.
 
@@ -111,28 +120,23 @@ Within a sentence or two after a location reference, add: `The camera angle is n
 - Do not open the negative block by default; open it only when the same symptom repeats across three or more shots, place it at the very end of the prompt, separate phrases with `·`, and list only problems that actually occurred in this film.
 - Do not paste self-check prohibition lists, analyses, or defect logs into the body.
 
-## 8. Capacity (time-limited)
+## 8. Capacity
 
-The table gives starting values for writing and for calculating clip count; if the user or the platform UI gives different numbers, use the new ones.
+The table gives current values for writing and for calculating clip count; recheck the active model schema or Inspector UI when they differ.
 
-| Item | Starting value |
+| Item | Current value |
 |---|---|
 | Duration per generation | Seedance 2.0 about 4–15 whole seconds; Seedance 2.5 about 4–30 whole seconds |
-| Reference cap | As shown in the platform UI; reference video and audio each have their own duration limits |
-| Reference count and mode | 1 image uses image-to-video, 2 use first/last frame, 3 or more use reference-to-video; some platforms can treat 1–2 images as references rather than first/last frames |
-| Resolution | 480p / 720p / 1080p; start from the lowest tier per project preference |
-| Prompt character cap | As shown in the platform UI; when over, trim by block: delete physics detail and optional conditional blocks first; never delete the opening state, action timeline, lighting or positive locks |
+| Reference cap | As declared by the active model schema or Inspector UI; reference video and audio each have their own duration limits |
+| Reference roles | Role fields such as `first-frame`, `last-frame`, `reference-image`, `reference-video`, and `audio-reference` are declared by the active model schema or Inspector UI, together with any exclusive role groups; bind only roles the schema permits and do not infer video mode from image count |
+| Resolution | 480p / 720p / 1080p / 4k; start from the lowest tier per project preference |
+| Prompt character cap | As declared by the active model schema or Inspector UI; when over, trim by block: delete physics detail and optional conditional blocks first; never delete the opening state, action timeline, lighting or positive locks |
 | Aspect ratio | 16:9, 9:16, 1:1, 4:3, 3:4, 21:9, adaptive |
 | Audio | Generated in the same pass when the model supports it |
 
 ## 9. Multi-segment joining
 
-When the finished film exceeds the per-generation cap, cut it into segments: clip count = ⌈total duration ÷ per-generation cap⌉.
-
-- **By default, write** light direction, geometry, and opening state separately for each segment, aligning them through prompts rather than chaining.
-- Choose splice points at action pauses or cuts, not in the middle of movement.
-- **Tail frame = ordinary reference by default**: bind the previous segment's tail frame as an ordinary `reference-image` for scene layout, blocking, wardrobe, lighting and colour continuity, plus canonical portraits for identity; it is not the next clip's `first-frame` unless `long-video-chaining`'s per-clip decision tree qualifies it (continuous take, face inventory and frame quality all pass). For an uninterrupted same-camera continuation of any duration—including a short clip continued into another short clip—read [long-video-chaining](../../../../long-video-chaining/SKILL.md) on demand for the decision tree, schema-gated exceptions, clean handover frames, image-gen re-anchoring bridges, FL2V vs R2V physics, and `sequence` vs `first-frame` wiring; it also covers shots beyond 15 seconds and multi-segment long takes. Bind a `first-frame` only where the active Seedance mode and schema actually provide that role and the user approves; an ordinary reference is not a first-frame binding, does not lock frame 0 and does not guarantee an exact match.
-- Character portraits, asset boards, and scene sheets are references, not first frames. When a composed opening still is used directly as the first frame, image-to-video often outputs at the source image's ratio and does not guarantee 9:16 or 16:9. To fix the aspect ratio, first extend the canvas to the target ratio and then generate, or switch to first/last-frame mode and state the aspect ratio.
+For films longer than the per-generation cap, multi-segment joining, tail-frame and `first-frame` decisions, handover frames, and `sequence` wiring follow skill `long-video-chaining`. Bind `first-frame` or `last-frame` only where the active Seedance model schema or Inspector UI provides and permits that role.
 
 ## 10. What does not go into the body
 
@@ -149,7 +153,7 @@ If the project already has its own block names and count (for example a template
 
 ## 12. Skeleton example
 
-One clip from a vertical short drama: two shots, 10 seconds. The example demonstrates format only and is not a fixed template; square brackets are content to replace per project.
+One clip from a vertical short drama: two shots, 10 seconds. The example demonstrates format only and is not a fixed template; square brackets are content to replace per project. Compiled preview only — write semantic `@{...}` in XML source; the `{{ref N}}` markers below are what the compiler renders. The three references already carry the clip's palette and texture, so the optional 【Style】 block is omitted.
 
 ```text
 【Scene background】Late night at the base of the apartment block; the man in the dark coat hands an envelope to the woman in the light coat. This clip must deliver: the woman finds there is not enough money in the envelope.
@@ -166,8 +170,6 @@ One clip from a vertical short drama: two shots, 10 seconds. The example demonst
 【Opening state】Shot 1: The man is in the right third of the frame, torso facing the woman, right hand holding the envelope up at chest height; the woman is in the left third, both hands in her coat pockets, eyes on the envelope. Shot 2: the woman is slightly left of the center of the frame, both hands holding the opened envelope, looking down at the flap. All subjects are in position; no one else enters frame afterwards.
 
 【Optical lens】Shot 1: Lens lock: about 47° diagonal field of view, camera 4 meters from the two people, both in full body, natural human-eye perspective. Lens check: 47° held, no drift. Shot 2: Lens lock: about 29° diagonal field of view, camera 5 meters from the woman, chest-up, the streetlight in the background softened. Lens check: 29° held, no drift.
-
-【Style】Color ratio for this clip: 60% warm orange sodium light, 30% deep blue night, 10% the white of the envelope.
 
 【Camera movement】Shot 1: camera stays in place, with a slight handheld tremor in the image. Shot 2: camera fixed.
 
@@ -189,27 +191,16 @@ Shot 2 — (5.0–10.0 s) Camera position and composition locked. 5.5 s the woma
 Total duration about 10 s. Shot count 2. Cut count 1.
 ```
 
-## 13. Pre-handover self-check
+## 13. Pre-handoff self-check
 
-Check item by item before handing over each prompt. Report the results in the reply, one item per line, with the basis for each (for example "reference numbering: 1–3 consecutive in this clip, summary line consistent with the body"); write "not checked" when unsure, do not write a vague "all passed", and do not merge it into one paragraph; do not paste it into the prompt body. Write one "opening | first beat" line per shot, for example:
+Check item by item before handing off each prompt. Report the results in the reply, one item per line, with the basis for each (for example "reference numbering: 1–3 consecutive in this clip, summary line consistent with the body"); write "unchecked" when unsure, never write a vague "all passed", never merge items into one paragraph, and never paste the self-check into the prompt body. General delivery and source-versus-compiled checks belong to skill `video-prompting`; continuity, dialogue timing, scale, and generated-media reviews belong to `continuity`, `references/methods/sound.md`, `references/methods/shotDesign.md`, and `visual-review`.
 
-```
-Shot 1 | Opening: he sits astride the bike, face toward frame left, phone against his right ear | First beat 0.6 s: the phone comes down from his ear
-Shot 2 | Opening: the phone already rests on his left thigh | First beat 4.5 s: he looks up toward frame right (the phone no longer moves)
-```
-
-- [ ] The complete prompt text is saved: in the generation node XML under `canvases/<canvas>/nodes/`, or in a working-draft file in the project directory; not only in the conversation
-- [ ] When one file holds several clips, each is a complete text that can be used on its own: do not write "same as the previous clip", "same responsibilities", or "same place as the previous clip"
-- [ ] There is no 【Style】 block and the body does not restate the style (the reference images already carry it); add a 【Style】 block only when this clip has no reference images at all, and its text must match the Library style entity's approved description (read the entity this turn before comparing)
-- [ ] The body has no negative main clauses; the negative block opens only when the same symptom repeats across three or more shots
-- [ ] Write one "opening | first beat" comparison line per shot: the opening is the state before the action starts, and the first beat is the first change starting from that state; an action already completed in the opening (the phone already resting on the leg) is not performed again in the timeline
-- [ ] Dialogue matches the script character for character, covering exactly the dialogue this clip should cover, no more and no less; do not add dialogue that is not in the script
-- [ ] The time window for each line is enough to say it: characters ÷ seconds in the window is no more than 5 (35 characters need at least 7 seconds); calculate it line by line and write it into the self-check, and when over, split the line, split the shot, or lengthen it
-- [ ] Frame positions (left, right, centre) and facings (which way the face, torso, or vehicle front points) written in the positive locks, dialogue lines, and action timeline agree with each other; a state written as "always" in the locks does not change in the timeline; after "no one else enters frame afterwards" no person or vehicle enters; an action in the timeline (standing up, taking the phone down) has a source in the opening state or the previous beat
-- [ ] Perform only the action within this clip's storyboard range: what the previous clip already finished is not done again, and the next clip's action is not brought forward
-- [ ] Check once by which side the camera is on: a person facing away from the camera has no visible face, so do not write light or expression on their face; people and animals present in the previous clip are either in frame here or their whereabouts are stated; the same object cannot be both "not touched" and pressed or pushed; one hand holds one thing at a time
+- [ ] The 13 blocks appear in fixed order with `【】` labels in one language matching the project content language; required blocks are present and every omitted optional block leaves no empty heading
+- [ ] The prompt body, labels, and fixed sentences use one content language (default Chinese); dialogue, lyrics, and on-screen text keep their original language and text
+- [ ] No `【Style】` block restates the global art style when references carry it; a `【Style】` block, if present, contains only clip-local palette and texture (color ratio, surface texture). When the clip has no reference images at all, the style text matches the Library style entity's approved description (read the entity this turn before comparing)
+- [ ] The body has no negative main clauses; the negative block opens only when the same symptom repeats across three or more shots, at the very end of the prompt
 - [ ] 【Opening state】 has one paragraph per shot, and the number of paragraphs equals the number of shots in the action timeline
-- [ ] Only one person speaks in a shot; for a two-person conversation, split the shots, or write the dialogue cues in order and state that the silent person's lips are closed
-- [ ] Reference numbering in this clip runs consecutively from 1 with no gaps, and the numbering in the summary line, responsibility sentences, and body agrees; a reference whose image does not exist yet is written in the summary line as "`{{ref N}}` to be supplied: {visual role or object}" and is not treated as already bound
-- [ ] The shot seconds add up to this clip's duration; the duration is a whole number of seconds and falls within the chosen model's per-generation range
-- [ ] Every shot in this clip that shows a person together with a location or prop reference states shot size, the person's share of frame height, and a same-depth size comparison with a fixed object (shotDesign scale rules)
+- [ ] XML source uses semantic `@{...}` only and no hand-written `{{ref N}}`; compiled reference numbering runs consecutively from 1 with no gaps, and the numbering in the summary line, responsibility sentences, and body agrees; a reference whose image does not exist yet is written in the summary line as "`{{ref N}}` to be supplied: {visual role or object}" and is not treated as already bound
+- [ ] 【Shooting mode】 and the closing statement agree with the action timeline on shot count, cut count, and total duration; the shot seconds add up to this clip's duration; the duration is a whole number of seconds within the chosen Seedance range (about 4–15 s for 2.0, 4–30 s for 2.5; recheck the active model schema or Inspector UI)
+- [ ] Reference roles and count match the active model schema or Inspector UI; only roles the schema permits are bound and no exclusive role group is mixed
+- [ ] Per-image responsibility sentences state what each reference owns and does not own; the scope sentence and summary line are present exactly as required

@@ -5,7 +5,7 @@ Build reusable packaging assets: opening, logo animation, end card, transitions 
 ## Applies / does not apply
 
 - Applies: a fixed opening and closing for a brand, column, account or series.
-- Does not apply: one-off event opening → `../documentariesAndEvents/eventOpening.md`; trailer → `trailer.md`; overall film style (decided at step two of the process); motion poster → `animatedPoster.md`.
+- Does not apply: one-off event opening → `references/sop/documentariesAndEvents/eventOpening.md`; trailer → `references/sop/musicAndMotion/trailer.md`; overall film style (locked before this SOP); motion poster → `references/sop/musicAndMotion/animatedPoster.md`.
 
 ## Must ask before starting
 
@@ -14,23 +14,23 @@ Build reusable packaging assets: opening, logo animation, end card, transitions 
 3. Is a sonic logo needed, and how long? — decides audio.
 4. Who can use it and how; is a usage guide needed? — decides template and delivery package.
 
-If there is no answer, use a 4-second opening, three end-card tiers, horizontal/vertical/square ratios and a sonic logo of at most 3 seconds. If the creative direction cannot be drawn out, offer two versions to choose from. State that defaults can be overridden.
+Conservative defaults if unanswered: a 4-second opening, three end-card tiers, horizontal/vertical/square ratios, and a sonic logo of at most 3 seconds. State they can be overridden. If the creative direction cannot be drawn out, offer two versions to choose from.
 
 ## What makes it work
 
 - Opening beats: Trigger → Establish → Hold → Close. One action or sound grabs attention without showing the logo first; graphics unfold from the center bringing in brand colors and fonts; the complete logo holds long enough to read; the close leaves a tail for dissolving into the main content, never a hard cut to black.
 - Opening duration is about 4 seconds for regular use, up to 8 seconds for brand films; longer gets skipped.
-- End card beats: Appear → Hold → Dissolve, with three duration tiers: short (about 1.5 seconds, for social material under 30 seconds), standard (about 3 seconds), cinematic (about 5 seconds, for brand films, narrative content and documentaries). The 1.5-second tier is shorter than common video-model minimum clips; check the current model schema and, below its minimum, build it with motion graphics and vector compositing only. Make all three tiers at once so later films do not need a rebuild.
-- Hard constraints: animation starts from the center; the sonic logo lands on the same frame as the image; a brand-specific transition is used once per film, not stacked; logo and text stay inside generous safe margins clear of bottom info bars and platform UI; each ratio is re-laid out rather than cropped, because cropping cuts the logo or text.
+- End card beats: Appear → Hold → Dissolve, with three duration tiers: short (about 1.5 seconds, for social material under 30 seconds), standard (about 3 seconds), cinematic (about 5 seconds, for brand films, narrative content and documentaries). The 1.5-second tier is shorter than common video-model minimum clips; check the active model schema or Inspector UI, and below its minimum build it with motion graphics and vector compositing only. Make all three tiers at once so later films do not need a rebuild.
+- Hard constraints: animation starts from the center; the sonic logo lands on the same frame as the image; a brand-specific transition is used once per film, not stacked; logo and text stay inside generous safe margins clear of bottom info bars and platform UI.
 - The end card dissolves into the main content without a hard edge.
-- Shared writing, reference-sheet, lighting, prompt and sound rules follow [script and voice-over](../../methods/scriptsAndNarration.md), [asset design](../../methods/assetDesign.md), [light and color](../../methods/lightingAndColor.md), [prompt writing](../../methods/promptWriting.md) and [sound](../../methods/sound.md).
+- Put the corner badge in the upper right, clear of bottom subtitles and platform interface areas so it does not fight the main text. Keep the sonic logo on a separate audio track, synced to the frame, so main music does not cover it and the sting lands with the image; let main music enter after the opening ends.
+- Methods: [script and voice-over](references/methods/scriptsAndNarration.md), [asset design](references/methods/assetDesign.md), [light and color](references/methods/lightingAndColor.md), [prompt writing](references/methods/promptWriting.md), [sound](references/methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 
 - The opening relies on motion graphics, not generation. Generation only makes reusable material backgrounds (metal, paper, glass) and background atmosphere without text or logo because a model-drawn logo is always wrong; the final logo and lettering are vector composited in post.
-- Short end-card tiers do not use generation because they fall below model minimums. Write material clips with only style, lighting and the physical behavior of the material; write brand colors as proportions and keep the clip description constant across films so one brand does not drift between assets.
-- Lock the logo aspect ratio: never stretch, recolor or add shadows to it, because a distorted or recolored logo breaks the brand. Put the corner badge in the upper right, clear of bottom subtitles and platform interface areas so it does not fight the main text.
-- Keep the sonic logo on a separate audio track, synced to the frame, so main music does not cover it and the sting lands with the image; let main music enter after the opening ends. The transparent-background version must have no dirty edges on any background color or it shows a halo when composited.
+- Short end-card tiers do not use generation when they fall below the generation model's minimum; check the active model schema or Inspector UI. Write material clips with only style, lighting and the physical behavior of the material; write brand colors as proportions and keep the clip description constant across films so one brand does not drift between assets.
+- Pitfalls: a model-drawn logo is always wrong → composite the final logo and lettering as vector in post; short tiers below model minimums → check the active model schema or Inspector UI and build below the minimum with motion graphics and vector compositing only; stretching, recoloring, or adding shadows distorts the brand → lock the logo aspect ratio; dirty transparent edges show a halo on some background color → verify clean edges and keep the sonic logo on its own synced track.
 
 ## Assets and reference sheets
 

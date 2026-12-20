@@ -5,7 +5,7 @@ Use someone else's work to make your own argument. The premise is added value: w
 ## Applies / does not apply
 
 - Applies: reviews, thematic analysis, character analysis, technique breakdowns, and comparative readings of films, series, documentaries, and variety shows; requires a clear viewpoint and argumentation.
-- Does not apply: pure editing mashups or famous-scene compilations → `../gamingAndAnime/fanEdit.md`; explaining a knowledge principle → `scienceExplainer.md`; original stories → `../shortDrama/portraitDrama.md`.
+- Does not apply: pure editing mashups or famous-scene compilations → `references/sop/gamingAndAnime/fanEdit.md`; explaining a knowledge principle → `references/sop/educationalVideos/scienceExplainer.md`; original stories → `references/sop/shortDrama/portraitDrama.md`.
 - Precondition: there must be an independent viewpoint (you can write "I think this film is about X"); do not turn the whole piece into a chronological plot recap.
 
 ## Must ask before starting
@@ -22,7 +22,7 @@ Conservative defaults if unanswered: break down one scene, A-tier material (stil
 - Duration 1–10 minutes. Analysis must outweigh recap in time; keep only causal nodes of the plot (who wants what, what blocks them, what results), never scene by scene. Original footage is only for examples and argumentation, not continuous plot recap—the audience should still want to watch the original.
 - Structure (3-minute baseline; longer versions add analysis layers, not plot layers): Judgment hook → Positioning → Plot skeleton → Analysis one → Analysis two → Counterargument and limits → Conclusion. Give the viewpoint first as an arguable judgment or rhetorical question; Positioning gives title, year, key creator, and one line on why talk about it now (attribution within the first 3 seconds or at the end); Analysis one gives argument + evidence (one scene, one shot, one line) + your explanation; Analysis two builds on the first rather than sitting beside it; counterargument acknowledges another reasonable view and explains why you disagree; Conclusion returns to the opening judgment with "worth watching / not worth watching" and one reason plus who should watch it.
 - Every argument needs concrete evidence—delete arguments without evidence and delete evaluative adjectives like "brilliant" or "stunning". Run a substitutability self-test: if all original footage is removed, the piece still holds, and someone who has not seen the original still wants to watch it afterward.
-- Shared writing, reference-sheet, performance and sound rules follow [script and voice-over](../../methods/scriptsAndNarration.md), [asset design](../../methods/assetDesign.md), [performance and action](../../methods/actingAndMovement.md) and [sound](../../methods/sound.md).
+- Methods: [script and voice-over](references/methods/scriptsAndNarration.md), [asset design](references/methods/assetDesign.md), [performance and action](references/methods/actingAndMovement.md), [sound](references/methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 

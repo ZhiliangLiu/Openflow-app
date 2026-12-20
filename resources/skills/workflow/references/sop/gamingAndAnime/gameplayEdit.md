@@ -5,7 +5,7 @@ Edit the result, not the process. The audience gives you only 1–2 seconds; whe
 ## Applies / does not apply
 
 - Applies: screen recordings, livestream replays, console or phone captures, edited into 15 seconds to 8 minutes: highlight reels, commentary clips, challenge stunts, walkthrough progress, memorable-moment recaps.
-- Does not apply: official promotion → `gamePromo.md`; only one character → `characterShort.md`; re-editing someone else's work → `fanEdit.md`; explaining mechanics or control principles → `../educationalVideos/skillTutorial.md`; official tournament highlights → `../sportsAndEvents/eventHighlights.md`; pure re-uploads of someone else's gameplay → do not make.
+- Does not apply: official promotion → `references/sop/gamingAndAnime/gamePromo.md`; only one character → `references/sop/gamingAndAnime/characterShort.md`; re-editing someone else's work → `references/sop/gamingAndAnime/fanEdit.md`; explaining mechanics or control principles → `references/sop/educationalVideos/skillTutorial.md`; official tournament highlights → `references/sop/sportsAndEvents/eventHighlights.md`; pure re-uploads of someone else's gameplay → do not make.
 - The main line is editing; generation only fills the cover and a few transitions. If the user wants pure editing with no generation at all, state that boundary and limit the work accordingly.
 
 ## Must ask before starting
@@ -22,9 +22,9 @@ Conservative defaults if unanswered: vertical 30 seconds, highlight-oriented, wi
 - Duration: vertical 15–30 seconds; horizontal highlight 30–60 seconds; full gameplay 3–8 minutes; keep only one thing per film. A single clip is 3–5 seconds, with the peak shot allowed up to 6 seconds, starting from the moment before the climax—cut the entire buildup. Opening starts from the result within 1–2 seconds; no walking, loading bars, or opening the inventory.
 - Structure (30-second vertical highlight): Result → Situation → Process → Peak → Loop. Result is the most intense frame first—one shot, one comeback, one big mistake; Situation is one subtitle stating the conditions (1 vs 4, low health, only 30 seconds left); Process is three progressive actions, one piece of information per action; Peak uses slow motion + original sound, music giving way, no decorative text; Loop gives the result and connects the last frame to the first so people rewatch.
 - Horizontal highlights convert at the same proportions. Full gameplay (5-minute baseline): opening tells what to watch in this match → complete round in order of occurrence without skipping key causality → review and easter eggs.
-- Vertical recomposes horizontal footage, keeping key information (crosshair, health bar, scoreboard) in the central 60%—no black bars. Subtitles are short lines, white text with a black outline; with sound off, subtitles are the second audio track.
+- Keep key information (crosshair, health bar, scoreboard) in the central 60%—no black bars. Subtitles are short lines, white text with a black outline; with sound off, subtitles are the second audio track.
 - Three hard constraints: one clip carries only one piece of information; commentary must not read the image (do not say "I hit him", say "he's down to a sliver of health and still dares to fight back"); original sound is evidence and music must not drown out gunshots, hit sounds, or teammates' callouts.
-- Shared writing and sound rules follow [script and voice-over](../../methods/scriptsAndNarration.md) and [sound](../../methods/sound.md).
+- Methods: [script and voice-over](references/methods/scriptsAndNarration.md), [sound](references/methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 

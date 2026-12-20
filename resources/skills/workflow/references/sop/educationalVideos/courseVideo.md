@@ -5,7 +5,7 @@ Deliver a structure that can actually be completed: chapter → lesson → knowl
 ## Applies / does not apply
 
 - Applies: systematic courses with lesson planning, MOOCs, corporate training, paid courses, and knowledge transfer needing assignments and quizzes; 5–15 minutes per lesson.
-- Does not apply: a single video explaining one principle → `scienceExplainer.md`; a single video teaching one operation → `skillTutorial.md`; recutting an already-finished livestream → `lectureClips.md`; admissions promotion → `../promotionalVideos/recruitmentPromo.md`.
+- Does not apply: a single video explaining one principle → `references/sop/educationalVideos/scienceExplainer.md`; a single video teaching one operation → `references/sop/educationalVideos/skillTutorial.md`; recutting an already-finished livestream → `references/sop/educationalVideos/lectureClips.md`; admissions promotion → `references/sop/promotionalVideos/recruitmentPromo.md`.
 - Premise: first have one sentence of "what you can do after learning". Without it, chapters get arranged by the textbook table of contents and learners fall behind.
 
 ## Must ask before starting
@@ -24,7 +24,7 @@ Conservative defaults if unanswered: 8 minutes per lesson, instructor + slides, 
 - Chapter level: the first lesson of each chapter is a "map" (what this chapter solves, how many lessons), and the last lesson is recap + chapter test. When there are fewer than three knowledge points, give each its full weight and put the freed time into the demo. Keep course length practical—beyond roughly 15 weeks or 1–2 hours a week, split into separate courses.
 - Three hard constraints: 2–3 knowledge points per lesson; checkpoint interval ≤ 6 minutes; the same slide template, instructor image, and terminology throughout the course. Build a glossary, one term throughout; subtitles are a separate file (not burned in), one line per screen.
 - Watch two lessons in a row at acceptance to check connection and fatigue; charts and citations state their sources.
-- Shared writing, reference-sheet, shot and sound rules follow [script and voice-over](../../methods/scriptsAndNarration.md), [asset design](../../methods/assetDesign.md), [shot design](../../methods/shotDesign.md) and [sound](../../methods/sound.md).
+- Methods: [script and voice-over](references/methods/scriptsAndNarration.md), [asset design](references/methods/assetDesign.md), [shot design](references/methods/shotDesign.md), [sound](references/methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 

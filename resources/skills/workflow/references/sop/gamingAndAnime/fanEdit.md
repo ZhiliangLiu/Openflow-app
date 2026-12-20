@@ -5,7 +5,7 @@ Use someone else's images to say your own thing. There is only one thesis, and t
 ## Applies / does not apply
 
 - Applies: re-editing existing works (game PVs, CG, gameplay, animation, film and TV, official material): beat-synced edits, thematic and character-focused mashups, plot reconstruction, stunts, AMVs; vertical 15–90 seconds, horizontal 1–3 minutes.
-- Does not apply: official material → `gamePromo.md`; your own gameplay → `gameplayEdit.md`; original characters as the main subject → `characterShort.md`; explaining a work clearly → `../educationalVideos/filmCommentary.md`; pure re-uploads or full-length clips → do not make.
+- Does not apply: official material → `references/sop/gamingAndAnime/gamePromo.md`; your own gameplay → `references/sop/gamingAndAnime/gameplayEdit.md`; original characters as the main subject → `references/sop/gamingAndAnime/characterShort.md`; explaining a work clearly → `references/sop/educationalVideos/filmCommentary.md`; pure re-uploads or full-length clips → do not make.
 - The main line is editing; generation only fills transitions, illustrative parts, and personal expression.
 
 ## Must ask before starting
@@ -23,14 +23,14 @@ Conservative defaults if unanswered: vertical 60 seconds. State they can be over
 - Duration: vertical 15–90 seconds; horizontal 1–3 minutes; one thesis per film. Single source segments are mostly brief—roughly a few seconds, with 4–6 seconds for emotional passages and nothing long. Quoted material stays under about two thirds of the film; do not play key plot, endings, or reversals in full—preserve suspense so people want to watch the original.
 - Structure (60-second vertical beat-synced mashup; horizontal proportions convert the same way): Hook → Establish the rule → Build → Burst → Resolution. Hook is the most intense frame + a short theme line, giving emotion before information; Establish the rule uses one subtitle to tell the audience what this is about, with no drift afterward; Build cuts on strong beats and pushes on weak beats, rotating material and layering emotion; Burst is the chorus or climax and gets the longest emotional passage; Resolution returns to the opening to form a loop or ends on a rhetorical question.
 - Three hard constraints: one thesis per film; cut points land on strong beats and the middle builds progressively; never play key plot, endings, or the biggest highlight in full—the goal is for viewers to "want to watch the original" after finishing. Vary rhythm: densify the middle, hold a long shot in the chorus, leave space at the end.
-- Pitfalls: pile of material with no theme because images were picked before deciding what to say—write the thesis first and select by it; one rhythm throughout—do not cut only on every beat; looks like an official trailer because official tone and packaging were copied—add a personal expressive viewpoint and replace official text cards; viewers do not go watch the original because all highlights were shown—cut until they want to.
-- Shared writing, prompt and sound rules follow [script and voice-over](../../methods/scriptsAndNarration.md), [prompt writing](../../methods/promptWriting.md) and [sound](../../methods/sound.md).
+- No asset sheets are made; sort material into buckets by character and emotion, and keep a material library named by source, character, and emotion with source and duration recorded for each segment. Note the music tempo and section beats, plus accents/transition sounds.
+- Subtitle template keeps lines short and readable. Rough arrangement → beat sync → speed changes → transitions; replace weak shots directly instead of forcing them in. Music leads; sound effects punctuate the theme.
+- Methods: [script and voice-over](references/methods/scriptsAndNarration.md), [prompt writing](references/methods/promptWriting.md), [sound](references/methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 
-- No asset sheets are made; sort material into buckets by character and emotion, and keep a material library named by source, character, and emotion with source and duration recorded for each segment. Note the music tempo and section beats, plus accents/transition sounds.
 - When generated pick-up shots are used for transitions or illustration, align them with the original's colour tone and rhythm so they do not break the source look; write prompts only for these added transitions and illustrative shots, with a beat map against the tempo marking each segment's duration. Original quoted footage is used as-is; never pass a generated clip off as original footage.
-- Subtitle template keeps lines short and readable. Rough arrangement → beat sync → speed changes → transitions; replace weak shots directly instead of forcing them in. Music leads; sound effects punctuate the theme.
+- Pitfalls: pile of material with no theme because images were picked before deciding what to say—write the thesis first and select by it; one rhythm throughout—do not cut only on every beat; looks like an official trailer because official tone and packaging were copied—add a personal expressive viewpoint and replace official text cards; viewers do not go watch the original because all highlights were shown—cut until they want to.
 
 ## Assets and reference sheets
 

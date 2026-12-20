@@ -5,7 +5,7 @@ Re-cut a class that has already been taught into things that can be watched inde
 ## Applies / does not apply
 
 - Applies: secondary editing of livestream replays, screen-recorded classes, internal training recordings, talks, and open classes; the same material must produce both a "complete chapter version" and several clips.
-- Does not apply: a class that has not happened yet → `courseVideo.md` / `skillTutorial.md`; live sales with co-hosts → `../ecommerceAds/livestreamClips.md`; interviews and roundtables → `interviewPodcast.md`.
+- Does not apply: a class that has not happened yet → `references/sop/educationalVideos/courseVideo.md` / `references/sop/educationalVideos/skillTutorial.md`; live sales with co-hosts → `references/sop/ecommerceAds/livestreamClips.md`; interviews and roundtables → `references/sop/educationalVideos/interviewPodcast.md`.
 - The mainline is editing, and generation only fills in diagrams and demonstration animations; if the user wants pure editing with no generation, state that boundary and limit the work accordingly.
 
 ## Must ask before starting
@@ -23,7 +23,7 @@ Conservative defaults if unanswered: one chaptered replay + six clips, cut at sl
 - Clip structure (60-second baseline): Hook → Lead-in → Argument → Landing. Hook leads with the conclusion; Lead-in reuses one fixed short lead-in for the whole batch ("which chapter, what it covers"); Argument gives one reason + one demo or piece of data; Landing gives one actionable sentence or "full version on the homepage". Other types stretch the argument segment by duration while hook and landing keep their roles.
 - Clip types: quotable viewpoint 30–90 seconds; Q&A 2–5 minutes; case 5–10 minutes; operation demo 3–8 minutes. Each clip must fall into one type. Titles are questions or conclusions, never "shocking" or "must watch".
 - Hard constraints: the knife follows page turns, not speech pauses (cut 2–3 seconds before the transition point), so someone is speaking in the first second; never cut mid-sentence; leave 2–3 seconds of buffer before and after each clip; give only one sentence of context at the start of each segment; one batch of clips uses the same lead-in and the same set of parameters. Hard subtitles one line per screen with terms and proper nouns checked; vertical clips get their font size re-decided.
-- Shared writing, reference-sheet, lighting and sound rules follow [script and voice-over](../../methods/scriptsAndNarration.md), [asset design](../../methods/assetDesign.md), [light and color](../../methods/lightingAndColor.md) and [sound](../../methods/sound.md).
+- Methods: [script and voice-over](references/methods/scriptsAndNarration.md), [asset design](references/methods/assetDesign.md), [sound](references/methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 
