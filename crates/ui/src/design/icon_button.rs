@@ -355,7 +355,7 @@ impl RenderOnce for IconButton {
             })
             .accessibility_label(self.label.clone())
             .selected(self.selected)
-            .when(self.selected, |button| {
+            .when(self.selected && !self.disabled, |button| {
                 button
                     .bg(theme.colors.state.selected)
                     .text_color(theme.colors.accent.text)
@@ -373,6 +373,7 @@ impl RenderOnce for IconButton {
             cx,
         );
         button = pressed_button;
+        button = button.when(self.disabled, |button| button.shadow_none());
         let confirmation = self.confirming.as_ref().map(|_| {
             window.use_keyed_state((self.id.clone(), "confirming"), cx, |_, _| None::<Task<()>>)
         });
