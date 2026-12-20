@@ -2632,7 +2632,7 @@ impl Composer {
                         .items_center()
                         .gap(gap)
                         .child(
-                            div()
+                            h_flex()
                                 .flex_1()
                                 .min_w_0()
                                 .when_some(context_usage, |slot, usage| slot.child(usage)),
@@ -4872,29 +4872,46 @@ mod tests {
         });
         settle(window);
         let idle_frame = bounds_of(window, "agent-composer-frame");
+        let idle_model = bounds_of(window, "agent-composer-model-slot");
         let idle_usage = bounds_of(window, "agent-context-usage");
         let idle_ring = bounds_of(window, "agent-composer-context");
         let idle_percent = bounds_of(window, "agent-composer-context-percent");
         let idle_action = bounds_of(window, "agent-composer-action-slot");
+        let (border, frame_padding) = window.update(|_, cx| {
+            let style = &cx.global::<AppTheme>().style;
+            (style.border.width, style.space.field_detail_gap)
+        });
+        let leading_inset = idle_frame.left() + border + frame_padding;
+        assert!((idle_model.left() - leading_inset).abs() <= px(1.));
+        assert!((idle_usage.left() - leading_inset).abs() <= px(1.));
+        assert!((idle_usage.left() - idle_model.left()).abs() <= px(1.));
         assert!(idle_percent.size.width > Pixels::ZERO);
         assert!(idle_percent.left() >= idle_ring.right());
         assert!(idle_percent.right() <= idle_usage.right());
         assert!(idle_action.left() >= idle_usage.right());
         assert!(idle_action.right() <= idle_frame.right());
+        assert!(
+            idle_usage.right() < idle_action.left(),
+            "the compact usage hit area does not span the empty row"
+        );
 
         composer.update_in(window, |composer, _window, cx| composer.set_running(true, cx));
         settle(window);
         let busy_frame = bounds_of(window, "agent-composer-frame");
         let busy_usage = bounds_of(window, "agent-context-usage");
+        let busy_ring = bounds_of(window, "agent-composer-context");
         let busy_percent = bounds_of(window, "agent-composer-context-percent");
         let busy_action = bounds_of(window, "agent-composer-action-slot");
-        let (border, frame_padding) = window.update(|_, cx| {
-            let style = &cx.global::<AppTheme>().style;
-            (style.border.width, style.space.field_detail_gap)
-        });
         assert!(busy_percent.size.width > Pixels::ZERO);
         assert!(busy_percent.right() <= busy_usage.right());
         assert!(busy_action.left() >= busy_usage.right());
+        assert!(
+            (busy_usage.left() - idle_usage.left()).abs() <= px(1.)
+                && (busy_ring.left() - idle_ring.left()).abs() <= px(1.)
+                && (busy_percent.left() - idle_percent.left()).abs() <= px(1.),
+            "busy actions keep the compact usage indicator at the leading inset"
+        );
+        assert_eq!(busy_usage.size.width, idle_usage.size.width);
         assert!(
             (busy_frame.right() - border - frame_padding - busy_action.right()).abs() <= px(1.),
             "busy actions keep their full width before the percentage is dropped"
@@ -4903,6 +4920,28 @@ mod tests {
             busy_frame.size.height, idle_frame.size.height,
             "showing the usage percentage adds no height"
         );
+
+        composer.update_in(window, |composer, _window, cx| composer.set_stopping(true, cx));
+        settle(window);
+        let stopping_frame = bounds_of(window, "agent-composer-frame");
+        let stopping_usage = bounds_of(window, "agent-context-usage");
+        let stopping_ring = bounds_of(window, "agent-composer-context");
+        let stopping_percent = bounds_of(window, "agent-composer-context-percent");
+        let stopping_action = bounds_of(window, "agent-composer-action-slot");
+        assert!(
+            (stopping_usage.left() - idle_usage.left()).abs() <= px(1.)
+                && (stopping_ring.left() - idle_ring.left()).abs() <= px(1.)
+                && (stopping_percent.left() - idle_percent.left()).abs() <= px(1.),
+            "stopping actions keep the compact usage indicator at the leading inset"
+        );
+        assert_eq!(stopping_usage.size.width, idle_usage.size.width);
+        assert!(stopping_action.left() >= stopping_usage.right());
+        assert!(
+            (stopping_frame.right() - border - frame_padding - stopping_action.right()).abs()
+                <= px(1.),
+            "stopping actions stay anchored at the trailing edge"
+        );
+        assert_eq!(stopping_frame.size.height, idle_frame.size.height);
     }
 
     #[gpui_kit::test]
