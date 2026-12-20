@@ -12,10 +12,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, ClickEvent, ClipboardItem, CursorStyle, Element,
     ElementId, FocusHandle, Font, FontStyle, FontWeight, GlobalElementId, Hitbox, HitboxBehavior,
-    Hsla, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, SharedString,
-    StrikethroughStyle, Style, Styled as _, TextAlign, TextRun, UnderlineStyle, Window,
-    WrappedLine, div, fill, font, point, px, size,
+    Hsla, IndentAdjustment, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
+    LineFragment, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
+    Pixels, Point, SharedString, StrikethroughStyle, Style, Styled as _, TextAlign, TextRun,
+    UnderlineStyle, Window, WrappedLine, div, fill, font, point, px, size,
 };
 use project_model::{SemanticSnapshot, SymbolScope};
 use rust_i18n::t;
@@ -2277,6 +2277,710 @@ fn plain_spans_text(
     text
 }
 
+const INLINE_FLOW_CHIP_LEN: usize = 1;
+const INLINE_FLOW_WRAP_ATTEMPTS: usize = 12;
+
+enum InlineFlowItem {
+    Text {
+        text: SharedString,
+        runs: Vec<TextRun>,
+    },
+    Chip {
+        chip_ix: usize,
+    },
+}
+
+enum InlineFlowMeasureItem {
+    Text {
+        text: SharedString,
+        runs: Vec<TextRun>,
+    },
+    Chip {
+        chip_ix: usize,
+        width: Pixels,
+        height: Pixels,
+        leading_margin: Pixels,
+        trailing_margin: Pixels,
+    },
+}
+
+struct InlineFlowChip {
+    element: AnyElement,
+    leading_margin: Pixels,
+    trailing_margin: Pixels,
+    selection_key: SharedString,
+    source: SharedString,
+    measured_width: Pixels,
+    measured_height: Pixels,
+}
+
+struct InlineFlowLayout {
+    lines: Vec<InlineFlowLine>,
+    width: Pixels,
+    height: Pixels,
+}
+
+struct InlineFlowLine {
+    fragments: Vec<InlineFlowFragment>,
+    width: Pixels,
+    newline_after: bool,
+}
+
+enum InlineFlowFragment {
+    Text {
+        item_ix: usize,
+        byte_start: usize,
+        x: Pixels,
+        width: Pixels,
+        text: SharedString,
+        lines: Arc<Vec<WrappedLine>>,
+    },
+    Chip {
+        chip_ix: usize,
+        x: Pixels,
+        width: Pixels,
+        height: Pixels,
+        leading_margin: Pixels,
+    },
+}
+
+struct InlineFlowLayoutInput<'a> {
+    items: &'a [InlineFlowMeasureItem],
+    wrap_width: Pixels,
+    wrap_font: &'a Font,
+    font_size: Pixels,
+    line_height: Pixels,
+}
+
+struct InlineFlowTextFragment {
+    segment_key: SharedString,
+    bounds: Bounds<Pixels>,
+    lines: Arc<Vec<WrappedLine>>,
+    hitbox: Option<Hitbox>,
+}
+
+struct InlineFlowPrepaintState {
+    layout_ready: bool,
+    text_fragments: Vec<InlineFlowTextFragment>,
+}
+
+struct InlineFlowLayoutState {
+    layout: Rc<RefCell<Option<Arc<InlineFlowLayout>>>>,
+    line_height: Pixels,
+}
+
+struct InlineReferenceFlow {
+    id: ElementId,
+    align: TextAlign,
+    line_height: Pixels,
+    font_size: Pixels,
+    wrap_font: Font,
+    items: Vec<InlineFlowItem>,
+    chips: Vec<InlineFlowChip>,
+    selection: Option<ChatTextSelectionHandle>,
+    block: SharedString,
+}
+
+fn inline_flow_item_len(item: &InlineFlowMeasureItem) -> usize {
+    match item {
+        InlineFlowMeasureItem::Text { text, .. } => text.len(),
+        InlineFlowMeasureItem::Chip { .. } => INLINE_FLOW_CHIP_LEN,
+    }
+}
+
+fn inline_flow_chip_width(
+    width: Pixels,
+    leading_margin: Pixels,
+    trailing_margin: Pixels,
+    wrap_width: Pixels,
+) -> Pixels {
+    let available = (wrap_width - leading_margin - trailing_margin).max(Pixels::ZERO);
+    width.min(available)
+}
+
+fn slice_text_runs(runs: &[TextRun], start: usize, end: usize) -> Vec<TextRun> {
+    let mut sliced = Vec::new();
+    let mut cursor = 0usize;
+    for run in runs {
+        let run_end = cursor.saturating_add(run.len);
+        let overlap_start = start.max(cursor);
+        let overlap_end = end.min(run_end);
+        if overlap_end > overlap_start {
+            let mut overlap = run.clone();
+            overlap.len = overlap_end - overlap_start;
+            sliced.push(overlap);
+        }
+        cursor = run_end;
+        if cursor >= end {
+            break;
+        }
+    }
+    sliced
+}
+
+fn wrap_inline_flow_hard_line(
+    input: &InlineFlowLayoutInput<'_>,
+    starts: &[usize],
+    hard_line: &Range<usize>,
+    trailing_newline: bool,
+    cx: &App,
+    window: &mut Window,
+) -> Vec<InlineFlowLine> {
+    let mut wrap_fragments = Vec::new();
+    for (item_ix, item) in input.items.iter().enumerate() {
+        let Some(&item_start) = starts.get(item_ix) else {
+            continue;
+        };
+        let Some(&item_end) = starts.get(item_ix + 1) else {
+            continue;
+        };
+        if item_end <= hard_line.start || item_start >= hard_line.end {
+            continue;
+        }
+        match item {
+            InlineFlowMeasureItem::Text { text, .. } => {
+                let local_start = hard_line.start.max(item_start) - item_start;
+                let local_end = hard_line.end.min(item_end) - item_start;
+                if local_start < local_end
+                    && let Some(slice) = text.get(local_start..local_end)
+                    && !slice.is_empty()
+                {
+                    wrap_fragments.push(LineFragment::text(slice));
+                }
+            }
+            InlineFlowMeasureItem::Chip {
+                width,
+                leading_margin,
+                trailing_margin,
+                ..
+            } => {
+                if hard_line.start <= item_start && item_end <= hard_line.end {
+                    let effective_width = inline_flow_chip_width(
+                        *width,
+                        *leading_margin,
+                        *trailing_margin,
+                        input.wrap_width,
+                    );
+                    wrap_fragments.push(LineFragment::element(
+                        *leading_margin + effective_width + *trailing_margin,
+                        INLINE_FLOW_CHIP_LEN,
+                    ));
+                }
+            }
+        }
+    }
+    let mut budget = input.wrap_width;
+    let mut step = px(0.5);
+    let mut previous_width: Option<Pixels> = None;
+    let mut lines = Vec::new();
+    for _attempt in 0..INLINE_FLOW_WRAP_ATTEMPTS {
+        let mut wrapper = cx
+            .text_system()
+            .line_wrapper(input.wrap_font.clone(), input.font_size);
+        let mut line_ranges = Vec::new();
+        let mut start = hard_line.start;
+        for boundary in wrapper.wrap_line(&wrap_fragments, budget, IndentAdjustment::NoIndent) {
+            let end = hard_line
+                .start
+                .saturating_add(boundary.ix)
+                .min(hard_line.end);
+            if end > start {
+                line_ranges.push(start..end);
+                start = end;
+            }
+            if start >= hard_line.end {
+                break;
+            }
+        }
+        if start < hard_line.end || line_ranges.is_empty() {
+            line_ranges.push(start..hard_line.end);
+        }
+        let line_count = line_ranges.len();
+        let mut built_lines = Vec::with_capacity(line_count);
+        let mut max_width = Pixels::ZERO;
+        let mut item_cursor = 0usize;
+        for line_range in &line_ranges {
+            let mut fragments = Vec::new();
+            let mut x = Pixels::ZERO;
+            while let Some(&item_end) = starts.get(item_cursor + 1) {
+                if item_end <= line_range.start {
+                    item_cursor += 1;
+                } else {
+                    break;
+                }
+            }
+            for item_ix in item_cursor..input.items.len() {
+                let Some(&item_start) = starts.get(item_ix) else {
+                    break;
+                };
+                let Some(&item_end) = starts.get(item_ix + 1) else {
+                    break;
+                };
+                if item_start >= line_range.end {
+                    break;
+                }
+                let Some(item) = input.items.get(item_ix) else {
+                    break;
+                };
+                match item {
+                    InlineFlowMeasureItem::Text { text, runs } => {
+                        let local_start = line_range.start.max(item_start) - item_start;
+                        let local_end = line_range.end.min(item_end) - item_start;
+                        if local_start < local_end
+                            && let Some(slice) = text.get(local_start..local_end)
+                        {
+                            let subtext = SharedString::from(slice.to_owned());
+                            let sub_runs = slice_text_runs(runs, local_start, local_end);
+                            let shaped = match window.text_system().shape_text(
+                                subtext.clone(),
+                                input.font_size,
+                                &sub_runs,
+                                None,
+                                None,
+                            ) {
+                                Ok(shaped) => shaped.into_vec(),
+                                Err(error) => {
+                                    logging::warn!(
+                                        reason = ?error,
+                                        "failed to lay out inline reference text"
+                                    );
+                                    Vec::new()
+                                }
+                            };
+                            let width = shaped
+                                .iter()
+                                .map(|line| line.size(input.line_height).width)
+                                .fold(Pixels::ZERO, |width, line_width| {
+                                    width.max(line_width)
+                                });
+                            fragments.push(InlineFlowFragment::Text {
+                                item_ix,
+                                byte_start: local_start,
+                                x,
+                                width,
+                                text: subtext,
+                                lines: Arc::new(shaped),
+                            });
+                            x += width;
+                        }
+                    }
+                    InlineFlowMeasureItem::Chip {
+                        chip_ix,
+                        width,
+                        height,
+                        leading_margin,
+                        trailing_margin,
+                    } => {
+                        if line_range.start <= item_start && item_end <= line_range.end {
+                            let effective_width = inline_flow_chip_width(
+                                *width,
+                                *leading_margin,
+                                *trailing_margin,
+                                input.wrap_width,
+                            );
+                            let advance = *leading_margin + effective_width + *trailing_margin;
+                            fragments.push(InlineFlowFragment::Chip {
+                                chip_ix: *chip_ix,
+                                x,
+                                width: effective_width,
+                                height: *height,
+                                leading_margin: *leading_margin,
+                            });
+                            x += advance;
+                        }
+                    }
+                }
+            }
+            max_width = max_width.max(x);
+            built_lines.push(InlineFlowLine {
+                fragments,
+                width: x,
+                newline_after: false,
+            });
+        }
+        if let Some(last) = built_lines.last_mut() {
+            last.newline_after = trailing_newline;
+        }
+        let overflow = max_width - input.wrap_width;
+        lines = built_lines;
+        if overflow <= Pixels::ZERO || budget <= px(0.5) {
+            break;
+        }
+        if previous_width.is_none_or(|previous| max_width < previous) {
+            step = overflow.max(px(0.5));
+        } else {
+            step = (step * 2.0).max(px(0.5));
+        }
+        previous_width = Some(max_width);
+        let next_budget = (budget - step).max(px(0.5));
+        if next_budget >= budget {
+            break;
+        }
+        budget = next_budget;
+    }
+    lines
+}
+
+fn layout_inline_flow(
+    input: &InlineFlowLayoutInput<'_>,
+    cx: &App,
+    window: &mut Window,
+) -> InlineFlowLayout {
+    let mut starts = Vec::with_capacity(input.items.len() + 1);
+    let mut offset = 0usize;
+    starts.push(0);
+    for item in input.items {
+        offset = offset.saturating_add(inline_flow_item_len(item));
+        starts.push(offset);
+    }
+    let total_len = offset;
+    let mut hard_lines = Vec::new();
+    let mut line_start = 0usize;
+    for (item_ix, item) in input.items.iter().enumerate() {
+        if let InlineFlowMeasureItem::Text { text, .. } = item {
+            let item_start = starts.get(item_ix).copied().unwrap_or_default();
+            for (newline_ix, _) in text.match_indices('\n') {
+                let newline = item_start.saturating_add(newline_ix);
+                hard_lines.push(line_start..newline);
+                line_start = newline.saturating_add(1);
+            }
+        }
+    }
+    hard_lines.push(line_start..total_len);
+    let mut lines = Vec::new();
+    for hard_line in hard_lines {
+        let newline_after = hard_line.end < total_len;
+        if hard_line.is_empty() {
+            lines.push(InlineFlowLine {
+                fragments: Vec::new(),
+                width: Pixels::ZERO,
+                newline_after,
+            });
+            continue;
+        }
+        lines.extend(wrap_inline_flow_hard_line(
+            input,
+            &starts,
+            &hard_line,
+            newline_after,
+            cx,
+            window,
+        ));
+    }
+    let height = input.line_height * lines.len().max(1) as f32;
+    InlineFlowLayout {
+        lines,
+        width: input.wrap_width,
+        height,
+    }
+}
+
+impl Element for InlineReferenceFlow {
+    type RequestLayoutState = InlineFlowLayoutState;
+    type PrepaintState = InlineFlowPrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut line_height = self.line_height;
+        for chip in &mut self.chips {
+            let measured = chip.element.layout_as_root(
+                size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                window,
+                cx,
+            );
+            chip.measured_width = measured.width;
+            chip.measured_height = measured.height;
+            line_height = line_height.max(measured.height);
+        }
+        let measure_items = self
+            .items
+            .iter()
+            .map(|item| match item {
+                InlineFlowItem::Text { text, runs } => InlineFlowMeasureItem::Text {
+                    text: text.clone(),
+                    runs: runs.clone(),
+                },
+                InlineFlowItem::Chip { chip_ix } => {
+                    let chip = self.chips.get(*chip_ix);
+                    InlineFlowMeasureItem::Chip {
+                        chip_ix: *chip_ix,
+                        width: chip.map_or(Pixels::ZERO, |chip| chip.measured_width),
+                        height: chip.map_or(Pixels::ZERO, |chip| chip.measured_height),
+                        leading_margin: chip.map_or(Pixels::ZERO, |chip| chip.leading_margin),
+                        trailing_margin: chip.map_or(Pixels::ZERO, |chip| chip.trailing_margin),
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
+        let wrap_font = self.wrap_font.clone();
+        let font_size = self.font_size;
+        let shared_layout = Rc::new(RefCell::new(None));
+        let current_layout = shared_layout.clone();
+        let layout_id = window.request_measured_layout(Style::default(), {
+            move |known_dimensions, available_space, window, cx| {
+                let wrap_width = known_dimensions
+                    .width
+                    .or(match available_space.width {
+                        AvailableSpace::Definite(width) => Some(width),
+                        AvailableSpace::MinContent | AvailableSpace::MaxContent => None,
+                    })
+                    .unwrap_or_else(|| px(640.0))
+                    .max(px(1.0));
+                let input = InlineFlowLayoutInput {
+                    items: &measure_items,
+                    wrap_width,
+                    wrap_font: &wrap_font,
+                    font_size,
+                    line_height,
+                };
+                let layout = Arc::new(layout_inline_flow(&input, cx, window));
+                let measured = size(layout.width, layout.height);
+                *current_layout.borrow_mut() = Some(layout);
+                measured
+            }
+        });
+        (
+            layout_id,
+            InlineFlowLayoutState {
+                layout: shared_layout,
+                line_height,
+            },
+        )
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let layout = request_layout.layout.borrow().as_ref().cloned();
+        let Some(layout) = layout else {
+            return InlineFlowPrepaintState {
+                layout_ready: false,
+                text_fragments: Vec::new(),
+            };
+        };
+        let line_height = request_layout.line_height;
+        let align = self.align;
+        let selection = self.selection.as_ref();
+        let block = &self.block;
+        let chips = &mut self.chips;
+        let mut text_fragments = Vec::new();
+        for (line_ix, line) in layout.lines.iter().enumerate() {
+            let line_top = bounds.origin.y + line_height * line_ix as f32;
+            let line_x = bounds.origin.x
+                + aligned_subline_offset(align, bounds.size.width, Pixels::ZERO, line.width);
+            for fragment in &line.fragments {
+                match fragment {
+                    InlineFlowFragment::Text {
+                        item_ix,
+                        byte_start,
+                        x,
+                        width,
+                        text,
+                        lines,
+                    } => {
+                        let fragment_origin = point(line_x + *x, line_top);
+                        let fragment_bounds = Bounds::new(fragment_origin, size(*width, line_height));
+                        let segment_key =
+                            SharedString::from(format!("{block}-text-{item_ix}-{byte_start}"));
+                        if let Some(selection) = selection {
+                            selection.register_segment(
+                                ChatTextSegment::new(
+                                    segment_key.clone(),
+                                    text.clone(),
+                                    fragment_bounds,
+                                    lines.clone(),
+                                    line_height,
+                                    TextAlign::Left,
+                                )
+                                .in_block(block.clone()),
+                            );
+                        }
+                        let hitbox = selection
+                            .map(|_| window.insert_hitbox(fragment_bounds, HitboxBehavior::Normal));
+                        text_fragments.push(InlineFlowTextFragment {
+                            segment_key,
+                            bounds: fragment_bounds,
+                            lines: lines.clone(),
+                            hitbox,
+                        });
+                    }
+                    InlineFlowFragment::Chip {
+                        chip_ix,
+                        x,
+                        width,
+                        height,
+                        leading_margin,
+                    } => {
+                        let Some(chip) = chips.get_mut(*chip_ix) else {
+                            continue;
+                        };
+                        let chip_origin = point(
+                            line_x + *x + *leading_margin,
+                            line_top + (line_height - *height) / 2.,
+                        );
+                        let chip_bounds = Bounds::new(chip_origin, size(*width, *height));
+                        if let Some(selection) = selection {
+                            selection.register_segment(
+                                ChatTextSegment::inline_text(
+                                    chip.selection_key.clone(),
+                                    chip.source.clone(),
+                                    chip_bounds,
+                                    line_height,
+                                )
+                                .in_block(block.clone()),
+                            );
+                        }
+                        let _focus = chip.element.prepaint_as_root(
+                            chip_origin,
+                            size(
+                                AvailableSpace::Definite(*width),
+                                AvailableSpace::Definite(*height),
+                            ),
+                            window,
+                            cx,
+                        );
+                    }
+                }
+            }
+            if line.newline_after
+                && let Some(selection) = selection
+            {
+                let newline_key = SharedString::from(format!("{block}-newline-{line_ix}"));
+                let newline_bounds = Bounds::new(
+                    point(line_x + line.width, line_top),
+                    size(Pixels::ZERO, line_height),
+                );
+                selection.register_segment(
+                    ChatTextSegment::new(
+                        newline_key,
+                        SharedString::from("\n"),
+                        newline_bounds,
+                        Arc::new(Vec::new()),
+                        line_height,
+                        TextAlign::Left,
+                    )
+                    .in_block(block.clone()),
+                );
+            }
+        }
+        InlineFlowPrepaintState {
+            layout_ready: true,
+            text_fragments,
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let line_height = request_layout.line_height;
+        for fragment in &prepaint.text_fragments {
+            for wrapped_line in fragment.lines.iter() {
+                if let Err(error) = wrapped_line.paint_background(
+                    fragment.bounds.origin,
+                    line_height,
+                    TextAlign::Left,
+                    Some(fragment.bounds),
+                    window,
+                    cx,
+                ) {
+                    logging::trace!(reason = ?error, "inline reference text background skipped");
+                }
+            }
+        }
+        if let Some(selection) = self.selection.as_ref() {
+            let color = cx.global::<AppTheme>().colors.accent.subtle;
+            for fragment in &prepaint.text_fragments {
+                if let Some(range) = selection.selection_range_for(fragment.segment_key.as_ref()) {
+                    for rect in selection_rects_for_lines(
+                        fragment.bounds,
+                        fragment.lines.as_slice(),
+                        line_height,
+                        TextAlign::Left,
+                        range,
+                    ) {
+                        window.paint_quad(fill(rect, color));
+                    }
+                }
+            }
+            for fragment in &prepaint.text_fragments {
+                let Some(hitbox) = fragment.hitbox.as_ref() else {
+                    continue;
+                };
+                window.set_cursor_style(CursorStyle::IBeam, hitbox);
+                let event_selection = selection.clone();
+                let event_hitbox = hitbox.clone();
+                let event_key = fragment.segment_key.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if !phase.bubble()
+                        || event.button != MouseButton::Left
+                        || !event_hitbox.is_hovered(window)
+                    {
+                        return;
+                    }
+                    let Some(offset) =
+                        event_selection.segment_offset(event_key.as_ref(), event.position)
+                    else {
+                        return;
+                    };
+                    event_selection.focus(window, cx);
+                    event_selection.press(
+                        event_key.as_ref(),
+                        offset,
+                        event.click_count,
+                        event.modifiers.shift,
+                    );
+                    window.refresh();
+                });
+            }
+        }
+        for fragment in &prepaint.text_fragments {
+            for wrapped_line in fragment.lines.iter() {
+                if let Err(error) = wrapped_line.paint(
+                    fragment.bounds.origin,
+                    line_height,
+                    TextAlign::Left,
+                    Some(fragment.bounds),
+                    window,
+                    cx,
+                ) {
+                    logging::trace!(reason = ?error, "inline reference text paint skipped");
+                }
+            }
+        }
+        if prepaint.layout_ready {
+            for chip in &mut self.chips {
+                chip.element.paint(window, cx);
+            }
+        }
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "Inline reference rendering keeps typography, colour, alignment, selection, references and context explicit."
@@ -2337,40 +3041,45 @@ fn render_inline_spans(
     }
     let theme = cx.global::<AppTheme>();
     let block_key = SharedString::from(id.to_string());
-    let metrics = theme
-        .style
-        .typography(role, theme.style.default_size);
+    let size_token = theme.style.default_size;
+    let metrics = theme.style.typography(role, size_token);
+    let code_metrics = theme.style.typography(TypographyRole::Code, size_token);
+    let base_font = Font {
+        weight: metrics.weight,
+        ..font(metrics.family)
+    };
+    let mono_font = Font {
+        weight: code_metrics.weight,
+        ..font(code_metrics.family)
+    };
+    let wrap_font = Font {
+        weight: if bold_override {
+            FontWeight::SEMIBOLD
+        } else {
+            base_font.weight
+        },
+        ..base_font.clone()
+    };
+    let font_size = scaled(metrics.size, cx);
     let line_height = scaled(metrics.line_height, cx);
     let neighbors = inline_piece_neighbors(&pieces);
-    let mut row = h_flex()
-        .w_full()
-        .min_w_0()
-        .flex_wrap()
-        .items_center();
+    let mut items = Vec::new();
+    let mut chips = Vec::new();
     let mut occurrences: HashMap<String, usize> = HashMap::new();
-    let mut piece_index = 0usize;
     for (piece_position, piece) in pieces.into_iter().enumerate() {
         match piece {
             InlineRenderPiece::Spans(text_spans) => {
-                let text_id = ElementId::Name(SharedString::from(format!(
-                    "{block_key}-text-{piece_index}"
-                )));
-                let mut text = styled_text_for_spans(
-                    text_id,
+                let (text, runs) = build_spans_runs(
                     &text_spans,
-                    role,
+                    &base_font,
+                    &mono_font,
                     base_color,
                     bold_override,
-                    None,
                     cx,
-                )
-                .fit_content();
-                text.align = align;
-                if let Some(selection) = selection {
-                    text = text.with_selection_in_block(selection, block_key.clone());
+                );
+                if !text.is_empty() {
+                    items.push(InlineFlowItem::Text { text, runs });
                 }
-                row = row.child(text);
-                piece_index += 1;
             }
             InlineRenderPiece::Reference { source, chip } => {
                 let address = chip.address().to_owned();
@@ -2385,40 +3094,38 @@ fn render_inline_spans(
                 let chip_selection_key =
                     SharedString::from(format!("{identifier}-selection"));
                 let chip_source = SharedString::from(source);
-                let chip_block = block_key.clone();
                 let (before, after) = neighbors.get(piece_position).copied().unwrap_or((
                     InlineReferenceNeighbor::Boundary,
                     InlineReferenceNeighbor::Boundary,
                 ));
                 let leading_margin = inline_reference_leading_margin(before, cx);
                 let trailing_margin = inline_reference_trailing_margin(after, cx);
-                let chip_element = chip.into_chip_element(chip_id, context.on_click.clone(), true);
-                let chip_wrapper = div()
-                    .flex_shrink_0()
-                    .max_w_full()
-                    .min_w_0()
-                    .ml(leading_margin)
-                    .mr(trailing_margin)
-                    .child(chip_element)
-                    .when_some(selection.cloned(), |wrapper, selection| {
-                        wrapper.on_prepaint(move |bounds, _window, _cx| {
-                            selection.register_segment(
-                                ChatTextSegment::inline_text(
-                                    chip_selection_key.clone(),
-                                    chip_source.clone(),
-                                    bounds,
-                                    line_height,
-                                )
-                                .in_block(chip_block.clone()),
-                            );
-                        })
-                    });
-                row = row.child(chip_wrapper);
-                piece_index += 1;
+                let chip_ix = chips.len();
+                chips.push(InlineFlowChip {
+                    element: chip.into_chip_element(chip_id, context.on_click.clone(), true),
+                    leading_margin,
+                    trailing_margin,
+                    selection_key: chip_selection_key,
+                    source: chip_source,
+                    measured_width: Pixels::ZERO,
+                    measured_height: Pixels::ZERO,
+                });
+                items.push(InlineFlowItem::Chip { chip_ix });
             }
         }
     }
-    row.into_any_element()
+    InlineReferenceFlow {
+        id,
+        align,
+        line_height,
+        font_size,
+        wrap_font,
+        items,
+        chips,
+        selection: selection.cloned(),
+        block: block_key,
+    }
+    .into_any_element()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2810,9 +3517,9 @@ mod tests {
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{
-        ChatTextSegment, ChatTextSelection, MarkdownBlock, MarkdownReferenceContext,
-        TextSelectionPoint, parse_inline_spans, parse_markdown_blocks, parse_markdown_blocks_cached,
-        render_markdown_block_with_references, word_range_in_text,
+        ChatTextSegment, ChatTextSelection, ChatTextSelectionHandle, MarkdownBlock,
+        MarkdownReferenceContext, TextSelectionPoint, parse_inline_spans, parse_markdown_blocks,
+        parse_markdown_blocks_cached, render_markdown_block_with_references, word_range_in_text,
     };
 
     fn install_test_theme(cx: &mut TestAppContext) {
@@ -3153,6 +3860,82 @@ mod tests {
         );
     }
 
+    #[gpui_kit::test]
+    fn inline_reference_flow_keeps_following_text_on_the_chip_line(cx: &mut TestAppContext) {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        install_test_theme(cx);
+        let snapshot = markdown_reference_snapshot();
+        let selection = ChatTextSelectionHandle::detached();
+        let view_selection = selection.clone();
+        let source: Arc<str> = Arc::from("2. 中景：@{linxiao} 停在门槛外，左眉尾的浅疤被侧光勾出。");
+        let (_, window) = cx.add_window_view(move |_, _| InlineFlowWrapView {
+            source,
+            snapshot,
+            scope: SymbolScope::Global,
+            selection: view_selection,
+        });
+        selection.begin_frame();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+        });
+        let state = selection.state.borrow();
+        let chip = state
+            .segments()
+            .iter()
+            .find(|segment| segment.key().as_ref().contains("linxiao"))
+            .expect("inline reference chip segment");
+        let text = state
+            .segments()
+            .iter()
+            .find(|segment| segment.text().as_ref().contains("停在"))
+            .expect("text segment after the chip");
+        assert!(
+            text.bounds.top() < chip.bounds.bottom() && text.bounds.bottom() > chip.bounds.top(),
+            "text after the chip should share its line: chip {:?}, text {:?}",
+            chip.bounds,
+            text.bounds
+        );
+        assert!(
+            text.bounds.left() >= chip.bounds.right() - px(1.0),
+            "text after the chip should start beside it: chip {:?}, text {:?}",
+            chip.bounds,
+            text.bounds
+        );
+    }
+
+    #[gpui_kit::test]
+    fn inline_reference_flow_preserves_newlines_when_copying_mixed_text(cx: &mut TestAppContext) {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        install_test_theme(cx);
+        let snapshot = markdown_reference_snapshot();
+        let selection = ChatTextSelectionHandle::detached();
+        let view_selection = selection.clone();
+        let source: Arc<str> = Arc::from("> 前 @{linxiao}\n>\n> 后");
+        let (_, window) = cx.add_window_view(move |_, _| InlineFlowWrapView {
+            source,
+            snapshot,
+            scope: SymbolScope::Global,
+            selection: view_selection,
+        });
+        selection.begin_frame();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+        });
+        let (first_key, last_key, last_len) = {
+            let state = selection.state.borrow();
+            let first = state.segments().first().expect("first text segment");
+            let last = state.segments().last().expect("last text segment");
+            (
+                first.key().as_ref().to_owned(),
+                last.key().as_ref().to_owned(),
+                last.text().len(),
+            )
+        };
+        selection.press(&first_key, 0, 1, false);
+        selection.press(&last_key, last_len, 1, true);
+        assert_eq!(selection.selected_text(), "前 @{linxiao}\n\n后");
+    }
+
     struct InlineReplyView {
         source: Arc<str>,
         snapshot: SemanticSnapshot,
@@ -3168,6 +3951,28 @@ mod tests {
                 &self.source,
                 false,
                 None,
+                Some(&context),
+                cx,
+            ))
+        }
+    }
+
+    struct InlineFlowWrapView {
+        source: Arc<str>,
+        snapshot: SemanticSnapshot,
+        scope: SymbolScope,
+        selection: ChatTextSelectionHandle,
+    }
+
+    impl Render for InlineFlowWrapView {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let context =
+                MarkdownReferenceContext::new(Some(&self.snapshot), &self.scope, None);
+            div().w(px(320.)).child(render_markdown_block_with_references(
+                ElementId::Name("inline-flow".into()),
+                &self.source,
+                false,
+                Some(&self.selection),
                 Some(&context),
                 cx,
             ))
