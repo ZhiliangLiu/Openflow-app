@@ -186,7 +186,7 @@ These consolidated standalone craft skills cover visual review, shot craft, and 
 
 When the Assistant writes image, video, or audio generation nodes, it writes the needed script, storyboard, dialogue, and action content directly into each prompt and never links prompts to documents or document sections. Document references belong in text generation nodes only.
 
-The `workflow` skill also governs how image prompts use the project style. Asset image prompts carry only the style lines the image type needs: a character sheet or portrait takes identity and material lines, a scene takes space and light, a prop takes structure and material, and retouching takes none. The project style is saved as a Library style entity under `entities/<style-id>.xml` rather than frozen in `AGENTS.md`.
+The `workflow` skill also governs how image prompts use the project style. Asset image prompts carry only the style lines the image type needs: a character sheet or portrait takes identity and material lines, a scene takes space and light, a prop takes structure and material, and retouching takes none. The project style is saved as a Library style entity under `entities/<style-id>.xml`.
 
 ### V3 Project Protocol Reference Skills
 
