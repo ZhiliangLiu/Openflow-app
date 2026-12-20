@@ -7,7 +7,7 @@ use gpui_kit::{
 use theme::{AppTheme, TypographyRole};
 
 use super::controls::{
-    FieldFrameState, field_control, inner_height, search_field_frame, trailing_field_padding,
+    FieldFrameState, field_control, field_frame, inner_height, trailing_field_padding,
 };
 use super::icons::{Concept, concept};
 use super::scaled;
@@ -88,7 +88,10 @@ impl RenderOnce for SearchField {
         };
         let icon_size = scaled(metrics.icon, cx);
         let focused = state.read(cx).focus_handle(cx).is_focused(window);
-        let has_clear = self.clearable && !self.disabled && !state.read(cx).value().is_empty();
+        let has_clear = self.clearable
+            && !self.disabled
+            && state.read(cx).is_editable()
+            && !state.read(cx).value().is_empty();
         let padding_x = scaled(metrics.input_padding_x, cx);
         let trailing_padding = trailing_field_padding(padding_x, has_clear);
         let color = if self.disabled {
@@ -140,7 +143,7 @@ impl RenderOnce for SearchField {
                 cx.stop_propagation();
             })
             .child(
-                search_field_frame(
+                field_frame(
                     theme,
                     FieldFrameState {
                         focused: !self.disabled && focused,

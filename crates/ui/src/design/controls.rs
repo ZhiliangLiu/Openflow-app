@@ -123,14 +123,6 @@ pub(crate) fn field_frame(theme: &AppTheme, state: FieldFrameState) -> Div {
     field_frame_with_style(theme, state, field_frame_style(theme, state))
 }
 
-pub(crate) fn search_field_frame(theme: &AppTheme, state: FieldFrameState) -> Div {
-    let mut tokens = field_frame_style(theme, state);
-    if !state.disabled && !state.invalid && !state.focused {
-        tokens.border_color = theme.colors.border.default;
-    }
-    field_frame_with_style(theme, state, tokens)
-}
-
 pub(crate) fn trailing_field_padding(padding_x: Pixels, has_trailing: bool) -> Pixels {
     if has_trailing {
         (padding_x - Size::Medium.input_px()).max(Pixels::ZERO)
@@ -385,7 +377,10 @@ impl RenderOnce for InputField {
         let focused = !disabled && state.read(cx).focus_handle(cx).is_focused(window);
         let has_suffix = suffix.is_some()
             || mask_toggle
-            || (cleanable && !disabled && !state.read(cx).value().is_empty());
+            || (cleanable
+                && !disabled
+                && state.read(cx).is_editable()
+                && !state.read(cx).value().is_empty());
         let padding_x = scaled(metrics.input_padding_x, cx);
         let trailing_padding = trailing_field_padding(padding_x, has_suffix);
         let color = if disabled {

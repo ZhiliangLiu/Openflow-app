@@ -87,9 +87,13 @@ fn choice_border_width(theme: &AppTheme, selected: bool) -> gpui_kit::Pixels {
     }
 }
 
-fn choice_card_padding(theme: &AppTheme, selected: bool) -> gpui_kit::Pixels {
+fn choice_card_padding(
+    base_padding: gpui_kit::Pixels,
+    theme: &AppTheme,
+    selected: bool,
+) -> gpui_kit::Pixels {
     let border = choice_border_width(theme, selected);
-    (theme.style.space.control_padding_x - (border - theme.style.border.width)).max(gpui_kit::Pixels::ZERO)
+    (base_padding - (border - theme.style.border.width)).max(gpui_kit::Pixels::ZERO)
 }
 
 impl RenderOnce for ChoiceCard {
@@ -97,6 +101,11 @@ impl RenderOnce for ChoiceCard {
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
         let gap = scaled(theme.style.space.control_gap, cx);
+        let padding = choice_card_padding(
+            scaled(theme.style.space.control_padding_x, cx),
+            theme,
+            self.selected,
+        );
         let badge_size = scaled(theme.style.size_metrics(size).icon, cx);
         let check_size = scaled(theme.style.size_metrics(Size::XSmall).icon, cx);
         let background = if self.selected {
@@ -124,7 +133,7 @@ impl RenderOnce for ChoiceCard {
             .flex()
             .flex_col()
             .gap(gap)
-            .p(scaled(choice_card_padding(theme, self.selected), cx))
+            .p(padding)
             .when(self.fill_width, |card| card.w_full())
             .bg(background)
             .rounded(theme.style.radius.card)
@@ -535,8 +544,8 @@ mod tests {
         assert_eq!(choice_border_width(&theme, true), px(2.));
         assert_eq!(choice_border_width(&theme, false), px(1.));
         assert_eq!(
-            choice_card_padding(&theme, true) + px(2.),
-            choice_card_padding(&theme, false) + px(1.)
+            choice_card_padding(theme.style.space.control_padding_x, &theme, true) + px(2.),
+            choice_card_padding(theme.style.space.control_padding_x, &theme, false) + px(1.)
         );
     }
 
