@@ -2464,7 +2464,7 @@ impl HomeView {
                                                             size,
                                                             cx,
                                                         )
-                                                        .flex_shrink_0()
+                                                        .min_w_0()
                                                         .text_color(theme.colors.text.secondary)
                                                         .child(format!(
                                                             "{SOURCE_SEPARATOR}{phase}"
@@ -3897,8 +3897,11 @@ mod tests {
             .expect("queued task");
         cx.update(install_theme);
         let (_view, mut window) = open_home(cx, &harness, px(1280.), px(800.));
+        window.update(|window, _| window.activate_window());
+        window.run_until_parked();
         window.update(|window, cx| {
             window.render_frame(cx);
+            assert!(window.is_window_active());
             let layout = cx.global::<AppTheme>().style.layout;
             let tasks = window.find("home-tasks-panel").bounds();
             let activity = window.find("home-activity-panel").bounds();
@@ -3909,26 +3912,75 @@ mod tests {
                 "activity panel width",
             );
             assert!(tasks.bottom() <= activity.top());
-            if window.is_window_active() {
-                assert!(
-                    window
-                        .try_find(format!("home-task-progress-{}", running.id()))
-                        .is_some()
-                );
-            }
+            assert!(
+                window
+                    .try_find(format!("home-task-progress-{}", running.id()))
+                    .is_some(),
+                "an active window shows the running progress bar"
+            );
             assert!(
                 window
                     .try_find(format!("home-task-progress-{}", queued.id()))
-                    .is_none()
+                    .is_none(),
+                "a queued task without progress has no bar"
+            );
+            assert!(
+                window
+                    .try_find(format!("home-task-cancel-{}", running.id()))
+                    .is_some(),
+                "the running task cancel action is reachable"
             );
             assert!(
                 window
                     .try_find(format!("home-task-cancel-{}", queued.id()))
-                    .is_some()
+                    .is_some(),
+                "the queued task cancel action is reachable"
             );
             window.click("home-activity-filter-attention", cx);
             window.render_frame(cx);
             assert!(window.try_find("home-activity-empty").is_none());
+        });
+        window.deactivate_window();
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!window.is_window_active());
+            assert!(
+                window
+                    .try_find(format!("home-task-progress-{}", running.id()))
+                    .is_none(),
+                "an inactive window suppresses the running progress bar"
+            );
+            assert!(
+                window
+                    .try_find(format!("home-task-progress-{}", queued.id()))
+                    .is_none(),
+                "a queued task keeps its progress bar hidden while inactive"
+            );
+            assert!(
+                window
+                    .try_find(format!("home-task-cancel-{}", running.id()))
+                    .is_some(),
+                "the running task cancel action stays reachable while inactive"
+            );
+            assert!(
+                window
+                    .try_find(format!("home-task-cancel-{}", queued.id()))
+                    .is_some(),
+                "the queued task cancel action stays reachable while inactive"
+            );
+        });
+        window.update(|window, _| window.activate_window());
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.is_window_active());
+            assert!(
+                window
+                    .try_find(format!("home-task-progress-{}", running.id()))
+                    .is_some(),
+                "reactivating the window restores the running progress bar"
+            );
         });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
