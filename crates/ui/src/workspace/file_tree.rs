@@ -882,6 +882,8 @@ impl LeftSidebarPanel {
             && tab != self.tab
         {
             self.tab = tab;
+            self.assets
+                .update(cx, |assets, cx| assets.set_active(tab == LeftTab::Assets, cx));
             cx.emit(FileTreeEvent::TabChanged(key.to_owned()));
             cx.notify();
         }
@@ -906,6 +908,8 @@ impl LeftSidebarPanel {
     pub(crate) fn show_library(&mut self, cx: &mut Context<Self>) {
         if self.tab != LeftTab::Library {
             self.tab = LeftTab::Library;
+            self.assets
+                .update(cx, |assets, cx| assets.set_active(false, cx));
             cx.emit(FileTreeEvent::TabChanged("library".to_owned()));
             cx.notify();
         }
@@ -2649,6 +2653,8 @@ impl Render for LeftSidebarPanel {
             .on_select(cx.processor(move |this, index: usize, _, cx| {
                 if let Some((tab, _)) = tab_choices.get(index) {
                     this.tab = *tab;
+                    this.assets
+                        .update(cx, |assets, cx| assets.set_active(*tab == LeftTab::Assets, cx));
                     cx.emit(FileTreeEvent::TabChanged(tab.key().to_owned()));
                     cx.notify();
                 }

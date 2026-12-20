@@ -956,6 +956,7 @@ pub struct AssetLibraryView {
     app_state: Entity<AppState>,
     project_directory: Option<PathBuf>,
     sidebar: bool,
+    active: bool,
     query: Entity<InputState>,
     _query_task: Option<Task<()>>,
     reveal: RevealBatch,
@@ -1018,7 +1019,7 @@ impl AssetLibraryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new(app_state, false, window, cx)
+        Self::new(app_state, false, true, window, cx)
     }
 
     pub fn new_sidebar_browser(
@@ -1027,7 +1028,7 @@ impl AssetLibraryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new(app_state, true, window, cx)
+        Self::new(app_state, true, true, window, cx)
     }
 
     pub(crate) fn new_sidebar(
@@ -1035,12 +1036,13 @@ impl AssetLibraryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new(app_state, true, window, cx)
+        Self::new(app_state, true, false, window, cx)
     }
 
     fn new(
         app_state: Entity<AppState>,
         sidebar: bool,
+        active: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1073,6 +1075,7 @@ impl AssetLibraryView {
             app_state: app_state.clone(),
             project_directory,
             sidebar,
+            active,
             query,
             _query_task: None,
             reveal: RevealBatch::default(),
@@ -1156,7 +1159,9 @@ impl AssetLibraryView {
         if !sidebar {
             view.load_preferences(cx);
         }
-        view.reload(cx);
+        if active {
+            view.reload(cx);
+        }
         view
     }
 
@@ -1166,6 +1171,21 @@ impl AssetLibraryView {
         }
         if !self.loading {
             self.reload(cx);
+        }
+    }
+
+    pub(crate) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.active == active {
+            return;
+        }
+        self.active = active;
+        if active {
+            self.refresh_on_open(cx);
+        } else {
+            self.page.begin();
+            self.loading = false;
+            self.metadata_loading = false;
+            self.appending = false;
         }
     }
 
@@ -1229,6 +1249,12 @@ impl AssetLibraryView {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         let generation = self.page.begin();
+        if self.sidebar && !self.active {
+            self.loading = false;
+            self.metadata_loading = false;
+            self.appending = false;
+            return;
+        }
         let handle = self.app_state.read(cx).handle().clone();
         let directory = self.current.clone();
         self.no_project = self.app_state.read(cx).project().is_none();
@@ -1329,7 +1355,7 @@ impl AssetLibraryView {
     }
 
     fn load_metadata(&mut self, cx: &mut Context<Self>) {
-        if self.metadata_loading {
+        if self.metadata_loading || (self.sidebar && !self.active) {
             return;
         }
         let generation = self.page.generation;
@@ -4850,6 +4876,68 @@ mod tests {
                 window.try_find("assets-type-filter").is_none(),
                 "the type dropdown duplicates the type chip strip"
             );
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn sidebar_asset_view_loads_only_while_active(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        seed_media_project(&handle, &runtime, directory.path());
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let asset_view: Rc<RefCell<Option<Entity<AssetLibraryView>>>> = Rc::new(RefCell::new(None));
+        let captured = asset_view.clone();
+        let view_handle = handle.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let state = cx.new(|cx| AppState::new(view_handle.clone(), cx));
+            let view = cx.new(|cx| AssetLibraryView::new_sidebar(state, window, cx));
+            *captured.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let view = asset_view
+            .borrow()
+            .clone()
+            .expect("asset library view attached");
+        window.update(|_, cx| {
+            let view = view.read(cx);
+            assert!(!view.active);
+            assert!(!view.loading);
+            assert!(view.entries.is_empty());
+        });
+        window.update(|_, cx| {
+            view.update(cx, |view, cx| view.set_active(true, cx));
+            assert!(view.read(cx).loading);
+        });
+        for _ in 0..100 {
+            window.run_until_parked();
+            if !window.update(|_, cx| {
+                let view = view.read(cx);
+                view.loading || view.metadata_loading
+            }) {
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+        }
+        window.update(|_, cx| {
+            assert!(!view.read(cx).entries.is_empty());
+            view.update(cx, |view, cx| view.set_active(false, cx));
+            view.update(cx, |view, cx| view.reload(cx));
+            assert!(!view.read(cx).loading);
+            assert!(!view.read(cx).metadata_loading);
         });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
