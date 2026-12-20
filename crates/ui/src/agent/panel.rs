@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use app::{AgentApprovalPolicy, AppHandle, AssetType, ContextUsage, WorkspacePath};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
-use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
+use gpui_kit::base::{
+    ElementExt as _, Scrollbar, ScrollbarMode, ScrollbarThumbStyle, h_flex, v_flex,
+};
 use gpui_kit::Size as GeometrySize;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Copy, Escape, Input, InputState, TextareaState};
@@ -652,6 +654,72 @@ fn prepaint_height_recorder<T: 'static>(
             }
         });
     }
+}
+
+fn question_scrollbar_gutter(theme: &AppTheme) -> Pixels {
+    theme.style.space.field_label_gap
+}
+
+fn question_scrollbar_thumb(
+    thumb: ScrollbarThumbStyle,
+    width: Pixels,
+    inset: Pixels,
+    radius: Pixels,
+) -> ScrollbarThumbStyle {
+    thumb.width(width).inset(inset).radius(radius)
+}
+
+fn question_scrollbar(
+    scroll: &ScrollHandle,
+    id: ElementId,
+    theme: &AppTheme,
+) -> Scrollbar {
+    let track_width = question_scrollbar_gutter(theme);
+    let thumb_width = theme.style.space.field_detail_gap;
+    let thumb_inset = theme.style.border.width;
+    let thumb_radius = theme.style.radius.full;
+    Scrollbar::vertical(scroll)
+        .id(id)
+        .mode(ScrollbarMode::Always)
+        .styles(move |styles| {
+            styles
+                .track(move |track| track.width(track_width))
+                .thumb(move |thumb| {
+                    question_scrollbar_thumb(thumb, thumb_width, thumb_inset, thumb_radius)
+                })
+                .thumb_hover(move |thumb| {
+                    question_scrollbar_thumb(thumb, thumb_width, thumb_inset, thumb_radius)
+                })
+                .thumb_active(move |thumb| {
+                    question_scrollbar_thumb(thumb, thumb_width, thumb_inset, thumb_radius)
+                })
+        })
+}
+
+fn question_card_natural_height(
+    theme: &AppTheme,
+    metrics: QuestionCardMetrics,
+    has_error: bool,
+) -> Option<Pixels> {
+    let error_height = if has_error {
+        metrics.error
+    } else {
+        Some(Pixels::ZERO)
+    };
+    let (Some(content), Some(footer), Some(error)) =
+        (metrics.content, metrics.footer, error_height)
+    else {
+        return None;
+    };
+    let children = if has_error { 3. } else { 2. };
+    Some(
+        content
+            + footer
+            + error
+            + theme.style.border.width * 2.
+            + theme.style.space.field_detail_gap * 2.
+            + theme.style.space.field_detail_gap * (children - 1.),
+    )
 }
 
 const INTERACTIONS_DOCK_MAX_FRACTION: f32 = 0.70;
@@ -5666,6 +5734,9 @@ impl AgentPanel {
             .w_full()
             .min_w_0()
             .flex_shrink_0()
+            .border_t(theme.style.border.width)
+            .border_color(theme.colors.border.subtle)
+            .pt(theme.style.space.field_detail_gap)
             .gap(theme.style.space.field_detail_gap)
             .child(
                 h_flex()
@@ -5732,13 +5803,18 @@ impl AgentPanel {
                 .child(SharedString::from(hint))
                 .into_any_element()
         });
+        let measured = *card_metrics.read(cx);
+        let natural_height = question_card_natural_height(&theme, measured, draft.error.is_some());
+        let overflowing = natural_height.is_some_and(|height| height > card_max_height);
+        let scrollbar_gutter = question_scrollbar_gutter(&theme);
         let has_pending_scroll = draft.pending_scroll.is_some();
         let pending_panel = metrics_panel.clone();
         let pending_question_id = question_id.clone();
         let body_content = v_flex()
             .w_full()
             .min_w_0()
-            .gap(theme.style.space.control_gap)
+            .gap(theme.style.space.field_detail_gap)
+            .pr(scrollbar_gutter)
             .when_some(intro, |content, intro| content.child(intro))
             .child(fields_section)
             .when_some(hint_caption, |content, hint| content.child(hint))
@@ -5776,6 +5852,14 @@ impl AgentPanel {
                 })
             });
         let body_scroll_id = format!("agent-question-body-scroll-{id_text}");
+        let body_scroll = draft.scroll.clone();
+        let body_scrollbar = overflowing.then(|| {
+            question_scrollbar(
+                &body_scroll,
+                ElementId::Name(format!("agent-question-body-scrollbar-{id_text}").into()),
+                &theme,
+            )
+        });
         let body = div()
             .relative()
             .w_full()
@@ -5784,12 +5868,11 @@ impl AgentPanel {
             .min_h_0()
             .child(
                 ScrollRegion::new(body_scroll_id)
-                    .scroll_handle(draft.scroll.clone())
+                    .scroll_handle(body_scroll)
                     .header_edge(true)
-                    .footer_edge(true)
-                    .scrollbar(true)
                     .child(body_content),
-            );
+            )
+            .when_some(body_scrollbar, |body, scrollbar| body.child(scrollbar));
         let error_caption = draft.error.clone().map(|error| {
             div()
                 .flex_shrink_0()
@@ -5810,39 +5893,52 @@ impl AgentPanel {
                 ))
                 .into_any_element()
         });
-        let measured = *card_metrics.read(cx);
-        let error_height = if draft.error.is_some() {
-            measured.error
-        } else {
-            Some(Pixels::ZERO)
-        };
-        let natural_height = match (measured.content, measured.footer, error_height) {
-            (Some(content), Some(footer), Some(error)) => {
-                let children = if draft.error.is_some() { 3. } else { 2. };
-                Some(
-                    content
-                        + footer
-                        + error
-                        + theme.style.space.control_gap * 2.
-                        + theme.style.space.field_detail_gap * (children - 1.),
-                )
-            }
-            _ => None,
-        };
         let card_height = natural_height.map_or(card_max_height, |height| height.min(card_max_height));
+        let card_content = v_flex()
+            .w_full()
+            .min_w_0()
+            .min_h_0()
+            .flex_1()
+            .py(theme.style.space.field_detail_gap)
+            .gap(theme.style.space.field_detail_gap)
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex_1()
+                    .pl(theme.style.space.control_gap)
+                    .pr((theme.style.space.control_gap - scrollbar_gutter).max(Pixels::ZERO))
+                    .child(body),
+            )
+            .when_some(error_caption, |card, error| {
+                card.child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .flex_shrink_0()
+                        .px(theme.style.space.control_gap)
+                        .child(error),
+                )
+            })
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_shrink_0()
+                    .px(theme.style.space.control_gap)
+                    .child(footer),
+            );
         let surface = Surface::new()
             .variant(SurfaceVariant::Raised)
             .flex_shrink_0()
             .min_h_0()
             .h(card_height)
             .max_h(card_max_height)
-            .padding(theme.style.space.control_gap)
-            .gap(theme.style.space.field_detail_gap)
             .w_full()
             .min_w_0()
-            .child(body)
-            .when_some(error_caption, |card, error| card.child(error))
-            .child(footer);
+            .padding(Pixels::ZERO)
+            .child(card_content);
         let key_panel = cx.weak_entity();
         let key_question = question.clone();
         let key_inputs = inputs.clone();
@@ -8698,9 +8794,9 @@ mod tests {
     };
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, ElementId, SharedString, TestAppContext, VisualTestContext, px,
+        AppContext as _, ElementId, SharedString, TestAppContext, VisualTestContext, px, size,
     };
-    use theme::{ThemePreference, ThemeRegistry};
+    use theme::{AppTheme, StyleTheme, ThemePreference, ThemeRegistry};
 
     use super::{
         AgentPanel, ApprovalAnswers, ApprovalChoice, QUESTION_FREE_TEXT_FIELD,
@@ -11446,6 +11542,120 @@ mod tests {
         });
         assert_eq!(draft.values.get("look"), Some(&serde_json::json!("cyan_robe")));
         assert_eq!(draft.focused_option, Some(1));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn question_card_keeps_first_option_clear_of_pinned_actions_with_a_stable_scrollbar_gutter(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        cx.update(|cx| {
+            let mut preference = ThemePreference::default();
+            preference.style = StyleTheme::Tactile;
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&preference, None),
+                cx,
+            );
+        });
+        window.simulate_resize(size(px(312.), px(594.)));
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.snapshot_seed_structured_question(window, cx);
+            });
+        });
+        let question_id = app::QuestionId::from_host("snapshot-question-1");
+        let settle = |window: &mut VisualTestContext| {
+            for _ in 0..6 {
+                window.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                });
+                window.run_until_parked();
+            }
+        };
+        settle(window);
+        let (option, viewport, max_offset, gutter) = window.update(|_, cx| {
+            let draft = panel
+                .read(cx)
+                .question_drafts
+                .get(&question_id)
+                .cloned()
+                .expect("question draft");
+            let option = draft
+                .option_bounds
+                .borrow()
+                .get("look")
+                .and_then(|entries| entries.first().copied().flatten())
+                .expect("first option bounds");
+            (
+                option,
+                draft.scroll.bounds(),
+                draft.scroll.max_offset(),
+                cx.global::<AppTheme>().style.space.field_label_gap,
+            )
+        });
+        let primary = window.update(|window, _| {
+            window
+                .find("agent-question-next-snapshot-question-1")
+                .bounds()
+        });
+        assert!(
+            max_offset.y > px(0.),
+            "the narrow question body overflows and keeps its resting scrollbar"
+        );
+        assert!(
+            option.right() <= viewport.right() - gutter,
+            "the scrollbar gutter stays clear of the first option: {option:?} inside {viewport:?}"
+        );
+        assert!(
+            option.bottom() < viewport.bottom() - px(2.),
+            "the first option's full border clears the pinned actions: {option:?} inside {viewport:?}"
+        );
+        assert!(
+            primary.top() >= viewport.bottom(),
+            "the pinned action row stays below the scroll viewport: {primary:?} vs {viewport:?}"
+        );
+        assert!(
+            (option.right() - (viewport.right() - gutter)).abs() <= px(0.5),
+            "the reserved gutter sits beside the first option: {option:?} inside {viewport:?}"
+        );
+        let overflowing_option_width = option.size.width;
+
+        window.simulate_resize(size(px(312.), px(1600.)));
+        settle(window);
+        let (option, viewport, max_offset) = window.update(|_, cx| {
+            let draft = panel
+                .read(cx)
+                .question_drafts
+                .get(&question_id)
+                .cloned()
+                .expect("question draft");
+            let option = draft
+                .option_bounds
+                .borrow()
+                .get("look")
+                .and_then(|entries| entries.first().copied().flatten())
+                .expect("first option bounds");
+            (option, draft.scroll.bounds(), draft.scroll.max_offset())
+        });
+        assert!(
+            max_offset.y == px(0.),
+            "a fitting question body needs no scrolling"
+        );
+        assert!(
+            (option.size.width - overflowing_option_width).abs() <= px(0.5),
+            "the content width stays stable between overflowing and fitting bodies: {option:?} vs {overflowing_option_width:?}"
+        );
+        assert!(
+            (option.right() - (viewport.right() - gutter)).abs() <= px(0.5),
+            "the scrollbar gutter stays reserved beside the fitting content: {option:?} inside {viewport:?}"
+        );
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
