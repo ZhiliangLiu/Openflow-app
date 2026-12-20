@@ -6,7 +6,8 @@ use std::time::Duration;
 use gpui_kit::base::text::TextViewState;
 use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{Editor, EditorState, InputEvent, InputState};
+use gpui_kit::component::input::{Editor, EditorState, GutterStyle, InputEvent, InputState};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{Icon, Selectable as _, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -17,6 +18,7 @@ use rich_text::{
 use rust_i18n::t;
 use theme::{SharedAppTheme, StyleTokens, TypographyRole};
 
+use crate::design::controls::{FieldFrameState, field_frame};
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icon_button::markdown_with_code_copy;
 use crate::design::icons::{Concept, concept};
@@ -24,17 +26,46 @@ use crate::design::reference_details::AttachedOverlay;
 use crate::design::{
     AppDialog, DialogActions, DialogSize, DialogVariant, EmptyState, EmptyStateVariant, IconButton,
     InlineAlert, InputField, MentionAcceptance, MentionPicker, MentionState, ReferenceAnchor,
-    ReferenceDetails, ReferenceDetailsEvent, Row, SegmentedControl, SegmentedItem, StatusTone,
-    action_button, apply_reference_edit, check_menu_item, completion_with_recency_in_scope,
-    insert_reference, mention_page_size, mention_refinement_marker, recent_mentions,
-    record_recent_mention, reference_addresses, reference_catalog_in_scope,
-    reopen_closed_chip_for_refinement_in_scope, typography, with_description_only,
+    ReferenceDetails, ReferenceDetailsEvent, Row, SegmentedControl, SegmentedItem, SelectTrigger,
+    SelectTriggerVariant, StatusTone, action_button, apply_reference_edit, check_menu_item,
+    completion_with_recency_in_scope, insert_reference, mention_page_size,
+    mention_refinement_marker, recent_mentions, record_recent_mention, reference_addresses,
+    reference_catalog_in_scope, reopen_closed_chip_for_refinement_in_scope, typography,
+    with_description_only,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 use crate::workspace::semantic_library::SemanticLibraryDrag;
 
 fn toolbar_height(style: &StyleTokens) -> Pixels {
     style.space.control_height + style.font.size_lg
+}
+
+fn document_horizontal_padding(width: Option<Pixels>, style: &StyleTokens) -> Pixels {
+    match width {
+        Some(width)
+            if width
+                < style.layout.reading_width + style.layout.page_padding_x_compact * 2. =>
+        {
+            style.space.panel_padding
+        }
+        _ => style.layout.page_padding_x_compact,
+    }
+}
+
+fn reading_column_left(
+    width: Option<Pixels>,
+    padding: Pixels,
+    reading_width: Pixels,
+) -> Pixels {
+    let Some(width) = width else {
+        return padding;
+    };
+    let inner = (width - padding * 2.).max(Pixels::ZERO);
+    padding + (inner - reading_width).max(Pixels::ZERO) / 2.
+}
+
+fn compact_modes_width(style: &StyleTokens) -> Pixels {
+    style.layout.reading_width * 0.25
 }
 
 const AUTOSAVE_DEBOUNCE: Duration = Duration::from_millis(400);
@@ -64,6 +95,7 @@ impl DocumentReferenceJump {
 enum DocumentToolbarGroup {
     Modes,
     InsertAsset,
+    Actions,
 }
 
 fn toolbar_overflow(
@@ -72,6 +104,7 @@ fn toolbar_overflow(
     insert_asset: Option<Pixels>,
     actions: Option<Pixels>,
     menu: Pixels,
+    compact_modes: Pixels,
     gap: Pixels,
 ) -> Vec<DocumentToolbarGroup> {
     let (Some(available), Some(inline_left), Some(insert_asset), Some(actions)) =
@@ -85,9 +118,16 @@ fn toolbar_overflow(
     if inline_left + menu + actions + gap * 2. <= available {
         return vec![DocumentToolbarGroup::InsertAsset];
     }
+    if compact_modes + menu + actions + gap * 2. <= available {
+        return vec![
+            DocumentToolbarGroup::InsertAsset,
+            DocumentToolbarGroup::Modes,
+        ];
+    }
     vec![
         DocumentToolbarGroup::InsertAsset,
         DocumentToolbarGroup::Modes,
+        DocumentToolbarGroup::Actions,
     ]
 }
 
@@ -360,6 +400,7 @@ fn picker_anchor(caret: Option<&ReferenceBounds>, fallback: Point<Pixels>) -> Re
 #[derive(Clone, Copy, Default)]
 struct MeasuredToolbarWidths {
     available: Option<Pixels>,
+    body: Option<Pixels>,
     inline_left: Option<Pixels>,
     insert_asset: Option<Pixels>,
     actions: Option<Pixels>,
@@ -367,6 +408,7 @@ struct MeasuredToolbarWidths {
 
 #[derive(Clone, Copy)]
 enum ToolbarWidth {
+    Body,
     InlineLeft,
     InsertAsset,
     Actions,
@@ -375,6 +417,7 @@ enum ToolbarWidth {
 impl MeasuredToolbarWidths {
     fn get(&self, slot: ToolbarWidth) -> Option<Pixels> {
         match slot {
+            ToolbarWidth::Body => self.body,
             ToolbarWidth::InlineLeft => self.inline_left,
             ToolbarWidth::InsertAsset => self.insert_asset,
             ToolbarWidth::Actions => self.actions,
@@ -383,6 +426,7 @@ impl MeasuredToolbarWidths {
 
     fn set(&mut self, slot: ToolbarWidth, width: Pixels) {
         match slot {
+            ToolbarWidth::Body => self.body = Some(width),
             ToolbarWidth::InlineLeft => self.inline_left = Some(width),
             ToolbarWidth::InsertAsset => self.insert_asset = Some(width),
             ToolbarWidth::Actions => self.actions = Some(width),
@@ -589,10 +633,10 @@ impl DocumentPanel {
         let source_subscription = cx.subscribe_in(
             &panel.source_editor,
             window,
-            |panel, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    panel.on_source_changed(cx);
-                }
+            |panel, _, event: &InputEvent, _, cx| match event {
+                InputEvent::Change => panel.on_source_changed(cx),
+                InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                InputEvent::PressEnter { .. } => {}
             },
         );
         panel._subscriptions.push(source_subscription);
@@ -665,6 +709,9 @@ impl DocumentPanel {
             }
         };
         let editor = RichTextEditor::open_session(session, window, cx);
+        let paragraph_gap =
+            Rems::from_pixels(SharedAppTheme::get(cx).style.space.section_gap, window);
+        editor.update(cx, |editor, cx| editor.set_paragraph_gap(paragraph_gap, cx));
         self.editor_subscription = Some(cx.subscribe_in(
             &editor,
             window,
@@ -1933,6 +1980,21 @@ impl DocumentPanel {
         cx.notify();
     }
 
+    fn toolbar_widths(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<MeasuredToolbarWidths> {
+        window.use_keyed_state(
+            (
+                ElementId::from(("document-toolbar-widths", cx.entity_id().as_u64())),
+                "toolbar-widths",
+            ),
+            cx,
+            |_, _| MeasuredToolbarWidths::default(),
+        )
+    }
+
     fn render_toolbar(
         &self,
         overflow: &[DocumentToolbarGroup],
@@ -1944,38 +2006,88 @@ impl DocumentPanel {
         let gap = style.space.control_gap;
         let loaded = self.document.is_some();
         let conflict = self.conflict;
-        let modes = [
-            (DocumentViewMode::RichText, t!("doc.mode.rich").into_owned()),
-            (DocumentViewMode::Source, t!("doc.mode.source").into_owned()),
+        let current_mode = self.mode;
+        let save_shown = save_visible(self.dirty, loaded, conflict);
+        let modes: [(DocumentViewMode, SharedString); 3] = [
+            (
+                DocumentViewMode::RichText,
+                SharedString::from(t!("doc.mode.rich").into_owned()),
+            ),
+            (
+                DocumentViewMode::Source,
+                SharedString::from(t!("doc.mode.source").into_owned()),
+            ),
             (
                 DocumentViewMode::Preview,
-                t!("doc.mode.preview").into_owned(),
+                SharedString::from(t!("doc.mode.preview").into_owned()),
             ),
         ];
+        let current_mode_label = modes
+            .iter()
+            .find(|(mode, _)| *mode == current_mode)
+            .map(|(_, label)| label.clone())
+            .unwrap_or_default();
+        let compact_label = SharedString::from(format!(
+            "{} · {}",
+            current_mode_label,
+            t!("doc.action.more")
+        ));
         let modes_overflow = overflow.contains(&DocumentToolbarGroup::Modes);
         let insert_overflow = overflow.contains(&DocumentToolbarGroup::InsertAsset);
+        let actions_overflow = overflow.contains(&DocumentToolbarGroup::Actions);
         let mode_control = modes
             .iter()
             .fold(
-                SegmentedControl::new("doc-modes", self.mode).with_size(style.default_size),
+                SegmentedControl::new("doc-modes", current_mode).with_size(style.default_size),
                 |control, (mode, label)| control.item(SegmentedItem::text(*mode, label.clone())),
             )
             .on_change(cx.listener(|panel, mode: &DocumentViewMode, window, cx| {
                 panel.set_mode(*mode, window, cx)
             }));
-        let current_mode = self.mode;
+        let compact_panel = cx.weak_entity();
+        let compact_modes = modes.clone();
+        let compact_mode_control = SelectTrigger::new("doc-mode-compact")
+            .variant(SelectTriggerVariant::Ghost)
+            .with_size(style.default_size)
+            .label(current_mode_label)
+            .selected(true)
+            .accessibility_label(compact_label.clone())
+            .tooltip(compact_label)
+            .min_w_0()
+            .max_w(compact_modes_width(style))
+            .dropdown_menu(move |menu, _, cx| {
+                compact_modes.iter().fold(menu, |menu, (mode, label)| {
+                    let panel = compact_panel.clone();
+                    let mode = *mode;
+                    menu.item(
+                        check_menu_item(label.clone(), mode == current_mode, None, cx).on_click(
+                            move |_, window, cx| {
+                                if let Some(panel) = panel.upgrade() {
+                                    panel.update(cx, |panel, cx| panel.set_mode(mode, window, cx));
+                                }
+                            },
+                        ),
+                    )
+                })
+            });
         let insert_enabled = loaded
             && current_mode != DocumentViewMode::Preview
             && (current_mode == DocumentViewMode::Source || self.editor.is_some());
         let insert_label = SharedString::from(t!("doc.action.insert_asset").into_owned());
-        let panel = cx.weak_entity();
+        let save_label = SharedString::from(t!("doc.action.save").into_owned());
+        let save_copy_label = SharedString::from(t!("doc.conflict.save_copy").into_owned());
+        let overwrite_label = SharedString::from(t!("doc.conflict.overwrite").into_owned());
+        let more_panel = cx.weak_entity();
+        let more_modes = modes;
+        let more_insert_label = insert_label.clone();
+        let more_save_label = save_label.clone();
+        let more_save_copy_label = save_copy_label.clone();
+        let more_overwrite_label = overwrite_label.clone();
         let more = IconButton::new("doc-more", concept(Concept::More), t!("doc.action.more"))
             .with_size(style.default_size)
             .dropdown_menu(move |menu, _, cx| {
-                let panel = panel.clone();
-                let insert_label = insert_label.clone();
-                let menu = modes.iter().fold(menu, |menu, (mode, label)| {
-                    let panel = panel.clone();
+                let mut menu = more_modes.iter().fold(menu, |menu, (mode, label)| {
+                    let panel = more_panel.clone();
                     let mode = *mode;
                     menu.item(
                         check_menu_item(label.clone(), mode == current_mode, None, cx).on_click(
@@ -1987,52 +2099,98 @@ impl DocumentPanel {
                         ),
                     )
                 });
-                let panel = panel.clone();
-                menu.separator().item(
-                    check_menu_item(insert_label, false, None, cx)
-                        .disabled(!insert_enabled)
-                        .on_click(move |_, window, cx| {
-                            if let Some(panel) = panel.upgrade() {
-                                panel.update(cx, |panel, cx| {
-                                    panel.open_insert_asset_dialog(window, cx)
-                                });
-                            }
-                        }),
-                )
+                if insert_overflow {
+                    let panel = more_panel.clone();
+                    let insert_label = more_insert_label.clone();
+                    menu = menu.separator().item(
+                        check_menu_item(insert_label, false, None, cx)
+                            .disabled(!insert_enabled)
+                            .on_click(move |_, window, cx| {
+                                if let Some(panel) = panel.upgrade() {
+                                    panel.update(cx, |panel, cx| {
+                                        panel.open_insert_asset_dialog(window, cx)
+                                    });
+                                }
+                            }),
+                    );
+                }
+                if actions_overflow {
+                    if conflict {
+                        let save_copy_panel = more_panel.clone();
+                        let overwrite_panel = more_panel.clone();
+                        menu = menu
+                            .separator()
+                            .item(
+                                check_menu_item(more_save_copy_label.clone(), false, None, cx)
+                                    .on_click(move |_, _, cx| {
+                                        if let Some(panel) = save_copy_panel.upgrade() {
+                                            panel.update(cx, |panel, cx| panel.save_copy(cx));
+                                        }
+                                    }),
+                            )
+                            .item(
+                                check_menu_item(more_overwrite_label.clone(), false, None, cx)
+                                    .danger()
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(panel) = overwrite_panel.upgrade() {
+                                            panel.update(cx, |panel, cx| {
+                                                panel.confirm_overwrite(window, cx)
+                                            });
+                                        }
+                                    }),
+                            );
+                    } else if save_shown {
+                        let save_panel = more_panel.clone();
+                        menu = menu.separator().item(
+                            check_menu_item(more_save_label.clone(), false, None, cx).on_click(
+                                move |_, _, cx| {
+                                    if let Some(panel) = save_panel.upgrade() {
+                                        panel.update(cx, |panel, cx| {
+                                            panel.flush_save(cx).detach();
+                                        });
+                                    }
+                                },
+                            ),
+                        );
+                    }
+                }
+                menu
             });
-        let save_shown = save_visible(self.dirty, loaded, conflict);
         let save = action_button("doc-save", save_shown, cx)
-            .label(t!("doc.action.save"))
+            .label(save_label)
             .on_click(cx.listener(|panel, _, _, cx| panel.flush_save(cx).detach()));
         let save_copy = action_button("doc-save-copy", loaded, cx)
-            .label(t!("doc.conflict.save_copy"))
+            .label(save_copy_label)
             .on_click(cx.listener(|panel, _, _, cx| panel.save_copy(cx)));
         let overwrite = action_button("doc-overwrite", loaded, cx)
             .outline()
             .danger()
-            .label(t!("doc.conflict.overwrite"))
+            .label(overwrite_label)
             .on_click(cx.listener(|panel, _, window, cx| panel.confirm_overwrite(window, cx)));
         let insert_asset = action_button("doc-insert-asset", insert_enabled, cx)
             .icon(concept(Concept::Add))
-            .label(t!("doc.action.insert_asset"))
+            .label(insert_label)
             .when(current_mode == DocumentViewMode::Preview, |button| {
                 button.tooltip(t!("doc.asset_picker.preview_disabled"))
             })
             .on_click(
                 cx.listener(|panel, _, window, cx| panel.open_insert_asset_dialog(window, cx)),
             );
-
-        let left = h_flex().items_center().gap(gap);
-        let left = if modes_overflow {
-            left.child(more)
+        let mode_slot = if modes_overflow {
+            compact_mode_control.into_any_element()
         } else {
-            left.child(
-                div()
-                    .on_prepaint(width_recorder(measured.clone(), ToolbarWidth::InlineLeft))
-                    .child(mode_control),
-            )
-            .when(insert_overflow, |row| row.child(more))
+            div()
+                .on_prepaint(width_recorder(measured.clone(), ToolbarWidth::InlineLeft))
+                .child(mode_control)
+                .into_any_element()
         };
+        let show_more = insert_overflow || actions_overflow;
+        let left = h_flex()
+            .items_center()
+            .min_w_0()
+            .gap(gap)
+            .child(mode_slot)
+            .when(show_more, |row| row.child(more));
         let actions = h_flex()
             .items_center()
             .gap(gap)
@@ -2049,7 +2207,7 @@ impl DocumentPanel {
                         .child(insert_asset),
                 )
             })
-            .child(actions);
+            .when(!actions_overflow, |row| row.child(actions));
 
         h_flex()
             .w_full()
@@ -2060,17 +2218,14 @@ impl DocumentPanel {
             .child(right)
     }
 
-    fn toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn toolbar(
+        &self,
+        measured: Entity<MeasuredToolbarWidths>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let theme = SharedAppTheme::get(cx);
         let gap = theme.style.space.control_gap;
-        let measured = window.use_keyed_state(
-            (
-                ElementId::from(("document-toolbar-widths", cx.entity_id().as_u64())),
-                "toolbar-widths",
-            ),
-            cx,
-            |_, _| MeasuredToolbarWidths::default(),
-        );
         let widths = *measured.read(cx);
         let menu = crate::design::scaled(
             theme
@@ -2079,14 +2234,25 @@ impl DocumentPanel {
                 .button_height,
             cx,
         );
-        let overflow = toolbar_overflow(
-            widths.available,
+        let inner_available = widths
+            .body
+            .or(widths.available)
+            .map(|width| (width - theme.style.space.panel_padding * 2.).max(Pixels::ZERO));
+        let mut overflow = toolbar_overflow(
+            inner_available,
             widths.inline_left,
             widths.insert_asset,
             widths.actions,
             menu,
+            compact_modes_width(&theme.style),
             gap,
         );
+        if self.conflict
+            && inner_available.is_some_and(|width| width < theme.style.layout.dialog_lg)
+            && !overflow.contains(&DocumentToolbarGroup::Actions)
+        {
+            overflow.push(DocumentToolbarGroup::Actions);
+        }
         let probe_state = measured.clone();
         let known_available = widths.available;
         let probe = container_query(move |size, window, cx| {
@@ -2173,6 +2339,11 @@ impl Render for DocumentPanel {
         let loaded = self.document.is_some();
         let handle = self.app_state.read(cx).handle().clone();
         let size = style.default_size;
+        let measured = self.toolbar_widths(window, cx);
+        let widths = *measured.read(cx);
+        let horizontal_padding = document_horizontal_padding(widths.body, style);
+        let column_left =
+            reading_column_left(widths.body, horizontal_padding, style.layout.reading_width);
         let waiting_for_editor = self.mode == DocumentViewMode::RichText && self.editor.is_none();
         let content = {
             if (!loaded || waiting_for_editor) && self.error.is_none() {
@@ -2190,49 +2361,83 @@ impl Render for DocumentPanel {
             } else {
                 match self.mode {
                     DocumentViewMode::RichText => match self.editor.clone() {
-                        Some(editor) => {
-                            v_flex().flex_1().min_h_0().child(editor).into_any_element()
-                        }
+                        Some(editor) => typography(
+                            v_flex().flex_1().min_h_0().w_full().min_w_0(),
+                            TypographyRole::Multiline,
+                            size,
+                            cx,
+                        )
+                        .child(editor)
+                        .into_any_element(),
                         None => div().into_any_element(),
                     },
                     DocumentViewMode::Source => {
-                        let code = style.typography(TypographyRole::Code, size);
-                        v_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .child(
-                                Editor::new(&self.source_editor)
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .aria_label(t!("doc.mode.source").into_owned())
-                                    .font_family(code.family)
-                                    .text_size(crate::design::scaled(code.size, cx))
-                                    .line_height(crate::design::scaled(code.line_height, cx))
-                                    .text_color(colors.text.primary)
-                                    .size_full(),
-                            )
-                            .into_any_element()
-                    }
-                    DocumentViewMode::Preview => markdown_with_code_copy(&self.preview, cx)
+                        let code = style.typography(TypographyRole::Code, Size::Large);
+                        let line_number = style.typography(TypographyRole::Code, Size::Small);
+                        let source_focused = self
+                            .source_editor
+                            .read(cx)
+                            .focus_handle()
+                            .is_focused(window);
+                        let gutter_style = GutterStyle::default()
+                            .with_gap(style.space.control_gap)
+                            .with_line_number_color(colors.text.muted)
+                            .with_active_line_number_color(colors.text.secondary)
+                            .with_line_number_font_family(code.family)
+                            .with_line_number_font_size(crate::design::scaled(
+                                line_number.size,
+                                cx,
+                            ));
+                        let editor = Editor::new(&self.source_editor)
+                            .appearance(false)
+                            .bordered(false)
+                            .aria_label(t!("doc.mode.source").into_owned())
+                            .gutter_style(gutter_style)
+                            .font_family(code.family)
+                            .text_size(crate::design::scaled(code.size, cx))
+                            .line_height(crate::design::scaled(code.line_height, cx))
+                            .text_color(colors.text.primary)
+                            .size_full();
+                        field_frame(
+                            &theme,
+                            FieldFrameState {
+                                focused: source_focused,
+                                invalid: false,
+                                disabled: false,
+                            },
+                        )
                         .flex_1()
                         .min_h_0()
-                        .image_source(markdown_image_source)
-                        .on_link_click(move |url, _, _, cx| {
-                            if !is_external_link(url.as_ref()) {
-                                return;
+                        .items_stretch()
+                        .overflow_hidden()
+                        .child(editor)
+                        .into_any_element()
+                    }
+                    DocumentViewMode::Preview => typography(
+                        markdown_with_code_copy(&self.preview, cx),
+                        TypographyRole::Multiline,
+                        size,
+                        cx,
+                    )
+                    .flex_1()
+                    .min_h_0()
+                    .image_source(markdown_image_source)
+                    .on_link_click(move |url, _, _, cx| {
+                        if !is_external_link(url.as_ref()) {
+                            return;
+                        }
+                        let handle = handle.clone();
+                        let url = url.to_string();
+                        cx.spawn(async move |cx| {
+                            if let Err(error) = handle.open_url(&url).await {
+                                cx.update(|cx| {
+                                    ErrorCenter::report("document.preview_link", error, cx);
+                                });
                             }
-                            let handle = handle.clone();
-                            let url = url.to_string();
-                            cx.spawn(async move |cx| {
-                                if let Err(error) = handle.open_url(&url).await {
-                                    cx.update(|cx| {
-                                        ErrorCenter::report("document.preview_link", error, cx);
-                                    });
-                                }
-                            })
-                            .detach();
                         })
-                        .into_any_element(),
+                        .detach();
+                    })
+                    .into_any_element(),
                 }
             }
         };
@@ -2273,7 +2478,7 @@ impl Render for DocumentPanel {
                     }
                 });
             let fallback = point(
-                style.layout.page_padding_x_compact,
+                column_left,
                 toolbar_height(style) + style.layout.editor_padding_y,
             );
             let anchor = if self.mode == DocumentViewMode::Source {
@@ -2316,6 +2521,7 @@ impl Render for DocumentPanel {
             .flex_1()
             .min_h_0()
             .w_full()
+            .min_w_0()
             .capture_key_down(cx.listener(|panel, event: &KeyDownEvent, window, cx| {
                 if panel.handle_mention_key(event, window, cx) {
                     cx.stop_propagation();
@@ -2328,35 +2534,44 @@ impl Render for DocumentPanel {
             ))
             .child(
                 v_flex()
-                    .id("doc-body")
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .max_w(style.layout.reading_width)
-                    .mx_auto()
-                    .pt(style.layout.editor_padding_y)
-                    .pb(style.layout.editor_padding_y)
-                    .px(style.layout.page_padding_x_compact)
-                    .gap(style.space.section_gap)
-                    .when(self.conflict, |column| column.child(conflict_alert))
-                    .when_some(localized_error, |column, error| {
-                        column.child(
-                            InlineAlert::new("doc-error", error.message)
-                                .tone(StatusTone::Danger)
-                                .when_some(error.external_quote, |alert, quote| {
-                                    alert.detail(quote)
-                                }),
-                        )
-                    })
-                    .child(content)
-                    .when_some(picker, |column, picker| column.child(picker))
-                    .child(self.reference_details.clone()),
+                    .min_w_0()
+                    .px(horizontal_padding)
+                    .on_prepaint(width_recorder(measured.clone(), ToolbarWidth::Body))
+                    .child(
+                        v_flex()
+                            .id("doc-body")
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .min_w_0()
+                            .max_w(style.layout.reading_width)
+                            .mx_auto()
+                            .pt(style.layout.editor_padding_y)
+                            .pb(style.layout.editor_padding_y)
+                            .gap(style.space.section_gap)
+                            .when(self.conflict, |column| column.child(conflict_alert))
+                            .when_some(localized_error, |column, error| {
+                                column.child(
+                                    InlineAlert::new("doc-error", error.message)
+                                        .tone(StatusTone::Danger)
+                                        .when_some(error.external_quote, |alert, quote| {
+                                            alert.detail(quote)
+                                        }),
+                                )
+                            })
+                            .child(content)
+                            .when_some(picker, |column, picker| column.child(picker))
+                            .child(self.reference_details.clone()),
+                    ),
             );
         v_flex()
             .size_full()
             .min_h_0()
-            .bg(colors.surface.panel)
-            .child(self.toolbar(window, cx))
+            .bg(colors.surface.canvas)
+            .child(self.toolbar(measured, window, cx))
             .child(body)
     }
 }
@@ -2369,8 +2584,8 @@ impl gpui_kit::EventEmitter<DocumentReferenceJump> for DocumentPanel {}
 mod tests {
     use super::{
         AttachedOverlay, DocumentToolbarGroup, ReferenceAnchor, ReferenceBounds, copy_file_name,
-        is_external_link, media_reference, picker_anchor, project_relative, save_visible,
-        toolbar_overflow,
+        document_horizontal_padding, is_external_link, media_reference, picker_anchor,
+        project_relative, reading_column_left, save_visible, toolbar_overflow,
     };
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
@@ -2378,6 +2593,7 @@ mod tests {
         Styled as _, TestAppContext, TestSupportExt as _, Window, deferred, div, point, px, size,
     };
     use std::path::Path;
+    use theme::{ThemePreference, ThemeRegistry};
 
     struct OverlayHost {
         anchor: ReferenceAnchor,
@@ -2532,6 +2748,25 @@ mod tests {
     }
 
     #[test]
+    fn reading_column_stays_centered_with_compact_padding_in_narrow_panes() {
+        let app_theme =
+            ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        let style = &app_theme.style;
+        let wide_padding = document_horizontal_padding(Some(px(900.)), style);
+        let narrow_padding = document_horizontal_padding(Some(px(360.)), style);
+        assert_eq!(wide_padding, style.layout.page_padding_x_compact);
+        assert_eq!(narrow_padding, style.space.panel_padding);
+        assert_eq!(
+            reading_column_left(Some(px(900.)), wide_padding, style.layout.reading_width),
+            px(90.)
+        );
+        assert_eq!(
+            reading_column_left(Some(px(360.)), narrow_padding, style.layout.reading_width),
+            narrow_padding
+        );
+    }
+
+    #[test]
     fn narrow_toolbars_move_low_priority_groups_into_the_more_menu() {
         let gap = px(8.);
         assert_eq!(
@@ -2541,6 +2776,7 @@ mod tests {
                 Some(px(100.)),
                 Some(px(96.)),
                 px(32.),
+                px(180.),
                 gap
             ),
             vec![DocumentToolbarGroup::InsertAsset]
@@ -2552,6 +2788,7 @@ mod tests {
                 Some(px(100.)),
                 Some(px(96.)),
                 px(32.),
+                px(180.),
                 gap
             ),
             vec![
@@ -2566,11 +2803,49 @@ mod tests {
                 Some(px(100.)),
                 Some(px(96.)),
                 px(32.),
+                px(180.),
+                gap
+            ),
+            vec![
+                DocumentToolbarGroup::InsertAsset,
+                DocumentToolbarGroup::Modes,
+                DocumentToolbarGroup::Actions
+            ]
+        );
+    }
+
+    #[test]
+    fn narrow_toolbars_keep_the_active_mode_visible_and_actions_inline_when_they_fit() {
+        let gap = px(8.);
+        assert_eq!(
+            toolbar_overflow(
+                Some(px(300.)),
+                Some(px(314.)),
+                Some(px(100.)),
+                Some(px(0.)),
+                px(32.),
+                px(180.),
                 gap
             ),
             vec![
                 DocumentToolbarGroup::InsertAsset,
                 DocumentToolbarGroup::Modes
+            ]
+        );
+        assert_eq!(
+            toolbar_overflow(
+                Some(px(220.)),
+                Some(px(314.)),
+                Some(px(100.)),
+                Some(px(96.)),
+                px(32.),
+                px(180.),
+                gap
+            ),
+            vec![
+                DocumentToolbarGroup::InsertAsset,
+                DocumentToolbarGroup::Modes,
+                DocumentToolbarGroup::Actions
             ]
         );
     }
@@ -2583,6 +2858,7 @@ mod tests {
             Some(px(100.)),
             Some(px(96.)),
             px(32.),
+            px(180.),
             px(8.),
         );
         assert!(overflow.contains(&DocumentToolbarGroup::InsertAsset));
@@ -2613,6 +2889,7 @@ mod tests {
                 Some(px(100.)),
                 Some(px(96.)),
                 px(32.),
+                px(180.),
                 gap
             )
             .is_empty()
@@ -2624,14 +2901,16 @@ mod tests {
                 Some(px(100.)),
                 Some(px(96.)),
                 px(32.),
+                px(180.),
                 gap
             ),
             vec![
                 DocumentToolbarGroup::InsertAsset,
-                DocumentToolbarGroup::Modes
+                DocumentToolbarGroup::Modes,
+                DocumentToolbarGroup::Actions
             ]
         );
-        assert!(toolbar_overflow(None, None, None, None, px(32.), gap).is_empty());
+        assert!(toolbar_overflow(None, None, None, None, px(32.), px(180.), gap).is_empty());
         assert!(
             toolbar_overflow(
                 Some(px(300.)),
@@ -2639,6 +2918,7 @@ mod tests {
                 Some(px(100.)),
                 Some(px(96.)),
                 px(32.),
+                px(180.),
                 gap
             )
             .is_empty()

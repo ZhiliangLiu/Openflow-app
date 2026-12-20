@@ -1698,6 +1698,14 @@ fn candidate_kind_label(kind: &MentionCandidateKind) -> String {
     }
 }
 
+fn candidate_category_label(candidate: &MentionCandidate) -> String {
+    if candidate.is_selector() {
+        t!("doc.reference.category.selector").into_owned()
+    } else {
+        candidate_kind_label(candidate.kind())
+    }
+}
+
 fn candidate_group_label(kind: &MentionCandidateKind) -> String {
     match kind {
         MentionCandidateKind::Symbol(_) => t!("agent.mention.group.symbols").into_owned(),
@@ -2104,23 +2112,26 @@ impl RenderOnce for MentionPicker {
         let max_list_height = window.viewport_size().height * 0.4;
         let header_id = ElementId::Name(format!("{}-header", self.id).into());
         let title_id = ElementId::Name(format!("{}-title", self.id).into());
+        let count_id = ElementId::Name(format!("{}-count", self.id).into());
         let hint_id = ElementId::Name(format!("{}-hint", self.id).into());
         let preview_id = ElementId::Name(format!("{}-preview", self.id).into());
         let preview_name_id = ElementId::Name(format!("{}-preview-name", self.id).into());
+        let preview_address_id = ElementId::Name(format!("{}-preview-address", self.id).into());
         let preview_text_id = ElementId::Name(format!("{}-preview-text", self.id).into());
         let selected = self.state.selected_index();
-        let preview = self
-            .state
-            .selected()
-            .map(|candidate| {
-                let text = if candidate.preview().is_empty() {
-                    candidate.address().to_owned()
-                } else {
-                    candidate.preview().to_owned()
-                };
-                (candidate.label().to_owned(), text)
-            })
-            .unwrap_or_default();
+        let preview = self.state.selected().map(|candidate| {
+            (
+                SharedString::from(candidate.label().to_owned()),
+                SharedString::from(candidate.address().to_owned()),
+                SharedString::from(candidate_category_label(candidate)),
+                (!candidate.preview().is_empty())
+                    .then(|| SharedString::from(candidate.preview().to_owned())),
+            )
+        });
+        let result_count = crate::i18n::localize_count(
+            "doc.search.result_count",
+            self.state.candidates().len(),
+        );
         let back_handler = self
             .on_back
             .clone()
@@ -2219,7 +2230,7 @@ impl RenderOnce for MentionPicker {
                                             (handler.as_ref())(window, cx)
                                         })
                                 }),
-                            TypographyRole::Caption,
+                            TypographyRole::FieldLabel,
                             size,
                             cx,
                         )
@@ -2229,6 +2240,19 @@ impl RenderOnce for MentionPicker {
                                 SharedString::from(t!("doc.mention.title").into_owned())
                             }),
                         ),
+                    )
+                    .child(
+                        typography(
+                            div()
+                                .flex_shrink_0()
+                                .id(count_id)
+                                .test_support(),
+                            TypographyRole::Metadata,
+                            size,
+                            cx,
+                        )
+                        .text_color(muted)
+                        .child(SharedString::from(result_count)),
                     ),
             )
             .child(
@@ -2275,44 +2299,75 @@ impl RenderOnce for MentionPicker {
                         }),
                     ),
             )
-            .when(!preview.1.is_empty(), |popup| {
+            .when_some(preview, |popup, (name, address, category, detail)| {
                 popup.child(
                     v_flex()
                         .id(preview_id)
                         .test_support()
                         .w_full()
                         .min_w_0()
-                        .gap(theme.style.space.control_gap * 0.5)
+                        .gap(theme.style.space.field_detail_gap)
                         .pt(theme.style.space.control_gap)
                         .border_t(theme.style.border.divider_width)
                         .border_color(theme.border_hairline())
                         .child(
-                            typography(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .id(preview_name_id)
-                                    .test_support(),
-                                TypographyRole::Control,
-                                size,
-                                cx,
-                            )
-                            .child(SharedString::from(preview.0)),
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .gap(theme.style.space.control_gap)
+                                .child(
+                                    typography(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .id(preview_name_id)
+                                            .test_support(),
+                                        TypographyRole::Control,
+                                        size,
+                                        cx,
+                                    )
+                                    .child(name),
+                                )
+                                .child(
+                                    Tag::new()
+                                        .outline()
+                                        .with_size(Size::XSmall)
+                                        .flex_shrink_0()
+                                        .child(category),
+                                ),
                         )
                         .child(
                             typography(
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .id(preview_text_id)
+                                    .id(preview_address_id)
                                     .test_support(),
                                 TypographyRole::Metadata,
                                 size,
                                 cx,
                             )
                             .text_color(muted)
-                            .child(SharedString::from(preview.1)),
-                        ),
+                            .child(address),
+                        )
+                        .when_some(detail, |column, detail| {
+                            column.child(
+                                typography(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .id(preview_text_id)
+                                        .test_support(),
+                                    TypographyRole::Caption,
+                                    size,
+                                    cx,
+                                )
+                                .text_color(secondary)
+                                .child(detail),
+                            )
+                        }),
                 )
             })
             .child(
@@ -4503,10 +4558,14 @@ mod tests {
         window.update(|window, cx| window.render_frame(cx));
         let popover = window.update(|window, _| window.find("mention-picker-test").bounds());
         let title = window.update(|window, _| window.find(picker_id("title")).bounds());
+        let count = window.update(|window, _| window.find(picker_id("count")).bounds());
         let hint = window.update(|window, _| window.find(picker_id("hint")).bounds());
         assert_eq!(popover.size.width, px(220.));
         assert!(title.size.width > Pixels::ZERO);
         assert!(title.size.height > Pixels::ZERO);
+        assert!(count.size.width > Pixels::ZERO);
+        assert!(count.origin.x >= title.right());
+        assert!(count.right() <= popover.right());
         assert!(title.bottom() <= hint.origin.y);
         assert!(hint.size.height > title.size.height);
         assert!(hint.origin.x >= popover.origin.x);
@@ -4528,6 +4587,8 @@ mod tests {
         let preview = window.update(|window, _| window.find(picker_id("preview")).bounds());
         let preview_name =
             window.update(|window, _| window.find(picker_id("preview-name")).bounds());
+        let preview_address =
+            window.update(|window, _| window.find(picker_id("preview-address")).bounds());
         let preview_text =
             window.update(|window, _| window.find(picker_id("preview-text")).bounds());
         let app_theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
@@ -4536,9 +4597,11 @@ mod tests {
             app_theme.style.space.control_gap
         );
         assert!(preview_name.origin.y - preview.origin.y >= app_theme.style.space.control_gap);
-        assert!(preview_text.origin.y >= preview_name.bottom());
+        assert!(preview_address.origin.y >= preview_name.bottom());
+        assert!(preview_text.origin.y >= preview_address.bottom());
         assert!(preview.right() <= popover.right());
         assert!(preview_name.right() <= popover.right());
+        assert!(preview_address.right() <= popover.right());
         assert!(preview_text.right() <= popover.right());
     }
 
@@ -4575,12 +4638,15 @@ mod tests {
         let preview = window.update(|window, _| window.find(picker_id("preview")).bounds());
         let preview_name =
             window.update(|window, _| window.find(picker_id("preview-name")).bounds());
+        let preview_address =
+            window.update(|window, _| window.find(picker_id("preview-address")).bounds());
         let preview_text =
             window.update(|window, _| window.find(picker_id("preview-text")).bounds());
         assert_eq!(popover.size.width, px(280.));
         assert!(row.right() <= popover.right());
         assert!(preview.right() <= popover.right());
         assert!(preview_name.right() <= popover.right());
+        assert!(preview_address.right() <= popover.right());
         assert!(preview_text.right() <= popover.right());
     }
 
