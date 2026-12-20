@@ -136,6 +136,10 @@ fn builtin_skill_keys(name: &str) -> Option<(&'static str, &'static str)> {
             "file_tree.skill.image_prompting",
             "file_tree.skill.image_prompting.description",
         )),
+        "long-video-chaining" => Some((
+            "file_tree.skill.long_video_chaining",
+            "file_tree.skill.long_video_chaining.description",
+        )),
         "project-migration" => Some((
             "file_tree.skill.project_migration",
             "file_tree.skill.project_migration.description",
@@ -144,77 +148,17 @@ fn builtin_skill_keys(name: &str) -> Option<(&'static str, &'static str)> {
             "file_tree.skill.template_authoring",
             "file_tree.skill.template_authoring.description",
         )),
-        "long-video-chaining" => Some((
-            "file_tree.skill.long_video_chaining",
-            "file_tree.skill.long_video_chaining.description",
-        )),
-        "reference-analysis" => Some((
-            "file_tree.skill.reference_analysis",
-            "file_tree.skill.reference_analysis.description",
-        )),
-        "reference-binding" => Some((
-            "file_tree.skill.reference_binding",
-            "file_tree.skill.reference_binding.description",
-        )),
-        "character-design" => Some((
-            "file_tree.skill.character_design",
-            "file_tree.skill.character_design.description",
-        )),
-        "environment-design" => Some((
-            "file_tree.skill.environment_design",
-            "file_tree.skill.environment_design.description",
-        )),
-        "prop-design" => Some((
-            "file_tree.skill.prop_design",
-            "file_tree.skill.prop_design.description",
-        )),
-        "visual-style" => Some((
-            "file_tree.skill.visual_style",
-            "file_tree.skill.visual_style.description",
-        )),
-        "spatial-composition" => Some((
-            "file_tree.skill.spatial_composition",
-            "file_tree.skill.spatial_composition.description",
-        )),
-        "cinematography" => Some((
-            "file_tree.skill.cinematography",
-            "file_tree.skill.cinematography.description",
-        )),
-        "lighting-and-color" => Some((
-            "file_tree.skill.lighting_and_color",
-            "file_tree.skill.lighting_and_color.description",
-        )),
-        "character-blocking" => Some((
-            "file_tree.skill.character_blocking",
-            "file_tree.skill.character_blocking.description",
-        )),
-        "first-frame-composition" => Some((
-            "file_tree.skill.first_frame_composition",
-            "file_tree.skill.first_frame_composition.description",
-        )),
-        "motion-design" => Some((
-            "file_tree.skill.motion_design",
-            "file_tree.skill.motion_design.description",
-        )),
-        "performance-direction" => Some((
-            "file_tree.skill.performance_direction",
-            "file_tree.skill.performance_direction.description",
-        )),
-        "shot-continuity" => Some((
-            "file_tree.skill.shot_continuity",
-            "file_tree.skill.shot_continuity.description",
-        )),
         "visual-review" => Some((
             "file_tree.skill.visual_review",
             "file_tree.skill.visual_review.description",
         )),
-        "narrative-continuity" => Some((
-            "file_tree.skill.narrative_continuity",
-            "file_tree.skill.narrative_continuity.description",
+        "shot-craft" => Some((
+            "file_tree.skill.shot_craft",
+            "file_tree.skill.shot_craft.description",
         )),
-        "video-analysis" => Some((
-            "file_tree.skill.video_analysis",
-            "file_tree.skill.video_analysis.description",
+        "continuity" => Some((
+            "file_tree.skill.continuity",
+            "file_tree.skill.continuity.description",
         )),
         _ => None,
     }
@@ -335,127 +279,57 @@ mod tests {
         (
             "workflow",
             "Video production workflow",
-            "Turn an idea, novel, script, or assignment into a video, from the brief to delivery.",
+            "Turn an idea, novel, script, or assignment into a video, from the brief to delivery. Use whenever the user asks to start or continue a video, short drama, comic drama, animation, or film, even from a rough idea: \"make a short film\", \"turn this novel into a series\", \"turn this novel into a comic drama\", \"pick up this storyboard\", \"continue this episode\". Pure conversation and skill maintenance do not start production.",
         ),
         (
             "asset-design",
             "Asset design",
-            "Extract, define, and maintain reusable Library entities (character, location, prop, style, voice) under entities/**/*.xml and their canvas reference-sheet generation nodes in Openflow V3.",
+            "Extract, define, and maintain reusable Library entities (character, location, prop, style, voice) under entities/**/*.xml and their reference-sheet nodes, including recognizable character/location/prop/style design rules. Use for \"create a character sheet\", \"design this character/location/prop\", \"add a costume or injury variant\", \"lock the project visual style\", or \"extract assets from the script\".",
         ),
         (
             "storyboard-shot",
             "Storyboard and shot design",
-            "Break scripts into shot tables in docs/ and materialize approved shots as generation nodes on a canvas.",
+            "Break scripts into shot tables in docs/ and materialize approved shots as generation nodes on a canvas. Use for \"create a storyboard\", \"break this script into shots\", \"write a shot list\", or \"turn approved shots into canvas nodes\".",
         ),
         (
             "video-prompting",
             "Video prompt syntax",
-            "Model-specific video prompt syntax and structural constraints for Seedance and MiniMax H3 generation nodes.",
+            "Write and edit video generation prompts across Seedance, MiniMax H3, and other video models, dependent-shot drafting, AI motion/performance rules, and free local title cards (openflow-local/title-card). Use for \"write a video prompt\", \"format for Seedance or MiniMax H3\", \"make a title card or intertitle\", or \"edit this clip prompt\".",
         ),
         (
             "image-prompting",
             "Image prompt writing",
-            "Write and minimally edit image generation prompts with Openflow @{...} references, model-specific phrasing, and composition vocabulary.",
-        ),
-        (
-            "project-migration",
-            "Project migration guide",
-            "Migrate a legacy project into a new semantic Openflow project during a supervised migration turn. Use when the app opens this session for a legacy project, or when a user hands this guide to an external agent that can read the legacy directory and write a new project. Covers the read-only legacy source, Library entities and docs, v3 canvases and nodes, media import, the migration report, and finish checks.",
-        ),
-        (
-            "template-authoring",
-            "Create template",
-            "Turn a repeated writing or prompting pattern into a reusable project template saved under .agents/templates.",
+            "Write and minimally edit image generation prompts with Openflow @{...} references, selector/role binding, literal visual phrasing, and multi-reference first-frame composition. Use in prompt-help or when asked to \"write an image prompt\", \"compose a first frame\", \"combine these references\", or \"refine this image prompt\".",
         ),
         (
             "long-video-chaining",
             "Long video chaining & continuity",
-            "Chain multi-segment long takes with clean handover frames, anti-drift re-anchoring, sequence ordering, and continuity checks.",
+            "Chain multi-segment long takes exceeding a model's single-generation cap: per-clip first-frame vs reference-image decisions, clean handover frames, anti-drift keyframe re-anchoring, and sequence ordering. Use for \"long take\", \"stitch long video\", \"over 15 seconds\", \"one continuous take\", \"continue the previous video\", \"keep the character from drifting\", or \"chain video clips\".",
         ),
         (
-            "reference-analysis",
-            "Reference analysis",
-            "Inspect actual reference images, assign visual roles and resolve conflicts.",
+            "project-migration",
+            "Project migration guide",
+            "Migrate a legacy project into a new semantic Openflow project during a supervised migration turn. Use when the app opens this session for a legacy project, or when a user hands this guide to an external agent that can read the legacy directory and write a new project. Covers the read-only legacy source, Library entities and docs, V3 canvases and nodes, media import, the migration report, and finish checks.",
         ),
         (
-            "reference-binding",
-            "Reference binding",
-            "Choose Openflow references, selectors and input roles for a generation prompt.",
-        ),
-        (
-            "character-design",
-            "Character design",
-            "Describe recognizable faces, body proportions, wardrobe and changing character states.",
-        ),
-        (
-            "environment-design",
-            "Environment design",
-            "Establish locations, landmarks and reusable scene geometry.",
-        ),
-        (
-            "prop-design",
-            "Prop design",
-            "Define prop scale, construction, handling and persistent details.",
-        ),
-        (
-            "visual-style",
-            "Visual style",
-            "Define and preserve art direction across shots and assets.",
-        ),
-        (
-            "spatial-composition",
-            "Spatial composition",
-            "Control relative scale, perspective, depth, occlusion and contact in a frame.",
-        ),
-        (
-            "cinematography",
-            "Cinematography",
-            "Choose camera position, lens, framing, axis and movement.",
-        ),
-        (
-            "lighting-and-color",
-            "Lighting and color",
-            "Unify light sources, shadows, exposure and color across references.",
-        ),
-        (
-            "character-blocking",
-            "Character blocking",
-            "Plan staging, eyelines, reachable paths and interactions between actors.",
-        ),
-        (
-            "first-frame-composition",
-            "First-frame composition",
-            "Combine multiple references into a consistent opening frame ready for action.",
-        ),
-        (
-            "motion-design",
-            "Motion design",
-            "Plan natural action, weight shifts, hand contact and object motion.",
-        ),
-        (
-            "performance-direction",
-            "Performance direction",
-            "Direct expressions, gaze, dialogue reactions and emotional timing.",
-        ),
-        (
-            "shot-continuity",
-            "Shot continuity",
-            "Match adjacent shots, camera motion, pose and handover state.",
+            "template-authoring",
+            "Create template",
+            "Turn a repeated writing or prompting pattern into a reusable project template saved under .agents/templates. Use for \"save this as a template\", \"create a reusable template\", or \"make a lighting/framing preset\".",
         ),
         (
             "visual-review",
             "Visual review",
-            "Inspect generated images and video frames against intended visual facts and diagnose repairs.",
+            "Inspect actual reference images, video clip frames, and generated outputs with view_reference to assign visual roles, resolve conflicts, sample handover frames, verify opening stills, and diagnose targeted repairs. Use for \"check this image or shot\", \"inspect the references\", \"check if the face drifted\", \"pick a clean handover frame\", or \"review before adopting\".",
         ),
         (
-            "narrative-continuity",
-            "Narrative continuity",
-            "Recover relevant story events, character and prop states across scenes before drafting shots.",
+            "shot-craft",
+            "Shot craft",
+            "Apply AI-generation-specific visual craft for framing, scale, perspective, camera axes, three-layer lighting and color, blocking, natural motion, and observable performance. Use for \"fix scale or perspective\", \"match lighting across references\", \"plan camera angle or blocking\", or \"make the action and expression read clearly\".",
         ),
         (
-            "video-analysis",
-            "Video analysis",
-            "Inspect selected frames from previous clips to infer movement and handover state.",
+            "continuity",
+            "Shot & narrative continuity",
+            "Track cross-scene story events, persistent and temporary character/prop states, adjacent-shot handover matching, reverse-angle reprojection, and actual-footage-versus-intent reconciliation. Use for \"check continuity\", \"match the previous shot\", \"track wardrobe or injury state across scenes\", or \"reconcile adopted footage with the script\".",
         ),
     ];
 
@@ -492,7 +366,7 @@ mod tests {
 
     #[test]
     fn every_built_in_skill_has_a_localized_name_and_description() {
-        assert_eq!(BUILTIN_SKILLS.len(), 31);
+        assert_eq!(BUILTIN_SKILLS.len(), 17);
         let _locale_guard = scope_locale(LocalePreference::En, None);
         for &(name, display_name, description) in BUILTIN_SKILLS {
             assert_eq!(builtin_skill_name(name, ""), display_name);
@@ -525,21 +399,14 @@ mod tests {
         assert_eq!(builtin_skill_name("template-authoring", ""), "创建模板");
         assert_eq!(builtin_skill_name("long-video-chaining", ""), "长视频续接与连贯性");
         assert_eq!(builtin_skill_name("image-prompting", ""), "图像提示词写作");
+        assert_eq!(builtin_skill_name("visual-review", ""), "视觉审查");
         assert_eq!(
-            builtin_skill_name("reference-analysis", ""),
-            "参考图分析"
+            builtin_skill_description("shot-craft", ""),
+            "应用面向 AI 生成的镜头视觉工艺，涵盖取景、尺度与透视、运镜轴线、三层布光与色彩、调度走位、自然动作与可见表演。用于修正尺度透视、统一参考图光影、规划机位与调度，或让动作和情绪表达清晰可读。"
         );
         assert_eq!(
-            builtin_skill_description("video-analysis", ""),
-            "检查既有片段的选定帧，推断动作变化与交接状态。"
-        );
-        assert_eq!(
-            builtin_skill_description("environment-design", ""),
-            "建立地点、地标与可复用的场景布局。"
-        );
-        assert_eq!(
-            builtin_skill_description("narrative-continuity", ""),
-            "梳理前情，确认角色和道具在各场景中的状态。"
+            builtin_skill_description("continuity", ""),
+            "追踪跨场剧情事件、持久与临时角色/道具状态、相邻镜头交接匹配、反打重投影以及实拍成片与剧本意图的对齐。用于检查连贯性、匹配上一镜、跨场追踪服装或伤势状态，或核对已采纳片段与剧本差异。"
         );
     }
 }

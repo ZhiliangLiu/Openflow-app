@@ -77,7 +77,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "workflow",
         display_name: "Video production workflow",
-        description: "Turn an idea, novel, script, or assignment into a video, from the brief to delivery.",
+        description: "Turn an idea, novel, script, or assignment into a video, from the brief to delivery. Use whenever the user asks to start or continue a video, short drama, comic drama, animation, or film, even from a rough idea: \"make a short film\", \"turn this novel into a series\", \"turn this novel into a comic drama\", \"pick up this storyboard\", \"continue this episode\". Pure conversation and skill maintenance do not start production.",
         category: BuiltinSkillCategory::Creative,
         location: "builtin://skills/workflow/SKILL.md",
         content: include_str!("../../../resources/skills/workflow/SKILL.md"),
@@ -85,7 +85,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "asset-design",
         display_name: "Asset design",
-        description: "Extract, define, and maintain reusable Library entities (character, location, prop, style, voice) under entities/**/*.xml and their canvas reference-sheet generation nodes in Openflow V3.",
+        description: "Extract, define, and maintain reusable Library entities (character, location, prop, style, voice) under entities/**/*.xml and their reference-sheet nodes, including recognizable character/location/prop/style design rules. Use for \"create a character sheet\", \"design this character/location/prop\", \"add a costume or injury variant\", \"lock the project visual style\", or \"extract assets from the script\".",
         category: BuiltinSkillCategory::Creative,
         location: "builtin://skills/asset-design/SKILL.md",
         content: include_str!("../../../resources/skills/asset-design/SKILL.md"),
@@ -93,7 +93,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "storyboard-shot",
         display_name: "Storyboard and shot design",
-        description: "Break scripts into shot tables in docs/ and materialize approved shots as generation nodes on a canvas.",
+        description: "Break scripts into shot tables in docs/ and materialize approved shots as generation nodes on a canvas. Use for \"create a storyboard\", \"break this script into shots\", \"write a shot list\", or \"turn approved shots into canvas nodes\".",
         category: BuiltinSkillCategory::Creative,
         location: "builtin://skills/storyboard-shot/SKILL.md",
         content: include_str!("../../../resources/skills/storyboard-shot/SKILL.md"),
@@ -101,7 +101,7 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "video-prompting",
         display_name: "Video prompt syntax",
-        description: "Model-specific video prompt syntax and structural constraints for Seedance and MiniMax H3 generation nodes.",
+        description: "Write and edit video generation prompts across Seedance, MiniMax H3, and other video models, dependent-shot drafting, AI motion/performance rules, and free local title cards (openflow-local/title-card). Use for \"write a video prompt\", \"format for Seedance or MiniMax H3\", \"make a title card or intertitle\", or \"edit this clip prompt\".",
         category: BuiltinSkillCategory::Creative,
         location: "builtin://skills/video-prompting/SKILL.md",
         content: include_str!("../../../resources/skills/video-prompting/SKILL.md"),
@@ -109,15 +109,23 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "image-prompting",
         display_name: "Image prompt writing",
-        description: "Write and minimally edit image generation prompts with Openflow @{...} references, model-specific phrasing, and composition vocabulary.",
+        description: "Write and minimally edit image generation prompts with Openflow @{...} references, selector/role binding, literal visual phrasing, and multi-reference first-frame composition. Use in prompt-help or when asked to \"write an image prompt\", \"compose a first frame\", \"combine these references\", or \"refine this image prompt\".",
         category: BuiltinSkillCategory::Creative,
         location: "builtin://skills/image-prompting/SKILL.md",
         content: include_str!("../../../resources/skills/image-prompting/SKILL.md"),
     },
     BuiltinSkill {
+        name: "long-video-chaining",
+        display_name: "Long video chaining & continuity",
+        description: "Chain multi-segment long takes exceeding a model's single-generation cap: per-clip first-frame vs reference-image decisions, clean handover frames, anti-drift keyframe re-anchoring, and sequence ordering. Use for \"long take\", \"stitch long video\", \"over 15 seconds\", \"one continuous take\", \"continue the previous video\", \"keep the character from drifting\", or \"chain video clips\".",
+        category: BuiltinSkillCategory::Creative,
+        location: "builtin://skills/long-video-chaining/SKILL.md",
+        content: include_str!("../../../resources/skills/long-video-chaining/SKILL.md"),
+    },
+    BuiltinSkill {
         name: "project-migration",
         display_name: "Project migration guide",
-        description: "Migrate a legacy project into a new semantic Openflow project during a supervised migration turn. Use when the app opens this session for a legacy project, or when a user hands this guide to an external agent that can read the legacy directory and write a new project. Covers the read-only legacy source, Library entities and docs, v3 canvases and nodes, media import, the migration report, and finish checks.",
+        description: "Migrate a legacy project into a new semantic Openflow project during a supervised migration turn. Use when the app opens this session for a legacy project, or when a user hands this guide to an external agent that can read the legacy directory and write a new project. Covers the read-only legacy source, Library entities and docs, V3 canvases and nodes, media import, the migration report, and finish checks.",
         category: BuiltinSkillCategory::Creative,
         location: "builtin://skills/project-migration/SKILL.md",
         content: include_str!("../../../resources/skills/project-migration/SKILL.md"),
@@ -125,154 +133,34 @@ const BUILTIN_SKILLS: &[BuiltinSkill] = &[
     BuiltinSkill {
         name: "template-authoring",
         display_name: "Create template",
-        description: "Turn a repeated writing or prompting pattern into a reusable project template saved under .agents/templates.",
+        description: "Turn a repeated writing or prompting pattern into a reusable project template saved under .agents/templates. Use for \"save this as a template\", \"create a reusable template\", or \"make a lighting/framing preset\".",
         category: BuiltinSkillCategory::Creative,
         location: "builtin://skills/template-authoring/SKILL.md",
         content: include_str!("../../../resources/skills/template-authoring/SKILL.md"),
     },
     BuiltinSkill {
-        name: "long-video-chaining",
-        display_name: "Long video chaining & continuity",
-        description: "Chain multi-segment long takes with clean handover frames, anti-drift re-anchoring, sequence ordering, and continuity checks.",
-        category: BuiltinSkillCategory::Creative,
-        location: "builtin://skills/long-video-chaining/SKILL.md",
-        content: include_str!("../../../resources/skills/long-video-chaining/SKILL.md"),
-    },
-    BuiltinSkill {
-        name: "reference-analysis",
-        display_name: "Reference analysis",
-        description: "Inspect actual reference images, assign visual roles and resolve conflicts.",
-        category: BuiltinSkillCategory::Creative,
-        location: "builtin://skills/reference-analysis/SKILL.md",
-        content: include_str!("../../../resources/skills/reference-analysis/SKILL.md"),
-    },
-    BuiltinSkill {
-        name: "reference-binding",
-        display_name: "Reference binding",
-        description: "Choose Openflow references, selectors and input roles for a generation prompt.",
-        category: BuiltinSkillCategory::Creative,
-        location: "builtin://skills/reference-binding/SKILL.md",
-        content: include_str!("../../../resources/skills/reference-binding/SKILL.md"),
-    },
-    BuiltinSkill {
-        name: "character-design",
-        display_name: "Character design",
-        description: "Describe recognizable faces, body proportions, wardrobe and changing character states.",
-        category: BuiltinSkillCategory::Creative,
-        location: "builtin://skills/character-design/SKILL.md",
-        content: include_str!("../../../resources/skills/character-design/SKILL.md"),
-    },
-    BuiltinSkill {
-        name: "environment-design",
-        display_name: "Environment design",
-        description: "Establish locations, landmarks and reusable scene geometry.",
-        category: BuiltinSkillCategory::Creative,
-        location: "builtin://skills/environment-design/SKILL.md",
-        content: include_str!("../../../resources/skills/environment-design/SKILL.md"),
-    },
-    BuiltinSkill {
-        name: "prop-design",
-        display_name: "Prop design",
-        description: "Define prop scale, construction, handling and persistent details.",
-        category: BuiltinSkillCategory::Creative,
-        location: "builtin://skills/prop-design/SKILL.md",
-        content: include_str!("../../../resources/skills/prop-design/SKILL.md"),
-    },
-    BuiltinSkill {
-        name: "visual-style",
-        display_name: "Visual style",
-        description: "Define and preserve art direction across shots and assets.",
-        category: BuiltinSkillCategory::Creative,
-        location: "builtin://skills/visual-style/SKILL.md",
-        content: include_str!("../../../resources/skills/visual-style/SKILL.md"),
-    },
-    BuiltinSkill {
-        name: "spatial-composition",
-        display_name: "Spatial composition",
-        description: "Control relative scale, perspective, depth, occlusion and contact in a frame.",
-        category: BuiltinSkillCategory::Creative,
-        location: "builtin://skills/spatial-composition/SKILL.md",
-        content: include_str!("../../../resources/skills/spatial-composition/SKILL.md"),
-    },
-    BuiltinSkill {
-        name: "cinematography",
-        display_name: "Cinematography",
-        description: "Choose camera position, lens, framing, axis and movement.",
-        category: BuiltinSkillCategory::Creative,
-        location: "builtin://skills/cinematography/SKILL.md",
-        content: include_str!("../../../resources/skills/cinematography/SKILL.md"),
-    },
-    BuiltinSkill {
-        name: "lighting-and-color",
-        display_name: "Lighting and color",
-        description: "Unify light sources, shadows, exposure and color across references.",
-        category: BuiltinSkillCategory::Creative,
-        location: "builtin://skills/lighting-and-color/SKILL.md",
-        content: include_str!("../../../resources/skills/lighting-and-color/SKILL.md"),
-    },
-    BuiltinSkill {
-        name: "character-blocking",
-        display_name: "Character blocking",
-        description: "Plan staging, eyelines, reachable paths and interactions between actors.",
-        category: BuiltinSkillCategory::Creative,
-        location: "builtin://skills/character-blocking/SKILL.md",
-        content: include_str!("../../../resources/skills/character-blocking/SKILL.md"),
-    },
-    BuiltinSkill {
-        name: "first-frame-composition",
-        display_name: "First-frame composition",
-        description: "Combine multiple references into a consistent opening frame ready for action.",
-        category: BuiltinSkillCategory::Creative,
-        location: "builtin://skills/first-frame-composition/SKILL.md",
-        content: include_str!("../../../resources/skills/first-frame-composition/SKILL.md"),
-    },
-    BuiltinSkill {
-        name: "motion-design",
-        display_name: "Motion design",
-        description: "Plan natural action, weight shifts, hand contact and object motion.",
-        category: BuiltinSkillCategory::Creative,
-        location: "builtin://skills/motion-design/SKILL.md",
-        content: include_str!("../../../resources/skills/motion-design/SKILL.md"),
-    },
-    BuiltinSkill {
-        name: "performance-direction",
-        display_name: "Performance direction",
-        description: "Direct expressions, gaze, dialogue reactions and emotional timing.",
-        category: BuiltinSkillCategory::Creative,
-        location: "builtin://skills/performance-direction/SKILL.md",
-        content: include_str!("../../../resources/skills/performance-direction/SKILL.md"),
-    },
-    BuiltinSkill {
-        name: "shot-continuity",
-        display_name: "Shot continuity",
-        description: "Match adjacent shots, camera motion, pose and handover state.",
-        category: BuiltinSkillCategory::Creative,
-        location: "builtin://skills/shot-continuity/SKILL.md",
-        content: include_str!("../../../resources/skills/shot-continuity/SKILL.md"),
-    },
-    BuiltinSkill {
         name: "visual-review",
         display_name: "Visual review",
-        description: "Inspect generated images and video frames against intended visual facts and diagnose repairs.",
+        description: "Inspect actual reference images, video clip frames, and generated outputs with view_reference to assign visual roles, resolve conflicts, sample handover frames, verify opening stills, and diagnose targeted repairs. Use for \"check this image or shot\", \"inspect the references\", \"check if the face drifted\", \"pick a clean handover frame\", or \"review before adopting\".",
         category: BuiltinSkillCategory::Creative,
         location: "builtin://skills/visual-review/SKILL.md",
         content: include_str!("../../../resources/skills/visual-review/SKILL.md"),
     },
     BuiltinSkill {
-        name: "narrative-continuity",
-        display_name: "Narrative continuity",
-        description: "Recover relevant story events, character and prop states across scenes before drafting shots.",
+        name: "shot-craft",
+        display_name: "Shot craft",
+        description: "Apply AI-generation-specific visual craft for framing, scale, perspective, camera axes, three-layer lighting and color, blocking, natural motion, and observable performance. Use for \"fix scale or perspective\", \"match lighting across references\", \"plan camera angle or blocking\", or \"make the action and expression read clearly\".",
         category: BuiltinSkillCategory::Creative,
-        location: "builtin://skills/narrative-continuity/SKILL.md",
-        content: include_str!("../../../resources/skills/narrative-continuity/SKILL.md"),
+        location: "builtin://skills/shot-craft/SKILL.md",
+        content: include_str!("../../../resources/skills/shot-craft/SKILL.md"),
     },
     BuiltinSkill {
-        name: "video-analysis",
-        display_name: "Video analysis",
-        description: "Inspect selected frames from previous clips to infer movement and handover state.",
+        name: "continuity",
+        display_name: "Shot & narrative continuity",
+        description: "Track cross-scene story events, persistent and temporary character/prop states, adjacent-shot handover matching, reverse-angle reprojection, and actual-footage-versus-intent reconciliation. Use for \"check continuity\", \"match the previous shot\", \"track wardrobe or injury state across scenes\", or \"reconcile adopted footage with the script\".",
         category: BuiltinSkillCategory::Creative,
-        location: "builtin://skills/video-analysis/SKILL.md",
-        content: include_str!("../../../resources/skills/video-analysis/SKILL.md"),
+        location: "builtin://skills/continuity/SKILL.md",
+        content: include_str!("../../../resources/skills/continuity/SKILL.md"),
     },
 ];
 
@@ -395,6 +283,7 @@ macro_rules! builtin_reference {
 }
 
 const BUILTIN_SKILL_REFERENCES: &[BuiltinReference] = &[
+    builtin_reference!("video-prompting", "references/title-card.md"),
     builtin_reference!("workflow", "references/globalStyle.md"),
     builtin_reference!("workflow", "references/methods/actingAndMovement.md"),
     builtin_reference!("workflow", "references/methods/assetDesign.md"),
@@ -532,7 +421,6 @@ const BUILTIN_SKILL_REFERENCES: &[BuiltinReference] = &[
     builtin_reference!("workflow", "references/sop/shortDrama/landscapeDrama.md"),
     builtin_reference!("workflow", "references/sop/shortDrama/motionComic.md"),
     builtin_reference!("workflow", "references/sop/shortDrama/portraitDrama.md"),
-    builtin_reference!("workflow", "references/sop/sopTemplate.md"),
     builtin_reference!(
         "workflow",
         "references/sop/sportsAndEvents/eventHighlights.md"
@@ -577,7 +465,7 @@ pub(crate) fn find_builtin_template(id: &str) -> Option<&'static BuiltinTemplate
 
 #[cfg(test)]
 mod tests {
-    use super::{BuiltinSkillCategory, find_builtin_skill};
+    use super::{BuiltinSkillCategory, find_builtin_skill, find_builtin_skill_reference};
 
     #[test]
     fn long_video_chaining_skill_carries_the_chaining_guide() {
@@ -624,25 +512,19 @@ mod tests {
     #[test]
     fn creative_skill_metadata_registers_all_standalone_guides() {
         let expected = [
-            ("reference-analysis", "Reference analysis", "Inspect actual reference images, assign visual roles and resolve conflicts."),
-            ("reference-binding", "Reference binding", "Choose Openflow references, selectors and input roles for a generation prompt."),
-            ("character-design", "Character design", "Describe recognizable faces, body proportions, wardrobe and changing character states."),
-            ("environment-design", "Environment design", "Establish locations, landmarks and reusable scene geometry."),
-            ("prop-design", "Prop design", "Define prop scale, construction, handling and persistent details."),
-            ("visual-style", "Visual style", "Define and preserve art direction across shots and assets."),
-            ("spatial-composition", "Spatial composition", "Control relative scale, perspective, depth, occlusion and contact in a frame."),
-            ("cinematography", "Cinematography", "Choose camera position, lens, framing, axis and movement."),
-            ("lighting-and-color", "Lighting and color", "Unify light sources, shadows, exposure and color across references."),
-            ("character-blocking", "Character blocking", "Plan staging, eyelines, reachable paths and interactions between actors."),
-            ("first-frame-composition", "First-frame composition", "Combine multiple references into a consistent opening frame ready for action."),
-            ("motion-design", "Motion design", "Plan natural action, weight shifts, hand contact and object motion."),
-            ("performance-direction", "Performance direction", "Direct expressions, gaze, dialogue reactions and emotional timing."),
-            ("shot-continuity", "Shot continuity", "Match adjacent shots, camera motion, pose and handover state."),
-            ("visual-review", "Visual review", "Inspect generated images and video frames against intended visual facts and diagnose repairs."),
-            ("narrative-continuity", "Narrative continuity", "Recover relevant story events, character and prop states across scenes before drafting shots."),
-            ("video-analysis", "Video analysis", "Inspect selected frames from previous clips to infer movement and handover state."),
+            ("workflow", "Video production workflow", "Turn an idea, novel, script, or assignment into a video, from the brief to delivery. Use whenever the user asks to start or continue a video, short drama, comic drama, animation, or film, even from a rough idea: \"make a short film\", \"turn this novel into a series\", \"turn this novel into a comic drama\", \"pick up this storyboard\", \"continue this episode\". Pure conversation and skill maintenance do not start production."),
+            ("asset-design", "Asset design", "Extract, define, and maintain reusable Library entities (character, location, prop, style, voice) under entities/**/*.xml and their reference-sheet nodes, including recognizable character/location/prop/style design rules. Use for \"create a character sheet\", \"design this character/location/prop\", \"add a costume or injury variant\", \"lock the project visual style\", or \"extract assets from the script\"."),
+            ("storyboard-shot", "Storyboard and shot design", "Break scripts into shot tables in docs/ and materialize approved shots as generation nodes on a canvas. Use for \"create a storyboard\", \"break this script into shots\", \"write a shot list\", or \"turn approved shots into canvas nodes\"."),
+            ("video-prompting", "Video prompt syntax", "Write and edit video generation prompts across Seedance, MiniMax H3, and other video models, dependent-shot drafting, AI motion/performance rules, and free local title cards (openflow-local/title-card). Use for \"write a video prompt\", \"format for Seedance or MiniMax H3\", \"make a title card or intertitle\", or \"edit this clip prompt\"."),
+            ("image-prompting", "Image prompt writing", "Write and minimally edit image generation prompts with Openflow @{...} references, selector/role binding, literal visual phrasing, and multi-reference first-frame composition. Use in prompt-help or when asked to \"write an image prompt\", \"compose a first frame\", \"combine these references\", or \"refine this image prompt\"."),
+            ("long-video-chaining", "Long video chaining & continuity", "Chain multi-segment long takes exceeding a model's single-generation cap: per-clip first-frame vs reference-image decisions, clean handover frames, anti-drift keyframe re-anchoring, and sequence ordering. Use for \"long take\", \"stitch long video\", \"over 15 seconds\", \"one continuous take\", \"continue the previous video\", \"keep the character from drifting\", or \"chain video clips\"."),
+            ("project-migration", "Project migration guide", "Migrate a legacy project into a new semantic Openflow project during a supervised migration turn. Use when the app opens this session for a legacy project, or when a user hands this guide to an external agent that can read the legacy directory and write a new project. Covers the read-only legacy source, Library entities and docs, V3 canvases and nodes, media import, the migration report, and finish checks."),
+            ("template-authoring", "Create template", "Turn a repeated writing or prompting pattern into a reusable project template saved under .agents/templates. Use for \"save this as a template\", \"create a reusable template\", or \"make a lighting/framing preset\"."),
+            ("visual-review", "Visual review", "Inspect actual reference images, video clip frames, and generated outputs with view_reference to assign visual roles, resolve conflicts, sample handover frames, verify opening stills, and diagnose targeted repairs. Use for \"check this image or shot\", \"inspect the references\", \"check if the face drifted\", \"pick a clean handover frame\", or \"review before adopting\"."),
+            ("shot-craft", "Shot craft", "Apply AI-generation-specific visual craft for framing, scale, perspective, camera axes, three-layer lighting and color, blocking, natural motion, and observable performance. Use for \"fix scale or perspective\", \"match lighting across references\", \"plan camera angle or blocking\", or \"make the action and expression read clearly\"."),
+            ("continuity", "Shot & narrative continuity", "Track cross-scene story events, persistent and temporary character/prop states, adjacent-shot handover matching, reverse-angle reprojection, and actual-footage-versus-intent reconciliation. Use for \"check continuity\", \"match the previous shot\", \"track wardrobe or injury state across scenes\", or \"reconcile adopted footage with the script\"."),
         ];
-        assert_eq!(super::builtin_skills().len(), 31);
+        assert_eq!(super::builtin_skills().len(), 17);
         for (name, display_name, description) in expected {
             let skill = find_builtin_skill(name).expect("registered creative skill");
             assert_eq!(skill.category, BuiltinSkillCategory::Creative);
@@ -654,5 +536,7 @@ mod tests {
             );
             assert!(!skill.content.trim().is_empty());
         }
+        assert!(find_builtin_skill_reference("video-prompting", "references/title-card.md").is_some());
+        assert!(find_builtin_skill_reference("workflow", "references/sop/sopTemplate.md").is_none());
     }
 }

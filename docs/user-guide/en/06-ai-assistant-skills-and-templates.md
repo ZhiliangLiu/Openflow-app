@@ -165,44 +165,41 @@ Open the `Skills` tab in the Workspace left panel to inspect the skills availabl
 
 | Skill Display Name | Skill ID | Purpose |
 | :--- | :--- | :--- |
-| `Video production workflow` | `workflow` | End-to-end production workflow from rough idea, novel, or script to asset sheets, storyboards, and video delivery |
-| `Asset design` | `asset-design` | Extracts, defines, and maintains reusable `entities/*.xml` assets, variants, and reference sheet nodes |
-| `Storyboard and shot design` | `storyboard-shot` | Breaks confirmed scripts into structured `docs/*.md` shot tables and materializes shot generation nodes |
-| `Video prompt syntax` | `video-prompting` | Applies model-specific video prompt structure and optical/physics constraints (including Seedance and MiniMax H3 formats) |
-| `Image prompt writing` | `image-prompting` | Writes and minimally edits image generation prompts with `@{...}` references, model-specific phrasing, and composition vocabulary |
-| `Long video chaining & continuity` | `long-video-chaining` | Plans multi-segment long takes over 15s: per-clip first-frame vs reference decisions, clean handover frames, FL2V vs R2V, image-gen re-anchoring, `sequence` wiring, and continuity self-checks |
-| `Project migration guide` | `project-migration` | Guides supervised migration from a read-only legacy V1 project into a validated V3 semantic project |
-| `Create template` | `template-authoring` | Turns a repeated writing or prompting pattern into a project template saved under `.agents/templates` |
+| `Video production workflow` | `workflow` | Turns an idea, novel, script, or assignment into a video from brief to delivery; starts or continues videos, short dramas, comic dramas, animations, and films |
+| `Asset design` | `asset-design` | Extracts, defines, and maintains reusable Library entities (character, location, prop, style, voice) under `entities/**/*.xml`, including reference-sheet nodes and design rules |
+| `Storyboard and shot design` | `storyboard-shot` | Breaks scripts into shot tables under `docs/` and materializes approved shots as generation nodes on a canvas |
+| `Video prompt syntax` | `video-prompting` | Writes and edits video generation prompts for Seedance, MiniMax H3 and other video models, including dependent-shot drafting, AI motion/performance rules, and free local title cards (`openflow-local/title-card`) |
+| `Image prompt writing` | `image-prompting` | Writes and minimally edits image generation prompts with `@{...}` references, selector/role binding, literal visual phrasing, and multi-reference first-frame composition |
+| `Long video chaining & continuity` | `long-video-chaining` | Chains multi-segment long takes beyond a model's single-generation cap: per-clip first-frame versus reference-image decisions, clean handover frames, anti-drift keyframe re-anchoring, and `sequence` ordering |
+| `Project migration guide` | `project-migration` | Guides supervised migration from a read-only legacy project into a new semantic V3 Openflow project, covering Library entities and docs, V3 canvases and nodes, media import, the migration report, and finish checks |
+| `Create template` | `template-authoring` | Turns a repeated writing or prompting pattern into a reusable project template saved under `.agents/templates` |
 
 ### Standalone Creative Skills
 
-These standalone creative skills cover reference inspection, binding, visual design, composition, continuity, and review.
+These consolidated standalone craft skills cover visual review, shot craft, and shot and narrative continuity.
 
 | Skill Display Name | Skill ID | Purpose |
 | :--- | :--- | :--- |
-| `Reference analysis` | `reference-analysis` | Inspect actual reference images, assign visual roles and resolve conflicts. |
-| `Reference binding` | `reference-binding` | Choose Openflow references, selectors and input roles for a generation prompt. |
-| `Character design` | `character-design` | Describe recognizable faces, body proportions, wardrobe and changing character states. |
-| `Environment design` | `environment-design` | Establish locations, landmarks and reusable scene geometry. |
-| `Prop design` | `prop-design` | Define prop scale, construction, handling and persistent details. |
-| `Visual style` | `visual-style` | Define and preserve art direction across shots and assets. |
-| `Spatial composition` | `spatial-composition` | Control relative scale, perspective, depth, occlusion and contact in a frame. |
-| `Cinematography` | `cinematography` | Choose camera position, lens, framing, axis and movement. |
-| `Lighting and color` | `lighting-and-color` | Unify light sources, shadows, exposure and color across references. |
-| `Character blocking` | `character-blocking` | Plan staging, eyelines, reachable paths and interactions between actors. |
-| `First-frame composition` | `first-frame-composition` | Combine multiple references into a consistent opening frame ready for action. |
-| `Motion design` | `motion-design` | Plan natural action, weight shifts, hand contact and object motion. |
-| `Performance direction` | `performance-direction` | Direct expressions, gaze, dialogue reactions and emotional timing. |
-| `Shot continuity` | `shot-continuity` | Match adjacent shots, camera motion, pose and handover state. |
-| `Visual review` | `visual-review` | Inspect generated images and video frames against intended visual facts and diagnose repairs. |
-| `Narrative continuity` | `narrative-continuity` | Recover relevant story events, character and prop states across scenes before drafting shots. |
-| `Video analysis` | `video-analysis` | Inspect selected frames from previous clips to infer movement and handover state. |
+| `Visual review` | `visual-review` | Inspects actual reference images, video clip frames, and generated outputs with `view_reference` to assign visual roles, resolve conflicts, sample handover frames, verify opening stills, and diagnose targeted repairs. |
+| `Shot craft` | `shot-craft` | Applies AI-generation-specific visual craft for framing, scale, perspective, camera axes, three-layer lighting and color, blocking, natural motion, and observable performance. |
+| `Shot & narrative continuity` | `continuity` | Tracks cross-scene story events, persistent and temporary character/prop states, adjacent-shot handover matching, reverse-angle reprojection, and actual-footage-versus-intent reconciliation. |
 
 When the Assistant writes image, video, or audio generation nodes, it writes the needed script, storyboard, dialogue, and action content directly into each prompt and never links prompts to documents or document sections. Document references belong in text generation nodes only.
 
-The `workflow` skill also governs how image prompts use the project style. Asset image prompts carry only the style lines the image type needs: a character sheet or portrait takes identity and material lines, a scene takes space and light, a prop takes structure and material, and retouching takes none. The complete style stays frozen in the project `AGENTS.md`, one axis per line.
+The `workflow` skill also governs how image prompts use the project style. Asset image prompts carry only the style lines the image type needs: a character sheet or portrait takes identity and material lines, a scene takes space and light, a prop takes structure and material, and retouching takes none. The project style is saved as a Library style entity under `entities/<style-id>.xml` rather than frozen in `AGENTS.md`.
 
-Openflow also supports **Protocol skills**—standardized skill packages stored in your workspace or global configuration that extend the Assistant with custom workflows and references. Each skill row shows a concept icon and its full wrapped description (hover for the same localized description); built-in skill names follow the app language, and custom skills always show their own name and description. Clicking a skill opens the Assistant panel and inserts `/skill:<id> ` at the cursor so you can add details before sending.
+### V3 Project Protocol Reference Skills
+
+Openflow also ships with 6 built-in protocol skills that keep the Assistant on the V3 data contracts when it reads and writes project files:
+
+- `protocol/manifest`: Project manifest protocol (`openflow.toml`)
+- `protocol/entity`: Entity XML protocol (`entities/*.xml`)
+- `protocol/gen-node`: Generation node XML protocol (`canvases/<canvas>/nodes/*.xml`)
+- `protocol/doc`: Document Markdown protocol (`docs/*.md`)
+- `protocol/canvas`: Canvas V3 view protocol (`canvases/<canvas>/canvas.json`)
+- `protocol/mentions`: Mentions and selectors protocol (`@{...}`)
+
+Each skill row shows a concept icon and its full wrapped description (hover for the same localized description); built-in skill names follow the app language, and custom skills always show their own name and description. Clicking a skill opens the Assistant panel and inserts `/skill:<id> ` at the cursor so you can add details before sending.
 
 ## Templates Tab
 
