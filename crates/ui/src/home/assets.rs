@@ -932,6 +932,7 @@ fn retained_notice(count: usize) -> Option<String> {
 struct MeasuredGeometry {
     root: Option<Bounds<Pixels>>,
     body: Option<Bounds<Pixels>>,
+    scale_factor: f32,
 }
 
 fn schedule_geometry(
@@ -1183,19 +1184,32 @@ impl AssetLibraryView {
         }
         let grid_state = self.grid_state.read(cx);
         let cache = self.grid_cache.read(cx);
+        let scale_factor = {
+            let scale_factor = self.measured.borrow().scale_factor;
+            if scale_factor.is_finite() && scale_factor > 0. {
+                scale_factor
+            } else {
+                1.
+            }
+        };
+        let aspect = self.density.aspect().max(0.01);
         let mut has_visible_item = false;
         for item in self.view_model.iter() {
-            if grid_state.visible_frame(item.id()).is_none() {
+            let Some(bounds) = grid_state.visible_frame(item.id()) else {
                 continue;
-            }
+            };
             has_visible_item = true;
             if item.asset_type() != AssetType::Image {
                 continue;
             }
+            let width = bounds.size.width.max(px(1.));
             let request = ThumbnailRequest::new(
                 item.clone(),
-                self.detail_request_size(),
-                1.,
+                Size {
+                    width,
+                    height: px(width.as_f32() / aspect),
+                },
+                scale_factor,
                 MediaFit::Cover,
                 DecodeTier::Thumbnail,
             );
@@ -3957,6 +3971,7 @@ impl AssetLibraryView {
             .on_prepaint(move |bounds, window, cx| {
                 let changed = {
                     let mut current = measured.borrow_mut();
+                    current.scale_factor = window.scale_factor();
                     if current.root == Some(bounds) {
                         false
                     } else {
@@ -4557,6 +4572,7 @@ impl Render for AssetLibraryView {
             .on_prepaint(move |bounds, window, cx| {
                 let changed = {
                     let mut current = measured.borrow_mut();
+                    current.scale_factor = window.scale_factor();
                     if current.root == Some(bounds) {
                         false
                     } else {
@@ -5322,6 +5338,8 @@ mod tests {
         let (view, window) = add_sidebar_asset_view(cx, &handle);
         window.update(|window, cx| {
             window.activate_window();
+            window.resize(size(px(232.), px(700.)));
+            window.bounds_changed(cx);
             assert!(!view.read(cx).snapshot_ready(cx));
             view.update(cx, |view, cx| view.set_active(true, cx));
             assert!(view.read(cx).loading);
