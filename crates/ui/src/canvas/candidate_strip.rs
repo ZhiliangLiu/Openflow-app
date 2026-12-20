@@ -36,6 +36,48 @@ use crate::state::{AppState, AppStateEvent};
 
 const DAY_MILLISECONDS: i64 = 86_400_000;
 const CANDIDATE_THUMBNAIL_CACHE_BYTES: usize = 48 << 20;
+const COMPACT_CARD_WIDTH_FACTOR: f32 = 2.0;
+const COMPACT_THUMBNAIL_WIDTH_UNITS: f32 = 3.0;
+const COMPACT_THUMBNAIL_HEIGHT_UNITS: f32 = 1.5;
+const COMPACT_VIEWPORT_HEIGHT_THUMBNAILS: f32 = 8.0;
+
+fn compact_candidate_layout(viewport_height: Pixels, theme: &AppTheme) -> bool {
+    viewport_height
+        < theme.style.layout.candidate_thumbnail_height * COMPACT_VIEWPORT_HEIGHT_THUMBNAILS
+}
+
+fn candidate_card_width(theme: &AppTheme, compact: bool) -> Pixels {
+    if compact {
+        theme.style.layout.candidate_card_width * COMPACT_CARD_WIDTH_FACTOR
+    } else {
+        theme.style.layout.candidate_card_width
+    }
+}
+
+fn candidate_card_padding(theme: &AppTheme, compact: bool) -> Pixels {
+    if compact {
+        theme.style.space.control_gap * 0.5
+    } else {
+        theme.style.space.panel_padding
+    }
+}
+
+fn candidate_thumbnail_size(theme: &AppTheme, compact: bool) -> GeometrySize<Pixels> {
+    if compact {
+        GeometrySize {
+            width: theme.style.space.control_height * COMPACT_THUMBNAIL_WIDTH_UNITS,
+            height: theme.style.space.control_height * COMPACT_THUMBNAIL_HEIGHT_UNITS,
+        }
+    } else {
+        GeometrySize {
+            width: (theme.style.layout.candidate_card_width
+                - theme.style.space.panel_padding * 2.
+                - theme.style.border.width * 2.)
+                .max(Pixels::ZERO),
+            height: theme.style.layout.candidate_thumbnail_height,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CandidateStripPhase {
@@ -1321,17 +1363,13 @@ impl CandidateStrip {
         cx: &App,
     ) -> Option<ThumbnailPresentation> {
         let theme = cx.global::<AppTheme>();
-        let frame_width = (theme.style.layout.candidate_card_width
-            - theme.style.space.panel_padding * 2.
-            - theme.style.border.width * 2.)
-            .max(Pixels::ZERO);
-        let frame_height = theme.style.layout.candidate_thumbnail_height;
+        let frame_size = candidate_thumbnail_size(
+            theme,
+            compact_candidate_layout(window.viewport_size().height, theme),
+        );
         let request = ThumbnailRequest::new(
             item.clone(),
-            GeometrySize {
-                width: frame_width,
-                height: frame_height,
-            },
+            frame_size,
             window.scale_factor(),
             MediaFit::Contain,
             DecodeTier::Thumbnail,
@@ -1908,16 +1946,10 @@ impl Render for CandidateStrip {
         let now = now_milliseconds();
         let selected_index = self.selected;
         let scale = window.scale_factor();
-        let card_width = theme.style.layout.candidate_card_width;
-        let thumbnail_height = theme.style.layout.candidate_thumbnail_height;
-        let thumbnail_width = (card_width
-            - theme.style.space.panel_padding * 2.
-            - theme.style.border.width * 2.)
-            .max(Pixels::ZERO);
-        let thumbnail_size = GeometrySize {
-            width: thumbnail_width,
-            height: thumbnail_height,
-        };
+        let compact = compact_candidate_layout(window.viewport_size().height, &theme);
+        let card_width = candidate_card_width(&theme, compact);
+        let card_padding = candidate_card_padding(&theme, compact);
+        let thumbnail_size = candidate_thumbnail_size(&theme, compact);
         let image_previews = preview_images(&self.candidates, &self.node, now);
         let video_previews = preview_videos(&self.candidates, &self.node, now);
         let video_items = video_previews
@@ -2014,63 +2046,123 @@ impl Render for CandidateStrip {
                         this.preview_clicked(index, window, cx);
                     });
                     let has_metadata = cost.is_some() || days.is_some() || adopted;
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .gap(theme.style.space.control_gap)
-                        .when_some(
-                            candidate_thumbnail(
-                                &self.node,
-                                take.id(),
-                                take.preview(),
-                                take.media_path(),
-                                presentation,
-                                video,
-                                thumbnail_size,
-                                &theme,
-                                previewable,
-                                thumbnail_on_click,
-                            ),
-                            |card, thumbnail| card.child(thumbnail),
-                        )
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .min_w_0()
-                                .items_center()
-                                .justify_between()
-                                .gap(theme.style.space.control_gap)
-                                .child(
-                                    typography(
-                                        div().flex_1().min_w_0().truncate(),
-                                        TypographyRole::Body,
-                                        ComponentSize::Small,
-                                        cx,
-                                    )
-                                    .child(spec_label),
+                    let thumbnail = candidate_thumbnail(
+                        &self.node,
+                        take.id(),
+                        take.preview(),
+                        take.media_path(),
+                        presentation,
+                        video,
+                        thumbnail_size,
+                        &theme,
+                        previewable,
+                        thumbnail_on_click,
+                    );
+                    if compact {
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(theme.style.space.control_gap)
+                            .when_some(thumbnail, |row, thumbnail| {
+                                row.child(
+                                    div()
+                                        .w(thumbnail_size.width)
+                                        .flex_shrink_0()
+                                        .child(thumbnail),
                                 )
-                                .child(
-                                    typography(
-                                        div().flex_shrink_0(),
-                                        TypographyRole::Caption,
-                                        ComponentSize::Small,
-                                        cx,
+                            })
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(theme.style.space.control_gap * 0.5)
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .min_w_0()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(theme.style.space.control_gap * 0.5)
+                                            .child(
+                                                typography(
+                                                    div().min_w_0().truncate(),
+                                                    TypographyRole::Body,
+                                                    ComponentSize::Small,
+                                                    cx,
+                                                )
+                                                .child(spec_label),
+                                            )
+                                            .child(
+                                                typography(
+                                                    div().flex_shrink_0(),
+                                                    TypographyRole::Caption,
+                                                    ComponentSize::Small,
+                                                    cx,
+                                                )
+                                                .text_color(theme.colors.text.muted)
+                                                .child(time),
+                                            )
+                                            .when(has_metadata, |row| {
+                                                row.child(candidate_metadata(
+                                                    cost, days, adopted, &theme, cx,
+                                                ))
+                                            }),
                                     )
-                                    .text_color(theme.colors.text.muted)
-                                    .child(time),
-                                ),
-                        )
-                        .when(has_metadata, |card| {
-                            card.child(candidate_metadata(cost, days, adopted, &theme, cx))
-                        })
-                        .child(self.candidate_action_bar(
-                            index,
-                            take,
-                            recommended.clone(),
-                            saves_to_entity,
-                            Some(previewable),
-                            cx,
-                        ))
+                                    .child(self.candidate_action_bar(
+                                        index,
+                                        take,
+                                        recommended.clone(),
+                                        saves_to_entity,
+                                        Some(previewable),
+                                        cx,
+                                    )),
+                            )
+                    } else {
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap(theme.style.space.control_gap)
+                            .when_some(thumbnail, |card, thumbnail| card.child(thumbnail))
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .min_w_0()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(theme.style.space.control_gap)
+                                    .child(
+                                        typography(
+                                            div().flex_1().min_w_0().truncate(),
+                                            TypographyRole::Body,
+                                            ComponentSize::Small,
+                                            cx,
+                                        )
+                                        .child(spec_label),
+                                    )
+                                    .child(
+                                        typography(
+                                            div().flex_shrink_0(),
+                                            TypographyRole::Caption,
+                                            ComponentSize::Small,
+                                            cx,
+                                        )
+                                        .text_color(theme.colors.text.muted)
+                                        .child(time),
+                                    ),
+                            )
+                            .when(has_metadata, |card| {
+                                card.child(candidate_metadata(cost, days, adopted, &theme, cx))
+                            })
+                            .child(self.candidate_action_bar(
+                                index,
+                                take,
+                                recommended.clone(),
+                                saves_to_entity,
+                                Some(previewable),
+                                cx,
+                            ))
+                    }
                 } else {
                     let preview = preview_label(take.preview());
                     v_flex()
@@ -2125,6 +2217,7 @@ impl Render for CandidateStrip {
                 let selected = index == selected_index;
                 Surface::new()
                     .variant(SurfaceVariant::Inset)
+                    .padding(card_padding)
                     .interactive(SharedString::from(format!(
                         "candidate-{}-{}",
                         self.node.as_str(),
@@ -3136,6 +3229,29 @@ mod tests {
         assert_eq!(
             candidate_strip_phase(false, false),
             CandidateStripPhase::Idle
+        );
+    }
+
+    #[test]
+    fn compact_candidate_layout_switches_cards_to_short_wide_rows() {
+        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        let regular_card_width = candidate_card_width(&theme, false);
+        let compact_card_width = candidate_card_width(&theme, true);
+        let regular_thumbnail = candidate_thumbnail_size(&theme, false);
+        let compact_thumbnail = candidate_thumbnail_size(&theme, true);
+        assert!(!compact_candidate_layout(px(1080.), &theme));
+        assert!(compact_candidate_layout(px(800.), &theme));
+        assert!(compact_candidate_layout(px(700.), &theme));
+        assert!(compact_card_width > regular_card_width);
+        assert!(compact_thumbnail.height < regular_thumbnail.height);
+        assert!(compact_thumbnail.width < regular_thumbnail.width);
+        assert_eq!(
+            candidate_card_padding(&theme, true),
+            theme.style.space.control_gap * 0.5
+        );
+        assert_eq!(
+            candidate_card_padding(&theme, false),
+            theme.style.space.panel_padding
         );
     }
 
