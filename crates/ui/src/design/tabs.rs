@@ -282,7 +282,7 @@ fn record_tab_size(
 ) {
     let changed = {
         let mut state = state.borrow_mut();
-        match state.widths.iter_mut().find(|(stored, _)| *stored == key) {
+        match state.widths.iter_mut().find(|(stored, _)| *stored == *key) {
             Some((_, stored)) => {
                 if *stored == width {
                     false
