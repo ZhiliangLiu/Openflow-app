@@ -24,7 +24,7 @@ use crate::format;
 use crate::i18n::localize_count;
 use crate::settings::{SettingsChoice, caption, choice_select, is_select_confirm, page_header};
 use crate::shell::root::{RouteTransitionDirection, sample_content_transition};
-use crate::state::{AppState, AppStateEvent, ErrorCenter};
+use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
 const TEXT_PROVIDER_COLUMN: Pixels = px(140.);
 const TEXT_CONTEXT_COLUMN: Pixels = px(84.);
@@ -309,12 +309,27 @@ fn balance_detail_item(
     Some(detail_item(t!("models.media.balance"), value, cx))
 }
 
-fn is_default_text_model(
-    first_model: Option<(&str, &str)>,
-    provider_id: &str,
-    model_id: &str,
-) -> bool {
-    first_model == Some((provider_id, model_id))
+fn default_text_model<'a>(
+    providers: impl IntoIterator<Item = &'a app::ProviderConfig>,
+    preferred: Option<(&str, &str)>,
+) -> Option<(&'a str, &'a str)> {
+    let mut seen = BTreeSet::new();
+    let mut first = None;
+    for provider in providers {
+        if !seen.insert(provider.id.as_str()) {
+            continue;
+        }
+        for model in &provider.models {
+            let choice = (provider.id.as_str(), model.id.as_str());
+            if preferred == Some(choice) {
+                return Some(choice);
+            }
+            if first.is_none() {
+                first = Some(choice);
+            }
+        }
+    }
+    first
 }
 
 fn rule_number_bounds_hint(minimum: Option<f64>, maximum: Option<f64>) -> Option<String> {
@@ -904,19 +919,31 @@ impl Render for DiscoveredModels {
                                             .label(model.label.clone())
                                             .hide_label()
                                             .leading(
-                                                CheckboxField::new(
-                                                    format!("text-discovered-{id}"),
-                                                    checked,
-                                                )
-                                                .accessibility_label(model.label.clone())
-                                                .on_change(cx.listener({
-                                                    let id = id.clone();
-                                                    move |this, checked, _, cx| {
-                                                        this.set_model_selected(
-                                                            &id, *checked, cx,
-                                                        );
-                                                    }
-                                                })),
+                                                div()
+                                                    .id(ElementId::Name(
+                                                        format!(
+                                                            "text-discovered-check-wrap-{id}"
+                                                        )
+                                                        .into(),
+                                                    ))
+                                                    .on_click(|_, _, cx| {
+                                                        cx.stop_propagation();
+                                                    })
+                                                    .child(
+                                                        CheckboxField::new(
+                                                            format!("text-discovered-{id}"),
+                                                            checked,
+                                                        )
+                                                        .accessibility_label(model.label.clone())
+                                                        .on_change(cx.listener({
+                                                            let id = id.clone();
+                                                            move |this, checked, _, cx| {
+                                                                this.set_model_selected(
+                                                                    &id, *checked, cx,
+                                                                );
+                                                            }
+                                                        })),
+                                                    ),
                                             )
                                             .child(
                                                 v_flex()
@@ -2092,6 +2119,7 @@ pub struct TextModelsPage {
     reload_generation: u64,
     _editor_subscription: Option<Subscription>,
     _settings_subscription: Subscription,
+    _preferences_observation: Option<Subscription>,
 }
 
 impl TextModelsPage {
@@ -2105,6 +2133,8 @@ impl TextModelsPage {
                     page.reload(cx);
                 }
             });
+        let preferences_observation = UiPreferences::global(cx)
+            .map(|preferences| cx.observe(&preferences, |_, _, cx| cx.notify()));
         let mut page = Self {
             app_state,
             settings: None,
@@ -2116,6 +2146,7 @@ impl TextModelsPage {
             reload_generation: 0,
             _editor_subscription: None,
             _settings_subscription: settings_subscription,
+            _preferences_observation: preferences_observation,
         };
         page.reload(cx);
         page
@@ -2537,14 +2568,22 @@ impl TextModelsPage {
                 .into_any_element();
         };
         let reasoning = reasoning_summary(&model.reasoning_efforts);
-        let first_model = self.settings.as_ref().and_then(|settings| {
-            let entry = settings.providers().first()?;
-            Some((
-                entry.config().id.as_str(),
-                entry.config().models.first()?.id.as_str(),
-            ))
+        let preferred_model = UiPreferences::global(cx).and_then(|preferences| {
+            let preferences = preferences.read(cx);
+            preferences
+                .agent_model()
+                .map(|(provider, model)| (provider.to_owned(), model.to_owned()))
         });
-        let is_default = is_default_text_model(first_model, &entry.config().id, &model.id);
+        let default_model = self.settings.as_ref().and_then(|settings| {
+            default_text_model(
+                settings.providers().iter().map(|entry| entry.config()),
+                preferred_model
+                    .as_ref()
+                    .map(|(provider, model)| (provider.as_str(), model.as_str())),
+            )
+        });
+        let is_default =
+            default_model == Some((entry.config().id.as_str(), model.id.as_str()));
         let edit = action_button("text-model-edit", true, cx)
             .label(t!("models.text.edit_model"))
             .on_click(cx.listener(|this, _, window, cx| {
@@ -3023,6 +3062,7 @@ struct ConfigureEditor {
     submitting: bool,
     dismissed: bool,
     window_handle: AnyWindowHandle,
+    _field_subscriptions: Vec<Subscription>,
 }
 
 impl ConfigureEditor {
@@ -3142,6 +3182,56 @@ impl ConfigureEditor {
             }
         }
         let key = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let mut field_subscriptions = Vec::new();
+        for (index, field) in fields.iter().enumerate() {
+            match field {
+                RuleField::Input { input, .. } | RuleField::Number { input, .. } => {
+                    field_subscriptions.push(cx.subscribe(
+                        input,
+                        move |editor: &mut Self, _, event: &InputEvent, cx| {
+                            if matches!(event, InputEvent::Change)
+                                && editor
+                                    .fields
+                                    .get(index)
+                                    .is_some_and(|field| field.has_error())
+                            {
+                                editor.clear_field_error(index);
+                                cx.notify();
+                            }
+                        },
+                    ));
+                }
+                RuleField::Select { select, .. } => {
+                    field_subscriptions.push(cx.subscribe(
+                        select,
+                        move |editor: &mut Self,
+                             _,
+                             event: &SelectEvent<Vec<SettingsChoice<String>>>,
+                             cx| {
+                            if is_select_confirm(event).is_some()
+                                && editor
+                                    .fields
+                                    .get(index)
+                                    .is_some_and(|field| field.has_error())
+                            {
+                                editor.clear_field_error(index);
+                                cx.notify();
+                            }
+                        },
+                    ));
+                }
+                RuleField::Boolean { .. } => {}
+            }
+        }
+        field_subscriptions.push(cx.subscribe(
+            &key,
+            |editor: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) && editor.error.is_some() {
+                    editor.error = None;
+                    cx.notify();
+                }
+            },
+        ));
         Self {
             app_state,
             page,
@@ -3163,7 +3253,15 @@ impl ConfigureEditor {
             submitting: false,
             dismissed: false,
             window_handle: window.window_handle(),
+            _field_subscriptions: field_subscriptions,
         }
+    }
+
+    fn clear_field_error(&mut self, index: usize) {
+        if let Some(field) = self.fields.get_mut(index) {
+            field.set_error(None);
+        }
+        self.error = None;
     }
 
     fn confirm_loopback(&self, values: &serde_json::Map<String, serde_json::Value>) -> bool {
@@ -3440,6 +3538,8 @@ impl AddProviderDialog {
         let handle = self.app_state.read(cx).handle().clone();
         self.loading = true;
         self.load_error = None;
+        self.local_error = None;
+        self.submit_error = None;
         cx.notify();
         let task = cx.spawn(async move |this, cx| {
             let result = handle.plugin_media_provider_choices().await;
@@ -3855,6 +3955,7 @@ struct LegacyDeleteEditor {
     confirmation: Entity<InputState>,
     error: Option<SharedString>,
     page: WeakEntity<MediaModelsPage>,
+    _subscription: Subscription,
 }
 
 impl LegacyDeleteEditor {
@@ -3865,11 +3966,18 @@ impl LegacyDeleteEditor {
         cx: &mut Context<Self>,
     ) -> Self {
         let confirmation = cx.new(|cx| InputState::new(window, cx));
+        let subscription = cx.subscribe(&confirmation, |editor, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) && editor.error.is_some() {
+                editor.error = None;
+                cx.notify();
+            }
+        });
         Self {
             file_name,
             confirmation,
             error: None,
             page,
+            _subscription: subscription,
         }
     }
 
@@ -5637,12 +5745,12 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        AddProviderBody, HeaderProblem, MediaAvailability, MediaModelsPage, RuleNumberError,
-        TextModelsPage, add_provider_body, format_legacy_config_keys, is_default_text_model,
-        media_availability, media_status_tooltip, model_availability, parse_cost_reminder_amount,
-        parse_request_headers, parse_rule_number, reserved_rule_field, rule_number_bounds_hint,
-        selected_discovered_count, selected_discovered_toggle, short_digest, source_disabled,
-        truncate_sha256, valid_api_key_header,
+        AddProviderBody, DiscoveredModels, HeaderProblem, MediaAvailability, MediaModelsPage,
+        RuleNumberError, TextModelsPage, add_provider_body, default_text_model,
+        format_legacy_config_keys, media_availability, media_status_tooltip, model_availability,
+        parse_cost_reminder_amount, parse_request_headers, parse_rule_number, reserved_rule_field,
+        rule_number_bounds_hint, selected_discovered_count, selected_discovered_toggle,
+        short_digest, source_disabled, truncate_sha256, valid_api_key_header,
     };
     use crate::state::AppState;
 
@@ -6084,11 +6192,105 @@ mod tests {
     }
 
     #[test]
-    fn default_text_model_is_the_first_configured_model() {
-        assert!(is_default_text_model(Some(("provider", "model")), "provider", "model"));
-        assert!(!is_default_text_model(Some(("provider", "model")), "provider", "other"));
-        assert!(!is_default_text_model(Some(("provider", "model")), "other", "model"));
-        assert!(!is_default_text_model(None, "provider", "model"));
+    fn default_text_model_matches_resolution_order_and_saved_override() {
+        let empty = ProviderConfig::new(
+            "empty",
+            "https://example.com/v1".parse().expect("url"),
+            Protocol::OpenAiCompletions,
+        );
+        let first = ProviderConfig::new(
+            "first",
+            "https://example.com/v1".parse().expect("url"),
+            Protocol::OpenAiCompletions,
+        )
+        .with_models(vec![
+            ModelConfig::new("model-a", "Model A"),
+            ModelConfig::new("model-b", "Model B"),
+        ]);
+        let duplicate = test_provider("first")
+            .with_models(vec![ModelConfig::new("duplicate-only", "Duplicate")]);
+        let later = test_provider("later");
+        let providers = [&empty, &first, &duplicate, &later];
+        assert_eq!(
+            default_text_model(providers.iter().copied(), None),
+            Some(("first", "model-a"))
+        );
+        assert_eq!(
+            default_text_model([&empty, &later], None),
+            Some(("later", "model-a"))
+        );
+        assert_eq!(
+            default_text_model(providers.iter().copied(), Some(("first", "model-b"))),
+            Some(("first", "model-b"))
+        );
+        assert_eq!(
+            default_text_model(providers.iter().copied(), Some(("later", "model-a"))),
+            Some(("later", "model-a"))
+        );
+        assert_eq!(
+            default_text_model(providers.iter().copied(), Some(("first", "duplicate-only"))),
+            Some(("first", "model-a"))
+        );
+        assert_eq!(
+            default_text_model(providers.iter().copied(), Some(("gone", "model-a"))),
+            Some(("first", "model-a"))
+        );
+        assert_eq!(default_text_model([&empty], None), None);
+    }
+
+    #[gpui_kit::test]
+    fn discovered_checkbox_click_toggles_selection_once(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let mut view_slot = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let discovered = cx.new(|cx| {
+                let mut discovered = DiscoveredModels::new(app_state, cx);
+                discovered.models = vec![app::DiscoveredModel::new("model-a", "Model A")];
+                discovered.selected.insert("model-a".to_owned());
+                discovered.fetched = true;
+                discovered
+            });
+            view_slot = Some(discovered.clone());
+            Root::new(discovered, window, cx)
+        });
+        let discovered = view_slot.expect("discovered models view");
+        pump(&runtime, window, 5);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("text-discovered-model-a", cx);
+        });
+        window.update(|_, cx| {
+            assert!(!discovered.read(cx).selected.contains("model-a"));
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("text-discovered-model-a", cx);
+        });
+        window.update(|_, cx| {
+            assert!(discovered.read(cx).selected.contains("model-a"));
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("text-discovered-row-model-a", cx);
+        });
+        window.update(|_, cx| {
+            assert!(!discovered.read(cx).selected.contains("model-a"));
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
     #[test]
