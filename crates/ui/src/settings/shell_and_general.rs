@@ -3792,6 +3792,31 @@ mod tests {
                 Some(true)
             );
         });
+        window.simulate_resize(size(px(960.), px(700.)));
+        focus_id(&mut window, "settings-nav-settings.section.personalization");
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.press("down", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .find("settings-nav-settings.section.text_models")
+                    .focused(),
+                Some(true)
+            );
+        });
+        focus_id(&mut window, "settings-nav-settings.section.about");
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.press("down", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .find("settings-nav-settings.section.general")
+                    .focused(),
+                Some(true)
+            );
+        });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
