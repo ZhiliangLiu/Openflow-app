@@ -127,7 +127,7 @@ type NodeCategoryResolver = Rc<dyn Fn(&NodeId, &App) -> Option<Category>>;
 type VisibleNodesHandler = Rc<dyn Fn(&[NodeId], &[NodeId], f32, &mut Window, &mut App)>;
 
 const PADDING_TOLERANCE: f32 = 1.5;
-const HIGH_FANOUT_EDGE_OPACITY: f32 = 0.32;
+const HIGH_FANOUT_EDGE_OPACITY: f32 = 0.50;
 pub(crate) const FULL_DETAIL_MIN_ZOOM: f32 = 0.5;
 
 type PixelPoint = gpui_kit::Point<Pixels>;
@@ -4143,6 +4143,7 @@ mod tests {
         assert!(
             (inactive.a - theme.colors.canvas.edge.a * render::INACTIVE_EDGE_OPACITY).abs() < 1e-6
         );
+        assert!(inactive.a >= 0.9);
         let (_, overridden) = resolve_edge_colors(
             &EdgePresentation::new().with_active_color(Some(custom)),
             false,

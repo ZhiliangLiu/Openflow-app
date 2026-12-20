@@ -40,8 +40,8 @@ pub(crate) type FrameBatches = Vec<(Hsla, Vec<Bounds<Pixels>>)>;
 
 pub(crate) const OVERSCAN_PX: f32 = 200.0;
 pub(crate) const MIN_GRID_SPACING_PX: f32 = 12.0;
-pub(crate) const DIMMED_EDGE_OPACITY: f32 = 0.35;
-pub(crate) const INACTIVE_EDGE_OPACITY: f32 = 0.70;
+pub(crate) const DIMMED_EDGE_OPACITY: f32 = 0.50;
+pub(crate) const INACTIVE_EDGE_OPACITY: f32 = 1.0;
 pub(crate) const RUN_GLOW_WIDTH_PX: f32 = 8.0;
 pub(crate) const RUN_DOT_DIAMETER_PX: f32 = 4.0;
 pub(crate) const NODE_STRIP_HEIGHT_PX: f32 = 2.0;
@@ -401,7 +401,7 @@ pub(crate) struct PortPaint {
 
 pub(crate) const PORT_HIGHLIGHT_DIAMETER_PX: f32 = 9.0;
 pub(crate) const PORT_HIGHLIGHT_STROKE_PX: f32 = 1.5;
-pub(crate) const PORT_IDLE_OPACITY: f32 = 0.40;
+pub(crate) const PORT_IDLE_OPACITY: f32 = 0.90;
 pub(crate) const PORT_INCOMPATIBLE_OPACITY: f32 = 0.35;
 
 pub(crate) fn port_diameter(zoom: f32) -> f32 {
@@ -1000,6 +1000,8 @@ mod tests {
 
     #[test]
     fn port_diameter_clamps_and_drag_dimming_is_independent_of_zoom() {
+        assert!(PORT_IDLE_OPACITY >= 0.85);
+        assert!(PORT_IDLE_OPACITY > PORT_INCOMPATIBLE_OPACITY);
         assert_eq!(port_diameter(0.2), 4.0);
         assert_eq!(port_diameter(0.56), 4.0);
         assert_eq!(port_diameter(1.0), 6.0);
