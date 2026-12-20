@@ -420,6 +420,26 @@ pub(crate) fn fit_viewport_with_occluders(
     insets: ViewportInsets,
     occluders: &[Rect],
 ) -> Viewport {
+    fit_viewport_with_occluders_and_hide_when_fitted(
+        bounds,
+        view,
+        padding,
+        range,
+        insets,
+        occluders,
+        &[],
+    )
+}
+
+pub(crate) fn fit_viewport_with_occluders_and_hide_when_fitted(
+    bounds: Rect,
+    view: Size,
+    padding: f32,
+    range: ZoomRange,
+    insets: ViewportInsets,
+    occluders: &[Rect],
+    hide_when_fitted_occluders: &[Rect],
+) -> Viewport {
     let padding = if padding.is_finite() && padding >= 0.0 {
         padding
     } else {
@@ -444,7 +464,14 @@ pub(crate) fn fit_viewport_with_occluders(
     let requested_zoom = zoom_x.min(zoom_y);
     let zoom = range.clamp(requested_zoom);
     if requested_zoom < range.min
-        && let Some(viewport) = bounded_fit_viewport(bounds, view, zoom, insets, occluders)
+        && let Some(viewport) = bounded_fit_viewport(
+            bounds,
+            view,
+            zoom,
+            insets,
+            occluders,
+            hide_when_fitted_occluders,
+        )
     {
         return viewport;
     }
@@ -465,16 +492,22 @@ fn bounded_fit_viewport(
     zoom: f32,
     insets: ViewportInsets,
     occluders: &[Rect],
+    hide_when_fitted_occluders: &[Rect],
 ) -> Option<Viewport> {
     if !valid_view_size(view) || !valid_rect(bounds) || !zoom.is_finite() || zoom <= 0.0 {
         return None;
     }
-    let valid_occluders: Vec<Rect> = occluders
+    let mut valid_occluders: Vec<Rect> = occluders
         .iter()
         .copied()
         .filter(|occluder| valid_rect(*occluder))
         .collect();
-    if valid_occluders.is_empty() {
+    let valid_hide_when_fitted: Vec<Rect> = hide_when_fitted_occluders
+        .iter()
+        .copied()
+        .filter(|occluder| valid_rect(*occluder))
+        .collect();
+    if valid_occluders.is_empty() && valid_hide_when_fitted.is_empty() {
         return None;
     }
     let view_rect = Rect::new(Point::new(0.0, 0.0), view);
@@ -491,23 +524,27 @@ fn bounded_fit_viewport(
     if safe.size.width <= 0.0 || safe.size.height <= 0.0 {
         return None;
     }
-    let free = free_rectangles(safe, &valid_occluders);
-    let mut best: Option<(f32, Rect)> = None;
-    for rect in free {
-        if rect.size.width + f32::EPSILON < target_width
-            || rect.size.height + f32::EPSILON < target_height
-        {
-            continue;
-        }
-        let area = rect.size.width * rect.size.height;
-        if best
-            .as_ref()
-            .is_none_or(|(best_area, _)| area > *best_area + f32::EPSILON)
-        {
-            best = Some((area, rect));
-        }
-    }
-    let (_, rect) = best?;
+    let hard_best = best_free_rect(
+        &free_rectangles(safe, &valid_occluders),
+        target_width,
+        target_height,
+    );
+    let full_fit = hard_best.filter(|rect| {
+        rect.size.width + f32::EPSILON >= target_width
+            && rect.size.height + f32::EPSILON >= target_height
+    });
+    let rect = if let Some(rect) = full_fit {
+        rect
+    } else if valid_hide_when_fitted.is_empty() {
+        hard_best?
+    } else {
+        valid_occluders.extend_from_slice(&valid_hide_when_fitted);
+        best_free_rect(
+            &free_rectangles(safe, &valid_occluders),
+            target_width,
+            target_height,
+        )?
+    };
     let center = rect.center();
     let bounds_center = bounds.center();
     Some(Viewport {
@@ -517,6 +554,38 @@ fn bounded_fit_viewport(
         ),
         zoom,
     })
+}
+
+fn best_free_rect(free: &[Rect], target_width: f32, target_height: f32) -> Option<Rect> {
+    let mut best: Option<(f32, f32, Rect)> = None;
+    for rect in free {
+        let fits = rect.size.width + f32::EPSILON >= target_width
+            && rect.size.height + f32::EPSILON >= target_height;
+        let fit_x = if target_width > 0.0 {
+            rect.size.width / target_width
+        } else {
+            f32::INFINITY
+        };
+        let fit_y = if target_height > 0.0 {
+            rect.size.height / target_height
+        } else {
+            f32::INFINITY
+        };
+        let scale = if fits {
+            1.0
+        } else {
+            fit_x.min(fit_y).min(1.0)
+        };
+        let area = rect.size.width * rect.size.height;
+        if best.as_ref().is_none_or(|(best_scale, best_area, _)| {
+            scale > *best_scale + f32::EPSILON
+                || ((scale - *best_scale).abs() <= f32::EPSILON
+                    && area > *best_area + f32::EPSILON)
+        }) {
+            best = Some((scale, area, *rect));
+        }
+    }
+    best.map(|(_, _, rect)| rect)
 }
 
 pub(crate) fn center_viewport(
@@ -1066,6 +1135,33 @@ mod tests {
         assert_close(viewport.offset.y, 148.0, 1e-3);
         let screen = world_to_screen(viewport, bounds.origin);
         assert!(screen.y >= 60.0);
+    }
+
+    #[test]
+    fn fit_with_occluders_keeps_empty_and_tiny_panes_finite() {
+        let range = ZoomRange::from_config(&GraphConfig::default());
+        let bounds = Rect::new(Point::default(), Size::new(1820.0, 3000.0));
+        let occluders = [Rect::new(Point::new(0.0, 0.0), Size::new(120.0, 120.0))];
+        for view in [
+            Size::new(0.0, 0.0),
+            Size::new(0.0, 600.0),
+            Size::new(10.0, 10.0),
+            Size::new(f32::NAN, 600.0),
+        ] {
+            let viewport = fit_viewport_with_occluders_and_hide_when_fitted(
+                bounds,
+                view,
+                0.1,
+                range,
+                ViewportInsets::default(),
+                &occluders,
+                &[],
+            );
+            assert!(viewport.zoom.is_finite());
+            assert!(viewport.zoom >= range.min);
+            assert!(viewport.offset.x.is_finite());
+            assert!(viewport.offset.y.is_finite());
+        }
     }
 
     #[test]

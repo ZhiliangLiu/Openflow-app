@@ -317,6 +317,91 @@ fn fit_with_occluders_places_compact_min_zoom_content_in_free_space(cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn fit_with_hide_when_fitted_occluders_ignores_hidden_minimap_when_content_fits(
+    cx: &mut TestAppContext,
+) {
+    let (host, cx) = open_host(cx, vec![node("graph", 0.0, 0.0, 1820.0, 3000.0)], Vec::new());
+    let controller = GraphController::new();
+    controller.set_viewport_frame_insets(0.0, 56.0, 0.0, 0.0);
+    attach(
+        &host,
+        cx,
+        &controller,
+        Bounds::new(host_point(0.0, 0.0), size(px(728.0), px(632.0))),
+    );
+    let occluders = [
+        Rect::new(Point::new(12.0, 12.0), Size::new(210.0, 44.0)),
+        Rect::new(Point::new(12.0, 576.0), Size::new(223.0, 44.0)),
+    ];
+    let hide_when_fitted = [Rect::new(Point::new(400.0, 300.0), Size::new(200.0, 200.0))];
+    cx.update(|window, _| {
+        controller.fit_with_occluders_and_hide_when_fitted(
+            None,
+            0.1,
+            &occluders,
+            &hide_when_fitted,
+            window,
+        )
+    });
+    frame(cx);
+    let viewport = host.read_with(cx, |host, _| host.viewport);
+    assert_close(viewport.zoom, 0.2);
+    assert_close(viewport.offset.x, 299.5);
+    assert_close(viewport.offset.y, 16.0);
+}
+
+#[gpui_kit::test]
+fn fit_with_hide_when_fitted_occluders_keeps_visible_minimap_space_when_content_overflows(
+    cx: &mut TestAppContext,
+) {
+    let (host, cx) = open_host(cx, vec![node("graph", 0.0, 0.0, 1000.0, 5000.0)], Vec::new());
+    let controller = GraphController::new();
+    attach(
+        &host,
+        cx,
+        &controller,
+        Bounds::new(host_point(0.0, 0.0), size(px(400.0), px(300.0))),
+    );
+    let hide_when_fitted = [Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 300.0))];
+    cx.update(|window, _| {
+        controller.fit_with_occluders_and_hide_when_fitted(
+            None,
+            0.1,
+            &[],
+            &hide_when_fitted,
+            window,
+        )
+    });
+    frame(cx);
+    let viewport = host.read_with(cx, |host, _| host.viewport);
+    assert_close(viewport.zoom, 0.2);
+    assert_close(viewport.offset.x, 150.0);
+    assert_close(viewport.offset.y, -350.0);
+}
+
+#[gpui_kit::test]
+fn fit_with_occluders_centers_oversized_content_in_best_free_rect(cx: &mut TestAppContext) {
+    let (host, cx) = open_host(cx, vec![node("graph", 0.0, 0.0, 1000.0, 5000.0)], Vec::new());
+    let controller = GraphController::new();
+    attach(
+        &host,
+        cx,
+        &controller,
+        Bounds::new(host_point(0.0, 0.0), size(px(400.0), px(300.0))),
+    );
+    let occluders = [
+        Rect::new(Point::new(10.0, 10.0), Size::new(120.0, 40.0)),
+        Rect::new(Point::new(10.0, 240.0), Size::new(160.0, 40.0)),
+    ];
+    cx.update(|window, _| controller.fit_with_occluders(None, 0.1, &occluders, window));
+    frame(cx);
+    let viewport = host.read_with(cx, |host, _| host.viewport);
+    assert_close(viewport.zoom, 0.2);
+    assert_close(viewport.offset.x, 185.0);
+    assert_close(viewport.offset.y, -350.0);
+}
+
+#[gpui_kit::test]
 fn reveal_bounds_is_a_no_op_when_clear_and_pans_only_as_needed(cx: &mut TestAppContext) {
     let (host, cx) = open_host(cx, Vec::new(), Vec::new());
     let controller = GraphController::new();

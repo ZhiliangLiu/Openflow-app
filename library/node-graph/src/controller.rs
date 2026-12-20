@@ -25,7 +25,7 @@ use crate::interaction::event_name;
 use crate::viewport::ViewportInsets;
 use crate::viewport::ZoomRange;
 use crate::viewport::center_viewport;
-use crate::viewport::fit_viewport_with_occluders;
+use crate::viewport::fit_viewport_with_occluders_and_hide_when_fitted;
 use crate::viewport::reveal_viewport_with_required;
 use crate::viewport::screen_to_world;
 use crate::viewport::world_to_screen;
@@ -48,7 +48,7 @@ struct ControllerState {
 }
 
 enum ViewportRequest {
-    Fit(Option<Vec<NodeId>>, f32, f32, Vec<Rect>),
+    Fit(Option<Vec<NodeId>>, f32, f32, Vec<Rect>, Vec<Rect>),
     Reveal {
         bounds: Rect,
         required: Rect,
@@ -88,15 +88,22 @@ impl ViewportTransition {
         let mut node = None;
         let mut unchanged = false;
         let to = match request {
-            ViewportRequest::Fit(ids, padding, max_zoom, occluders) => {
+            ViewportRequest::Fit(
+                ids,
+                padding,
+                max_zoom,
+                occluders,
+                hide_when_fitted_occluders,
+            ) => {
                 let bounds = inputs.graph.read(cx).content_bounds(ids.as_deref())?;
-                fit_viewport_with_occluders(
+                fit_viewport_with_occluders_and_hide_when_fitted(
                     bounds,
                     view,
                     padding,
                     range.with_max_zoom(max_zoom),
                     fit_insets,
                     &occluders,
+                    &hide_when_fitted_occluders,
                 )
             }
             ViewportRequest::Reveal {
@@ -242,7 +249,7 @@ impl GraphController {
         max_zoom: f32,
         window: &mut Window,
     ) {
-        self.fit_with_max_zoom_and_occluders(nodes, padding, max_zoom, &[], window);
+        self.fit_with_max_zoom_and_occluders(nodes, padding, max_zoom, &[], &[], window);
     }
 
     pub fn fit_with_occluders(
@@ -257,7 +264,30 @@ impl GraphController {
             return;
         };
         let max_zoom = inputs.config.max_zoom;
-        self.fit_with_max_zoom_and_occluders(nodes, padding, max_zoom, occluders, window);
+        self.fit_with_max_zoom_and_occluders(nodes, padding, max_zoom, occluders, &[], window);
+    }
+
+    pub fn fit_with_occluders_and_hide_when_fitted(
+        &self,
+        nodes: Option<&[NodeId]>,
+        padding: f32,
+        occluders: &[Rect],
+        hide_when_fitted_occluders: &[Rect],
+        window: &mut Window,
+    ) {
+        let Some(inputs) = self.inputs() else {
+            debug!("graph controller not attached");
+            return;
+        };
+        let max_zoom = inputs.config.max_zoom;
+        self.fit_with_max_zoom_and_occluders(
+            nodes,
+            padding,
+            max_zoom,
+            occluders,
+            hide_when_fitted_occluders,
+            window,
+        );
     }
 
     fn fit_with_max_zoom_and_occluders(
@@ -266,11 +296,18 @@ impl GraphController {
         padding: f32,
         max_zoom: f32,
         occluders: &[Rect],
+        hide_when_fitted_occluders: &[Rect],
         window: &mut Window,
     ) {
         let ids = nodes.map(<[NodeId]>::to_vec);
         self.request(
-            ViewportRequest::Fit(ids, padding, max_zoom, occluders.to_vec()),
+            ViewportRequest::Fit(
+                ids,
+                padding,
+                max_zoom,
+                occluders.to_vec(),
+                hide_when_fitted_occluders.to_vec(),
+            ),
             window,
         );
     }

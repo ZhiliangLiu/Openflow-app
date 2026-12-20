@@ -4012,9 +4012,9 @@ impl SemanticCanvasPanel {
         cx.notify();
     }
 
-    fn fit_occluders(&self) -> Vec<node_graph::Rect> {
+    fn fit_occluders(&self) -> (Vec<node_graph::Rect>, Vec<node_graph::Rect>) {
         let Some((origin_x, origin_y)) = self.surface_origin.get() else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         let measured = *self.overlay_bounds.borrow();
         let mut occluders = Vec::new();
@@ -4030,12 +4030,26 @@ impl SemanticCanvasPanel {
         {
             occluders.push(zoom_bar);
         }
-        occluders
+        let mut hide_when_fitted_occluders = Vec::new();
+        if !self.projection.cards().is_empty()
+            && let Some(minimap) = measured
+                .minimap
+                .and_then(|bounds| bounds.to_local_rect(origin_x, origin_y))
+        {
+            hide_when_fitted_occluders.push(minimap);
+        }
+        (occluders, hide_when_fitted_occluders)
     }
 
     pub fn fit_to_view(&self, window: &mut Window) {
-        self.controller
-            .fit_with_occluders(None, 0.1, &self.fit_occluders(), window);
+        let (occluders, hide_when_fitted_occluders) = self.fit_occluders();
+        self.controller.fit_with_occluders_and_hide_when_fitted(
+            None,
+            0.1,
+            &occluders,
+            &hide_when_fitted_occluders,
+            window,
+        );
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -7327,6 +7341,9 @@ impl SemanticCanvasPanel {
                     let origin_x = f32::from(bounds.origin.x);
                     let origin_y = f32::from(bounds.origin.y);
                     surface_size.set(Some((width, height)));
+                    if empty || insets.visible_width(width) < minimap_width {
+                        surface_overlay_bounds.borrow_mut().minimap = None;
+                    }
                     if !empty && show_minimap != (insets.visible_width(width) >= minimap_width) {
                         let panel = panel.clone();
                         window.defer(cx, move |_, cx| {
