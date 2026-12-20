@@ -2027,11 +2027,7 @@ impl DocumentPanel {
             .find(|(mode, _)| *mode == current_mode)
             .map(|(_, label)| label.clone())
             .unwrap_or_default();
-        let compact_label = SharedString::from(format!(
-            "{} · {}",
-            current_mode_label,
-            t!("doc.action.more")
-        ));
+        let compact_label = current_mode_label.clone();
         let modes_overflow = overflow.contains(&DocumentToolbarGroup::Modes);
         let insert_overflow = overflow.contains(&DocumentToolbarGroup::InsertAsset);
         let actions_overflow = overflow.contains(&DocumentToolbarGroup::Actions);
@@ -2122,6 +2118,7 @@ impl DocumentPanel {
                             .separator()
                             .item(
                                 check_menu_item(more_save_copy_label.clone(), false, None, cx)
+                                    .disabled(!loaded)
                                     .on_click(move |_, _, cx| {
                                         if let Some(panel) = save_copy_panel.upgrade() {
                                             panel.update(cx, |panel, cx| panel.save_copy(cx));
@@ -2130,6 +2127,7 @@ impl DocumentPanel {
                             )
                             .item(
                                 check_menu_item(more_overwrite_label.clone(), false, None, cx)
+                                    .disabled(!loaded)
                                     .danger()
                                     .on_click(move |_, window, cx| {
                                         if let Some(panel) = overwrite_panel.upgrade() {
@@ -2377,7 +2375,7 @@ impl Render for DocumentPanel {
                         let source_focused = self
                             .source_editor
                             .read(cx)
-                            .focus_handle()
+                            .focus_handle(cx)
                             .is_focused(window);
                         let gutter_style = GutterStyle::default()
                             .with_gap(style.space.control_gap)
