@@ -8314,6 +8314,7 @@ fn entity_kind_label_key(kind: EntityKind) -> &'static str {
         EntityKind::Style => "workspace.inspector.kind.style",
         EntityKind::Voice => "workspace.inspector.kind.voice",
         EntityKind::Other => "workspace.inspector.kind.other",
+        _ => "workspace.inspector.kind.other",
     }
 }
 
