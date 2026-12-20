@@ -3271,17 +3271,14 @@ impl AssetLibraryView {
         } else {
             cx.global::<AppTheme>().style.default_size
         };
-        let trigger = SelectTrigger::new("assets-folders")
+        SelectTrigger::new("assets-folders")
             .with_size(size)
             .icon(Icon::new(concept(Concept::Folder)))
             .label(label)
             .tooltip(t!("assets.folders.title"))
-            .dropdown_menu(menu);
-        if self.sidebar {
-            trigger.w_full().into_any_element()
-        } else {
-            trigger.into_any_element()
-        }
+            .when(self.sidebar, |trigger| trigger.w_full())
+            .dropdown_menu(menu)
+            .into_any_element()
     }
 
     fn render_folder_panel(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {

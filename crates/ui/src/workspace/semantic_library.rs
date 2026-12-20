@@ -1863,6 +1863,7 @@ fn library_card(
                 .into_any_element()
         }
         _ => div()
+            .id(entry.frame_id.clone())
             .w_full()
             .h(preview_height)
             .min_w_0()
