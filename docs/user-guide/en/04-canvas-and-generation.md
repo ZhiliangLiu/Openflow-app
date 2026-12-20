@@ -12,7 +12,7 @@ Deleting a canvas generation card (`Delete`/`Backspace` or context menu `Delete`
 
 ### Navigation Controls
 
-At desktop window widths the left and right side panels float over the full-width canvas and each has a draggable handle on its inner edge. Opening, closing or resizing a panel only changes the overlay, so cards stay where they are on screen. The canvas toolbar, minimap, notices, context menus, inline prompt bar, candidate takes strip, download capture confirmation bar, loading and empty states, and the Assemble film panel inset stay within the uncovered canvas area, and `Fit view`, `Locate on Canvas` and other centering actions center on that uncovered area.
+At desktop window widths the left and right side panels float over the full-width canvas and each has a draggable handle on its inner edge. Opening, closing or resizing a panel only changes the overlay, so cards stay where they are on screen. The canvas toolbar, minimap, notices, context menus, inline prompt bar, candidate takes strip, download capture confirmation bar, loading and empty states, and the Assemble film panel inset stay within the uncovered canvas area, and `Fit view`, `Locate on Canvas` and other centering actions center on that uncovered area. `Fit view` keeps the framed cards clear of the canvas toolbar and inside the observed canvas viewport with room for selection outlines and ports. When the candidate takes strip first opens for a selected generation card, the view reveals that card and a nearby card directly below it once, clear of the toolbar, minimap and canvas edges; manual pan and zoom afterwards stay untouched.
 
 | Interaction | Behavior |
 | :--- | :--- |

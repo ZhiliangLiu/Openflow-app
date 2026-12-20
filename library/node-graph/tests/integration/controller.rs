@@ -17,6 +17,7 @@ use node_graph::GraphEvent;
 use node_graph::GraphNode;
 use node_graph::NodeId;
 use node_graph::Point;
+use node_graph::Rect;
 use node_graph::Size;
 use node_graph::Viewport;
 use theme::MotionTokens;
@@ -254,6 +255,48 @@ fn minimap_node_events_report_click_double_click_and_hover(cx: &mut TestAppConte
             GraphEvent::MiniMapNodeActivated(NodeId::new("a")),
         ]
     );
+}
+
+#[gpui_kit::test]
+fn fit_with_frame_insets_keeps_content_clear_of_the_top_toolbar(cx: &mut TestAppContext) {
+    let (host, cx) = open_host(cx, vec![node("a", 0.0, 0.0, 1000.0, 500.0)], Vec::new());
+    let controller = GraphController::new();
+    controller.set_viewport_frame_insets(0.0, 60.0, 0.0, 0.0);
+    attach(
+        &host,
+        cx,
+        &controller,
+        Bounds::new(host_point(0.0, 0.0), size(px(800.0), px(600.0))),
+    );
+    cx.update(|window, _| controller.fit(None, 0.1, window));
+    frame(cx);
+    let viewport = host.read_with(cx, |host, _| host.viewport);
+    assert_close(viewport.zoom, 0.728);
+    assert_close(viewport.offset.x, 36.0);
+    assert_close(viewport.offset.y, 148.0);
+}
+
+#[gpui_kit::test]
+fn reveal_bounds_is_a_no_op_when_clear_and_pans_only_as_needed(cx: &mut TestAppContext) {
+    let (host, cx) = open_host(cx, Vec::new(), Vec::new());
+    let controller = GraphController::new();
+    attach(
+        &host,
+        cx,
+        &controller,
+        Bounds::new(host_point(0.0, 0.0), size(px(400.0), px(300.0))),
+    );
+    let clear = Rect::new(Point::new(50.0, 50.0), Size::new(100.0, 80.0));
+    cx.update(|window, _| controller.reveal_bounds(clear, 8.0, 1.0, &[], window));
+    frame(cx);
+    assert_eq!(host.read_with(cx, |host, _| host.viewport), Viewport::default());
+    let clipped = Rect::new(Point::new(350.0, 50.0), Size::new(100.0, 80.0));
+    cx.update(|window, _| controller.reveal_bounds(clipped, 8.0, 1.0, &[], window));
+    frame(cx);
+    let viewport = host.read_with(cx, |host, _| host.viewport);
+    assert_close(viewport.zoom, 1.0);
+    assert_close(viewport.offset.x, -64.0);
+    assert_close(viewport.offset.y, 0.0);
 }
 
 #[gpui_kit::test]

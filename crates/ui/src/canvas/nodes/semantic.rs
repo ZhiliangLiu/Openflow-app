@@ -13,7 +13,7 @@ use app::{
     NodeState, Point, ProjectPatch, ProjectTransaction, SemanticNodeRole, SemanticSnapshot,
     SymbolCategory, SymbolId, SymbolRow, SymbolScope, Target, ViewPatch, WorkspacePath,
 };
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::ButtonVariants as _;
@@ -85,6 +85,7 @@ const MENU_ESTIMATE_HEIGHT: f32 = 200.0;
 const ZOOM_STEP_FACTOR: f32 = 1.25;
 const CARD_WIDTH_BUCKET_PX: f32 = 4.0;
 const CARD_DEFAULT_WIDTH_REMS: f32 = 16.0;
+const LOWER_NEIGHBOR_REVEAL_GAP: f32 = 48.0;
 const EMPTY_CANVAS_VARIANT: EmptyStateVariant = EmptyStateVariant::Page;
 const MEDIA_WAVEFORM_PATTERN: [f32; 15] = [
     0.30, 0.55, 0.85, 0.45, 0.95, 0.65, 0.40, 0.80, 0.60, 1.0, 0.70, 0.45, 0.75, 0.50, 0.35,
@@ -2597,6 +2598,67 @@ fn semantic_card_element_id(prefix: &'static str, card_id: &NodeId) -> ElementId
 type CanvasThumbnails = Rc<RefCell<BTreeMap<NodeId, CanvasThumbnail>>>;
 type CanvasEdgePreferences = (String, String, bool);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct RecordedBounds {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+impl RecordedBounds {
+    fn from_bounds(bounds: Bounds<Pixels>) -> Option<Self> {
+        let left = f32::from(bounds.origin.x);
+        let top = f32::from(bounds.origin.y);
+        let right = left + f32::from(bounds.size.width);
+        let bottom = top + f32::from(bounds.size.height);
+        if left.is_finite()
+            && top.is_finite()
+            && right.is_finite()
+            && bottom.is_finite()
+            && right > left
+            && bottom > top
+        {
+            Some(Self {
+                left,
+                top,
+                right,
+                bottom,
+            })
+        } else {
+            None
+        }
+    }
+
+    fn to_local_rect(self, origin_x: f32, origin_y: f32) -> Option<node_graph::Rect> {
+        let left = self.left - origin_x;
+        let top = self.top - origin_y;
+        let width = self.right - self.left;
+        let height = self.bottom - self.top;
+        if left.is_finite()
+            && top.is_finite()
+            && width.is_finite()
+            && height.is_finite()
+            && width > 0.0
+            && height > 0.0
+        {
+            Some(node_graph::Rect::new(
+                node_graph::Point::new(left, top),
+                node_graph::Size::new(width, height),
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct CanvasOverlayBounds {
+    toolbar: Option<RecordedBounds>,
+    zoom_bar: Option<RecordedBounds>,
+    minimap: Option<RecordedBounds>,
+}
+
 fn canvas_edge_preferences(prefs: &UiPreferences) -> CanvasEdgePreferences {
     (
         prefs.edge_color_mode().to_owned(),
@@ -2626,6 +2688,10 @@ pub struct SemanticCanvasPanel {
     window_active: bool,
     candidate_strip: Option<Entity<CandidateStrip>>,
     candidate_node: Option<app::NodeKey>,
+    _candidate_strip_observation: Option<Subscription>,
+    pending_candidate_reveal: Option<node_graph::NodeId>,
+    candidate_reveal_pending: Rc<Cell<bool>>,
+    overlay_bounds: Rc<RefCell<CanvasOverlayBounds>>,
     snap_to_grid: bool,
     focus_handle: FocusHandle,
     thumbnail_cache: Entity<ThumbnailCache>,
@@ -2818,6 +2884,10 @@ impl SemanticCanvasPanel {
             window_active: true,
             candidate_strip: None,
             candidate_node: None,
+            _candidate_strip_observation: None,
+            pending_candidate_reveal: None,
+            candidate_reveal_pending: Rc::new(Cell::new(false)),
+            overlay_bounds: Rc::new(RefCell::new(CanvasOverlayBounds::default())),
             snap_to_grid: false,
             focus_handle,
             thumbnail_cache,
@@ -3414,6 +3484,10 @@ impl SemanticCanvasPanel {
             window_active: true,
             candidate_strip: None,
             candidate_node: None,
+            _candidate_strip_observation: None,
+            pending_candidate_reveal: None,
+            candidate_reveal_pending: Rc::new(Cell::new(false)),
+            overlay_bounds: Rc::new(RefCell::new(CanvasOverlayBounds::default())),
             snap_to_grid: false,
             focus_handle,
             thumbnail_cache,
@@ -4356,13 +4430,155 @@ impl SemanticCanvasPanel {
                         cx,
                     );
                 });
+                self._candidate_strip_observation =
+                    Some(cx.observe(&strip, |_, _, cx| cx.notify()));
                 self.candidate_strip = Some(strip);
                 self.candidate_node = Some(key);
+                self.arm_candidate_reveal();
             }
         } else {
             self.candidate_strip = None;
+            self._candidate_strip_observation = None;
             self.candidate_node = None;
+            self.clear_candidate_reveal();
         }
+    }
+
+    fn arm_candidate_reveal(&mut self) {
+        let selected = self
+            .selection
+            .nodes()
+            .iter()
+            .find(|id| {
+                NodeId::parse(id.as_str())
+                    .ok()
+                    .and_then(|node| self.projection.card(&node))
+                    .is_some_and(|card| card.generation().is_some())
+            })
+            .cloned();
+        self.pending_candidate_reveal = selected;
+        self.candidate_reveal_pending.set(selected.is_some());
+    }
+
+    fn clear_candidate_reveal(&mut self) {
+        self.pending_candidate_reveal = None;
+        self.candidate_reveal_pending.set(false);
+    }
+
+    fn try_initial_candidate_reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(selected_id) = self.pending_candidate_reveal.clone() else {
+            self.candidate_reveal_pending.set(false);
+            return;
+        };
+        if self.candidate_strip.is_none() {
+            self.clear_candidate_reveal();
+            return;
+        }
+        if self
+            .candidate_strip
+            .as_ref()
+            .is_some_and(|strip| strip.read(cx).is_loading())
+        {
+            return;
+        }
+        let Some((surface_width, surface_height)) = self.surface_size.get() else {
+            return;
+        };
+        let Some((origin_x, origin_y)) = self.surface_origin.get() else {
+            return;
+        };
+        let margin = {
+            let theme = cx.global::<AppTheme>();
+            f32::from(theme.style.layout.canvas_edge_margin)
+        };
+        let target_bounds = {
+            let graph = self.graph.read(cx);
+            let selected_bounds = node_bounds(graph, &selected_id);
+            let expanded_bounds = reveal_target_bounds(graph, &selected_id, &self.projection);
+            match (selected_bounds, expanded_bounds) {
+                (Some(selected), Some(expanded)) => {
+                    let available_width =
+                        (self.insets.visible_width(surface_width) - margin * 2.0).max(0.0);
+                    let available_height = (surface_height - margin * 2.0).max(0.0);
+                    let zoom = self.viewport.zoom;
+                    if expanded.size.width * zoom <= available_width
+                        && expanded.size.height * zoom <= available_height
+                    {
+                        Some(expanded)
+                    } else {
+                        Some(selected)
+                    }
+                }
+                _ => None,
+            }
+        };
+        let Some(target_bounds) = target_bounds else {
+            self.clear_candidate_reveal();
+            return;
+        };
+        let occluders = self.reveal_occluders(
+            (surface_width, surface_height),
+            (origin_x, origin_y),
+            cx,
+        );
+        let max_zoom = self.viewport.zoom;
+        self.clear_candidate_reveal();
+        self.controller
+            .reveal_bounds(target_bounds, margin, max_zoom, &occluders, window);
+    }
+
+    fn reveal_occluders(
+        &self,
+        surface: (f32, f32),
+        origin: (f32, f32),
+        cx: &App,
+    ) -> Vec<node_graph::Rect> {
+        let measured = *self.overlay_bounds.borrow();
+        let mut occluders = Vec::new();
+        if let Some(toolbar) = measured
+            .toolbar
+            .and_then(|bounds| bounds.to_local_rect(origin.0, origin.1))
+        {
+            occluders.push(toolbar);
+        }
+        if self.projection.cards().is_empty() {
+            return occluders;
+        }
+        if let Some(zoom_bar) = measured
+            .zoom_bar
+            .and_then(|bounds| bounds.to_local_rect(origin.0, origin.1))
+        {
+            occluders.push(zoom_bar);
+        }
+        let theme = cx.global::<AppTheme>();
+        let minimap_visible = surface.0 > 0.0
+            && surface.1 > 0.0
+            && self.insets.visible_width(surface.0) >= minimap_required_width(theme)
+            && self
+                .graph
+                .read(cx)
+                .content_bounds(None)
+                .is_some_and(|content| {
+                    let (left, visible_width) = self.insets.visible_range(surface.0);
+                    let viewport = self.viewport;
+                    let view_left = (left - viewport.offset.x) / viewport.zoom;
+                    let view_top = -viewport.offset.y / viewport.zoom;
+                    let view_right = (left + visible_width - viewport.offset.x) / viewport.zoom;
+                    let view_bottom = (surface.1 - viewport.offset.y) / viewport.zoom;
+                    let visible = node_graph::Rect::from_corners(
+                        node_graph::Point::new(view_left, view_top),
+                        node_graph::Point::new(view_right, view_bottom),
+                    );
+                    !visible.contains_rect(&content)
+                });
+        if minimap_visible
+            && let Some(minimap) = measured
+                .minimap
+                .and_then(|bounds| bounds.to_local_rect(origin.0, origin.1))
+        {
+            occluders.push(minimap);
+        }
+        occluders
     }
 
     pub fn run_bar(&self) -> &Entity<RunBar> {
@@ -6587,6 +6803,7 @@ impl SemanticCanvasPanel {
                 let nodes = self.graph.read(cx).node_count();
                 self.perf.note_viewport(zoom_changed, viewport.zoom, nodes);
                 self.arm_viewport_flush(cx);
+                self.clear_candidate_reveal();
                 self.viewport = *viewport;
                 cx.notify();
             }
@@ -6595,6 +6812,7 @@ impl SemanticCanvasPanel {
                 let nodes = self.graph.read(cx).node_count();
                 self.perf.note_viewport(zoom_changed, viewport.zoom, nodes);
                 self.arm_viewport_flush(cx);
+                self.clear_candidate_reveal();
                 self.viewport = *viewport;
                 self.commit_viewport(cx);
                 cx.notify();
@@ -7047,6 +7265,15 @@ impl SemanticCanvasPanel {
             .is_some_and(|(width, _)| insets.visible_width(width) >= minimap_width);
         let in_motion = self.viewport_flush_active;
         let panel = cx.weak_entity();
+        let reveal_panel = panel.clone();
+        let surface_controller = controller.clone();
+        let surface_overlay_bounds = self.overlay_bounds.clone();
+        let toolbar_overlay_bounds = self.overlay_bounds.clone();
+        let zoom_overlay_bounds = self.overlay_bounds.clone();
+        let minimap_overlay_bounds = self.overlay_bounds.clone();
+        let reveal_pending = self.candidate_reveal_pending.clone();
+        let toolbar_fallback_inset =
+            f32::from(margin) + f32::from(theme.style.layout.floating_toolbar_height);
         div()
             .flex_1()
             .min_h_0()
@@ -7068,7 +7295,10 @@ impl SemanticCanvasPanel {
                         cx,
                     );
                     let width = f32::from(bounds.size.width);
-                    surface_size.set(Some((width, f32::from(bounds.size.height))));
+                    let height = f32::from(bounds.size.height);
+                    let origin_x = f32::from(bounds.origin.x);
+                    let origin_y = f32::from(bounds.origin.y);
+                    surface_size.set(Some((width, height)));
                     if !empty && show_minimap != (insets.visible_width(width) >= minimap_width) {
                         let panel = panel.clone();
                         window.defer(cx, move |_, cx| {
@@ -7077,10 +7307,26 @@ impl SemanticCanvasPanel {
                             }
                         });
                     }
-                    surface_origin.set(Some((
-                        f32::from(bounds.origin.x),
-                        f32::from(bounds.origin.y),
-                    )));
+                    surface_origin.set(Some((origin_x, origin_y)));
+                    let toolbar_inset = {
+                        let overlays = surface_overlay_bounds.borrow();
+                        overlays
+                            .toolbar
+                            .map(|toolbar| (toolbar.bottom - origin_y).max(0.0))
+                            .filter(|inset| inset.is_finite() && *inset > 0.0)
+                            .unwrap_or(toolbar_fallback_inset)
+                    };
+                    surface_controller.set_viewport_frame_insets(0.0, toolbar_inset, 0.0, 0.0);
+                    if reveal_pending.get() {
+                        let panel = reveal_panel.clone();
+                        window.defer(cx, move |window, cx| {
+                            if let Some(panel) = panel.upgrade() {
+                                panel.update(cx, |panel, cx| {
+                                    panel.try_initial_candidate_reveal(window, cx);
+                                });
+                            }
+                        });
+                    }
                 }
             })
             .id("semantic-canvas-surface")
@@ -7169,39 +7415,51 @@ impl SemanticCanvasPanel {
                         )
                     })
                     .child(
-                        div().absolute().top(margin).left(margin).occlude().child(
-                            FloatingToolbar::new("semantic-canvas-toolbar")
-                                .child(
-                                    action_button(
-                                        "semantic-canvas-add",
-                                        self.document.is_some(),
-                                        cx,
+                        div()
+                            .absolute()
+                            .top(margin)
+                            .left(margin)
+                            .occlude()
+                            .on_prepaint(move |bounds, _, _| {
+                                let recorded = RecordedBounds::from_bounds(bounds);
+                                let mut overlays = toolbar_overlay_bounds.borrow_mut();
+                                if overlays.toolbar != recorded {
+                                    overlays.toolbar = recorded;
+                                }
+                            })
+                            .child(
+                                FloatingToolbar::new("semantic-canvas-toolbar")
+                                    .child(
+                                        action_button(
+                                            "semantic-canvas-add",
+                                            self.document.is_some(),
+                                            cx,
+                                        )
+                                        .ghost()
+                                        .label(t!("canvas.semantic.add_node"))
+                                        .icon(Icon::new(concept(Concept::Add)))
+                                        .on_click(cx.listener(
+                                            |this, _, window, cx| {
+                                                this.open_add_menu(None, window, cx);
+                                            },
+                                        )),
                                     )
-                                    .ghost()
-                                    .label(t!("canvas.semantic.add_node"))
-                                    .icon(Icon::new(concept(Concept::Add)))
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            this.open_add_menu(None, window, cx);
-                                        },
-                                    )),
-                                )
-                                .child(
-                                    action_button(
-                                        "semantic-canvas-arrange",
-                                        self.document.is_some() && !empty,
-                                        cx,
-                                    )
-                                    .ghost()
-                                    .label(t!("canvas.semantic.arrange"))
-                                    .icon(Icon::new(concept(Concept::AutoArrange)))
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            this.arrange_canvas(None, Some(window), cx);
-                                        },
-                                    )),
-                                ),
-                        ),
+                                    .child(
+                                        action_button(
+                                            "semantic-canvas-arrange",
+                                            self.document.is_some() && !empty,
+                                            cx,
+                                        )
+                                        .ghost()
+                                        .label(t!("canvas.semantic.arrange"))
+                                        .icon(Icon::new(concept(Concept::AutoArrange)))
+                                        .on_click(cx.listener(
+                                            |this, _, window, cx| {
+                                                this.arrange_canvas(None, Some(window), cx);
+                                            },
+                                        )),
+                                    ),
+                            ),
                     )
                     .when(!empty, |frame| {
                         let fit = controller.clone();
@@ -7217,6 +7475,13 @@ impl SemanticCanvasPanel {
                                     .bottom(margin)
                                     .left(margin)
                                     .occlude()
+                                    .on_prepaint(move |bounds, _, _| {
+                                        let recorded = RecordedBounds::from_bounds(bounds);
+                                        let mut overlays = zoom_overlay_bounds.borrow_mut();
+                                        if overlays.zoom_bar != recorded {
+                                            overlays.zoom_bar = recorded;
+                                        }
+                                    })
                                     .child(
                                         FloatingToolbar::new("semantic-canvas-zoom")
                                             .min_width(theme.style.layout.zoom_bar_min_width)
@@ -7305,6 +7570,13 @@ impl SemanticCanvasPanel {
                                         .right(margin)
                                         .w(px(MINIMAP_WIDTH))
                                         .h(px(MINIMAP_HEIGHT))
+                                        .on_prepaint(move |bounds, _, _| {
+                                            let recorded = RecordedBounds::from_bounds(bounds);
+                                            let mut overlays = minimap_overlay_bounds.borrow_mut();
+                                            if overlays.minimap != recorded {
+                                                overlays.minimap = recorded;
+                                            }
+                                        })
                                         .child(
                                             MiniMap::new(
                                                 "semantic-minimap",
@@ -7574,6 +7846,53 @@ fn edge_highlight_color(mode: &str, color: &str, theme: &AppTheme) -> Option<Hsl
 fn minimap_required_width(theme: &AppTheme) -> f32 {
     let layout = &theme.style.layout;
     MINIMAP_WIDTH + f32::from(layout.dialog_sm + layout.canvas_edge_margin * 3.)
+}
+
+fn node_bounds(graph: &GraphData, id: &node_graph::NodeId) -> Option<node_graph::Rect> {
+    let node = graph.node(id)?;
+    let size = node.size?;
+    if node.position.x.is_finite()
+        && node.position.y.is_finite()
+        && size.width.is_finite()
+        && size.height.is_finite()
+        && size.width > 0.0
+        && size.height > 0.0
+    {
+        Some(node_graph::Rect::new(node.position, size))
+    } else {
+        None
+    }
+}
+
+fn reveal_target_bounds(
+    graph: &GraphData,
+    selected_id: &node_graph::NodeId,
+    projection: &SemanticProjection,
+) -> Option<node_graph::Rect> {
+    let selected = node_bounds(graph, selected_id)?;
+    let mut nearest: Option<(f32, node_graph::Rect)> = None;
+    for card in projection.cards() {
+        let id = node_graph::NodeId::new(card.id().as_str().to_owned());
+        if &id == selected_id {
+            continue;
+        }
+        let Some(rect) = node_bounds(graph, &id) else {
+            continue;
+        };
+        let overlap =
+            rect.right().min(selected.right()) - rect.origin.x.max(selected.origin.x);
+        if overlap <= 0.0 {
+            continue;
+        }
+        let gap = rect.origin.y - selected.bottom();
+        if gap < 0.0 || gap > LOWER_NEIGHBOR_REVEAL_GAP {
+            continue;
+        }
+        if nearest.as_ref().is_none_or(|(best, _)| gap < *best) {
+            nearest = Some((gap, rect));
+        }
+    }
+    Some(nearest.map_or(selected, |(_, neighbor)| selected.union(&neighbor)))
 }
 
 fn menu_anchor(
@@ -10224,8 +10543,8 @@ mod tests {
         card_title_lines, card_type_label, coalesce_move_patches, edge_highlight_color,
         editing_context_focused, generation_preview, locate_card, media_asset_type,
         media_format_label, media_preview_path, menu_anchor, preview_prompt_drop,
-        project_semantic_canvas, projection_edge_label, projection_graph_edge, selection_roots,
-        stepped_zoom,
+        project_semantic_canvas, projection_edge_label, projection_graph_edge,
+        reveal_target_bounds, selection_roots, stepped_zoom,
     };
     use crate::canvas::nodes::card_layout::AUDIO_MEDIA_ASPECT;
     use crate::design::StatusTone;
@@ -10367,6 +10686,68 @@ mod tests {
         assert_eq!(stepped_zoom(1.0, -1, min, max), 0.8);
         assert_eq!(stepped_zoom(max, 1, min, max), max);
         assert_eq!(stepped_zoom(min, -1, min, max), min);
+    }
+
+    #[test]
+    fn reveal_target_bounds_include_the_immediate_lower_neighbor() {
+        let graph_node = |id: &str, x: f32, y: f32, width: f32, height: f32| {
+            let mut node = node_graph::GraphNode::default();
+            node.id = node_graph::NodeId::new(id.to_owned());
+            node.position = node_graph::Point::new(x, y);
+            node.size = Some(node_graph::Size::new(width, height));
+            node
+        };
+        let graph = node_graph::GraphData::new(
+            vec![
+                graph_node("focus", 440.0, 96.0, 280.0, 224.0),
+                graph_node("note", 440.0, 340.0, 280.0, 44.0),
+                graph_node("far", 440.0, 500.0, 280.0, 44.0),
+                graph_node("side", 900.0, 340.0, 280.0, 44.0),
+            ],
+            Vec::new(),
+        );
+        let projection = canvas_projection(
+            vec![
+                projection_card(
+                    &NodeId::parse("focus").expect("node id"),
+                    "Focus",
+                    SemanticCardType::Note,
+                    None,
+                ),
+                projection_card(
+                    &NodeId::parse("note").expect("node id"),
+                    "Note",
+                    SemanticCardType::Note,
+                    None,
+                ),
+                projection_card(
+                    &NodeId::parse("far").expect("node id"),
+                    "Far",
+                    SemanticCardType::Note,
+                    None,
+                ),
+                projection_card(
+                    &NodeId::parse("side").expect("node id"),
+                    "Side",
+                    SemanticCardType::Note,
+                    None,
+                ),
+            ],
+            Vec::new(),
+        );
+        let target = reveal_target_bounds(
+            &graph,
+            &node_graph::NodeId::new("focus"),
+            &projection,
+        )
+        .expect("target bounds");
+        assert_eq!(
+            target,
+            node_graph::Rect::new(
+                node_graph::Point::new(440.0, 96.0),
+                node_graph::Size::new(280.0, 288.0),
+            )
+        );
     }
 
     #[test]

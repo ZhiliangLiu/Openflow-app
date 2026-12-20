@@ -1115,6 +1115,68 @@ fn candidate_strip_stays_inside_the_canvas_insets(cx: &mut TestAppContext) {
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }
 
+#[gpui_kit::test]
+fn fit_view_keeps_the_top_left_card_clear_of_the_canvas_toolbar(cx: &mut TestAppContext) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    ui::state::runtime::install(runtime.handle().clone());
+    let _locale = install_test_theme(cx);
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    seed(&handle, &runtime);
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
+    replace_canvas(
+        &handle,
+        &runtime,
+        &path,
+        &canvas_with_layout(&[("shot", 0.0, 0.0)]),
+    );
+    let view = runtime
+        .block_on(handle.open_semantic_canvas(&path))
+        .expect("canvas view");
+    let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+    let panel = cx.update(|cx| cx.new(|cx| SemanticCanvasPanel::from_view(state, view, cx)));
+    let (_root, window) = cx.add_window_view(|window, cx| Root::new(panel.clone(), window, cx));
+    window.update(|_, cx| cx.set_reduce_motion(true));
+    window.update(|window, cx| {
+        window.resize(size(px(960.0), px(700.0)));
+        window.bounds_changed(cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+    });
+    window.update(|window, cx| {
+        panel.update(cx, |panel, _| panel.fit_to_view(window));
+    });
+    for _ in 0..4 {
+        window.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+        });
+        window.run_until_parked();
+    }
+    let toolbar = window.update(|window, _| window.find("semantic-canvas-toolbar").bounds());
+    let rail = window.update(|window, _| window.find("semantic-card-rail:linxiao").bounds());
+    let shot = window.update(|window, _| window.find("semantic-card-shot").bounds());
+    let overlaps = |card: gpui_kit::Bounds<gpui_kit::Pixels>| {
+        let card_left = f32::from(card.origin.x);
+        let card_top = f32::from(card.origin.y);
+        let card_right = card_left + f32::from(card.size.width);
+        let card_bottom = card_top + f32::from(card.size.height);
+        let bar_left = f32::from(toolbar.origin.x);
+        let bar_top = f32::from(toolbar.origin.y);
+        let bar_right = bar_left + f32::from(toolbar.size.width);
+        let bar_bottom = bar_top + f32::from(toolbar.size.height);
+        card_left < bar_right
+            && bar_left < card_right
+            && card_top < bar_bottom
+            && bar_top < card_bottom
+    };
+    assert!(!overlaps(rail), "fitted rail card overlaps the canvas toolbar");
+    assert!(!overlaps(shot), "fitted card overlaps the canvas toolbar");
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
 #[test]
 fn image_paths_are_refused_when_any_file_is_not_an_image() {
     let temp = tempfile::tempdir().expect("temp");
