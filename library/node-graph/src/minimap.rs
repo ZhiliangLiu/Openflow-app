@@ -13,6 +13,7 @@ use gpui_kit::Entity;
 use gpui_kit::GlobalElementId;
 use gpui_kit::Hitbox;
 use gpui_kit::HitboxBehavior;
+use gpui_kit::Hsla;
 use gpui_kit::InspectorElementId;
 use gpui_kit::IntoElement;
 use gpui_kit::LayoutId;
@@ -29,9 +30,11 @@ use gpui_kit::Size as PixelSize;
 use gpui_kit::Styled;
 use gpui_kit::Window;
 use gpui_kit::div;
+use gpui_kit::fill;
 use gpui_kit::point;
 use gpui_kit::px;
 use gpui_kit::quad;
+use gpui_kit::transparent_black;
 use theme::AppTheme;
 use theme::Elevation;
 use theme::ThemePreference;
@@ -55,6 +58,23 @@ use crate::viewport::center_viewport;
 use crate::viewport::wheel_zoom_factor;
 
 type PixelPoint = gpui_kit::Point<Pixels>;
+
+const MINIMAP_NODE_FILL_OPACITY: f32 = 0.55;
+const MINIMAP_VIEWPORT_FILL_OPACITY: f32 = 0.50;
+
+fn minimap_node_style(theme: &AppTheme) -> (Hsla, Hsla) {
+    (
+        theme.colors.canvas.port.opacity(MINIMAP_NODE_FILL_OPACITY),
+        theme.border_strong(),
+    )
+}
+
+fn minimap_viewport_style(theme: &AppTheme) -> (Hsla, Hsla) {
+    (
+        theme.colors.accent.subtle.opacity(MINIMAP_VIEWPORT_FILL_OPACITY),
+        theme.colors.canvas.edge_active,
+    )
+}
 
 #[non_exhaustive]
 pub struct MiniMap {
@@ -412,13 +432,20 @@ impl Element for MiniMapCanvas {
                 bounds: frame.bounds,
             }),
             |window| {
+                let (viewport_fill, viewport_outline) = minimap_viewport_style(&frame.theme);
+                if let Some(viewport) = frame.geometry.viewport {
+                    window.paint_quad(
+                        fill(viewport, viewport_fill).corner_radii(frame.theme.style.radius.xs),
+                    );
+                }
+                let (node_fill, node_border) = minimap_node_style(&frame.theme);
                 for node in frame.geometry.nodes.iter() {
                     window.paint_quad(quad(
                         node.pixels,
                         frame.theme.style.radius.xs,
-                        frame.theme.colors.surface.node,
+                        node_fill,
                         px(1.0),
-                        frame.theme.colors.border.default,
+                        node_border,
                         BorderStyle::Solid,
                     ));
                 }
@@ -426,9 +453,9 @@ impl Element for MiniMapCanvas {
                     window.paint_quad(quad(
                         viewport,
                         frame.theme.style.radius.xs,
-                        frame.theme.colors.accent.subtle,
+                        transparent_black(),
                         frame.theme.style.border.width,
-                        frame.theme.colors.canvas.edge_active,
+                        viewport_outline,
                         BorderStyle::Solid,
                     ));
                 }
@@ -682,6 +709,23 @@ fn mapping_for(bounds: Bounds<Pixels>, world: Rect) -> MiniMapMapping {
 mod tests {
     use super::*;
     use crate::contracts::{GraphDelta, GraphNode, NodePatch};
+    use theme::AppearanceMode;
+
+    #[test]
+    fn minimap_silhouettes_and_viewport_tint_stay_legible_in_both_modes() {
+        let registry = theme::ThemeRegistry::with_builtins();
+        for appearance in [AppearanceMode::Light, AppearanceMode::Dark] {
+            let mut preference = theme::ThemePreference::default();
+            preference.appearance = appearance;
+            let resolved = registry.resolve(&preference, None);
+            let (node_fill, node_border) = minimap_node_style(&resolved);
+            assert_ne!(node_fill, resolved.colors.surface.node);
+            assert_ne!(node_border, resolved.colors.border.default);
+            let (viewport_fill, viewport_outline) = minimap_viewport_style(&resolved);
+            assert!(viewport_fill.a < resolved.colors.accent.subtle.a);
+            assert_ne!(viewport_outline, resolved.colors.surface.raised);
+        }
+    }
 
     fn test_node(id: &str, x: f32, y: f32, width: f32, height: f32) -> GraphNode {
         let mut node = GraphNode::default();
