@@ -718,6 +718,7 @@ struct ScratchGenerationState {
     schema_loading: bool,
     schema_error: Option<SharedString>,
     schema_token: u64,
+    schema_reset_pending: bool,
     advanced_params_expanded: bool,
     _params_subscription: Option<Subscription>,
 }
@@ -2597,6 +2598,7 @@ impl SemanticInspector {
             schema_loading: false,
             schema_error: None,
             schema_token: 0,
+            schema_reset_pending: false,
             advanced_params_expanded: false,
             _params_subscription: Some(params_subscription),
         });
@@ -2867,6 +2869,7 @@ impl SemanticInspector {
             state.incompatible_params.clear();
             state.schema_error = None;
             state.schema_loading = false;
+            state.schema_reset_pending = false;
         }
         self.sync_scratch_generation_selects(window, cx);
         self.refresh_scratch_generation_schema(true, window, cx);
@@ -2976,6 +2979,7 @@ impl SemanticInspector {
                 state.incompatible_params.clear();
                 state.schema_loading = false;
                 state.schema_error = None;
+                state.schema_reset_pending = false;
             }
             self.next_scratch_schema_generation = next_token;
             return;
@@ -3008,6 +3012,7 @@ impl SemanticInspector {
             state.incompatible_params.clear();
             state.schema_loading = true;
             state.schema_error = None;
+            state.schema_reset_pending = reset_unsupported;
         }
         self.next_scratch_schema_generation = next_token;
         let token = next_token;
@@ -3058,6 +3063,7 @@ impl SemanticInspector {
                             }
                             state.schema = Some(schema);
                             state.schema_error = None;
+                            state.schema_reset_pending = false;
                             true
                         }
                         Err(error) => {
@@ -3066,6 +3072,7 @@ impl SemanticInspector {
                             state.schema_subscriptions.clear();
                             state.incompatible_params.clear();
                             state.schema_error = Some(generation_error_text(&error));
+                            state.schema_reset_pending = false;
                             false
                         }
                     }
@@ -3152,7 +3159,7 @@ impl SemanticInspector {
                     schema
                         .parameters()
                         .iter()
-                        .all(|field| field.key() != name)
+                        .all(|field| field.key() != name.as_str())
                         && !matches!(name.as_str(), "provider" | "model")
                 })
                 .cloned()
@@ -3314,6 +3321,7 @@ impl SemanticInspector {
         state.recipe = state.recipe.clone().with_params(entries);
         state.incompatible_params =
             incompatible_parameter_names(&schema, &state.schema_inputs, &text, cx);
+        cx.notify();
     }
 
     fn scratch_generation_status(&self, cx: &App) -> Option<GenerationRunStatus> {
@@ -3364,6 +3372,13 @@ impl SemanticInspector {
         cx: &mut Context<Self>,
     ) {
         if self.saving {
+            return;
+        }
+        if self
+            .scratch_generation
+            .as_ref()
+            .is_some_and(|state| state.schema_reset_pending)
+        {
             return;
         }
         if self.scratch_generation.as_ref().is_some_and(|state| {
@@ -3482,6 +3497,29 @@ impl SemanticInspector {
                     return;
                 }
             };
+            if let Some(message) = plan_blocking_error(&quote) {
+                if let Err(report) = this.update_in(cx, move |inspector, window, cx| {
+                    inspector.app_state.update(cx, |state, cx| {
+                        state.end_generation_start(&node_id, cx);
+                    });
+                    if let Some(state) = inspector
+                        .scratch_generation
+                        .as_mut()
+                        .filter(|state| state.node_key == node_key)
+                    {
+                        state.busy = false;
+                        state.error = Some(message);
+                    }
+                    window.refresh();
+                    cx.notify();
+                }) {
+                    logging::warn!(
+                        reason = ?report,
+                        "inspector scratch plan blocked update failed"
+                    );
+                }
+                return;
+            }
             let task = match handle.run_semantic_plan(quote, app::CascadeMode::Single) {
                 Ok(task) => task,
                 Err(error) => {
@@ -10453,7 +10491,7 @@ impl Render for SemanticInspector {
                 body = body.child(description);
             }
             if scratch_selected {
-                body = body.child(self.scratch_generation_section(cx));
+                body = body.child(self.scratch_generation_section(window, cx));
             }
         } else if let Some(summary) = document_summary {
             body = body.child(summary);
@@ -11486,7 +11524,7 @@ impl SemanticInspector {
                     schema
                         .parameters()
                         .iter()
-                        .all(|field| field.key() != name)
+                        .all(|field| field.key() != name.as_str())
                         && !matches!(name.as_str(), "provider" | "model")
                 })
                 .cloned()
@@ -14554,7 +14592,11 @@ impl SemanticInspector {
             .into_any_element()
     }
 
-    fn scratch_generation_section(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn scratch_generation_section(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
         let selected_root = self.selected.as_deref().and_then(|address| {
@@ -14578,12 +14620,18 @@ impl SemanticInspector {
         let has_canvas = self.current_canvas.is_some();
         let configured = !state.recipe.provider().trim().is_empty()
             && !state.recipe.model().trim().is_empty();
-        let regenerate_enabled = !self.saving && !active && configured;
+        let schema_reset_pending = state.schema_reset_pending;
+        let regenerate_enabled =
+            !self.saving && !active && configured && !schema_reset_pending;
         let busy_tooltip = SharedString::from(
             t!("workspace.inspector.scratch_generation.busy_tooltip").into_owned(),
         );
         let regenerate_disabled_reason = if self.saving || active {
             Some(busy_tooltip.clone())
+        } else if schema_reset_pending {
+            Some(SharedString::from(
+                t!("workspace.inspector.generation.schema_loading").into_owned(),
+            ))
         } else if !configured {
             Some(SharedString::from(
                 t!("workspace.inspector.missing_default_model_body").into_owned(),
@@ -14721,6 +14769,7 @@ impl SemanticInspector {
             ParameterFormTarget::Scratch,
             state.advanced_params_expanded,
             self.saving,
+            window,
             cx,
         );
         Field::new(t!("workspace.inspector.scratch_generation.title"))
@@ -19024,7 +19073,7 @@ fn unknown_parameter_entries(
     parse_parameter_lines(raw_text)
         .into_iter()
         .filter(|(name, _)| {
-            schema.parameters().iter().all(|field| field.key() != name)
+            schema.parameters().iter().all(|field| field.key() != name.as_str())
                 && !matches!(name.as_str(), "provider" | "model")
         })
         .collect()
@@ -19048,7 +19097,7 @@ fn incompatible_parameter_names(
     }
     if !schema.allow_unknown_parameters() {
         for (name, _) in parse_parameter_lines(raw_text) {
-            if schema.parameters().iter().all(|field| field.key() != name) {
+            if schema.parameters().iter().all(|field| field.key() != name.as_str()) {
                 incompatible.insert(name);
             }
         }
@@ -24892,7 +24941,7 @@ summary: First episode
                         .read(cx)
                         .value()
                         .to_string()
-                        .contains("@{hero/default#desc}")
+                        .contains("@{hero#desc}")
                 );
                 state.params_input.update(cx, |input, cx| {
                     input.set_value("resolution=1080p\ncustom-flag=keep", window, cx);
@@ -24906,17 +24955,50 @@ summary: First episode
                     .expect("resolution input");
                 resolution.update(cx, |input, cx| input.set_value("720p", window, cx));
                 inspector.on_scratch_schema_input_changed(window, cx);
+                {
+                    let state = inspector.scratch_generation.as_ref().expect("scratch");
+                    let text = state.params_input.read(cx).value().to_string();
+                    assert!(text.contains("resolution=720p"), "{text}");
+                    assert!(text.contains("custom-flag=keep"), "{text}");
+                    let params = inspector.scratch_schema_params(cx);
+                    assert!(params
+                        .iter()
+                        .any(|(name, value)| name == "resolution" && value == "720p"));
+                    assert!(params
+                        .iter()
+                        .any(|(name, value)| name == "custom-flag" && value == "keep"));
+                }
+                inspector
+                    .scratch_generation
+                    .as_ref()
+                    .expect("scratch")
+                    .params_input
+                    .update(cx, |input, cx| {
+                        input.set_value("resolution=bogus\ncustom-flag=keep", window, cx);
+                    });
+                inspector.on_scratch_params_input_changed(window, cx);
+                assert!(inspector
+                    .scratch_generation
+                    .as_ref()
+                    .expect("scratch")
+                    .incompatible_params
+                    .contains("resolution"));
+                inspector.fix_scratch_incompatible_params(window, cx);
                 let state = inspector.scratch_generation.as_ref().expect("scratch");
+                assert!(state.incompatible_params.is_empty());
+                assert_eq!(
+                    state
+                        .schema_inputs
+                        .get("resolution")
+                        .expect("resolution input")
+                        .read(cx)
+                        .value()
+                        .to_string(),
+                    "1080p"
+                );
                 let text = state.params_input.read(cx).value().to_string();
-                assert!(text.contains("resolution=720p"), "{text}");
+                assert!(text.contains("resolution=1080p"), "{text}");
                 assert!(text.contains("custom-flag=keep"), "{text}");
-                let params = inspector.scratch_schema_params(cx);
-                assert!(params
-                    .iter()
-                    .any(|(name, value)| name == "resolution" && value == "720p"));
-                assert!(params
-                    .iter()
-                    .any(|(name, value)| name == "custom-flag" && value == "keep"));
             });
         });
         project
