@@ -53,7 +53,7 @@ Double-click any asset thumbnail or click **Preview…** to open the full-window
 
 On supported platforms, play or seek in the bar over the video. Open `File info` to see `Details` on the right. For image comparisons, use the viewer’s comparison controls.
 
-Zoom and pan work on both single items and comparisons. In **Compare** mode the two images share one zoom and pan transform, and the top bar shows the shared zoom percentage with the `Zoom & pan linked` status.
+Zoom and pan work on both single images and comparisons. In **Compare** mode the two images share one zoom and pan transform, and the top bar shows the shared zoom percentage with the `Zoom & pan linked` status.
 
 ### Viewer Keyboard Controls
 
@@ -68,7 +68,7 @@ Zoom and pan work on both single items and comparisons. In **Compare** mode the 
 | `I` | Toggle the **File info** metadata drawer |
 | `C` | Toggle **Compare images** mode |
 
-Drag inside a zoomed image to pan; the pointer shows a grab cursor when panning is available. Viewer chrome auto-hides during uninterrupted viewing and reappears on pointer movement or key press; the previous and next navigation arrows stay visible while focused and disable with their reason labels at the ends or when chrome is hidden. In comparison mode, `+` / `=`, `-`, `0`, `1`, double-click, `Cmd`/`Ctrl` + scroll, and drag also act on both images together.
+Drag inside a zoomed image to pan; the pointer shows a grab cursor when panning is available. Viewer chrome auto-hides during uninterrupted viewing and reappears on pointer movement or key press; the previous and next navigation arrows stay visible while focused, and at the first or last item they are disabled with the `This is the first item` / `This is the last item` labels. In comparison mode, `+` / `=`, `-`, `0`, `1`, double-click, `Cmd`/`Ctrl` + scroll, and drag also act on both images together.
 
 ### Backdrop Switcher
 

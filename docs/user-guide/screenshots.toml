@@ -217,7 +217,7 @@ shows = "文档编辑器 Preview 预览模式：正文在居中的阅读栏中�
 id = "document-reference-picker"
 route = "document-reference-picker"
 chapter = "05-documents-and-scripts.md"
-shows = "文档编辑器 + caret 处的 `@` 浮层：标题栏显示已加载结果数与键盘提示、列表下方预览区以 hairline 分隔并显示所选候选项名称/分类标签/规范地址/可用说明；浮层在窗口内翻转/夹取。"
+shows = "文档编辑器 + caret 处的 `@` 浮层：标题栏显示已加载结果数，底部保留键盘提示栏；列表下方预览区以 hairline 分隔并显示所选候选项名称/分类标签/规范地址/可用说明；浮层在窗口内翻转/夹取。"
 
 [[screenshot]]
 id = "task-center"
@@ -277,7 +277,7 @@ shows = "Assets：全高网格/行卡片、无永久虚线画廊边框、framele
 id = "media-viewer"
 overlay = "media-viewer"
 chapter = "09-assets-and-media-viewer.md"
-shows = "Media viewer：单图查看器显示缩放比例、可放大后拖拽或滚动平移（可平移时显示抓手光标）、导航箭头悬停或聚焦可见并在首尾带原因禁用，保留胶片条、队列上下项与 File info 面板；顶栏 compare 仅图片。"
+shows = "Media viewer（视频示例）：transport 安全留白、等宽时间码、浮层胶囊边框/阴影、统一按钮；顶栏 compare 仅图片、队列上下项；stage 对称留白与柔和阴影；File info 面板。"
 
 [[screenshot]]
 id = "media-viewer-compare"
@@ -307,7 +307,7 @@ shows = "文本模型编辑对话框：模型 ID（新增必填、编辑只读�
 id = "settings-media-models"
 route = "settings-media-models"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "Settings > Media models：顶部唯一的 Primary “Add provider…”；provider/类型筛选（All/Image/Video/Audio）；表格状态徽章 Ready / Needs configuration / Source disabled / Schema unavailable 与说明缺失字段/来源原因的完整悬停提示；详情面板的只读来源徽章、准确 provider/model ID、缺少字段、状态值中的余额不可用说明、供应商与模型详情的余额/过期标注、分隔排布的普通操作行与破坏性操作行，选中音频模型时的 WAV/MP3 与 FFmpeg 提示。"
+shows = "Settings > Media models：顶部唯一的 Primary “Add provider…”；provider/类型筛选（All/Image/Video/Audio）；表格状态徽章 Ready / Needs configuration / Source disabled / Schema unavailable 与说明缺失字段/来源原因的完整悬停提示；详情面板的只读来源徽章、准确 provider/model ID、缺少字段、状态值中的余额不可用说明、分隔排布的普通操作行与破坏性操作行，选中音频模型时的 WAV/MP3 与 FFmpeg 提示。"
 
 [[screenshot]]
 id = "settings-media-add-provider"

@@ -21,7 +21,7 @@ Open **Settings > Text models** to manage the language model providers that powe
    - **Anthropic Messages** — Anthropic Messages API protocol.
 3. Fill in the provider fields:
    - **Provider ID** — Unique identifier for the provider; it is editable when adding a provider and read-only when editing an existing one. Required fields show `This field is required.` beneath the field when missing; submitting moves focus to the first invalid field.
-   - **Display name** — Human-readable label shown across model pickers.
+   - **Display name** — Required human-readable label shown across model pickers.
    - **Base URL** — Custom endpoint URL (for proxies, gateways, or self-hosted compatible servers).
    - **API key** — Stored in the local Openflow credentials file. When editing an existing provider that already has a stored key, leave this field empty to keep it (`Leave empty to keep the stored key.`); otherwise the field shows how keys are stored (`The app stores this key in the local credentials file, not in project files or logs.`).
    - **Custom request headers** — Optional extra HTTP headers entered one per line as `Name: value`. Every header requires a unique, valid name. Use `{{session_id}}` in a value to send the conversation session ID.
