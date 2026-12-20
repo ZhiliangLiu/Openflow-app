@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use app::{
-    ApprovalRequest, SemanticSnapshot, TaskProgress, TaskSnapshot, TaskState, TaskType,
+    ApprovalRequest, SemanticSnapshot, TaskSnapshot, TaskState, TaskType,
 };
 use chrono::Timelike;
 use gpui_kit::Size as GeometrySize;
@@ -28,8 +28,10 @@ use crate::design::media::attachment::AttachmentChip;
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaItem, MediaSource};
 use crate::design::task_center::{
-    generation_task_action, task_failure_reason, task_generation_title, task_project_directory,
-    task_result_unknown_accepted, task_result_unknown_detail, task_source_label, task_type_label,
+    SOURCE_SEPARATOR, generation_task_action, task_failure_reason, task_generation_title,
+    task_identity_title, task_phase_label, task_project_directory, task_progress_percent,
+    task_result_unknown_accepted, task_result_unknown_detail, task_source_detail,
+    task_source_label, task_state_label, task_type_label_for_name,
 };
 use crate::design::toast::Toast;
 use crate::design::{
@@ -47,7 +49,6 @@ use crate::home::new_project::{
 use crate::home::projects::{
     ProjectDetails, load_project_details, project_card_surface, project_metadata,
 };
-use crate::i18n::localize_stage;
 use crate::layout::{HeightClass, WindowClass};
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 use crate::shell::menu_and_window::OpenCommandPalette;
@@ -2334,7 +2335,9 @@ impl HomeView {
         let theme = cx.global::<AppTheme>().clone();
         let style = &theme.style;
         let size = style.default_size;
-        let active = window.is_window_active();
+        let metrics = style.size_metrics(size);
+        let window_active = window.is_window_active();
+        let mut queue_position = 0_u32;
         Some(
             div()
                 .id("home-tasks-panel")
@@ -2348,10 +2351,32 @@ impl HomeView {
                         .gap(style.space.control_gap)
                         .child(SectionHeader::new(t!("home.tasks.title")))
                         .children(tasks.into_iter().map(|task| {
+                            let queue_position = if matches!(task.state(), TaskState::Queued) {
+                                queue_position += 1;
+                                Some(queue_position)
+                            } else {
+                                None
+                            };
                             let id = task.id().clone();
-                            let stage = task_stage(&task);
+                            let title = task_identity_title(&task);
                             let tone = task_tone(task.state());
-                            let percent = task.progress().and_then(progress_percent);
+                            let state_label = task_state_label(task.state(), queue_position);
+                            let phase = task_phase_label(&task, &title, &state_label);
+                            let source =
+                                task_source_detail(&task, &title).filter(|source| !source.is_empty());
+                            let percent = task_progress_percent(task.state(), task.progress());
+                            let mut status_parts = vec![state_label.clone()];
+                            if let Some(phase) = phase.as_ref() {
+                                status_parts.push(phase.clone());
+                            }
+                            if let Some(source) = source.as_ref() {
+                                status_parts.push(source.clone());
+                            }
+                            let status_tooltip = status_parts.join(SOURCE_SEPARATOR);
+                            let accessible_label =
+                                format!("{title}{SOURCE_SEPARATOR}{status_tooltip}");
+                            let title_tooltip = title.clone();
+                            let progress_label = title.clone();
                             let requesting_cancel = task.cancellation_requested();
                             let cancel_label = if requesting_cancel {
                                 t!("home.tasks.cancel_requested").into_owned()
@@ -2360,57 +2385,148 @@ impl HomeView {
                             };
                             let cancel_id = id.clone();
                             Row::new(SharedString::from(format!("home-task-{id}")))
-                                .leading(StatusDot::new(tone))
-                                .label(stage)
+                                .multiline()
+                                .label(accessible_label)
+                                .hide_label()
                                 .trailing(
-                                    h_flex()
-                                        .items_center()
+                                    IconButton::new(
+                                        ElementId::Name(
+                                            format!("home-task-cancel-{id}").into(),
+                                        ),
+                                        concept(Concept::Close),
+                                        cancel_label,
+                                    )
+                                    .with_size(Size::Small)
+                                    .disabled(requesting_cancel)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.cancel_task(cancel_id.clone(), cx);
+                                    })),
+                                )
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
                                         .gap(style.space.control_gap)
-                                        .when_some(
-                                            percent.filter(|_| active),
-                                            |trailing, percent| {
-                                                trailing.child(
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .min_w_0()
+                                                .items_center()
+                                                .gap(metrics.gap)
+                                                .child(StatusDot::new(tone))
+                                                .child(
+                                                    typography(
+                                                        div().truncate(),
+                                                        TypographyRole::Control,
+                                                        size,
+                                                        cx,
+                                                    )
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .id(SharedString::from(format!(
+                                                        "home-task-title-{id}"
+                                                    )))
+                                                    .tooltip(move |window, cx| {
+                                                        Tooltip::new(title_tooltip.clone())
+                                                            .build(window, cx)
+                                                    })
+                                                    .child(title),
+                                                ),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .id(SharedString::from(format!(
+                                                    "home-task-status-{id}"
+                                                )))
+                                                .w_full()
+                                                .min_w_0()
+                                                .items_center()
+                                                .tooltip(move |window, cx| {
+                                                    Tooltip::new(status_tooltip.clone())
+                                                        .build(window, cx)
+                                                })
+                                                .child(
+                                                    typography(
+                                                        div(),
+                                                        TypographyRole::Caption,
+                                                        size,
+                                                        cx,
+                                                    )
+                                                    .flex_shrink_0()
+                                                    .text_color(tone.color(&theme))
+                                                    .child(state_label),
+                                                )
+                                                .when_some(phase, |row, phase| {
+                                                    row.child(
+                                                        typography(
+                                                            div().truncate(),
+                                                            TypographyRole::Caption,
+                                                            size,
+                                                            cx,
+                                                        )
+                                                        .flex_shrink_0()
+                                                        .text_color(theme.colors.text.secondary)
+                                                        .child(format!(
+                                                            "{SOURCE_SEPARATOR}{phase}"
+                                                        )),
+                                                    )
+                                                })
+                                                .when_some(source, |row, source| {
+                                                    row.child(
+                                                        typography(
+                                                            div().truncate(),
+                                                            TypographyRole::Caption,
+                                                            size,
+                                                            cx,
+                                                        )
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .text_color(theme.colors.text.secondary)
+                                                        .child(format!(
+                                                            "{SOURCE_SEPARATOR}{source}"
+                                                        )),
+                                                    )
+                                                }),
+                                        )
+                                        .when_some(percent, |body, percent| {
+                                            let progress_bar = window_active.then(|| {
+                                                div().flex_1().min_w_0().child(
                                                     Progress::new(SharedString::from(format!(
                                                         "home-task-progress-{id}"
                                                     )))
                                                     .small()
                                                     .loading(false)
                                                     .value(percent)
-                                                    .w(style
-                                                        .size_metrics(Size::Medium)
-                                                        .button_height
-                                                        * 2.),
+                                                    .accessibility_label(progress_label),
                                                 )
-                                            },
-                                        )
-                                        .when_some(percent, |trailing, percent| {
-                                            trailing.child(
-                                                typography(
-                                                    div(),
-                                                    TypographyRole::Metadata,
-                                                    size,
-                                                    cx,
-                                                )
-                                                .text_color(theme.colors.text.muted)
-                                                .child(format::percentage(percent as u32)),
+                                            });
+                                            body.child(
+                                                h_flex()
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .items_center()
+                                                    .gap(metrics.gap)
+                                                    .when_some(progress_bar, |row, bar| {
+                                                        row.child(bar)
+                                                    })
+                                                    .when(!window_active, |row| {
+                                                        row.child(div().flex_1().min_w_0())
+                                                    })
+                                                    .child(
+                                                        typography(
+                                                            div(),
+                                                            TypographyRole::Metadata,
+                                                            size,
+                                                            cx,
+                                                        )
+                                                        .flex_shrink_0()
+                                                        .text_color(theme.colors.text.muted)
+                                                        .child(format::percentage(
+                                                            percent.round() as u32,
+                                                        )),
+                                                    ),
                                             )
-                                        })
-                                        .child(
-                                            IconButton::new(
-                                                ElementId::Name(
-                                                    format!("home-task-cancel-{id}").into(),
-                                                ),
-                                                concept(Concept::Close),
-                                                cancel_label,
-                                            )
-                                            .with_size(Size::Small)
-                                            .disabled(requesting_cancel)
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    this.cancel_task(cancel_id.clone(), cx);
-                                                }),
-                                            ),
-                                        ),
+                                        }),
                                 )
                         }))
                         .into_any_element(),
@@ -3159,11 +3275,7 @@ fn task_activity(task: &TaskSnapshot, project_directory: Option<PathBuf>) -> Opt
 }
 
 fn home_task_type_label(task: &TaskSnapshot) -> String {
-    if task.task_type() == TaskType::Other && task.name() == "Semantic run" {
-        t!("tasks.type.canvas_run").into_owned()
-    } else {
-        task_type_label(task.task_type())
-    }
+    task_type_label_for_name(task.name(), task.task_type())
 }
 
 fn attachment_rejection(existing: usize, project_required: bool) -> Option<&'static str> {
@@ -3234,20 +3346,6 @@ fn task_needs_attention(state: &TaskState) -> bool {
         state,
         TaskState::Failed(_) | TaskState::Interrupted | TaskState::ResultUnknown(_)
     )
-}
-
-fn progress_percent(progress: &TaskProgress) -> Option<f32> {
-    progress
-        .fraction()
-        .map(|fraction| (fraction * 100.0).clamp(0., 100.) as f32)
-}
-
-fn task_stage(task: &TaskSnapshot) -> String {
-    task.progress()
-        .and_then(|progress| progress.stage())
-        .map(localize_stage)
-        .filter(|stage| !stage.is_empty())
-        .unwrap_or_else(|| home_task_type_label(task))
 }
 
 #[cfg(test)]
@@ -3784,6 +3882,19 @@ mod tests {
             .expect("test runtime");
         let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
         harness.seed_snapshot_tasks();
+        let (snapshot, _events) = harness.handle().subscribe();
+        let running = snapshot
+            .tasks()
+            .iter()
+            .find(|task| matches!(task.state(), app::TaskState::Running))
+            .cloned()
+            .expect("running task");
+        let queued = snapshot
+            .tasks()
+            .iter()
+            .find(|task| matches!(task.state(), app::TaskState::Queued))
+            .cloned()
+            .expect("queued task");
         cx.update(install_theme);
         let (_view, mut window) = open_home(cx, &harness, px(1280.), px(800.));
         window.update(|window, cx| {
@@ -3798,6 +3909,23 @@ mod tests {
                 "activity panel width",
             );
             assert!(tasks.bottom() <= activity.top());
+            if window.is_window_active() {
+                assert!(
+                    window
+                        .try_find(format!("home-task-progress-{}", running.id()))
+                        .is_some()
+                );
+            }
+            assert!(
+                window
+                    .try_find(format!("home-task-progress-{}", queued.id()))
+                    .is_none()
+            );
+            assert!(
+                window
+                    .try_find(format!("home-task-cancel-{}", queued.id()))
+                    .is_some()
+            );
             window.click("home-activity-filter-attention", cx);
             window.render_frame(cx);
             assert!(window.try_find("home-activity-empty").is_none());
