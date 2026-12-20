@@ -13,6 +13,7 @@ use gpui_kit::base::motion::Presence;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable, Icon, IndexPath, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -226,6 +227,7 @@ impl PaletteSection {
 
 struct PaletteEntry {
     section: PaletteSection,
+    id: SharedString,
     label: SharedString,
     accessibility_label: SharedString,
     detail: Option<SharedString>,
@@ -253,14 +255,15 @@ fn search_terms(terms: &str) -> Vec<String> {
     result
 }
 
-fn lowercase_with_offsets(text: &str) -> (String, Vec<usize>) {
+fn lowercase_with_offsets(text: &str) -> (String, Vec<Range<usize>>) {
     let mut lowered = String::with_capacity(text.len());
     let mut offsets = Vec::with_capacity(text.len());
     for (offset, character) in text.char_indices() {
+        let end = offset + character.len_utf8();
         for lower in character.to_lowercase() {
             lowered.push(lower);
             while offsets.len() < lowered.len() {
-                offsets.push(offset);
+                offsets.push(offset..end);
             }
         }
     }
@@ -285,10 +288,12 @@ fn match_ranges(text: &str, terms: &[String]) -> Vec<Range<usize>> {
             };
             let start = search_from + found;
             let end = start + term.len();
-            if let Some(&original_start) = offsets.get(start) {
-                let original_end = offsets.get(end).copied().unwrap_or(text.len());
-                if original_start < original_end {
-                    ranges.push(original_start..original_end);
+            if let (Some(original_start), Some(original_end)) =
+                (offsets.get(start), offsets.get(end.saturating_sub(1)))
+            {
+                let range = original_start.start..original_end.end;
+                if range.start < range.end {
+                    ranges.push(range);
                 }
             }
             search_from = end.max(start + 1);
@@ -353,9 +358,11 @@ impl PaletteEntry {
         icon: IconName,
         command: PaletteCommand,
     ) -> Self {
+        let id = SharedString::from(format!("{:?}", command));
         let label: SharedString = label.into();
         Self {
             section,
+            id,
             search_text: label.to_lowercase(),
             accessibility_label: label.clone(),
             label,
@@ -389,6 +396,7 @@ impl PaletteEntry {
         let (directory, name) = path_text.rsplit_once('/').unwrap_or(("", path_text));
         Self {
             section: PaletteSection::Files,
+            id: SharedString::from(format!("file:{path_text}")),
             label: name.to_owned().into(),
             accessibility_label: path_text.to_owned().into(),
             detail: (!directory.is_empty()).then(|| SharedString::from(directory.to_owned())),
@@ -408,6 +416,10 @@ impl PaletteEntry {
         let detail = self.detail.clone();
         let reason = self.disabled_reason.clone();
         let accessibility_label = self.accessibility_label.clone();
+        let label_tooltip = accessibility_label.clone();
+        let detail_tooltip = accessibility_label.clone();
+        let label_id = SharedString::from(format!("palette-label-{}", self.id));
+        let detail_id = SharedString::from(format!("palette-detail-{}", self.id));
         let disabled = reason.is_some();
         let label_ranges = if disabled {
             Vec::new()
@@ -454,10 +466,17 @@ impl PaletteEntry {
                             .gap(theme.style.space.field_detail_gap)
                             .child(
                                 div()
+                                    .id(label_id.clone())
                                     .min_w_0()
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
+                                    .tooltip({
+                                        let tooltip = label_tooltip.clone();
+                                        move |window, cx| {
+                                            Tooltip::new(tooltip.clone()).build(window, cx)
+                                        }
+                                    })
                                     .child(highlighted_line(
                                         label.clone(),
                                         label_ranges.clone(),
@@ -485,13 +504,18 @@ impl PaletteEntry {
                             }),
                     )
                     .when_some(detail.clone(), |row, detail| {
+                        let tooltip = detail_tooltip.clone();
                         row.child(
                             div()
+                                .id(detail_id.clone())
                                 .min_w_0()
                                 .max_w_1_2()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis_middle()
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(tooltip.clone()).build(window, cx)
+                                })
                                 .child(highlighted_line(
                                     detail,
                                     detail_ranges.clone(),
@@ -2251,6 +2275,8 @@ mod tests {
             match_ranges("İstanbul", &search_terms("stan")),
             vec![2..6]
         );
+        assert_eq!(match_ranges("İstanbul", &search_terms("i")), vec![0..2]);
+        assert_eq!(match_ranges("İstanbul", &search_terms("İ")), vec![0..2]);
         assert_eq!(
             match_ranges("abcdef", &search_terms("abc bcd")),
             vec![0..4]
@@ -2271,5 +2297,6 @@ mod tests {
             entry.accessibility_label.as_str(),
             "canvases/main/canvas.json"
         );
+        assert_eq!(entry.id.as_str(), "file:canvases/main/canvas.json");
     }
 }

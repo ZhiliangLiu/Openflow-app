@@ -16,7 +16,7 @@ use theme::{SharedAppTheme, TypographyRole};
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     CheckboxField, IconButton, InputField, PanelHeader, Row, SearchField, action_button_sized,
-    typography,
+    scaled, typography,
 };
 use crate::i18n::localize_count;
 
@@ -290,7 +290,6 @@ impl ProjectSearchPanel {
             input.set_value(replacement_value, window, cx);
         });
         self.search(cx);
-        self.focus_query(window, cx);
     }
 
     pub(crate) fn snapshot_search_ready(&self) -> bool {
@@ -566,6 +565,7 @@ fn result_row(
                             .id(SharedString::from(format!("search-file-path-{path}")))
                             .flex_1()
                             .min_w_0()
+                            .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis_middle()
                             .tooltip(move |window, cx| {
@@ -626,7 +626,10 @@ fn result_row(
                     .child(
                         typography(
                             div()
-                                .min_w(theme.style.size_metrics(theme.style.default_size).text * 4.)
+                                .min_w(scaled(
+                                    theme.style.size_metrics(theme.style.default_size).text * 4.,
+                                    cx,
+                                ))
                                 .flex_shrink_0()
                                 .whitespace_nowrap()
                                 .text_right(),
@@ -719,6 +722,28 @@ fn search_escape(composing: bool, query: &str) -> SearchEscape {
     }
 }
 
+impl ProjectSearchPanel {
+    fn escape_decision(&self, cx: &App) -> SearchEscape {
+        let composing =
+            self.query.read(cx).is_composing() || self.replacement.read(cx).is_composing();
+        let query = self.query.read(cx).value();
+        search_escape(composing, query.as_str())
+    }
+
+    fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        match self.escape_decision(cx) {
+            SearchEscape::Ignore => {}
+            SearchEscape::Close => cx.emit(CloseSearch),
+            SearchEscape::Clear => {
+                self.query.update(cx, |input, cx| input.clean(window, cx));
+                self.clear_search(cx);
+                self.focus_query(window, cx);
+            }
+        }
+    }
+}
+
 impl Render for ProjectSearchPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.results.rows();
@@ -744,33 +769,12 @@ impl Render for ProjectSearchPanel {
             .min_w_0()
             .min_h_0()
             .bg(theme.colors.surface.panel)
-            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
-                let (composing, query) = {
-                    let input = this.query.read(cx);
-                    (input.is_composing(), input.value())
-                };
-                if search_escape(composing, query.as_str()) == SearchEscape::Close {
-                    cx.stop_propagation();
-                    cx.emit(CloseSearch);
-                }
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                this.handle_escape(window, cx);
             }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key != "escape" {
-                    return;
-                }
-                let (composing, query) = {
-                    let input = this.query.read(cx);
-                    (input.is_composing(), input.value())
-                };
-                cx.stop_propagation();
-                match search_escape(composing, query.as_str()) {
-                    SearchEscape::Ignore => {}
-                    SearchEscape::Close => cx.emit(CloseSearch),
-                    SearchEscape::Clear => {
-                        this.query.update(cx, |input, cx| input.clean(window, cx));
-                        this.clear_search(cx);
-                        this.focus_query(window, cx);
-                    }
+                if event.keystroke.key == "escape" {
+                    this.handle_escape(window, cx);
                 }
             }))
             .child(
