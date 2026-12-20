@@ -1252,6 +1252,27 @@ mod tests {
     }
 
     #[test]
+    fn file_targets_keep_backslash_unicode_and_long_paths_verbatim() {
+        let long_path = format!("{}/linxiao.xml", "very-long-directory/".repeat(8));
+        for path in [
+            "entities/linxiao.xml",
+            r"docs\script.md",
+            "场景/雨夜客栈/林霄.xml",
+            long_path.as_str(),
+        ] {
+            for name in ["read", "edit", "ls", "grep", "find"] {
+                let presentation = format_tool(&tool(name, json!({"path": path}), None), &[]);
+                assert_eq!(presentation.target.as_deref(), Some(path), "{name}: {path}");
+            }
+        }
+        let unknown = format_tool(
+            &tool("custom", json!({"path": "entities/linxiao.xml"}), None),
+            &[],
+        );
+        assert_eq!(unknown.target, None);
+    }
+
+    #[test]
     fn command_targets_never_expose_command_text_or_environment_values() {
         let command = "curl -H \"Authorization: Bearer sk-secret\" --token top-secret https://example.com";
         let presentation = format_tool(

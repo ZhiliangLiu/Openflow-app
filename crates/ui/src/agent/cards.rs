@@ -932,7 +932,9 @@ pub(crate) fn render_tool_call(
                                 ))
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis_start()
                                 .tooltip(move |window, cx| {
                                     Tooltip::new(SharedString::from(target_tooltip.clone()))
                                         .build(window, cx)
