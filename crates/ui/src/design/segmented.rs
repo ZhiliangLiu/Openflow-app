@@ -113,20 +113,23 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
         let selected_fill = theme.state_layer(theme.colors.surface.raised, Interaction::Selected);
         let count = self.items.len();
         let full_width = self.full_width;
+        let glyph_widths: Vec<_> = self
+            .items
+            .iter()
+            .map(|item| item_glyph_width(item, size, window, cx))
+            .collect();
         let index = self
             .items
             .iter()
             .position(|item| item.value == self.selected);
-        let equal = equal_widths(
-            self.items
-                .iter()
-                .map(|item| item_glyph_width(item, size, window, cx)),
-        );
+        let equal = equal_widths(glyph_widths.iter().copied());
         let share_width = full_width || equal;
         let border = theme.style.border.width;
         let inset = border * 2.;
         let gap = border * 2.;
         let item_height = scaled(metrics.tab_height, cx);
+        let padding_x = scaled(metrics.input_padding_x, cx);
+        let selected_outline = selected_surface_border(&theme);
         let track_height = item_height + (inset + border) * 2.;
         let measurement = window
             .use_keyed_state(
@@ -225,7 +228,8 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
         let segments: Vec<_> = self
             .items
             .into_iter()
-            .map(|item| {
+            .zip(glyph_widths)
+            .map(|(item, glyph_width)| {
                 let selected = item.value == selection;
                 let id = item.id.unwrap_or_else(|| item.label.clone().into());
                 let focus_key = ElementId::Name(format!("{control_id}-{id}-focus").into());
@@ -237,6 +241,16 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                 let handler = handler.clone();
                 let value = item.value;
                 let label = item.label;
+                let selected_border = selected && !share_width;
+                let horizontal_padding = if selected_border {
+                    (padding_x - selected_outline).max(Pixels::ZERO)
+                } else {
+                    padding_x
+                };
+                let minimum_width = (!share_width)
+                    .then_some(glyph_width)
+                    .flatten()
+                    .map(|(regular, medium)| regular.max(medium) + padding_x * 2.);
                 let mut segment = div()
                     .id(id)
                     .test_support()
@@ -247,7 +261,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     .gap(theme.style.space.control_gap)
                     .h_full()
                     .min_w_0()
-                    .px(scaled(metrics.input_padding_x, cx))
+                    .px(horizontal_padding)
                     .rounded(theme.style.radius.sm)
                     .tab_stop(!disabled)
                     .role(Role::RadioButton)
@@ -263,13 +277,14 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                             theme.focus_ring(FocusRingPlacement::Inset, theme.colors.surface.panel),
                         )
                     })
-                    .when(share_width, |segment| segment.flex_1());
+                    .when(share_width, |segment| segment.flex_1())
+                    .when_some(minimum_width, |segment, minimum| segment.min_w(minimum));
                 if selected {
                     segment = segment.text_color(theme.colors.text.primary);
-                    if !share_width {
+                    if selected_border {
                         segment = segment
                             .bg(selected_fill)
-                            .border(selected_surface_border(&theme))
+                            .border(selected_outline)
                             .border_color(theme.border_hairline())
                             .shadow(theme.shadow(Elevation::Control));
                     }
