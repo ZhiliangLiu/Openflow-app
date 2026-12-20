@@ -5483,15 +5483,14 @@ impl Render for WorkspaceShell {
         let project_switcher_view = cx.weak_entity();
         let project_switcher_open_view = project_switcher_view.clone();
         let project_switcher_all_view = project_switcher_view.clone();
-        let project_switcher = SelectTrigger::new("workspace-project-switcher")
+        let project_switcher_trigger = SelectTrigger::new("workspace-project-switcher")
             .variant(SelectTriggerVariant::Ghost)
             .label(SharedString::from(project_name))
             .tooltip(project_switcher_tooltip.clone())
             .accessibility_label(project_switcher_tooltip)
             .selected(self.project_switcher_open)
+            .w_full()
             .min_w_0()
-            .max_w(theme.style.layout.reading_width * 0.35)
-            .flex_shrink(1.)
             .dropdown_menu(move |menu, _, _| {
                 let mut app = AppMenu::new();
                 for (directory, name) in &project_switcher_projects {
@@ -5556,6 +5555,11 @@ impl Render for WorkspaceShell {
                     cx.notify();
                 });
             });
+        let project_switcher = div()
+            .min_w_0()
+            .max_w(theme.style.layout.reading_width * 0.35)
+            .flex_shrink(1.)
+            .child(project_switcher_trigger);
         let more_actions = workspace_more_actions(compact);
         let more_menu_view = cx.weak_entity();
         let more_menu_open_view = more_menu_view.clone();
@@ -6385,6 +6389,36 @@ mod tests {
         assert!(source.contains("let tab_menu_min_width ="));
         assert!(source.contains("let tab_label_reserve ="));
         assert!(source.contains("let tab_strip_min_width ="));
+    }
+
+    #[test]
+    fn workspace_project_switcher_constrains_its_dropdown_flex_item() {
+        let source = include_str!("workspace.rs");
+        let trigger_start = source
+            .find("let project_switcher_trigger = SelectTrigger::new(")
+            .expect("project switcher trigger");
+        let dropdown_start = source[trigger_start..]
+            .find(".dropdown_menu(")
+            .map(|offset| trigger_start + offset)
+            .expect("project switcher dropdown");
+        let wrapper_start = source[trigger_start..]
+            .find("let project_switcher = div()")
+            .map(|offset| trigger_start + offset)
+            .expect("project switcher wrapper");
+        let wrapper_end = source[wrapper_start..]
+            .find(".child(project_switcher_trigger);")
+            .map(|offset| wrapper_start + offset)
+            .expect("project switcher wrapper end");
+        let trigger = &source[trigger_start..dropdown_start];
+        let wrapper = &source[wrapper_start..wrapper_end];
+        assert!(trigger.contains(".w_full()"));
+        assert!(trigger.contains(".min_w_0()"));
+        assert!(!trigger.contains(".max_w("));
+        assert!(!trigger.contains(".flex_shrink("));
+        assert!(wrapper.contains(".min_w_0()"));
+        assert!(wrapper.contains(".max_w(theme.style.layout.reading_width * 0.35)"));
+        assert!(wrapper.contains(".flex_shrink(1.)"));
+        assert!(source[wrapper_end..].starts_with(".child(project_switcher_trigger);"));
     }
 
     #[test]
