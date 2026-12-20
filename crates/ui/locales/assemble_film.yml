@@ -74,6 +74,12 @@ assemble_film.action.insert_title_card:
 assemble_film.clip.more:
   en: 'More actions'
   zh-CN: '更多操作'
+assemble_film.clip.order:
+  en: '#%{index}'
+  zh-CN: '#%{index}'
+assemble_film.render.rendering:
+  en: 'Rendering film…'
+  zh-CN: '正在生成成片…'
 assemble_film.missing.not_rendered:
   en: 'Not rendered yet'
   zh-CN: '尚未渲染'
