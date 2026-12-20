@@ -17,6 +17,7 @@ use node_graph::GraphEvent;
 use node_graph::GraphNode;
 use node_graph::NodeId;
 use node_graph::Point;
+use node_graph::Rect;
 use node_graph::Size;
 use node_graph::Viewport;
 use theme::MotionTokens;
@@ -254,6 +255,197 @@ fn minimap_node_events_report_click_double_click_and_hover(cx: &mut TestAppConte
             GraphEvent::MiniMapNodeActivated(NodeId::new("a")),
         ]
     );
+}
+
+#[gpui_kit::test]
+fn fit_with_frame_insets_keeps_content_clear_of_the_top_toolbar(cx: &mut TestAppContext) {
+    let (host, cx) = open_host(cx, vec![node("a", 0.0, 0.0, 1000.0, 500.0)], Vec::new());
+    let controller = GraphController::new();
+    controller.set_viewport_frame_insets(0.0, 60.0, 0.0, 0.0);
+    attach(
+        &host,
+        cx,
+        &controller,
+        Bounds::new(host_point(0.0, 0.0), size(px(800.0), px(600.0))),
+    );
+    cx.update(|window, _| controller.fit(None, 0.1, window));
+    frame(cx);
+    let viewport = host.read_with(cx, |host, _| host.viewport);
+    assert_close(viewport.zoom, 0.728);
+    assert_close(viewport.offset.x, 36.0);
+    assert_close(viewport.offset.y, 148.0);
+}
+
+#[gpui_kit::test]
+fn fit_with_occluders_places_compact_min_zoom_content_in_free_space(cx: &mut TestAppContext) {
+    let (host, cx) = open_host(cx, vec![node("graph", 0.0, 0.0, 1820.0, 3000.0)], Vec::new());
+    let controller = GraphController::new();
+    controller.set_viewport_frame_insets(0.0, 56.0, 0.0, 0.0);
+    attach(
+        &host,
+        cx,
+        &controller,
+        Bounds::new(host_point(0.0, 0.0), size(px(728.0), px(632.0))),
+    );
+    let occluders = [
+        Rect::new(Point::new(12.0, 12.0), Size::new(210.0, 44.0)),
+        Rect::new(Point::new(12.0, 576.0), Size::new(223.0, 44.0)),
+    ];
+    cx.update(|window, _| controller.fit_with_occluders(None, 0.1, &occluders, window));
+    frame(cx);
+    let viewport = host.read_with(cx, |host, _| host.viewport);
+    assert_close(viewport.zoom, 0.2);
+    assert_close(viewport.offset.x, 299.5);
+    assert_close(viewport.offset.y, 16.0);
+    let fitted = Rect::new(
+        Point::new(viewport.offset.x, viewport.offset.y),
+        Size::new(1820.0 * viewport.zoom, 3000.0 * viewport.zoom),
+    );
+    assert!(fitted.origin.x >= 0.0);
+    assert!(fitted.origin.y >= 0.0);
+    assert!(fitted.right() <= 728.0);
+    assert!(fitted.bottom() <= 632.0);
+    let overlaps = |left: Rect, right: Rect| {
+        left.origin.x < right.right()
+            && right.origin.x < left.right()
+            && left.origin.y < right.bottom()
+            && right.origin.y < left.bottom()
+    };
+    for occluder in &occluders {
+        assert!(!overlaps(fitted, *occluder));
+    }
+}
+
+#[gpui_kit::test]
+fn fit_with_hide_when_fitted_occluders_ignores_hidden_minimap_when_content_fits(
+    cx: &mut TestAppContext,
+) {
+    let (host, cx) = open_host(cx, vec![node("graph", 0.0, 0.0, 1820.0, 3000.0)], Vec::new());
+    let controller = GraphController::new();
+    controller.set_viewport_frame_insets(0.0, 56.0, 0.0, 0.0);
+    attach(
+        &host,
+        cx,
+        &controller,
+        Bounds::new(host_point(0.0, 0.0), size(px(728.0), px(632.0))),
+    );
+    let occluders = [
+        Rect::new(Point::new(12.0, 12.0), Size::new(210.0, 44.0)),
+        Rect::new(Point::new(12.0, 576.0), Size::new(223.0, 44.0)),
+    ];
+    let hide_when_fitted = [Rect::new(Point::new(400.0, 300.0), Size::new(200.0, 200.0))];
+    cx.update(|window, _| {
+        controller.fit_with_occluders_and_hide_when_fitted(
+            None,
+            0.1,
+            &occluders,
+            &hide_when_fitted,
+            window,
+        )
+    });
+    frame(cx);
+    let viewport = host.read_with(cx, |host, _| host.viewport);
+    assert_close(viewport.zoom, 0.2);
+    assert_close(viewport.offset.x, 299.5);
+    assert_close(viewport.offset.y, 16.0);
+}
+
+#[gpui_kit::test]
+fn fit_with_hide_when_fitted_occluders_keeps_visible_minimap_space_when_content_overflows(
+    cx: &mut TestAppContext,
+) {
+    let (host, cx) = open_host(cx, vec![node("graph", 0.0, 0.0, 1000.0, 5000.0)], Vec::new());
+    let controller = GraphController::new();
+    attach(
+        &host,
+        cx,
+        &controller,
+        Bounds::new(host_point(0.0, 0.0), size(px(400.0), px(300.0))),
+    );
+    let hide_when_fitted = [Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 300.0))];
+    cx.update(|window, _| {
+        controller.fit_with_occluders_and_hide_when_fitted(
+            None,
+            0.1,
+            &[],
+            &hide_when_fitted,
+            window,
+        )
+    });
+    frame(cx);
+    let viewport = host.read_with(cx, |host, _| host.viewport);
+    assert_close(viewport.zoom, 0.2);
+    assert_close(viewport.offset.x, 150.0);
+    assert_close(viewport.offset.y, -350.0);
+}
+
+#[gpui_kit::test]
+fn fit_with_occluders_centers_oversized_content_in_best_free_rect(cx: &mut TestAppContext) {
+    let (host, cx) = open_host(cx, vec![node("graph", 0.0, 0.0, 1000.0, 5000.0)], Vec::new());
+    let controller = GraphController::new();
+    attach(
+        &host,
+        cx,
+        &controller,
+        Bounds::new(host_point(0.0, 0.0), size(px(400.0), px(300.0))),
+    );
+    let occluders = [
+        Rect::new(Point::new(10.0, 10.0), Size::new(120.0, 40.0)),
+        Rect::new(Point::new(10.0, 240.0), Size::new(160.0, 40.0)),
+    ];
+    cx.update(|window, _| controller.fit_with_occluders(None, 0.1, &occluders, window));
+    frame(cx);
+    let viewport = host.read_with(cx, |host, _| host.viewport);
+    assert_close(viewport.zoom, 0.2);
+    assert_close(viewport.offset.x, 185.0);
+    assert_close(viewport.offset.y, -350.0);
+}
+
+#[gpui_kit::test]
+fn reveal_bounds_is_a_no_op_when_clear_and_pans_only_as_needed(cx: &mut TestAppContext) {
+    let (host, cx) = open_host(cx, Vec::new(), Vec::new());
+    let controller = GraphController::new();
+    attach(
+        &host,
+        cx,
+        &controller,
+        Bounds::new(host_point(0.0, 0.0), size(px(400.0), px(300.0))),
+    );
+    let clear = Rect::new(Point::new(50.0, 50.0), Size::new(100.0, 80.0));
+    cx.update(|window, _| controller.reveal_bounds(clear, 8.0, 1.0, &[], window));
+    frame(cx);
+    assert_eq!(host.read_with(cx, |host, _| host.viewport), Viewport::default());
+    let clipped = Rect::new(Point::new(350.0, 50.0), Size::new(100.0, 80.0));
+    cx.update(|window, _| controller.reveal_bounds(clipped, 8.0, 1.0, &[], window));
+    frame(cx);
+    let viewport = host.read_with(cx, |host, _| host.viewport);
+    assert_close(viewport.zoom, 1.0);
+    assert_close(viewport.offset.x, -64.0);
+    assert_close(viewport.offset.y, 0.0);
+}
+
+#[gpui_kit::test]
+fn reveal_bounds_pans_required_bounds_without_zooming_out_for_an_oversized_neighbor(
+    cx: &mut TestAppContext,
+) {
+    let (host, cx) = open_host(cx, Vec::new(), Vec::new());
+    let controller = GraphController::new();
+    attach(
+        &host,
+        cx,
+        &controller,
+        Bounds::new(host_point(0.0, 0.0), size(px(400.0), px(300.0))),
+    );
+    let required = Rect::new(Point::new(350.0, 50.0), Size::new(100.0, 80.0));
+    let oversized = Rect::new(Point::new(50.0, 50.0), Size::new(380.0, 280.0));
+    cx.update(|window, _| {
+        controller.reveal_bounds_with_required(oversized, required, 8.0, 1.0, &[], window)
+    });
+    frame(cx);
+    let viewport = host.read_with(cx, |host, _| host.viewport);
+    assert_close(viewport.zoom, 1.0);
+    assert_close(viewport.offset.x, -64.0);
+    assert_close(viewport.offset.y, 0.0);
 }
 
 #[gpui_kit::test]

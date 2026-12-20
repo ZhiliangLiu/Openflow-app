@@ -14,6 +14,7 @@ use tracing::trace;
 use crate::contracts::GraphEvent;
 use crate::contracts::NodeId;
 use crate::contracts::Point;
+use crate::contracts::Rect;
 use crate::contracts::Selection;
 use crate::contracts::Size;
 use crate::contracts::Viewport;
@@ -24,7 +25,8 @@ use crate::interaction::event_name;
 use crate::viewport::ViewportInsets;
 use crate::viewport::ZoomRange;
 use crate::viewport::center_viewport;
-use crate::viewport::fit_viewport;
+use crate::viewport::fit_viewport_with_occluders_and_hide_when_fitted;
+use crate::viewport::reveal_viewport_with_required;
 use crate::viewport::screen_to_world;
 use crate::viewport::world_to_screen;
 
@@ -42,10 +44,18 @@ struct ControllerState {
     transition: Option<ViewportTransition>,
     glow: Option<(NodeId, Instant)>,
     viewport_insets: ViewportInsets,
+    frame_insets: ViewportInsets,
 }
 
 enum ViewportRequest {
-    Fit(Option<Vec<NodeId>>, f32, f32),
+    Fit(Option<Vec<NodeId>>, f32, f32, Vec<Rect>, Vec<Rect>),
+    Reveal {
+        bounds: Rect,
+        required: Rect,
+        margin: f32,
+        max_zoom: f32,
+        occluders: Vec<Rect>,
+    },
     Center(Point, Option<f32>),
     Reset,
     Node(NodeId),
@@ -68,21 +78,53 @@ impl ViewportTransition {
         inputs: &FrameInputs,
         cx: &App,
         insets: ViewportInsets,
+        frame_insets: ViewportInsets,
     ) -> Option<Self> {
         let from = inputs.viewport;
         let view = view_size(inputs.bounds.size);
         let range = ZoomRange::from_config(&inputs.config);
+        let fit_insets = insets.plus(frame_insets);
+        let uses_fit_insets = matches!(&request, ViewportRequest::Fit(..));
         let mut node = None;
+        let mut unchanged = false;
         let to = match request {
-            ViewportRequest::Fit(ids, padding, max_zoom) => {
+            ViewportRequest::Fit(
+                ids,
+                padding,
+                max_zoom,
+                occluders,
+                hide_when_fitted_occluders,
+            ) => {
                 let bounds = inputs.graph.read(cx).content_bounds(ids.as_deref())?;
-                fit_viewport(
+                fit_viewport_with_occluders_and_hide_when_fitted(
                     bounds,
                     view,
                     padding,
                     range.with_max_zoom(max_zoom),
-                    insets,
+                    fit_insets,
+                    &occluders,
+                    &hide_when_fitted_occluders,
                 )
+            }
+            ViewportRequest::Reveal {
+                bounds,
+                required,
+                margin,
+                max_zoom,
+                occluders,
+            } => {
+                let viewport = reveal_viewport_with_required(
+                    bounds,
+                    required,
+                    from,
+                    view,
+                    range.with_max_zoom(max_zoom),
+                    insets,
+                    margin,
+                    &occluders,
+                );
+                unchanged = viewport == from;
+                viewport
             }
             ViewportRequest::Center(point, zoom) => center_viewport(
                 point,
@@ -101,9 +143,17 @@ impl ViewportTransition {
                 center_viewport(center, from.zoom, view, range, insets)
             }
         };
+        if unchanged {
+            return None;
+        }
         let curve = inputs.config.viewport_easing;
         let easing =
             Easing::cubic_bezier(curve.x1, curve.y1, curve.x2, curve.y2).unwrap_or_default();
+        let transition_insets = if uses_fit_insets {
+            fit_insets
+        } else {
+            insets
+        };
         Some(Self {
             from,
             to,
@@ -112,7 +162,7 @@ impl ViewportTransition {
             started_at: cx.background_executor().now(),
             duration: inputs.config.viewport_duration,
             easing,
-            insets,
+            insets: transition_insets,
         })
     }
 
@@ -143,6 +193,10 @@ impl GraphController {
 
     pub fn set_viewport_insets(&self, left: f32, right: f32) {
         self.state.borrow_mut().viewport_insets = ViewportInsets::new(left, right);
+    }
+
+    pub fn set_viewport_frame_insets(&self, left: f32, top: f32, right: f32, bottom: f32) {
+        self.state.borrow_mut().frame_insets = ViewportInsets::full(left, top, right, bottom);
     }
 
     pub(crate) fn viewport_insets(&self) -> ViewportInsets {
@@ -195,8 +249,99 @@ impl GraphController {
         max_zoom: f32,
         window: &mut Window,
     ) {
+        self.fit_with_max_zoom_and_occluders(nodes, padding, max_zoom, &[], &[], window);
+    }
+
+    pub fn fit_with_occluders(
+        &self,
+        nodes: Option<&[NodeId]>,
+        padding: f32,
+        occluders: &[Rect],
+        window: &mut Window,
+    ) {
+        let Some(inputs) = self.inputs() else {
+            debug!("graph controller not attached");
+            return;
+        };
+        let max_zoom = inputs.config.max_zoom;
+        self.fit_with_max_zoom_and_occluders(nodes, padding, max_zoom, occluders, &[], window);
+    }
+
+    pub fn fit_with_occluders_and_hide_when_fitted(
+        &self,
+        nodes: Option<&[NodeId]>,
+        padding: f32,
+        occluders: &[Rect],
+        hide_when_fitted_occluders: &[Rect],
+        window: &mut Window,
+    ) {
+        let Some(inputs) = self.inputs() else {
+            debug!("graph controller not attached");
+            return;
+        };
+        let max_zoom = inputs.config.max_zoom;
+        self.fit_with_max_zoom_and_occluders(
+            nodes,
+            padding,
+            max_zoom,
+            occluders,
+            hide_when_fitted_occluders,
+            window,
+        );
+    }
+
+    fn fit_with_max_zoom_and_occluders(
+        &self,
+        nodes: Option<&[NodeId]>,
+        padding: f32,
+        max_zoom: f32,
+        occluders: &[Rect],
+        hide_when_fitted_occluders: &[Rect],
+        window: &mut Window,
+    ) {
         let ids = nodes.map(<[NodeId]>::to_vec);
-        self.request(ViewportRequest::Fit(ids, padding, max_zoom), window);
+        self.request(
+            ViewportRequest::Fit(
+                ids,
+                padding,
+                max_zoom,
+                occluders.to_vec(),
+                hide_when_fitted_occluders.to_vec(),
+            ),
+            window,
+        );
+    }
+
+    pub fn reveal_bounds(
+        &self,
+        bounds: Rect,
+        margin: f32,
+        max_zoom: f32,
+        occluders: &[Rect],
+        window: &Window,
+    ) {
+        self.reveal_bounds_with_required(bounds, bounds, margin, max_zoom, occluders, window);
+    }
+
+    pub fn reveal_bounds_with_required(
+        &self,
+        bounds: Rect,
+        required: Rect,
+        margin: f32,
+        max_zoom: f32,
+        occluders: &[Rect],
+        window: &Window,
+    ) {
+        self.request(
+            ViewportRequest::Reveal {
+                bounds,
+                required,
+                margin,
+                max_zoom,
+                occluders: occluders.to_vec(),
+            },
+            window,
+        );
     }
 
     pub fn select_nodes(&self, nodes: Vec<NodeId>, window: &mut Window, cx: &mut App) {
@@ -248,8 +393,10 @@ impl GraphController {
         let mut state = self.state.borrow_mut();
         state.frame_pending = false;
         let insets = state.viewport_insets;
+        let frame_insets = state.frame_insets;
         if let Some(request) = state.pending.take()
-            && let Some(transition) = ViewportTransition::new(request, &inputs, cx, insets)
+            && let Some(transition) =
+                ViewportTransition::new(request, &inputs, cx, insets, frame_insets)
         {
             state.transition = Some(transition);
             state.glow = None;
