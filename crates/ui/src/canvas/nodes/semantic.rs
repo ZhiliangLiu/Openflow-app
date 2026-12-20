@@ -4465,8 +4465,9 @@ impl SemanticCanvasPanel {
                     .is_some_and(|card| card.generation().is_some())
             })
             .cloned();
+        let pending = selected.is_some();
         self.pending_candidate_reveal = selected;
-        self.candidate_reveal_pending.set(selected.is_some());
+        self.candidate_reveal_pending.set(pending);
     }
 
     fn clear_candidate_reveal(&mut self) {
