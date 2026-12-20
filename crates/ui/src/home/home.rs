@@ -35,11 +35,11 @@ use crate::design::task_center::{
 };
 use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, CoverArt, DropZone, EmptyState, EmptyStateVariant, FeatureRow, Field,
-    FieldRow, HorizontalScroller, IconButton, InlineAlert, InputField, PageScaffold, PageWidth,
-    Row, ScrollRegion, SectionHeader, SegmentedControl, SegmentedItem, SelectTrigger, StatusBadge,
-    StatusDot, StatusTone, Surface, TextareaField, action_button,
-    action_button_sized, scaled, typography,
+    AppMenu, AppMenuItem, CoverArt, DropZone, EmptyState, EmptyStateVariant, Field, FieldRow,
+    HorizontalScroller, IconButton, InlineAlert, InputField, PageScaffold, PageWidth, Row,
+    ScrollRegion, SectionHeader, SegmentedControl, SegmentedItem, SelectTrigger, StatusBadge,
+    StatusDot, StatusTone, Surface, TextareaField, action_button, action_button_sized, scaled,
+    typography,
 };
 use crate::format;
 use crate::home::new_project::{
@@ -1914,45 +1914,43 @@ impl HomeView {
             .cloned()
             .collect::<Vec<_>>();
         let compact = window_class == WindowClass::Compact;
-        let mut cards = projects
+        let cards = projects
             .iter()
             .map(|project| self.project_card(project, current.as_deref(), window, cx))
-            .collect::<Vec<_>>()
-            .into_iter();
+            .collect::<Vec<_>>();
         let gutter = match window_class {
             WindowClass::Compact => layout.grid_gutter_compact,
             WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.grid_gutter,
         };
-        let body = if compact {
-            let measured =
-                window.use_keyed_state(ElementId::from("home-continue-width"), cx, |_, _| {
-                    RecentWidth(None)
-                });
-            let available = measured.read(cx).0;
-            let item_width = compact_recent_item_width(available, gutter, layout.activity_width);
-            let probe = {
-                let measured_width = available;
-                container_query(move |size, window, cx| {
-                    if measured_width != Some(size.width) && measured.read(cx).0 != Some(size.width)
-                    {
-                        let width = size.width;
-                        window.defer(cx, move |_, cx| {
-                            measured.update(cx, |state, cx| {
-                                if state.0 != Some(width) {
-                                    state.0 = Some(width);
-                                    cx.notify();
-                                }
-                            });
+        let measured =
+            window.use_keyed_state(ElementId::from("home-continue-width"), cx, |_, _| {
+                RecentWidth(None)
+            });
+        let available = measured.read(cx).0;
+        let probe = {
+            let measured_width = available;
+            container_query(move |size, window, cx| {
+                if measured_width != Some(size.width) && measured.read(cx).0 != Some(size.width) {
+                    let width = size.width;
+                    window.defer(cx, move |_, cx| {
+                        measured.update(cx, |state, cx| {
+                            if state.0 != Some(width) {
+                                state.0 = Some(width);
+                                cx.notify();
+                            }
                         });
-                    }
-                    div()
-                })
-                .absolute()
-                .top_0()
-                .left_0()
-                .w_full()
-                .h_0()
-            };
+                    });
+                }
+                div()
+            })
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_0()
+        };
+        let body = if compact {
+            let item_width = compact_recent_item_width(available, gutter, layout.activity_width);
             div()
                 .relative()
                 .w_full()
@@ -1966,18 +1964,25 @@ impl HomeView {
                 .child(probe)
                 .into_any_element()
         } else {
-            let feature = cards.next();
+            let min_card_width = layout.reading_width * (1. / 3.);
+            let columns = recent_grid_columns(available, gutter, min_card_width);
             div()
+                .relative()
                 .w_full()
                 .min_w_0()
-                .when(projects.len() == 1, |grid| {
-                    grid.max_w(layout.reading_width / 2.)
-                })
                 .child(
-                    FeatureRow::new("home-continue")
-                        .when_some(feature, |row, card| row.feature(card))
-                        .items(cards.collect()),
+                    div()
+                        .id("home-continue")
+                        .test_support()
+                        .w_full()
+                        .min_w_0()
+                        .grid()
+                        .grid_cols(columns)
+                        .gap(gutter)
+                        .items_stretch()
+                        .children(cards),
                 )
+                .child(probe)
                 .into_any_element()
         };
         v_flex()
@@ -2173,9 +2178,12 @@ impl HomeView {
                         )
                     }),
             );
-        let wrapper = div().id(ElementId::Name(
-            format!("home-project-tooltip-{}", project.directory().display()).into(),
-        ));
+        let wrapper = div()
+            .id(ElementId::Name(
+                format!("home-project-tooltip-{}", project.directory().display()).into(),
+            ))
+            .w_full()
+            .min_w_0();
         match exact {
             Some(exact) => wrapper
                 .tooltip(move |window, cx| Tooltip::new(exact.clone()).build(window, cx))
@@ -3030,6 +3038,20 @@ fn compact_recent_item_width(
         .unwrap_or(fallback)
 }
 
+fn recent_grid_columns(
+    available: Option<Pixels>,
+    gutter: Pixels,
+    min_card_width: Pixels,
+) -> u16 {
+    let Some(width) = available else {
+        return 2;
+    };
+    let stride = (min_card_width + gutter).max(px(1.));
+    ((width + gutter) / stride)
+        .floor()
+        .clamp(1., RECENT_LIMIT as f32) as u16
+}
+
 fn quick_start_columns(
     window_class: WindowClass,
     available: Option<Pixels>,
@@ -3364,8 +3386,8 @@ mod tests {
         HomeView, MAX_ATTACHMENTS, PrevizHomeView, RevealStart, StartBlock, StartInput,
         activity_title, approval_activity_detail, attachment_rejection, checklist_visible,
         compact_recent_item_width, filter_activity, generation_milestone, greeting_key,
-        preview_size, quick_start_columns, reveal_cancelled, reveal_start, start_block_reason,
-        task_marks_generation_milestone, task_needs_attention,
+        preview_size, quick_start_columns, recent_grid_columns, reveal_cancelled, reveal_start,
+        start_block_reason, task_marks_generation_milestone, task_needs_attention,
     };
     use crate::design::StatusTone;
     use crate::layout::WindowClass;
@@ -3498,6 +3520,41 @@ mod tests {
         assert_eq!(
             compact_recent_item_width(Some(px(10.)), px(16.), px(300.)),
             px(1.)
+        );
+    }
+
+    #[test]
+    fn recent_grid_columns_keep_equal_cards_within_safe_widths() {
+        let gutter = px(24.);
+        let min_card_width = px(240.);
+        assert_eq!(recent_grid_columns(None, gutter, min_card_width), 2);
+        assert_eq!(
+            recent_grid_columns(Some(px(448.)), gutter, min_card_width),
+            1
+        );
+        assert_eq!(
+            recent_grid_columns(Some(px(628.)), gutter, min_card_width),
+            2
+        );
+        assert_eq!(
+            recent_grid_columns(Some(px(768.)), gutter, min_card_width),
+            3
+        );
+        assert_eq!(
+            recent_grid_columns(Some(px(1020.)), gutter, min_card_width),
+            3
+        );
+        assert_eq!(
+            recent_grid_columns(Some(px(1032.)), gutter, min_card_width),
+            4
+        );
+        assert_eq!(
+            recent_grid_columns(Some(px(4000.)), gutter, min_card_width),
+            4
+        );
+        assert_eq!(
+            recent_grid_columns(Some(px(1.)), gutter, min_card_width),
+            1
         );
     }
 
@@ -4228,6 +4285,109 @@ mod tests {
                     .as_deref()
                     == Some(directory.as_path())
             })
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn home_recent_cards_keep_equal_grid_and_tight_section_gap_at_regular_and_compact_sizes(
+        cx: &mut TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        cx.update(install_theme);
+        let handle = harness.handle();
+        let mut directories = Vec::new();
+        for name in ["recent-grid-a", "recent-grid-b"] {
+            let directory = harness
+                .data_directory()
+                .join("project")
+                .with_file_name(name);
+            std::fs::create_dir_all(&directory).expect("project directory");
+            let directory = std::fs::canonicalize(&directory).expect("canonical project directory");
+            runtime
+                .block_on(
+                    handle.create_semantic_project(app::NewSemanticProject::new(
+                        directory.clone(),
+                        name,
+                    )),
+                )
+                .expect("create project");
+            directories.push(directory);
+        }
+        let (view, mut window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let prefs = cx.new(|cx| UiPreferences::new(handle.clone(), None, cx));
+            HomeView::new(app_state, prefs, window, cx)
+        });
+        window.simulate_resize(size(px(1280.), px(800.)));
+        wait_until(&runtime, &mut window, "home recent projects loaded", |window| {
+            window.update(|_, cx| view.read(cx).app_state.read(cx).projects().len() == 2)
+        });
+        for _ in 0..4 {
+            window.update(|window, cx| window.render_frame(cx));
+            window.run_until_parked();
+        }
+        let card_ids = directories
+            .iter()
+            .map(|directory| format!("home-project-{}", directory.display()))
+            .collect::<Vec<_>>();
+        window.update(|window, cx| {
+            let cards = card_ids
+                .iter()
+                .map(|id| {
+                    assert_eq!(window.find(id.clone()).role(), Some(Role::Button));
+                    window.find(id.clone()).bounds()
+                })
+                .collect::<Vec<_>>();
+            let layout = cx.global::<AppTheme>().style.layout;
+            let min_card_width = layout.reading_width * (1. / 3.);
+            assert_close(cards[0].size.width, cards[1].size.width, "regular card width");
+            assert_close(cards[0].size.height, cards[1].size.height, "regular card height");
+            assert_close(cards[0].top(), cards[1].top(), "regular card top");
+            assert_close(cards[0].bottom(), cards[1].bottom(), "regular card bottom");
+            assert!(cards[0].size.width >= min_card_width);
+            assert!(cards[1].size.width >= min_card_width);
+            assert!(cards[0].right() < cards[1].left());
+            let recent = window.find("home-recent").bounds();
+            let quick = window.find("home-quick-start").bounds();
+            assert_close(recent.bottom(), cards[0].bottom(), "regular recent bottom");
+            assert_close(
+                quick.top() - recent.bottom(),
+                layout.section_gap,
+                "regular recent gap",
+            );
+        });
+        window.simulate_resize(size(px(960.), px(700.)));
+        for _ in 0..4 {
+            window.update(|window, cx| window.render_frame(cx));
+            window.run_until_parked();
+        }
+        window.update(|window, cx| {
+            let cards = card_ids
+                .iter()
+                .map(|id| window.find(id.clone()).bounds())
+                .collect::<Vec<_>>();
+            let style = cx.global::<AppTheme>().style.clone();
+            let min_card_width = style.layout.reading_width * (1. / 3.);
+            assert_close(cards[0].size.width, cards[1].size.width, "compact card width");
+            assert_close(cards[0].size.height, cards[1].size.height, "compact card height");
+            assert_close(cards[0].top(), cards[1].top(), "compact card top");
+            assert_close(cards[0].bottom(), cards[1].bottom(), "compact card bottom");
+            assert!(cards[0].size.width >= min_card_width);
+            assert!(cards[1].size.width >= min_card_width);
+            assert!(cards[0].right() < cards[1].left());
+            let recent = window.find("home-recent").bounds();
+            let quick = window.find("home-quick-start").bounds();
+            assert_close(recent.bottom(), cards[0].bottom(), "compact recent bottom");
+            assert_close(
+                quick.top() - recent.bottom(),
+                style.space.section_gap,
+                "compact recent gap",
+            );
         });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
