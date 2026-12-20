@@ -192,27 +192,9 @@ struct TabWidthKey {
 }
 
 #[derive(Default)]
-struct TabSize {
-    content: Option<Pixels>,
-    suffix: Option<Pixels>,
-}
-
-#[derive(Default)]
 struct TabsOverflowState {
     available: Option<Pixels>,
-    sizes: Vec<(TabWidthKey, TabSize)>,
-}
-
-impl TabsOverflowState {
-    fn full_width(&self, key: &TabWidthKey, suffix_gap: Pixels) -> Option<Pixels> {
-        let (_, size) = self.sizes.iter().find(|(stored, _)| stored == key)?;
-        let content = size.content?;
-        if key.suffix {
-            Some(content + size.suffix? + suffix_gap)
-        } else {
-            Some(content)
-        }
-    }
+    widths: Vec<(TabWidthKey, Pixels)>,
 }
 
 fn tab_strip_gap(variant: TabsVariant, theme: &AppTheme) -> Pixels {
@@ -257,7 +239,9 @@ fn visible_tab_range(
     gap: Pixels,
     selected_index: Option<usize>,
 ) -> Range<usize> {
-    let available = available.max(Pixels::ZERO);
+    if available <= Pixels::ZERO {
+        return 0..0;
+    }
     let Some(selected) = selected_index.filter(|index| *index < widths.len()) else {
         return 0..fit_tab_count(widths, available, gap);
     };
@@ -293,28 +277,24 @@ fn visible_tab_range(
 fn record_tab_size(
     state: &Rc<RefCell<TabsOverflowState>>,
     key: &TabWidthKey,
-    suffix: bool,
     width: Pixels,
     window: &mut Window,
 ) {
     let changed = {
         let mut state = state.borrow_mut();
-        let index = match state.sizes.iter().position(|(stored, _)| stored == key) {
-            Some(index) => index,
-            None => {
-                state.sizes.push((key.clone(), TabSize::default()));
-                state.sizes.len().saturating_sub(1)
+        match state.widths.iter_mut().find(|(stored, _)| *stored == key) {
+            Some((_, stored)) => {
+                if *stored == width {
+                    false
+                } else {
+                    *stored = width;
+                    true
+                }
             }
-        };
-        if let Some((_, size)) = state.sizes.get_mut(index) {
-            let previous = if suffix {
-                size.suffix.replace(width)
-            } else {
-                size.content.replace(width)
-            };
-            previous != Some(width)
-        } else {
-            false
+            None => {
+                state.widths.push((key.clone(), width));
+                true
+            }
         }
     };
     if changed {
@@ -373,12 +353,17 @@ impl RenderOnce for Tabs {
             })
             .read(cx)
             .clone();
-        let suffix_gap = theme.style.space.field_detail_gap;
         let (available, widths) = {
             let state = overflow.borrow();
             let widths = keys
                 .iter()
-                .map(|key| state.full_width(key, suffix_gap))
+                .map(|key| {
+                    state
+                        .widths
+                        .iter()
+                        .find(|(stored, _)| stored == key)
+                        .map(|(_, width)| *width)
+                })
                 .collect::<Option<Vec<_>>>();
             (state.available, widths)
         };
@@ -432,16 +417,6 @@ impl RenderOnce for Tabs {
                     disabled,
                     on_click,
                 } = item;
-                let suffix = suffix.map(|suffix| {
-                    let state = overflow.clone();
-                    let key = keys[index].clone();
-                    div()
-                        .flex_shrink_0()
-                        .child(suffix)
-                        .on_prepaint(move |bounds, window, _| {
-                            record_tab_size(&state, &key, true, bounds.size.width, window);
-                        })
-                });
                 let mut content = div()
                     .flex()
                     .flex_row()
@@ -497,7 +472,7 @@ impl RenderOnce for Tabs {
                     let key = keys[index].clone();
                     tab = tab.on_prepaint(move |bounds, window, _| {
                         let width = bounds.size.width + border_x;
-                        record_tab_size(&state, &key, false, width, window);
+                        record_tab_size(&state, &key, width, window);
                     });
                 }
                 tab
@@ -872,6 +847,14 @@ mod tests {
             visible_tab_range(&widths, px(250.), px(0.), Some(2)),
             1..3
         );
+        assert_eq!(
+            visible_tab_range(&widths, px(0.), px(0.), Some(2)),
+            0..0
+        );
+        assert_eq!(
+            visible_tab_range(&widths, px(-8.), px(0.), Some(2)),
+            0..0
+        );
     }
 
     #[test]
@@ -1044,5 +1027,147 @@ mod tests {
             assert!(suffix.bounds().right() <= tab.bounds().right());
             assert_eq!(suffix.bounds().size.width, px(20.));
         });
+    }
+
+    struct SuffixOverflowHost;
+
+    impl Render for SuffixOverflowHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(210.))
+                    .items_stretch()
+                    .child(
+                        Tabs::new("tabs-suffix-overflow")
+                            .selected_index(Some(1))
+                            .menu(true)
+                            .menu_label("All tabs")
+                            .item(
+                                TabItem::new("One").suffix(
+                                    div()
+                                        .id("suffix-one")
+                                        .test_support()
+                                        .w(px(20.))
+                                        .h(px(16.)),
+                                ),
+                            )
+                            .item(
+                                TabItem::new("Two").suffix(
+                                    div()
+                                        .id("suffix-two")
+                                        .test_support()
+                                        .w(px(20.))
+                                        .h(px(16.)),
+                                ),
+                            ),
+                    ),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn suffixed_tabs_use_their_measured_width_once(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|window, cx| {
+            window.resize(gpui::size(px(800.), px(600.)));
+            Root::new(cx.new(|_| SuffixOverflowHost), window, cx)
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let menu_left = window.find_by_label("All tabs").bounds().origin.x;
+            let first = window
+                .try_find_by_label("One")
+                .expect("first suffixed tab fits");
+            let selected = window
+                .try_find_by_label("Two")
+                .expect("selected suffixed tab is visible");
+            assert!(first.bounds().right() <= menu_left);
+            assert!(selected.bounds().right() <= menu_left);
+            assert_eq!(window.find("suffix-one").bounds().size.width, px(20.));
+            assert_eq!(window.find("suffix-two").bounds().size.width, px(20.));
+        });
+    }
+
+    struct OverflowIndexHost {
+        selections: Rc<RefCell<Vec<usize>>>,
+        menus: Rc<RefCell<Vec<usize>>>,
+    }
+
+    impl Render for OverflowIndexHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let selections = self.selections.clone();
+            let menus = self.menus.clone();
+            div().size_full().child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(230.))
+                    .items_stretch()
+                    .child(
+                        Tabs::new("tabs-overflow-index")
+                            .selected_index(Some(5))
+                            .menu(true)
+                            .menu_label("All tabs")
+                            .on_select(move |index, _, _| selections.borrow_mut().push(index))
+                            .context_menu(move |index, menu, _, _| {
+                                let menus = menus.clone();
+                                menu.item(
+                                    gpui_kit::component::menu::PopupMenuItem::new("Close")
+                                        .on_click(move |_, _, _| menus.borrow_mut().push(index)),
+                                )
+                            })
+                            .item(TabItem::new("Tab").suffix(div().w(px(28.)).h(px(16.))))
+                            .item(TabItem::new("Tab").suffix(div().w(px(28.)).h(px(16.))))
+                            .item(TabItem::new("Tab").suffix(div().w(px(28.)).h(px(16.))))
+                            .item(TabItem::new("Tab").suffix(div().w(px(28.)).h(px(16.))))
+                            .item(TabItem::new("Tab").suffix(div().w(px(28.)).h(px(16.))))
+                            .item(TabItem::new("Tab").suffix(div().w(px(28.)).h(px(16.)))),
+                    ),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn overflowed_tabs_keep_original_indices_for_selection_and_context_menu(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(install_theme);
+        let selections = Rc::new(RefCell::new(Vec::new()));
+        let menus = Rc::new(RefCell::new(Vec::new()));
+        let host_selections = selections.clone();
+        let host_menus = menus.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let selections = host_selections.clone();
+            let menus = host_menus.clone();
+            Root::new(
+                cx.new(move |_| OverflowIndexHost { selections, menus }),
+                window,
+                cx,
+            )
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find_by_label("All tabs").is_some());
+            window.right_click(0usize, cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.press("down", cx);
+            window.press("enter", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.click(0usize, cx);
+        });
+        window.run_until_parked();
+        assert_eq!(menus.borrow().as_slice(), [4]);
+        assert_eq!(selections.borrow().as_slice(), [4]);
     }
 }
