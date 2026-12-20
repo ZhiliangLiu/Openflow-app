@@ -2794,6 +2794,7 @@ impl SettingsShell {
         let mut sidebar = AppSidebar::new("settings-sidebar")
             .collapsed(compact)
             .header(self.sidebar_header(compact, window, cx))
+            .continuous_navigation(true)
             .region_focused(self.sidebar_focus.contains_focused(window, cx));
         for group in &SETTINGS_NAVIGATION_GROUPS {
             let mut navigation = NavSection::new(group.id).title(t!(group.title).into_owned());
@@ -2961,6 +2962,20 @@ mod tests {
                 window.render_frame(cx);
                 if window.try_find(id).and_then(|snapshot| snapshot.focused()) == Some(true) {
                     window.press("space", cx);
+                    return;
+                }
+            }
+            panic!("could not focus {id}");
+        });
+    }
+
+    fn focus_id(window: &mut VisualTestContext, id: &'static str) {
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            for _ in 0..400 {
+                window.focus_next(cx);
+                window.render_frame(cx);
+                if window.try_find(id).and_then(|snapshot| snapshot.focused()) == Some(true) {
                     return;
                 }
             }
@@ -3721,6 +3736,62 @@ mod tests {
             *navigated.borrow(),
             vec![Route::Settings(SettingsSection::Plugins)]
         );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn settings_sidebar_arrow_navigation_crosses_groups_and_wraps_endpoints(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale_guard = crate::i18n::scope_locale(LocalePreference::En, None);
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        cx.update(install_theme);
+        let (_shell, _prefs, mut window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::General);
+        focus_id(&mut window, "settings-nav-settings.section.personalization");
+        window.update(|window, cx| {
+            window.press("down", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .find("settings-nav-settings.section.text_models")
+                    .focused(),
+                Some(true)
+            );
+        });
+        window.update(|window, cx| {
+            window.press("up", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .find("settings-nav-settings.section.personalization")
+                    .focused(),
+                Some(true)
+            );
+        });
+        focus_id(&mut window, "settings-nav-settings.section.about");
+        window.update(|window, cx| {
+            window.press("down", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .find("settings-nav-settings.section.general")
+                    .focused(),
+                Some(true)
+            );
+        });
+        window.update(|window, cx| {
+            window.press("up", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .find("settings-nav-settings.section.about")
+                    .focused(),
+                Some(true)
+            );
+        });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 

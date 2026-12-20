@@ -20,6 +20,22 @@ use super::row::{Row, navigation_profile, styled_text};
 
 type NavClick = dyn Fn(&ClickEvent, &mut Window, &mut App);
 
+fn nav_item_focus_handle(
+    window: &mut Window,
+    cx: &mut App,
+    section_id: &ElementId,
+    item_id: &ElementId,
+) -> FocusHandle {
+    window
+        .use_keyed_state(
+            ElementId::Name(format!("{section_id}-{item_id}-focus").into()),
+            cx,
+            |_, cx| cx.focus_handle(),
+        )
+        .read(cx)
+        .clone()
+}
+
 #[derive(IntoElement)]
 pub struct AppSidebar {
     id: ElementId,
@@ -28,6 +44,7 @@ pub struct AppSidebar {
     footer: Option<AnyElement>,
     sections: Vec<NavSection>,
     region_focused: bool,
+    continuous_navigation: bool,
 }
 
 impl AppSidebar {
@@ -39,6 +56,7 @@ impl AppSidebar {
             footer: None,
             sections: Vec::new(),
             region_focused: false,
+            continuous_navigation: false,
         }
     }
 
@@ -64,6 +82,11 @@ impl AppSidebar {
 
     pub fn region_focused(mut self, focused: bool) -> Self {
         self.region_focused = focused;
+        self
+    }
+
+    pub fn continuous_navigation(mut self, continuous: bool) -> Self {
+        self.continuous_navigation = continuous;
         self
     }
 }
@@ -113,6 +136,7 @@ impl NavSection {
         collapsed: bool,
         region_focused: bool,
         top_gap: Pixels,
+        focus_handles: Option<Vec<FocusHandle>>,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
@@ -122,17 +146,15 @@ impl NavSection {
             return v_flex().id(id).into_any_element();
         }
         let profile = navigation_profile(&theme, collapsed);
+        let local_arrow_navigation = focus_handles.is_none();
+        let mut focus_handles = focus_handles.map(Vec::into_iter);
         let mut focus_targets: Vec<(FocusHandle, bool)> = Vec::new();
         let mut rows = Vec::new();
         for item in self.items {
-            let handle = window
-                .use_keyed_state(
-                    ElementId::Name(format!("{id}-{}-focus", item.id).into()),
-                    cx,
-                    |_, cx| cx.focus_handle(),
-                )
-                .read(cx)
-                .clone();
+            let handle = focus_handles
+                .as_mut()
+                .and_then(|handles| handles.next())
+                .unwrap_or_else(|| nav_item_focus_handle(window, cx, &id, &item.id));
             let navigable = !item.disabled && item.on_click.is_some();
             if navigable {
                 focus_targets.push((handle.clone(), true));
@@ -142,7 +164,7 @@ impl NavSection {
         let title = self.title;
         let title_id = ElementId::from((id.clone(), "title"));
         let metrics = theme.style.size_metrics(Size::Medium);
-        v_flex()
+        let section = v_flex()
             .id(id)
             .role(Role::Group)
             .gap(theme.style.space.control_gap)
@@ -163,6 +185,11 @@ impl NavSection {
                     )
                 })
             })
+            .child(v_flex().gap(theme.style.space.control_gap).children(rows));
+        if !local_arrow_navigation {
+            return section.into_any_element();
+        }
+        section
             .on_key_down(move |event, window, cx| {
                 if event.keystroke.modifiers.modified()
                     || !matches!(event.keystroke.key.as_str(), "up" | "down")
@@ -189,7 +216,6 @@ impl NavSection {
                     cx.stop_propagation();
                 }
             })
-            .child(v_flex().gap(theme.style.space.control_gap).children(rows))
             .into_any_element()
     }
 }
@@ -214,7 +240,7 @@ impl SidebarItem for NavSection {
     ) -> impl IntoElement {
         let collapsed = self.collapsed;
         let id = self.id.clone();
-        self.render_with(id, collapsed, false, Pixels::ZERO, window, cx)
+        self.render_with(id, collapsed, false, Pixels::ZERO, None, window, cx)
     }
 }
 
@@ -224,6 +250,7 @@ struct SidebarEntry {
     collapsed: bool,
     region_focused: bool,
     top_gap: Pixels,
+    focus_handles: Option<Vec<FocusHandle>>,
 }
 
 impl Collapsible for SidebarEntry {
@@ -246,8 +273,15 @@ impl SidebarItem for SidebarEntry {
         let collapsed = self.collapsed;
         let region_focused = self.region_focused;
         let id = self.section.id.clone();
-        self.section
-            .render_with(id, collapsed, region_focused, self.top_gap, window, cx)
+        self.section.render_with(
+            id,
+            collapsed,
+            region_focused,
+            self.top_gap,
+            self.focus_handles,
+            window,
+            cx,
+        )
     }
 }
 
@@ -409,44 +443,87 @@ impl RenderOnce for AppSidebar {
         );
         let collapsed = self.collapsed;
         let region_focused = self.region_focused;
+        let continuous_navigation = self.continuous_navigation;
         let section_gap = theme.style.space.section_gap;
         let mut has_visible_section = false;
-        let entries = self
-            .sections
-            .into_iter()
-            .map(|section| {
-                let is_visible = section.is_visible(collapsed);
-                let is_titled = section.title.is_some();
-                let renders_section = is_visible && (is_titled || !section.items.is_empty());
-                let top_gap = if renders_section && has_visible_section && !collapsed && is_titled {
-                    section_gap
-                } else {
-                    Pixels::ZERO
-                };
-                if renders_section {
-                    has_visible_section = true;
+        let mut focus_targets: Vec<(FocusHandle, bool)> = Vec::new();
+        let mut entries = Vec::with_capacity(self.sections.len());
+        for section in self.sections {
+            let is_visible = section.is_visible(collapsed);
+            let is_titled = section.title.is_some();
+            let renders_section = is_visible && (is_titled || !section.items.is_empty());
+            let top_gap = if renders_section && has_visible_section && !collapsed && is_titled {
+                section_gap
+            } else {
+                Pixels::ZERO
+            };
+            if renders_section {
+                has_visible_section = true;
+            }
+            let focus_handles = if continuous_navigation && renders_section {
+                let handles = section
+                    .items
+                    .iter()
+                    .map(|item| nav_item_focus_handle(window, cx, &section.id, &item.id))
+                    .collect::<Vec<_>>();
+                for (handle, item) in handles.iter().zip(section.items.iter()) {
+                    if !item.disabled && item.on_click.is_some() {
+                        focus_targets.push((handle.clone(), true));
+                    }
                 }
-                SidebarEntry {
-                    section,
-                    collapsed,
-                    region_focused,
-                    top_gap,
-                }
-            })
-            .collect::<Vec<_>>();
+                Some(handles)
+            } else {
+                None
+            };
+            entries.push(SidebarEntry {
+                section,
+                collapsed,
+                region_focused,
+                top_gap,
+                focus_handles,
+            });
+        }
         let sidebar = Sidebar::new(self.id.clone())
             .collapsible(false)
             .w(target)
             .when_some(self.header, |sidebar, header| sidebar.header(header))
             .when_some(self.footer, |sidebar, footer| sidebar.footer(footer))
             .children(entries);
-        div()
+        let mut container = div()
             .id(ElementId::Name(format!("{}-clip", self.id).into()))
             .h_full()
             .flex_shrink_0()
             .overflow_hidden()
-            .w(px(animated))
-            .child(sidebar)
+            .w(px(animated));
+        if continuous_navigation {
+            container = container.on_key_down(move |event, window, cx| {
+                if event.keystroke.modifiers.modified()
+                    || !matches!(event.keystroke.key.as_str(), "up" | "down")
+                {
+                    return;
+                }
+                let current = focus_targets
+                    .iter()
+                    .position(|(handle, _)| handle.is_focused(window));
+                let Some(current) = current else {
+                    return;
+                };
+                let step: isize = if event.keystroke.key == "up" { -1 } else { 1 };
+                let count = focus_targets.len();
+                let next = (1..=count)
+                    .map(|offset| {
+                        (current as isize + step * offset as isize).rem_euclid(count as isize)
+                            as usize
+                    })
+                    .find(|index| focus_targets[*index].1);
+                if let Some(next) = next {
+                    focus_targets[next].0.focus(window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            });
+        }
+        container.child(sidebar)
     }
 }
 
@@ -454,9 +531,12 @@ impl RenderOnce for AppSidebar {
 mod tests {
     extern crate gpui_kit as gpui;
 
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use gpui_kit::assets::IconName;
     use gpui_kit::base::h_flex;
-    use gpui_kit::component::Selectable as _;
+    use gpui_kit::component::{Disableable as _, Selectable as _};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         App, Context, ElementId, IntoElement, ParentElement as _, Pixels, Render, Role,
@@ -550,6 +630,116 @@ mod tests {
                         .section(NavSection::new("title-only-section").title("Sections")),
                 )
         }
+    }
+
+    fn activatable_nav_item(
+        id: &'static str,
+        icon: IconName,
+        label: &'static str,
+        selected: bool,
+        activations: Rc<RefCell<Vec<&'static str>>>,
+    ) -> NavItem {
+        NavItem::new(id, icon, label)
+            .selected(selected)
+            .on_click(move |_, _, _| activations.borrow_mut().push(id))
+    }
+
+    struct GroupedNavigationHost {
+        continuous: bool,
+        collapsed: bool,
+        selected: &'static str,
+        activations: Rc<RefCell<Vec<&'static str>>>,
+    }
+
+    impl Render for GroupedNavigationHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let activations = self.activations.clone();
+            let selected = self.selected;
+            AppSidebar::new("grouped-sidebar")
+                .collapsed(self.collapsed)
+                .continuous_navigation(self.continuous)
+                .section(
+                    NavSection::new("first-group")
+                        .title("First group")
+                        .item(activatable_nav_item(
+                            "alpha",
+                            IconName::House,
+                            "Alpha",
+                            selected == "alpha",
+                            activations.clone(),
+                        ))
+                        .item(activatable_nav_item(
+                            "beta",
+                            IconName::Folder,
+                            "Beta",
+                            selected == "beta",
+                            activations.clone(),
+                        ))
+                        .item(
+                            activatable_nav_item(
+                                "blocked",
+                                IconName::Folder,
+                                "Blocked",
+                                false,
+                                activations.clone(),
+                            )
+                            .disabled(true),
+                        ),
+                )
+                .section(
+                    NavSection::new("second-group")
+                        .title("Second group")
+                        .item(activatable_nav_item(
+                            "gamma",
+                            IconName::Folder,
+                            "Gamma",
+                            selected == "gamma",
+                            activations.clone(),
+                        ))
+                        .item(activatable_nav_item(
+                            "delta",
+                            IconName::Settings,
+                            "Delta",
+                            selected == "delta",
+                            activations.clone(),
+                        )),
+                )
+                .section(
+                    NavSection::new("compact-hidden")
+                        .title("Compact hidden")
+                        .hide_when_collapsed(true)
+                        .item(activatable_nav_item(
+                            "epsilon",
+                            IconName::Settings,
+                            "Epsilon",
+                            selected == "epsilon",
+                            activations,
+                        )),
+                )
+        }
+    }
+
+    fn press_and_expect_focus(
+        window: &mut Window,
+        cx: &mut App,
+        key: &str,
+        id: &'static str,
+    ) {
+        window.press(key, cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(id).focused(), Some(true), "{key} -> {id}");
+    }
+
+    fn focus_sidebar_item(window: &mut Window, cx: &mut App, id: &'static str) {
+        window.render_frame(cx);
+        for _ in 0..32 {
+            window.focus_next(cx);
+            window.render_frame(cx);
+            if window.try_find(id).and_then(|snapshot| snapshot.focused()) == Some(true) {
+                return;
+            }
+        }
+        panic!("could not focus {id}");
     }
 
     #[test]
@@ -739,6 +929,79 @@ mod tests {
             assert!(window.try_find(indicator).is_none());
             assert_eq!(window.find("projects").selected(), Some(true));
             assert_eq!(window.find("home").selected(), Some(false));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn continuous_arrow_navigation_crosses_groups_and_wraps_endpoints(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(theme(), cx);
+        });
+        for collapsed in [false, true] {
+            let activations = Rc::new(RefCell::new(Vec::new()));
+            let (_, window) = cx.add_window_view(|_, _| GroupedNavigationHost {
+                continuous: true,
+                collapsed,
+                selected: "alpha",
+                activations: activations.clone(),
+            });
+            window.update(|window, cx| {
+                focus_sidebar_item(window, cx, "alpha");
+                assert_eq!(window.find("alpha").focused(), Some(true));
+                assert_eq!(window.find("alpha").selected(), Some(true));
+                assert_eq!(window.find("gamma").selected(), Some(false));
+                if collapsed {
+                    assert!(window.try_find("epsilon").is_none());
+                }
+                let order: &[&'static str] = if collapsed {
+                    &["alpha", "beta", "gamma", "delta"]
+                } else {
+                    &["alpha", "beta", "gamma", "delta", "epsilon"]
+                };
+                for &id in order.iter().skip(1) {
+                    press_and_expect_focus(window, cx, "down", id);
+                }
+                press_and_expect_focus(window, cx, "down", order[0]);
+                press_and_expect_focus(window, cx, "up", order[order.len() - 1]);
+                press_and_expect_focus(window, cx, "up", order[order.len() - 2]);
+                assert_eq!(window.find("alpha").selected(), Some(true));
+                assert_eq!(window.find("gamma").selected(), Some(false));
+                assert!(activations.borrow().is_empty());
+                let expected = order[order.len() - 2];
+                window.press("enter", cx);
+                window.render_frame(cx);
+                window.press("space", cx);
+                window.render_frame(cx);
+                assert_eq!(*activations.borrow(), vec![expected, expected]);
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn default_arrow_navigation_stays_within_each_group(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(theme(), cx);
+        });
+        let activations = Rc::new(RefCell::new(Vec::new()));
+        let (_, window) = cx.add_window_view(|_, _| GroupedNavigationHost {
+            continuous: false,
+            collapsed: false,
+            selected: "alpha",
+            activations,
+        });
+        window.update(|window, cx| {
+            focus_sidebar_item(window, cx, "alpha");
+            assert_eq!(window.find("alpha").focused(), Some(true));
+            press_and_expect_focus(window, cx, "down", "beta");
+            press_and_expect_focus(window, cx, "down", "alpha");
+            assert_ne!(window.find("gamma").focused(), Some(true));
+            press_and_expect_focus(window, cx, "down", "beta");
+            focus_sidebar_item(window, cx, "gamma");
+            assert_eq!(window.find("gamma").focused(), Some(true));
+            press_and_expect_focus(window, cx, "up", "delta");
+            press_and_expect_focus(window, cx, "down", "gamma");
         });
     }
 
