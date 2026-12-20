@@ -26,6 +26,7 @@ pub mod menu;
 pub mod option_card;
 pub mod overlay_panel;
 pub mod page;
+pub mod panel_header;
 #[cfg(feature = "playground")]
 pub mod playground;
 pub mod reference_details;
@@ -91,6 +92,7 @@ pub use menu::{AppMenu, AppMenuItem};
 pub use option_card::{OptionCard, OptionCardIndicator, option_media_size, option_media_size_for};
 pub use overlay_panel::{OverlayHeader, OverlayPanel};
 pub use page::{FloatingToolbar, PageScaffold, PageWidth, SectionHeader, ToolbarSeparator};
+pub use panel_header::PanelHeader;
 pub use reference_details::{
     ReferenceAnchor, ReferenceDetails, ReferenceDetailsContent, ReferenceDetailsEvent,
     ReferenceDetailsPanel, ReferenceDetailsState, ReferenceEditChoice, ReferenceEditCursor,
