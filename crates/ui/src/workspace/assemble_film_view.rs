@@ -16,7 +16,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use project_model::{FilmClip, FilmTimeline, SemanticSnapshot, SymbolId};
 use rust_i18n::t;
-use theme::{AppTheme, TypographyRole};
+use theme::{AppTheme, MediaBackdrop, ResolvedMode, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
@@ -323,6 +323,7 @@ pub struct AssembleFilmPanel {
     preview_generation: u64,
     preview_renderer: Option<Rc<PreviewRenderer>>,
     clip_scroll: ScrollHandle,
+    measured_width: Option<Pixels>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -359,6 +360,7 @@ impl AssembleFilmPanel {
             preview_generation: 0,
             preview_renderer: None,
             clip_scroll: ScrollHandle::new(),
+            measured_width: None,
             focus_handle: cx.focus_handle().tab_stop(true),
             _subscriptions: subscriptions,
         }
@@ -1450,13 +1452,17 @@ impl AssembleFilmPanel {
         let preview = self.preview.as_ref()?;
         let theme = cx.global::<AppTheme>().clone();
         let space = theme.style.space.clone();
+        let backdrop = match theme.mode {
+            ResolvedMode::Light => MediaBackdrop::Light,
+            ResolvedMode::Dark => MediaBackdrop::Dark,
+        };
         let preview_frame = |height: Pixels| {
             div()
                 .w_full()
                 .h(height)
                 .overflow_hidden()
                 .rounded(theme.style.radius.sm)
-                .bg(theme.colors.surface.sunken)
+                .bg(theme.media_backdrop(backdrop))
         };
         let caption = |text: String, cx: &App| {
             typography(
@@ -1717,6 +1723,7 @@ impl AssembleFilmPanel {
                 "assemble-film-missing-{}",
                 shot.node_id
             )))
+            .multiline()
             .label(shot.title.clone())
             .with_size(ControlSize::Small)
             .trailing(
@@ -1748,7 +1755,8 @@ impl AssembleFilmPanel {
                         cx,
                     )
                     .label(t!("assemble_film.action.render").to_string())
-                    .primary()
+                    .outline()
+                    .flex_shrink_0()
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(AssembleFilmEvent::RenderNode(
                             render_node_id.clone(),
@@ -1768,6 +1776,7 @@ impl AssembleFilmPanel {
                     .label(t!("assemble_film.locate").to_string())
                     .icon(concept(Concept::Focus))
                     .ghost()
+                    .flex_shrink_0()
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(AssembleFilmEvent::LocateNode(
                             locate_node_id.clone(),
@@ -1801,6 +1810,31 @@ impl AssembleFilmPanel {
             .child(rows)
             .into_any_element()
     }
+}
+
+fn panel_width_probe(panel: WeakEntity<AssembleFilmPanel>, known: Option<Pixels>) -> AnyElement {
+    container_query(move |size, window, cx| {
+        if known != Some(size.width) {
+            let width = size.width;
+            if let Some(panel) = panel.upgrade() {
+                window.defer(cx, move |_, cx| {
+                    panel.update(cx, |panel, cx| {
+                        if panel.measured_width != Some(width) {
+                            panel.measured_width = Some(width);
+                            cx.notify();
+                        }
+                    });
+                });
+            }
+        }
+        div()
+    })
+    .absolute()
+    .top_0()
+    .left_0()
+    .w_full()
+    .h_0()
+    .into_any_element()
 }
 
 fn duration_from_milliseconds(milliseconds: u64) -> Duration {
@@ -1859,8 +1893,11 @@ impl Render for AssembleFilmPanel {
         let space = theme.style.space.clone();
         let border_width = theme.style.border.width;
         let border_color = theme.colors.border.subtle;
-        let preview_available_width =
-            (theme.style.layout.creative_studio_width - space.panel_padding * 2.).max(px(1.));
+        let width_probe = panel_width_probe(cx.weak_entity(), self.measured_width);
+        let preview_available_width = self.measured_width.map_or_else(
+            || (theme.style.layout.creative_studio_width - space.panel_padding * 2.).max(px(1.)),
+            |width| width.max(px(1.)),
+        );
         let secondary_text = theme.colors.text.secondary;
         let timeline = self.state.timeline.clone();
         let mut selected_clip_count = 0usize;
@@ -2007,9 +2044,11 @@ impl Render for AssembleFilmPanel {
         };
 
         v_flex()
+            .relative()
             .size_full()
             .min_h_0()
             .track_focus(&self.focus_handle)
+            .child(width_probe)
             .child(frames.commit())
             .child(self.render_header(summary, cx))
             .child(
@@ -2126,6 +2165,9 @@ mod tests {
         let wide = fit_preview_stage(px(428.), px(300.), 2.39);
         assert!((wide.content.width.as_f32() - 428.).abs() < 0.01);
         assert!(wide.media_height <= px(300.));
+        let narrow = fit_preview_stage(px(276.), px(200.), 16. / 9.);
+        assert!((narrow.content.width.as_f32() - 276.).abs() < 0.01);
+        assert!(narrow.media_height <= px(200.));
     }
 
     #[test]
