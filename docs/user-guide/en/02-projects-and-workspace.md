@@ -103,16 +103,17 @@ Opening a project loads the **Workspace**, organized into five coordinated regio
 
 ![Openflow Workspace Overview](../assets/screenshots/en/workspace-overview.png)
 
-### Titlebar and Center Modes
+### Header, Tabs, and Center Modes
 
-The borderless badge in the center of the titlebar shows the save state. Use the segmented control beside the tabs to switch views.
+The workspace header is one rail containing the project switcher, open tabs, save badge, view switch, and toolbar actions. The borderless badge shows the save state, and the segmented control switches views. At narrow widths or enlarged text the project name truncates so the active tab and its close button, `All tabs` menu, explicit Run scope, save state, and right-side actions remain reachable.
 
-- **Home button**: the home icon at the far left of the titlebar returns to `Home`.
-- **Project switcher**: the current project name to the right of the left-sidebar toggle opens a menu listing recent projects (the active project is checked), `New project…`, and `All projects`. Selecting another project opens it in the Workspace; selecting `All projects` opens the `Projects` directory. When `Split` mode is active or more than one tab is open, the active file name appears after the project name separated by `/`.
-- **Sidebar toggles**: the panel buttons near the left edge and at the far right of the titlebar collapse and expand the left and right sidebars. In `Canvas` mode at desktop window widths, the left and right side panels float over the full-width canvas, each with a drag handle on its inner edge; opening, closing or resizing either panel only shows, hides or resizes the overlay, so the canvas content stays exactly where it is on screen. In `Document` and `Split` modes, and in the compact layout, the panels sit beside the center, which animates smoothly to reclaim their width.
-- Open `More` for `Version history`, `Trash` or `Assemble film`.
-- **`Share`**: Triggers project export/sharing options.
-- **`Run` / `Stop`**: Starts or halts active generation runs.
+- **Home button**: the home icon at the far left of the header returns to `Home`.
+- **Project switcher**: the current project name to the right of the left-sidebar toggle opens a menu listing recent projects (the active project is checked), `New project…`, and `All projects`. Selecting another project opens it in the Workspace; selecting `All projects` opens the `Projects` directory.
+- **Sidebar toggles**: the panel buttons near the left edge and at the far right of the header collapse and expand the left and right sidebars. In `Canvas` mode at desktop window widths, the left and right side panels float over the full-width canvas, each with a drag handle on its inner edge; opening, closing or resizing either panel only shows, hides or resizes the overlay, so the canvas content stays exactly where it is on screen. In `Document` and `Split` modes, and in the compact layout, the panels sit beside the center, which animates smoothly to reclaim their width.
+- **Tabs**: Each canvas or document you open — from the file tree, search results, templates, skills, or reference jumps — opens in its own tab inline in the header, and clicking an already-open file switches to its existing tab instead of creating a duplicate. The active tab stays directly visible with its full close button; a long label elides before the close button, and whole tabs that do not fit move into the `All tabs` menu at the end of the tab area. Right-click a tab to see which tab the close command targets. `Close others` is available when more than one tab is open. You can also close all tabs or reopen the last closed tab with `Cmd/Ctrl+Shift+T`.
+- Open `More` for `Version history`, `Trash`, or `Assemble film`.
+- **`Share`**: Triggers project export/sharing options. In the compact layout, `Share` moves into the `More` menu.
+- **`Run` / `Stop`**: The Run action names its generation scope in the visible action text and tooltip in every layout. When at least one generation node is selected, it reads `Run selected` and plans those selected generation nodes plus their required upstream generation nodes; selecting other card types does not change the scope. When no generation node is selected, it reads `Run all` and plans every generation node on the current canvas. A canvas with no generation nodes keeps the generic `Run` label and its tooltip states that there are none. The Run button reserves room for the widest scope label so surrounding actions stay in place when the selection changes. `Run` is available in `Canvas` mode on an open canvas; while Workspace search is open or another center mode is active, its tooltip explains why it is unavailable. During an active run the button becomes `Stop` and halts that run.
 - **Center modes**
   - `Canvas`: Full-width infinite semantic canvas. At desktop window widths the side panels float over it instead of shrinking it.
   - `Document`: Full-width rich-text / Markdown document editor.
@@ -120,25 +121,21 @@ The borderless badge in the center of the titlebar shows the save state. Use the
 
 ![Workspace Split View](../assets/screenshots/en/workspace-split-view.png)
 
+![Workspace Tab Context Menu](../assets/screenshots/en/workspace-tab-context-menu.png)
+
 ### Workspace Search and Replace
 
-Click the magnifying-glass search icon in the titlebar to open the **Workspace full-text search** panel across every script, entity XML, generation node, and text file in the project:
+Click the magnifying-glass search icon in the header to open the **Workspace full-text search** panel across every script, entity XML, generation node, and text file in the project:
 
 - Enter a query, optionally select `Match case`, then press `Enter` or click `Search`. Changing either setting clears the results.
 - Enter replacement text in `Replace with` and check the target files. Verify the file and match counts on the replace button before confirming.
-- Click the close button beside the panel title or press `Esc` to close the search panel (when the query has text, `Esc` clears it first). Opening a file from the file tree or search results, or switching between `Canvas`, `Document`, and `Split`, also closes it. While search is open, the status bar hides canvas statistics and `Run` is unavailable.
+- Click the close button beside the panel title or press `Esc` to close the search panel (when the query has text, `Esc` clears it first). Opening a file from the file tree or search results, or switching between `Canvas`, `Document`, and `Split`, also closes it. While search is open, the status bar hides canvas statistics and the Run action is unavailable.
 
 ![Workspace Full-Text Search and Replace](../assets/screenshots/en/workspace-search.png)
 
-### Tab Bar
-
-Each canvas or document you open — from the file tree, search results, templates, skills, or reference jumps — opens in its own tab, and clicking an already-open file switches to its existing tab instead of creating a duplicate. Right-click a tab to see which tab the close command targets. `Close others` is available when more than one tab is open. You can also close all tabs or reopen the last closed tab with `Cmd/Ctrl+Shift+T`.
-
-![Workspace Tab Bar Context Menu](../assets/screenshots/en/workspace-tab-context-menu.png)
-
 ### Left Panel (6 Tabs)
 
-Toggle the left panel with `Cmd/Ctrl+B` (when focus is outside the Rich Text Editor) or with the `Collapse left sidebar` / `Expand left sidebar` button near the left edge of the titlebar. In `Canvas` mode at desktop window widths the panel floats over the canvas and dragging its inner handle resizes it without moving the canvas; in other center modes and the compact layout it slides and fades to give the document the full width. It houses six tabs:
+Toggle the left panel with `Cmd/Ctrl+B` (when focus is outside the Rich Text Editor) or with the `Collapse left sidebar` / `Expand left sidebar` button near the left edge of the header. In `Canvas` mode at desktop window widths the panel floats over the canvas and dragging its inner handle resizes it without moving the canvas; in other center modes and the compact layout it slides and fades to give the document the full width. It houses six tabs:
 
 | Tab | Role |
 | :--- | :--- |
@@ -165,7 +162,7 @@ Switching to the `Assets` tab in the left sidebar shows the project-level assets
 
 ### Right Panel (2 Tabs)
 
-Toggle the right panel with `Cmd/Ctrl+J` or with the `Collapse right sidebar` / `Expand right sidebar` button at the far right of the titlebar. In `Canvas` mode at desktop window widths it floats over the right edge of the canvas with a drag handle on its inner edge; toggling or resizing it never moves the canvas content. In other center modes and the compact layout it slides and fades in or out, and switches between:
+Toggle the right panel with `Cmd/Ctrl+J` or with the `Collapse right sidebar` / `Expand right sidebar` button at the far right of the header. In `Canvas` mode at desktop window widths it floats over the right edge of the canvas with a drag handle on its inner edge; toggling or resizing it never moves the canvas content. In other center modes and the compact layout it slides and fades in or out, and switches between:
 
 - **`Inspector`**: Context-sensitive editor for the selected entity, generation node recipe, document reference, or broken links. Its sticky header starts with `Back` and `Forward` history buttons (`Cmd/Ctrl+[` and `Cmd/Ctrl+]`), then keeps `Name`, `Locate on Canvas`, and `Send to Assistant` visible, while identity and advanced controls collapse below the primary content. Generation nodes also show a `For: <entity>` link when their source can be identified.
 - **`Assistant`**: The embedded AI Assistant conversation panel with `@` mentions, `/` skills, Plan Mode, and approval cards.

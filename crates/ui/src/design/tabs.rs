@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -84,6 +85,7 @@ pub struct Tabs {
     max_width: Option<Pixels>,
     menu: bool,
     menu_label: Option<SharedString>,
+    menu_icon: Option<Icon>,
     on_select: Option<Rc<TabSelect>>,
     context_menu: Option<Rc<TabContextMenu>>,
     style: StyleRefinement,
@@ -107,6 +109,7 @@ impl Tabs {
             max_width: None,
             menu: false,
             menu_label: None,
+            menu_icon: None,
             on_select: None,
             context_menu: None,
             style: StyleRefinement::default(),
@@ -150,6 +153,11 @@ impl Tabs {
 
     pub fn menu_label(mut self, label: impl Into<SharedString>) -> Self {
         self.menu_label = Some(label.into());
+        self
+    }
+
+    pub fn menu_icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.menu_icon = Some(icon.into());
         self
     }
 
@@ -225,6 +233,76 @@ fn fit_tab_count(widths: &[Pixels], available: Pixels, gap: Pixels) -> usize {
     count
 }
 
+fn visible_tab_range(
+    widths: &[Pixels],
+    available: Pixels,
+    gap: Pixels,
+    selected_index: Option<usize>,
+) -> Range<usize> {
+    if available <= Pixels::ZERO {
+        return 0..0;
+    }
+    let Some(selected) = selected_index.filter(|index| *index < widths.len()) else {
+        return 0..fit_tab_count(widths, available, gap);
+    };
+    let Some(selected_width) = widths.get(selected).copied() else {
+        return 0..fit_tab_count(widths, available, gap);
+    };
+    let mut start = selected;
+    let mut end = selected + 1;
+    let mut used = selected_width.min(available);
+    while start > 0 {
+        let Some(width) = widths.get(start - 1).copied() else {
+            break;
+        };
+        if used + width + gap > available {
+            break;
+        }
+        used += width + gap;
+        start -= 1;
+    }
+    while end < widths.len() {
+        let Some(width) = widths.get(end).copied() else {
+            break;
+        };
+        if used + width + gap > available {
+            break;
+        }
+        used += width + gap;
+        end += 1;
+    }
+    start..end
+}
+
+fn record_tab_size(
+    state: &Rc<RefCell<TabsOverflowState>>,
+    key: &TabWidthKey,
+    width: Pixels,
+    window: &mut Window,
+) {
+    let changed = {
+        let mut state = state.borrow_mut();
+        match state.widths.iter_mut().find(|(stored, _)| *stored == *key) {
+            Some((_, stored)) => {
+                if *stored == width {
+                    false
+                } else {
+                    *stored = width;
+                    true
+                }
+            }
+            None => {
+                state.widths.push((key.clone(), width));
+                true
+            }
+        }
+    };
+    if changed {
+        let view = window.current_view();
+        window.on_next_frame(move |_, cx| cx.notify(view));
+    }
+}
+
 fn activate_tab(
     item_click: Option<&Rc<TabClick>>,
     select: Option<&Rc<TabSelect>>,
@@ -290,13 +368,27 @@ impl RenderOnce for Tabs {
             (state.available, widths)
         };
         let gap = tab_strip_gap(tab_variant, &theme);
-        let visible_count = if menu {
+        let visible_range = if menu {
             match (available, widths) {
-                (Some(available), Some(widths)) => fit_tab_count(&widths, available, gap),
-                _ => self.items.len(),
+                (Some(available), Some(widths)) => {
+                    visible_tab_range(&widths, available, gap, selected_index)
+                }
+                _ => 0..self.items.len(),
             }
         } else {
-            self.items.len()
+            0..self.items.len()
+        };
+        let visible_start = visible_range.start;
+        let visible_end = visible_range.end;
+        let selected_position = selected_index
+            .filter(|index| (visible_start..visible_end).contains(index))
+            .map(|index| index - visible_start)
+            .unwrap_or(usize::MAX);
+        let tab_max_width = match (self.max_width, available) {
+            (Some(limit), Some(available)) if available > Pixels::ZERO => Some(limit.min(available)),
+            (Some(limit), _) => Some(limit),
+            (None, Some(available)) if menu && available > Pixels::ZERO => Some(available),
+            _ => None,
         };
         let border_x = match tab_variant {
             TabsVariant::Solid => theme.style.border.width * 2.,
@@ -316,7 +408,7 @@ impl RenderOnce for Tabs {
             .items
             .into_iter()
             .enumerate()
-            .take(visible_count)
+            .filter(move |(index, _)| (visible_start..visible_end).contains(index))
             .map(|(index, item)| {
                 let TabItem {
                     label,
@@ -380,27 +472,7 @@ impl RenderOnce for Tabs {
                     let key = keys[index].clone();
                     tab = tab.on_prepaint(move |bounds, window, _| {
                         let width = bounds.size.width + border_x;
-                        let changed = {
-                            let mut state = state.borrow_mut();
-                            match state.widths.iter_mut().find(|(stored, _)| *stored == key) {
-                                Some((_, stored)) => {
-                                    if *stored == width {
-                                        false
-                                    } else {
-                                        *stored = width;
-                                        true
-                                    }
-                                }
-                                None => {
-                                    state.widths.push((key.clone(), width));
-                                    true
-                                }
-                            }
-                        };
-                        if changed {
-                            let view = window.current_view();
-                            window.on_next_frame(move |_, cx| cx.notify(view));
-                        }
+                        record_tab_size(&state, &key, width, window);
                     });
                 }
                 tab
@@ -415,11 +487,14 @@ impl RenderOnce for Tabs {
             let select = select.clone();
             let small = theme.style.size_metrics(Size::Small);
             let height = scaled(small.button_height, cx);
+            let menu_icon = self
+                .menu_icon
+                .unwrap_or_else(|| Icon::new(concept(Concept::More)));
             button_state(Button::new(menu_id), true, false, cx)
                 .with_size(projected_kit_size(small))
                 .size(height)
                 .ghost()
-                .icon(concept(Concept::More))
+                .icon(menu_icon)
                 .accessibility_label(label.clone())
                 .tooltip(label)
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _window, _cx| {
@@ -504,13 +579,13 @@ impl RenderOnce for Tabs {
                         }),
                 )
             })
-            .when_some(self.max_width, |bar, width| bar.max_width(width))
+            .when_some(tab_max_width, |bar, width| bar.max_width(width))
             .when_some(self.context_menu, |bar, build| {
                 bar.context_menu(move |index, menu, window, cx| {
-                    (build.as_ref())(index, menu, window, cx)
+                    (build.as_ref())(visible_start + index, menu, window, cx)
                 })
             })
-            .selected_index(selected_index.unwrap_or(usize::MAX))
+            .selected_index(selected_position)
             .children(item_tabs)
             .refine_style(&style);
         bar
@@ -535,6 +610,7 @@ mod tests {
 
     use super::{
         TabItem, Tabs, TabsVariant, tab_label_role, tab_menu_id, tab_pressed_background,
+        visible_tab_range,
     };
 
     fn theme() -> AppTheme {
@@ -736,6 +812,52 @@ mod tests {
     }
 
     #[test]
+    fn visible_tab_range_follows_the_selected_tab() {
+        let widths = [px(155.), px(137.), px(100.)];
+        assert_eq!(
+            visible_tab_range(&widths, px(260.), px(0.), Some(0)),
+            0..1
+        );
+        assert_eq!(
+            visible_tab_range(&widths, px(260.), px(0.), Some(1)),
+            1..3
+        );
+        assert_eq!(
+            visible_tab_range(&widths, px(260.), px(0.), Some(2)),
+            1..3
+        );
+        assert_eq!(
+            visible_tab_range(&widths, px(260.), px(0.), None),
+            0..1
+        );
+        assert_eq!(
+            visible_tab_range(&widths, px(120.), px(0.), Some(0)),
+            0..1
+        );
+        let widths = [px(100.), px(100.), px(100.)];
+        assert_eq!(
+            visible_tab_range(&widths, px(250.), px(0.), Some(0)),
+            0..2
+        );
+        assert_eq!(
+            visible_tab_range(&widths, px(250.), px(0.), Some(1)),
+            0..2
+        );
+        assert_eq!(
+            visible_tab_range(&widths, px(250.), px(0.), Some(2)),
+            1..3
+        );
+        assert_eq!(
+            visible_tab_range(&widths, px(0.), px(0.), Some(2)),
+            0..0
+        );
+        assert_eq!(
+            visible_tab_range(&widths, px(-8.), px(0.), Some(2)),
+            0..0
+        );
+    }
+
+    #[test]
     fn tab_menu_id_is_derived_from_the_tabs_id() {
         let id = ElementId::Name("tabs".into());
         assert_eq!(
@@ -758,6 +880,34 @@ mod tests {
                     .child(
                         Tabs::new("tabs-overflow")
                             .selected_index(Some(0))
+                            .menu(true)
+                            .menu_label("All tabs")
+                            .item(TabItem::new("Files"))
+                            .item(TabItem::new("Outline"))
+                            .item(TabItem::new("Assets"))
+                            .item(TabItem::new("Skills"))
+                            .item(TabItem::new("Templates"))
+                            .item(TabItem::new("Library")),
+                    ),
+            )
+        }
+    }
+
+    struct ActiveOverflowHost {
+        selected: usize,
+    }
+
+    impl Render for ActiveOverflowHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(260.))
+                    .items_stretch()
+                    .child(
+                        Tabs::new("tabs-overflow-active")
+                            .selected_index(Some(self.selected))
                             .menu(true)
                             .menu_label("All tabs")
                             .item(TabItem::new("Files"))
@@ -804,5 +954,220 @@ mod tests {
             window.render_frame(cx);
             assert!(window.within("popup-menu").try_find_by_label("Library").is_some());
         });
+    }
+
+    #[gpui_kit::test]
+    fn overflowing_tabs_keep_the_selected_tab_visible(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|window, cx| {
+            window.resize(gpui::size(px(800.), px(600.)));
+            Root::new(cx.new(|_| ActiveOverflowHost { selected: 5 }), window, cx)
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let menu_left = window.find_by_label("All tabs").bounds().origin.x;
+            let selected = window.find_by_label("Library");
+            assert_eq!(selected.role(), Some(gpui_kit::Role::Tab));
+            assert!(
+                selected.bounds().right() <= menu_left,
+                "selected tab is clipped: {:?} ends after {menu_left:?}",
+                selected.bounds()
+            );
+            assert!(window.try_find_by_label("Files").is_none());
+        });
+    }
+
+    struct SuffixFitHost;
+
+    impl Render for SuffixFitHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(180.))
+                    .items_stretch()
+                    .child(
+                        Tabs::new("tabs-suffix-fit")
+                            .selected_index(Some(0))
+                            .menu(true)
+                            .menu_label("All tabs")
+                            .max_width(px(200.))
+                            .item(
+                                TabItem::new("Account Settings & Preferences").suffix(
+                                    div()
+                                        .id("active-tab-suffix")
+                                        .test_support()
+                                        .w(px(20.))
+                                        .h(px(16.)),
+                                ),
+                            ),
+                    ),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn selected_tab_elides_its_label_before_its_suffix(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|window, cx| {
+            window.resize(gpui::size(px(800.), px(600.)));
+            Root::new(cx.new(|_| SuffixFitHost), window, cx)
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let menu_left = window.find_by_label("All tabs").bounds().origin.x;
+            let tab = window.try_find(0usize).expect("selected tab is visible");
+            let suffix = window.find("active-tab-suffix");
+            assert!(tab.bounds().right() <= menu_left);
+            assert!(suffix.bounds().right() <= tab.bounds().right());
+            assert_eq!(suffix.bounds().size.width, px(20.));
+        });
+    }
+
+    struct SuffixOverflowHost;
+
+    impl Render for SuffixOverflowHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(210.))
+                    .items_stretch()
+                    .child(
+                        Tabs::new("tabs-suffix-overflow")
+                            .selected_index(Some(1))
+                            .menu(true)
+                            .menu_label("All tabs")
+                            .item(
+                                TabItem::new("One").suffix(
+                                    div()
+                                        .id("suffix-one")
+                                        .test_support()
+                                        .w(px(20.))
+                                        .h(px(16.)),
+                                ),
+                            )
+                            .item(
+                                TabItem::new("Two").suffix(
+                                    div()
+                                        .id("suffix-two")
+                                        .test_support()
+                                        .w(px(20.))
+                                        .h(px(16.)),
+                                ),
+                            ),
+                    ),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn suffixed_tabs_use_their_measured_width_once(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) = cx.add_window_view(|window, cx| {
+            window.resize(gpui::size(px(800.), px(600.)));
+            Root::new(cx.new(|_| SuffixOverflowHost), window, cx)
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let menu_left = window.find_by_label("All tabs").bounds().origin.x;
+            let first = window
+                .try_find_by_label("One")
+                .expect("first suffixed tab fits");
+            let selected = window
+                .try_find_by_label("Two")
+                .expect("selected suffixed tab is visible");
+            assert!(first.bounds().right() <= menu_left);
+            assert!(selected.bounds().right() <= menu_left);
+            assert_eq!(window.find("suffix-one").bounds().size.width, px(20.));
+            assert_eq!(window.find("suffix-two").bounds().size.width, px(20.));
+        });
+    }
+
+    struct OverflowIndexHost {
+        selections: Rc<RefCell<Vec<usize>>>,
+        menus: Rc<RefCell<Vec<usize>>>,
+    }
+
+    impl Render for OverflowIndexHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let selections = self.selections.clone();
+            let menus = self.menus.clone();
+            div().size_full().child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(230.))
+                    .items_stretch()
+                    .child(
+                        Tabs::new("tabs-overflow-index")
+                            .selected_index(Some(5))
+                            .menu(true)
+                            .menu_label("All tabs")
+                            .on_select(move |index, _, _| selections.borrow_mut().push(index))
+                            .context_menu(move |index, menu, _, _| {
+                                let menus = menus.clone();
+                                menu.item(
+                                    gpui_kit::component::menu::PopupMenuItem::new("Close")
+                                        .on_click(move |_, _, _| menus.borrow_mut().push(index)),
+                                )
+                            })
+                            .item(TabItem::new("Tab").suffix(div().w(px(28.)).h(px(16.))))
+                            .item(TabItem::new("Tab").suffix(div().w(px(28.)).h(px(16.))))
+                            .item(TabItem::new("Tab").suffix(div().w(px(28.)).h(px(16.))))
+                            .item(TabItem::new("Tab").suffix(div().w(px(28.)).h(px(16.))))
+                            .item(TabItem::new("Tab").suffix(div().w(px(28.)).h(px(16.))))
+                            .item(TabItem::new("Tab").suffix(div().w(px(28.)).h(px(16.)))),
+                    ),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn overflowed_tabs_keep_original_indices_for_selection_and_context_menu(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(install_theme);
+        let selections = Rc::new(RefCell::new(Vec::new()));
+        let menus = Rc::new(RefCell::new(Vec::new()));
+        let host_selections = selections.clone();
+        let host_menus = menus.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let selections = host_selections.clone();
+            let menus = host_menus.clone();
+            Root::new(
+                cx.new(move |_| OverflowIndexHost { selections, menus }),
+                window,
+                cx,
+            )
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find_by_label("All tabs").is_some());
+            window.right_click(0usize, cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.press("down", cx);
+            window.press("enter", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.click(0usize, cx);
+        });
+        window.run_until_parked();
+        assert_eq!(menus.borrow().as_slice(), [4]);
+        assert_eq!(selections.borrow().as_slice(), [4]);
     }
 }
