@@ -946,6 +946,7 @@ impl SettingsShell {
             |this, _, event: &crate::settings::models::MediaModelsEvent, cx| match event {
                 crate::settings::models::MediaModelsEvent::OpenPluginSettings => {
                     this.select_section(SettingsSection::Plugins, cx);
+                    cx.emit(Navigate(Route::Settings(SettingsSection::Plugins)));
                 }
             },
         );
@@ -2863,6 +2864,8 @@ impl Render for SettingsShell {
 mod tests {
     extern crate gpui_kit as gpui;
 
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::time::Duration;
 
     use app::test_support::TestAppHarness;
@@ -2886,7 +2889,9 @@ mod tests {
         system_prompt_valid, update_control, update_row_description,
     };
     use crate::i18n::LocalePreference;
-    use crate::shell::root::{SettingsSection, reduce_motion_value, stored_reduce_motion};
+    use crate::shell::root::{
+        Navigate, Route, SettingsSection, reduce_motion_value, stored_reduce_motion,
+    };
     use crate::state::{AppState, UiPreferences};
 
     fn install_theme(cx: &mut App) {
@@ -3652,6 +3657,70 @@ mod tests {
             ""
         );
         assert!(!window.update(|_, cx| shell.read(cx).accent_invalid));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn sidebar_selection_emits_navigation_for_the_chosen_section(cx: &mut TestAppContext) {
+        let _locale_guard = crate::i18n::scope_locale(LocalePreference::En, None);
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        cx.update(install_theme);
+        let (shell, _prefs, window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::General);
+        let navigated = Rc::new(RefCell::new(Vec::new()));
+        let captured = navigated.clone();
+        let _subscription = window.update(|_, cx| {
+            cx.subscribe(&shell, move |_, event: &Navigate, _| {
+                captured.borrow_mut().push(event.0);
+            })
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("settings-nav-settings.section.appearance", cx);
+        });
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).current_section()),
+            SettingsSection::Appearance
+        );
+        assert_eq!(
+            *navigated.borrow(),
+            vec![Route::Settings(SettingsSection::Appearance)]
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn media_plugin_settings_action_selects_plugins_and_emits_navigation(cx: &mut TestAppContext) {
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        cx.update(install_theme);
+        let (shell, _prefs, window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::MediaModels);
+        let navigated = Rc::new(RefCell::new(Vec::new()));
+        let captured = navigated.clone();
+        let _subscription = window.update(|_, cx| {
+            cx.subscribe(&shell, move |_, event: &Navigate, _| {
+                captured.borrow_mut().push(event.0);
+            })
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let media = shell.read(cx).media_models.clone();
+            media.update(cx, |_, cx| {
+                cx.emit(crate::settings::models::MediaModelsEvent::OpenPluginSettings);
+            });
+        });
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).current_section()),
+            SettingsSection::Plugins
+        );
+        assert_eq!(
+            *navigated.borrow(),
+            vec![Route::Settings(SettingsSection::Plugins)]
+        );
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
