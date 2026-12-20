@@ -1,5 +1,6 @@
 extern crate gpui_kit as gpui;
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,11 +14,12 @@ use gpui::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
 use gpui::component::{Icon, Sizable as _, Size as ControlSize};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, ElementId, Entity,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, ElementId, Entity, Font,
     FocusHandle, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ObjectFit, ParentElement as _, Render, RenderImage, SharedString,
+    ObjectFit, ParentElement as _, Pixels, Render, RenderImage, SharedString,
     StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task,
-    WeakEntity, Window, WindowVisibility, canvas, div, fill, img, point, px,
+    TestSupportExt as _, TextRun, WeakEntity, Window, WindowVisibility, canvas, container_query,
+    div, fill, font, img, point, px,
 };
 use rust_i18n::t;
 use theme::{AppTheme, MediaBackdrop, ResolvedMode, TypographyRole};
@@ -30,8 +32,8 @@ use super::playback::{
 };
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    FloatingToolbar, InlineAlert, StatusTone, action_button, action_button_sized, selected_control,
-    typography,
+    FloatingToolbar, InlineAlert, StatusTone, action_button, action_button_sized, scaled,
+    selected_control, typography,
 };
 use crate::format;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
@@ -70,6 +72,71 @@ pub(crate) fn transport_timecode(position: Duration, duration: Option<Duration>)
         .into(),
         None => format::media_duration(position).into(),
     }
+}
+
+fn transport_text_width(
+    text: &SharedString,
+    role: TypographyRole,
+    size: ControlSize,
+    window: &Window,
+    cx: &App,
+) -> Pixels {
+    let theme = cx.global::<AppTheme>();
+    let metrics = theme.style.typography(role, size);
+    let run = TextRun {
+        len: text.len(),
+        font: Font {
+            weight: metrics.weight,
+            ..font(metrics.family)
+        },
+        color: theme.colors.text.primary,
+        ..Default::default()
+    };
+    window
+        .text_system()
+        .shape_line(text.clone(), scaled(metrics.size, cx), &[run], None)
+        .width
+}
+
+fn transport_chrome_width(theme: &AppTheme) -> Pixels {
+    theme.style.layout.floating_toolbar_padding_x * 2. + theme.style.border.width * 2.
+}
+
+fn wide_transport_width(
+    theme: &AppTheme,
+    time: &SharedString,
+    rate_text: &SharedString,
+    window: &Window,
+    cx: &App,
+) -> Pixels {
+    let metrics = theme.style.size_metrics(TRANSPORT_CONTROL_SIZE);
+    let control = scaled(metrics.button_height, cx);
+    let leading = control
+        + theme.style.space.control_gap
+        + transport_text_width(
+            time,
+            TypographyRole::Metadata,
+            theme.style.default_size,
+            window,
+            cx,
+        );
+    let trailing = control
+        + theme.style.space.control_gap
+        + control
+        + theme.style.space.control_gap
+        + transport_text_width(
+            rate_text,
+            TypographyRole::Button,
+            TRANSPORT_CONTROL_SIZE,
+            window,
+            cx,
+        )
+        + scaled(metrics.button_padding_x, cx) * 2.;
+    transport_chrome_width(theme)
+        + leading
+        + trailing
+        + theme.style.space.section_gap * 2.
+        + px(TIMELINE_WIDTH)
 }
 
 struct Scrub {
@@ -1092,7 +1159,12 @@ impl VideoPlayer {
             .into_any_element()
     }
 
-    fn render_controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_controls(
+        &mut self,
+        known_width: Option<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
         let playing = self.snapshot.status == PlaybackStatus::Playing;
@@ -1107,6 +1179,10 @@ impl VideoPlayer {
             .map(|scrub| scrub.target)
             .unwrap_or(self.snapshot.position);
         let time = transport_timecode(position, duration);
+        let rate_text: SharedString =
+            t!("media.player.rate", rate = rate_label(self.snapshot.rate))
+                .into_owned()
+                .into();
         let play_id = child_id(&self.id, "play");
         let loop_id = child_id(&self.id, "loop");
         let mute_id = child_id(&self.id, "mute");
@@ -1140,15 +1216,31 @@ impl VideoPlayer {
             .flex_shrink_0();
         let slider_area = div()
             .relative()
-            .w(px(TIMELINE_TRACK_WIDTH))
-            .flex_shrink_0()
+            .w_full()
+            .min_w_0()
             .child(slider)
             .when_some(marker_ticks, |area, ticks| area.child(ticks));
-        let track = div()
-            .flex_shrink_0()
-            .w(px(TIMELINE_WIDTH))
-            .px(px(TIMELINE_THUMB_RADIUS))
-            .child(slider_area);
+        let wide_layout = known_width.is_none_or(|width| {
+            width >= wide_transport_width(&theme, &time, &rate_text, window, cx)
+        });
+        // FloatingToolbar auto-sizes to its content, so the compact row needs an explicit width.
+        let compact_row_width = known_width
+            .map(|width| (width - transport_chrome_width(&theme)).max(px(0.)))
+            .unwrap_or(px(0.));
+        let track = if wide_layout {
+            div()
+                .flex_shrink_0()
+                .w(px(TIMELINE_WIDTH))
+                .px(px(TIMELINE_THUMB_RADIUS))
+                .child(slider_area)
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .px(px(TIMELINE_THUMB_RADIUS))
+                .child(slider_area)
+        };
+        let track = track.id(child_id(&self.id, "timeline")).test_support();
         let looping = self.snapshot.looping;
         let loop_label: SharedString = t!("media.player.loop").into_owned().into();
         let loop_button = selected_control(
@@ -1180,10 +1272,6 @@ impl VideoPlayer {
             .accessibility_label(mute_label)
             .flex_shrink_0()
             .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx)));
-        let rate_text: SharedString =
-            t!("media.player.rate", rate = rate_label(self.snapshot.rate))
-                .into_owned()
-                .into();
         let rate_button = action_button(rate_id, true, cx)
             .with_size(TRANSPORT_CONTROL_SIZE)
             .flex_shrink_0()
@@ -1191,11 +1279,18 @@ impl VideoPlayer {
             .label(rate_text)
             .tooltip(t!("media.player.speed").into_owned())
             .on_click(cx.listener(|this, _, _, cx| this.cycle_rate(cx)));
-        let time_label = typography(div(), TypographyRole::Metadata, size, cx)
-            .text_color(theme.colors.text.secondary)
-            .whitespace_nowrap()
-            .flex_shrink_0()
-            .child(time);
+        let time_label = typography(
+            div()
+                .id(child_id(&self.id, "time"))
+                .test_support(),
+            TypographyRole::Metadata,
+            size,
+            cx,
+        )
+        .text_color(theme.colors.text.secondary)
+        .whitespace_nowrap()
+        .flex_shrink_0()
+        .child(time);
         let leading = div()
             .flex()
             .items_center()
@@ -1211,23 +1306,60 @@ impl VideoPlayer {
             .child(loop_button)
             .child(mute_button)
             .child(rate_button);
-        FloatingToolbar::new(bar_id)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(theme.style.space.section_gap)
-                    .child(leading)
-                    .child(track)
-                    .child(trailing),
-            )
-            .into_any_element()
+        let controls = if wide_layout {
+            div()
+                .flex()
+                .items_center()
+                .gap(theme.style.space.section_gap)
+                .child(leading)
+                .child(track)
+                .child(trailing)
+        } else {
+            div()
+                .w(compact_row_width)
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(theme.style.layout.floating_toolbar_gap)
+                .child(leading)
+                .child(track)
+                .child(trailing)
+        };
+        FloatingToolbar::new(bar_id).child(controls).into_any_element()
     }
 }
 
 impl Render for VideoPlayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
+        let controls_width = window.use_keyed_state(
+            (self.id.clone(), "controls-width"),
+            cx,
+            |_, _| Cell::new(None::<Pixels>),
+        );
+        let known_controls_width = controls_width.read(cx).get();
+        let width_probe = {
+            let state = controls_width.clone();
+            container_query(move |size, window, cx| {
+                if state.read(cx).get() != Some(size.width) {
+                    let width = size.width;
+                    window.defer(cx, move |_, cx| {
+                        state.update(cx, |state, cx| {
+                            if state.get() != Some(width) {
+                                state.set(Some(width));
+                                cx.notify();
+                            }
+                        });
+                    });
+                }
+                div()
+            })
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_0()
+        };
         let alert = self.current_alert();
         let frame = self.display_frame(alert.as_ref());
         let media = self.render_media(frame, cx);
@@ -1238,7 +1370,7 @@ impl Render for VideoPlayer {
         let spinner =
             self.show_spinner && status == PlaybackStatus::Loading && self.frame.is_none();
         let controls_shown = self.controls_visible || !playing;
-        let controls = self.render_controls(cx);
+        let controls = self.render_controls(known_controls_width, window, cx);
         let backdrop = self.backdrop.unwrap_or(match theme.mode {
             ResolvedMode::Light => MediaBackdrop::Light,
             ResolvedMode::Dark => MediaBackdrop::Dark,
@@ -1288,6 +1420,7 @@ impl Render for VideoPlayer {
             .on_mouse_move(cx.listener(|this, _, _, cx| {
                 this.reveal_controls(cx);
             }))
+            .child(width_probe)
             .child(
                 div()
                     .relative()
@@ -1460,7 +1593,9 @@ mod tests {
     use app::playback::{FakePlaybackBackend, PixelSize, PlaybackStatus};
     use gpui::component::slider::{SliderEvent, SliderValue};
     use gpui::test::TestWindowExt as _;
-    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use gpui::{
+        Bounds, ElementId, Entity, Pixels, TestAppContext, VisualTestContext, px, size,
+    };
 
     use super::super::audio::AudioPlayer;
     use super::super::playback::{PlaybackOrigin, test_support};
@@ -1967,6 +2102,106 @@ mod tests {
             player.update(cx, |player, cx| player.retry(window, cx));
         });
         assert!(retried.get());
+    }
+
+    fn bounds_of(window: &mut VisualTestContext, id: impl Into<ElementId>) -> Bounds<Pixels> {
+        window.update(|window, _| window.find(id).bounds())
+    }
+
+    fn video_at_width(
+        cx: &mut TestAppContext,
+        width: Pixels,
+        font_size: Pixels,
+    ) -> (
+        &mut VisualTestContext,
+        Entity<PlaybackHost>,
+        Entity<VideoPlayer>,
+        Arc<FakePlaybackBackend>,
+    ) {
+        let (_runtime, fake) = install(cx);
+        cx.update(|cx| {
+            gpui_kit::component::Theme::update(cx, |theme| theme.font_size = font_size);
+        });
+        let (window, host) = open_window(cx);
+        window.update(|window, cx| {
+            window.resize(size(width, px(240.)));
+            window.bounds_changed(cx);
+            window.activate_window();
+        });
+        let player = spawn_video(window, &host, source(PlaybackOrigin::Viewer));
+        ready_video(window, &player, &fake, Some(Duration::from_secs(10)));
+        window.update(|window, cx| window.render_frame(cx));
+        window.run_until_parked();
+        window.update(|window, cx| window.render_frame(cx));
+        (window, host, player, fake)
+    }
+
+    #[gpui_kit::test]
+    fn video_transport_fits_narrow_panel_with_scaled_type(cx: &mut TestAppContext) {
+        let (window, _host, player, _fake) = video_at_width(cx, px(428.), px(17.5));
+        let base = ElementId::from(0usize);
+        let id = |name: &'static str| ElementId::from((base.clone(), name));
+        let toolbar = bounds_of(window, id("toolbar"));
+        let play = bounds_of(window, id("play"));
+        let time = bounds_of(window, id("time"));
+        let timeline = bounds_of(window, id("timeline"));
+        let loop_button = bounds_of(window, id("loop"));
+        let mute = bounds_of(window, id("mute"));
+        let rate = bounds_of(window, id("rate"));
+        let slider_id = player.read_with(window, |player, _| player.slider.entity_id());
+        let slider = bounds_of(window, ("slider", slider_id));
+
+        for (name, bounds) in [
+            ("play", play),
+            ("time", time),
+            ("timeline", timeline),
+            ("loop", loop_button),
+            ("mute", mute),
+            ("rate", rate),
+        ] {
+            assert!(
+                bounds.left() >= toolbar.left() && bounds.right() <= toolbar.right(),
+                "{name} stays inside the transport toolbar: {bounds:?} outside {toolbar:?}"
+            );
+            assert!(
+                bounds.top() >= toolbar.top() && bounds.bottom() <= toolbar.bottom(),
+                "{name} stays inside the transport toolbar height"
+            );
+        }
+        assert!(
+            toolbar.size.width <= px(428.) + px(0.5),
+            "transport toolbar fits the narrow panel: {:?}",
+            toolbar.size.width
+        );
+        assert!(play.right() <= time.left());
+        assert!(time.right() <= timeline.left());
+        assert!(timeline.right() <= loop_button.left());
+        assert!(loop_button.right() <= mute.left());
+        assert!(mute.right() <= rate.left());
+        assert!(
+            timeline.size.width > px(40.) && timeline.size.width < px(TIMELINE_WIDTH),
+            "timeline shrinks to fit the narrow transport: {:?}",
+            timeline.size.width
+        );
+        assert!(slider.size.width > px(20.));
+        assert!(slider.left() >= timeline.left() && slider.right() <= timeline.right());
+    }
+
+    #[gpui_kit::test]
+    fn video_transport_keeps_wide_layout(cx: &mut TestAppContext) {
+        let (window, _host, player, _fake) = video_at_width(cx, px(600.), px(14.));
+        let base = ElementId::from(0usize);
+        let id = |name: &'static str| ElementId::from((base.clone(), name));
+        let toolbar = bounds_of(window, id("toolbar"));
+        let timeline = bounds_of(window, id("timeline"));
+        let slider_id = player.read_with(window, |player, _| player.slider.entity_id());
+        let slider = bounds_of(window, ("slider", slider_id));
+        assert_eq!(timeline.size.width, px(TIMELINE_WIDTH));
+        assert_eq!(slider.size.width, px(TIMELINE_TRACK_WIDTH));
+        assert!(toolbar.left() > px(0.));
+        assert!(toolbar.right() < px(600.));
+        assert!(timeline.left() < slider.left());
+        assert!(slider.right() <= timeline.right());
     }
 
     #[test]
