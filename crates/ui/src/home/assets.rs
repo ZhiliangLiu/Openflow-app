@@ -1174,6 +1174,38 @@ impl AssetLibraryView {
         }
     }
 
+    pub(crate) fn snapshot_ready(&self, cx: &App) -> bool {
+        if !self.active || self.loading || self.metadata_loading {
+            return false;
+        }
+        if self.no_project || self.load_error.is_some() || self.view_model.is_empty() {
+            return true;
+        }
+        let grid_state = self.grid_state.read(cx);
+        let cache = self.grid_cache.read(cx);
+        let mut has_visible_item = false;
+        for item in self.view_model.iter() {
+            if grid_state.visible_frame(item.id()).is_none() {
+                continue;
+            }
+            has_visible_item = true;
+            if item.asset_type() != AssetType::Image {
+                continue;
+            }
+            let request = ThumbnailRequest::new(
+                item.clone(),
+                self.detail_request_size(),
+                1.,
+                MediaFit::Cover,
+                DecodeTier::Thumbnail,
+            );
+            if matches!(cache.presentation(&request).state(), MediaState::Loading) {
+                return false;
+            }
+        }
+        has_visible_item
+    }
+
     pub(crate) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.active == active {
             return;
@@ -4930,8 +4962,15 @@ mod tests {
             });
         }
         window.update(|_, cx| {
-            assert!(!view.read(cx).entries.is_empty());
+            {
+                let state = view.read(cx);
+                assert!(!state.entries.is_empty());
+                assert!(state.entries.iter().all(|entry| {
+                    entry.asset_type == AssetType::Document && entry.mime_type.is_some()
+                }));
+            }
             view.update(cx, |view, cx| view.set_active(false, cx));
+            assert!(!view.read(cx).snapshot_ready(cx));
             view.update(cx, |view, cx| view.reload(cx));
             assert!(!view.read(cx).loading);
             assert!(!view.read(cx).metadata_loading);
@@ -5221,6 +5260,200 @@ mod tests {
             AssetType::Image,
             MediaSource::Placeholder(MediaState::Broken),
         )
+    }
+
+    fn add_sidebar_asset_view<'a>(
+        cx: &'a mut TestAppContext,
+        handle: &app::AppHandle,
+    ) -> (Entity<AssetLibraryView>, &'a mut gpui_kit::VisualTestContext) {
+        let captured: Rc<RefCell<Option<Entity<AssetLibraryView>>>> =
+            Rc::new(RefCell::new(None));
+        let slot = captured.clone();
+        let view_handle = handle.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let state = cx.new(|cx| AppState::new(view_handle.clone(), cx));
+            let view = cx.new(|cx| AssetLibraryView::new_sidebar(state, window, cx));
+            *slot.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let view = captured.borrow().clone().expect("asset library view attached");
+        (view, window)
+    }
+
+    fn create_sidebar_project(
+        handle: &app::AppHandle,
+        runtime: &tokio::runtime::Runtime,
+        directory: &std::path::Path,
+    ) {
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.to_path_buf(), "Sidebar Assets")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        std::fs::create_dir_all(directory.join("media/imports")).expect("media directory");
+    }
+
+    #[gpui_kit::test]
+    fn sidebar_snapshot_ready_waits_for_the_visible_image_cache(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        create_sidebar_project(&handle, &runtime, directory.path());
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([92, 126, 158, 255]))
+            .save(directory.path().join("media/imports/photo.png"))
+            .expect("image fixture");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let (view, window) = add_sidebar_asset_view(cx, &handle);
+        window.update(|window, cx| {
+            window.activate_window();
+            assert!(!view.read(cx).snapshot_ready(cx));
+            view.update(cx, |view, cx| view.set_active(true, cx));
+            assert!(view.read(cx).loading);
+            assert!(!view.read(cx).snapshot_ready(cx));
+        });
+        for _ in 0..100 {
+            window.run_until_parked();
+            if !window.update(|_, cx| {
+                let view = view.read(cx);
+                view.loading || view.metadata_loading
+            }) {
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+        }
+        window.update(|_, cx| {
+            let state = view.read(cx);
+            assert!(state.entries.iter().any(|entry| {
+                entry.path == path("media/imports/photo.png")
+                    && entry.asset_type == AssetType::Image
+                    && entry.mime_type.is_some()
+            }));
+            assert!(
+                !state.snapshot_ready(cx),
+                "metadata alone must not satisfy visible image readiness"
+            );
+        });
+        let deadline = Instant::now() + ASSET_WAIT_DEADLINE;
+        loop {
+            window.run_until_parked();
+            window.update(|window, cx| window.render_frame(cx));
+            window.run_until_parked();
+            if window.update(|_, cx| view.read(cx).snapshot_ready(cx)) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "visible sidebar image never became ready");
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            });
+        }
+        window.update(|window, cx| window.render_frame(cx));
+        window.run_until_parked();
+        window.update(|_, cx| {
+            let state = view.read(cx);
+            let item = state
+                .view_model
+                .iter()
+                .find(|item| item.id() == &id("media/imports/photo.png"))
+                .expect("visible image item");
+            assert_eq!(item.asset_type(), AssetType::Image);
+            assert!(state.grid_cache.read(cx).has_resident_image(item));
+            assert!(state.grid_state.read(cx).visible_frame(item.id()).is_some());
+            let (_, presentation) = state
+                .grid_state
+                .read(cx)
+                .visible_raster(item)
+                .expect("visible image raster");
+            assert!(presentation.image().is_some());
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn sidebar_snapshot_ready_accepts_a_broken_visible_image(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        create_sidebar_project(&handle, &runtime, directory.path());
+        std::fs::write(
+            directory.path().join("media/imports/broken.png"),
+            b"\x89PNG\r\n\x1a\nnot a png",
+        )
+        .expect("broken image fixture");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let (view, window) = add_sidebar_asset_view(cx, &handle);
+        window.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |view, cx| view.set_active(true, cx));
+            assert!(!view.read(cx).snapshot_ready(cx));
+        });
+        let deadline = Instant::now() + ASSET_WAIT_DEADLINE;
+        loop {
+            window.run_until_parked();
+            window.update(|window, cx| window.render_frame(cx));
+            window.run_until_parked();
+            if window.update(|_, cx| view.read(cx).snapshot_ready(cx)) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "broken visible image never settled");
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            });
+        }
+        window.update(|_, cx| {
+            let state = view.read(cx);
+            let item = state
+                .view_model
+                .iter()
+                .find(|item| item.id() == &id("media/imports/broken.png"))
+                .expect("visible broken image item");
+            assert_eq!(item.asset_type(), AssetType::Image);
+            assert!(!state.grid_cache.read(cx).has_resident_image(item));
+            let request = ThumbnailRequest::new(
+                item.clone(),
+                Size {
+                    width: px(1.),
+                    height: px(1.),
+                },
+                1.,
+                MediaFit::Cover,
+                DecodeTier::Thumbnail,
+            );
+            let presentation = state.grid_cache.read(cx).presentation(&request);
+            assert!(!matches!(presentation.state(), MediaState::Loading));
+            assert!(presentation.image().is_none());
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
     fn seed_media_project(

@@ -890,6 +890,10 @@ impl LeftSidebarPanel {
         }
     }
 
+    pub(crate) fn snapshot_assets_ready(&self, cx: &App) -> bool {
+        self.tab == LeftTab::Assets && self.assets.read(cx).snapshot_ready(cx)
+    }
+
     pub(crate) fn set_previewed_template(
         &mut self,
         id: Option<String>,
@@ -3626,6 +3630,7 @@ mod tests {
         window.update(|window, cx| {
             window.activate_window();
             panel.update(cx, |panel, cx| panel.set_tab_key("assets", cx));
+            assert!(!panel.read(cx).snapshot_assets_ready(cx));
             window.render_frame(cx);
             assert!(window.try_find("assets-sidebar-import").is_some());
             assert!(window.try_find("assets-sidebar-type").is_some());

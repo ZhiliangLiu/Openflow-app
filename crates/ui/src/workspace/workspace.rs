@@ -2046,7 +2046,8 @@ impl WorkspaceShell {
             SnapshotFixture::WorkspaceSearch => {
                 self.show_search && self.search.read(cx).snapshot_search_ready()
             }
-            SnapshotFixture::WorkspaceLeftAssets | SnapshotFixture::SkillsTab => true,
+            SnapshotFixture::WorkspaceLeftAssets => self.left.read(cx).snapshot_assets_ready(cx),
+            SnapshotFixture::SkillsTab => true,
             SnapshotFixture::DocumentSourceMode | SnapshotFixture::DocumentPreviewMode => self
                 .active_document()
                 .is_some_and(|document| document.read(cx).is_loaded()),
