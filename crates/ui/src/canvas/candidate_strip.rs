@@ -1,9 +1,10 @@
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::Size as GeometrySize;
-use gpui_kit::base::{Selectable as _, h_flex, v_flex};
+use gpui_kit::base::{ElementExt as _, Selectable as _, h_flex, v_flex};
 use gpui_kit::component::Icon;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::menu::DropdownMenu;
@@ -41,9 +42,14 @@ const COMPACT_THUMBNAIL_WIDTH_UNITS: f32 = 3.0;
 const COMPACT_THUMBNAIL_HEIGHT_UNITS: f32 = 1.5;
 const COMPACT_VIEWPORT_HEIGHT_THUMBNAILS: f32 = 8.0;
 
-fn compact_candidate_layout(viewport_height: Pixels, theme: &AppTheme) -> bool {
-    viewport_height
-        < theme.style.layout.candidate_thumbnail_height * COMPACT_VIEWPORT_HEIGHT_THUMBNAILS
+fn compact_candidate_layout(
+    viewport_height: Pixels,
+    available_width: Option<Pixels>,
+    theme: &AppTheme,
+) -> bool {
+    available_width.is_none_or(|width| width >= candidate_card_width(theme, true))
+        && viewport_height
+            < theme.style.layout.candidate_thumbnail_height * COMPACT_VIEWPORT_HEIGHT_THUMBNAILS
 }
 
 fn candidate_card_width(theme: &AppTheme, compact: bool) -> Pixels {
@@ -742,6 +748,7 @@ pub struct CandidateStrip {
     last_adopted: Option<app::CandidateTakeId>,
     focus_handle: FocusHandle,
     error: Option<SharedString>,
+    measured_width: Rc<Cell<Option<Pixels>>>,
     thumbnail_cache: Entity<ThumbnailCache>,
     extraction: Entity<ExtractionService>,
     extraction_owner: SharedString,
@@ -805,6 +812,7 @@ impl CandidateStrip {
             last_adopted: None,
             focus_handle,
             error: None,
+            measured_width: Rc::new(Cell::new(None)),
             thumbnail_cache,
             extraction,
             extraction_owner,
@@ -1363,10 +1371,12 @@ impl CandidateStrip {
         cx: &App,
     ) -> Option<ThumbnailPresentation> {
         let theme = cx.global::<AppTheme>();
-        let frame_size = candidate_thumbnail_size(
+        let compact = compact_candidate_layout(
+            window.viewport_size().height,
+            self.measured_width.get(),
             theme,
-            compact_candidate_layout(window.viewport_size().height, theme),
         );
+        let frame_size = candidate_thumbnail_size(theme, compact);
         let request = ThumbnailRequest::new(
             item.clone(),
             frame_size,
@@ -1946,7 +1956,12 @@ impl Render for CandidateStrip {
         let now = now_milliseconds();
         let selected_index = self.selected;
         let scale = window.scale_factor();
-        let compact = compact_candidate_layout(window.viewport_size().height, &theme);
+        let viewport_height = window.viewport_size().height;
+        let compact = compact_candidate_layout(
+            viewport_height,
+            self.measured_width.get(),
+            &theme,
+        );
         let card_width = candidate_card_width(&theme, compact);
         let card_padding = candidate_card_padding(&theme, compact);
         let thumbnail_size = candidate_thumbnail_size(&theme, compact);
@@ -2238,7 +2253,22 @@ impl Render for CandidateStrip {
                     .into_any_element()
             })
             .collect::<Vec<_>>();
+        let width_measurement = self.measured_width.clone();
+        let measurement_theme = theme.clone();
+        let view_id = cx.entity_id();
         v_flex()
+            .on_prepaint(move |bounds, window, _| {
+                let width = bounds.size.width;
+                if width_measurement.get() == Some(width) {
+                    return;
+                }
+                width_measurement.set(Some(width));
+                if compact_candidate_layout(viewport_height, Some(width), &measurement_theme)
+                    != compact
+                {
+                    window.on_next_frame(move |_, cx| cx.notify(view_id));
+                }
+            })
             .on_children_prepainted(move |_, window, cx| {
                 let interest_current = interest_cache
                     .read(cx)
@@ -3239,9 +3269,27 @@ mod tests {
         let compact_card_width = candidate_card_width(&theme, true);
         let regular_thumbnail = candidate_thumbnail_size(&theme, false);
         let compact_thumbnail = candidate_thumbnail_size(&theme, true);
-        assert!(!compact_candidate_layout(px(1080.), &theme));
-        assert!(compact_candidate_layout(px(800.), &theme));
-        assert!(compact_candidate_layout(px(700.), &theme));
+        assert!(!compact_candidate_layout(
+            px(1080.),
+            Some(compact_card_width),
+            &theme
+        ));
+        assert!(compact_candidate_layout(
+            px(800.),
+            Some(compact_card_width),
+            &theme
+        ));
+        assert!(compact_candidate_layout(
+            px(700.),
+            Some(compact_card_width),
+            &theme
+        ));
+        assert!(compact_candidate_layout(px(700.), None, &theme));
+        assert!(!compact_candidate_layout(
+            px(700.),
+            Some(compact_card_width - px(1.)),
+            &theme
+        ));
         assert!(compact_card_width > regular_card_width);
         assert!(compact_thumbnail.height < regular_thumbnail.height);
         assert!(compact_thumbnail.width < regular_thumbnail.width);
