@@ -899,6 +899,7 @@ mod tests {
         assert_eq!(theme.colors.surface.canvas, raw.surface.canvas);
         assert_eq!(theme.colors.surface.raised, raw.surface.raised);
         assert_eq!(theme.colors.surface.node, raw.surface.node);
+        assert_eq!(theme.colors.surface.scrim, raw.surface.scrim);
         assert_eq!(theme.colors.text, raw.text);
         assert_eq!(theme.colors.accent, raw.accent);
         assert_eq!(theme.colors.state, raw.state);
@@ -928,6 +929,7 @@ mod tests {
                 assert_eq!(theme.colors.surface.canvas, raw.surface.canvas);
                 assert_eq!(theme.colors.surface.raised, raw.surface.raised);
                 assert_eq!(theme.colors.surface.node, raw.surface.node);
+                assert_eq!(theme.colors.surface.scrim, raw.surface.scrim);
                 assert_eq!(theme.colors.text, raw.text);
                 assert_eq!(theme.colors.accent, raw.accent);
                 assert_eq!(theme.colors.state, raw.state);
@@ -948,6 +950,21 @@ mod tests {
                 assert!(
                     contrast_ratio(theme.colors.surface.sunken, theme.colors.surface.panel)
                         < contrast_ratio(raw.surface.sunken, raw.surface.panel)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn resolved_themes_pass_contrast_rules() {
+        for palette in builtin_palettes() {
+            for mode in [ResolvedMode::Light, ResolvedMode::Dark] {
+                let theme = AppTheme::resolve(StyleTheme::Precision, &palette, mode, None);
+                assert_eq!(
+                    contrast_failures(&theme.colors, mode),
+                    Vec::new(),
+                    "{} {mode}",
+                    palette.id.0
                 );
             }
         }

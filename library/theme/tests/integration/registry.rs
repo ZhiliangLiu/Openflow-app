@@ -188,26 +188,42 @@ fn later_external_palette_replaces_earlier() {
 #[test]
 fn resolve_falls_back_to_graphite() {
     let registry = ThemeRegistry::with_builtins();
-    let mut preference = ThemePreference::default();
-    preference.palette = PaletteId("missing".into());
-    let theme = registry.resolve(&preference, None);
-    assert_eq!(theme.palette, PaletteId::default());
-    assert_eq!(theme.mode, ResolvedMode::Dark);
     let graphite = registry.palette(&PaletteId::default()).unwrap();
-    let raw = &graphite.dark;
-    assert_eq!(theme.colors.surface.canvas, raw.surface.canvas);
-    assert_eq!(theme.colors.surface.raised, raw.surface.raised);
-    assert_eq!(theme.colors.surface.node, raw.surface.node);
-    assert_eq!(theme.colors.text, raw.text);
-    assert_eq!(theme.colors.accent, raw.accent);
-    assert_eq!(theme.colors.state, raw.state);
-    assert_eq!(theme.colors.status, raw.status);
-    assert_eq!(theme.colors.canvas, raw.canvas);
-    assert_eq!(theme.colors.effect, raw.effect);
-    assert_eq!(theme.colors.border.focus, raw.border.focus);
-    let mut explicit = preference.clone();
-    explicit.palette = PaletteId::default();
-    assert_eq!(theme, registry.resolve(&explicit, None));
+    for style in [StyleTheme::Precision, StyleTheme::Tactile] {
+        for (appearance, mode) in [
+            (AppearanceMode::System, ResolvedMode::Dark),
+            (AppearanceMode::Light, ResolvedMode::Light),
+            (AppearanceMode::Dark, ResolvedMode::Dark),
+        ] {
+            let mut preference = ThemePreference::default();
+            preference.palette = PaletteId("missing".into());
+            preference.style = style;
+            preference.appearance = appearance;
+            let theme = registry.resolve(&preference, None);
+            assert_eq!(theme.palette, PaletteId::default());
+            assert_eq!(theme.mode, mode);
+            let raw = match mode {
+                ResolvedMode::Light => &graphite.light,
+                ResolvedMode::Dark => &graphite.dark,
+            };
+            assert_eq!(theme.colors.surface.canvas, raw.surface.canvas);
+            assert_eq!(theme.colors.surface.raised, raw.surface.raised);
+            assert_eq!(theme.colors.surface.node, raw.surface.node);
+            assert_eq!(theme.colors.surface.scrim, raw.surface.scrim);
+            assert_eq!(theme.colors.text, raw.text);
+            assert_eq!(theme.colors.accent, raw.accent);
+            assert_eq!(theme.colors.state, raw.state);
+            assert_eq!(theme.colors.status, raw.status);
+            assert_eq!(theme.colors.canvas, raw.canvas);
+            assert_eq!(theme.colors.effect, raw.effect);
+            assert_eq!(theme.colors.border.focus, raw.border.focus);
+            assert_ne!(theme.colors.surface.panel, raw.surface.panel);
+            assert_ne!(theme.colors.border.subtle, raw.border.subtle);
+            let mut explicit = preference.clone();
+            explicit.palette = PaletteId::default();
+            assert_eq!(theme, registry.resolve(&explicit, None));
+        }
+    }
 }
 
 #[test]
