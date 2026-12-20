@@ -5,7 +5,7 @@ Answer one question: what does this thing look like, how big is it, what is it m
 ## Applies / does not apply
 
 - Applies: platform main-image product videos, product-page videos, product-card videos in recommendation feeds; showing appearance, structure, material, dimensions, accessories, and usage; one SKU, or variants of the same item with unchanged body (different colour or size).
-- Does not apply: building trust through a real person talking to camera → `salesPitch.md`; traffic-buying material whose only goal is a 3-second intercept and conversion → `feedAds.md`; brand tone-setting → `brandAds.md`; a pure how-to demonstration where the product is only a prop → `../educationalVideos/skillTutorial.md`.
+- Does not apply: building trust through a real person talking to camera → `references/sop/ecommerceAds/salesPitch.md`; traffic-buying material whose only goal is a 3-second intercept and conversion → `references/sop/ecommerceAds/feedAds.md`; brand tone-setting → `references/sop/ecommerceAds/brandAds.md`; a pure how-to demonstration where the product is only a prop → `references/sop/educationalVideos/skillTutorial.md`.
 - Criterion: watched muted, can you still say "what it is, how big, what material"?
 
 ## Must ask before starting
@@ -23,8 +23,8 @@ Conservative defaults if unanswered: 15–30 seconds, three selling points, a re
 - Structure (30-second baseline): Establishing full view → Selling points → Dimensions → Material detail → Usage scene → Close. Establishing shows what it is and how big from the angle that feels "in front of you"; each selling point gets a group of shots—full view for position, close-up for evidence—ordered by how much users care; dimensions use a comparable reference (a hand, A4 paper, a common similar object); material detail shows surface finish, seams, texture, thickness; usage shows it in a real environment with real scene light; Close returns to the full view or key visual with one line of specs or box contents, no slogans.
 - The 15-second tier keeps the absolute durations of the establishing shot and the close and compresses the rest proportionally.
 - Three hard constraints: change information every few seconds, because a pause longer than a few seconds makes viewers decide "nothing new here"; dimensions must have a reference object; the product colour is its true colour, not a colour tinted by scene light. Subtitles carry only specs, selling-point keywords, and promotion details.
-- For scale, dimension and material detail, follow [shot design](../../methods/shotDesign.md#8-scale) and [prompt writing](../../methods/promptWriting.md), keeping the reference object and product in one frame at a fixed relative distance.
-- Shared writing, reference-sheet, lighting and sound rules follow [script and voice-over](../../methods/scriptsAndNarration.md), [asset design](../../methods/assetDesign.md), [light and color](../../methods/lightingAndColor.md) and [sound](../../methods/sound.md).
+- For scale, dimension and material detail, follow [shot design](references/methods/shotDesign.md#8-scale) and [prompt writing](references/methods/promptWriting.md), keeping the reference object and product in one frame at a fixed relative distance.
+- Methods: [script and voice-over](references/methods/scriptsAndNarration.md), [asset design](references/methods/assetDesign.md), [shot design](references/methods/shotDesign.md), [light and color](references/methods/lightingAndColor.md), [sound](references/methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 

@@ -5,7 +5,7 @@ Do one thing only: make people want to play. Whether the material is real gamepl
 ## Applies / does not apply
 
 - Applies: concept trailers, gameplay trailers, launch trailers, update trailers, in-engine demos; the goal is to make people pre-register, add to a wishlist, download, update, or come back; 15–180 seconds.
-- Does not apply: the process of playing and highlights → `gameplayEdit.md`; only one character → `characterShort.md`; re-cutting existing footage → `fanEdit.md`; selling, lead capture, ad feeds → `../ecommerceAds/feedAds.md`.
+- Does not apply: the process of playing and highlights → `references/sop/gamingAndAnime/gameplayEdit.md`; only one character → `references/sop/gamingAndAnime/characterShort.md`; re-cutting existing footage → `references/sop/gamingAndAnime/fanEdit.md`; selling, lead capture, ad feeds → `references/sop/ecommerceAds/feedAds.md`.
 - Criterion: after watching, do they know "how this game plays" and "what to do next"? If there is only atmosphere and no action, add the core gameplay and a call to action first. If the game has not a single segment that can be recorded, produce a concept piece first and mark it "not real gameplay".
 
 ## Must ask before starting
@@ -19,11 +19,11 @@ Conservative defaults if unanswered: a 60-second horizontal launch trailer. Stat
 
 ## What makes it work
 
-- Duration by purpose: concept 60–120 seconds; gameplay 60–180 seconds; launch 60 seconds; update 45 seconds; short 30 seconds; short-film style 20–45 seconds. One master each in horizontal and vertical; re-compose the vertical so key information stays in the middle 60%. Main shots 1–3 seconds, highlight shots 0.5–1 second; movement from frame 1 and one understandable line within 2 seconds.
+- Duration by purpose: concept 60–120 seconds; gameplay 60–180 seconds; launch 60 seconds; update 45 seconds; short 30 seconds; short-film style 20–45 seconds. Deliver horizontal and vertical masters; keep key information in the middle 60% of the vertical version. Main shots 1–3 seconds, highlight shots 0.5–1 second; movement from frame 1 and one understandable line within 2 seconds.
 - Structure (60-second launch trailer): Hook → World and identity → Core loop → Escalation → Peak → Close. Hook is the most intense frame in the film with a short line, no explanation, no logo; World and identity says where this is, who you are, what you have to do in one sentence; Core loop shows what the player actually does (fight, run, solve, build, draw), one action per section; Escalation makes "there is more" visible with bigger enemies, deeper maps, higher stakes; Peak is the most expensive shot with the music's heaviest beat; Close gives title card + date + one action instruction.
 - The 30-second placement version keeps hook, core loop, peak (the most expensive shot hits twice in a row), close. Concept and gameplay trailers lengthen the core loop and compress the escalation, saying plainly "not real gameplay" if there is none; update trailers write from the veteran player's view—"what is new, when, and why come back"; short-film-style keeps only hook, core loop, and close.
 - Three hard constraints: one film sells one selling point; let viewers tell real gameplay from CG; give "what to do next" in the last 5 seconds. Fix the music first and cut to the beat; sound effects only fill what the picture lacks. No logo opening, no black screen; movement within the first 2 seconds.
-- Shared writing, reference-sheet, clip-count, performance and sound rules follow [script and voice-over](../../methods/scriptsAndNarration.md), [asset design](../../methods/assetDesign.md), [segmentation and assembly](../../methods/segmentationAndAssembly.md), [performance and action](../../methods/actingAndMovement.md) and [sound](../../methods/sound.md).
+- Methods: [script and voice-over](references/methods/scriptsAndNarration.md), [asset design](references/methods/assetDesign.md), [segmentation and assembly](references/methods/segmentationAndAssembly.md), [performance and action](references/methods/actingAndMovement.md), [sound](references/methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 

@@ -5,7 +5,7 @@ Deliver an explanatory chain that can be retold: phenomenon → why → why that
 ## Applies / does not apply
 
 - Applies: explaining a phenomenon, principle, mechanism, or misconception; debunking; conceptual science; "why does X do Y" topics.
-- Does not apply: teaching someone to complete a specific task → `skillTutorial.md`; systematic courses with lessons, chapters, and assessment → `courseVideo.md`; discussing a film or television work → `filmCommentary.md`; product selling point display → `../ecommerceAds/productVideo.md`.
+- Does not apply: teaching someone to complete a specific task → `references/sop/educationalVideos/skillTutorial.md`; systematic courses with lessons, chapters, and assessment → `references/sop/educationalVideos/courseVideo.md`; discussing a film or television work → `references/sop/educationalVideos/filmCommentary.md`; product selling point display → `references/sop/ecommerceAds/productVideo.md`.
 - Criterion: with images removed and only the spoken track left, can the audience still retell the causality? If yes, it is a science explainer; if they must watch the operation to follow, it is a tutorial.
 - Premise: the wrong belief being dismantled must be stated clearly first. If the audience does not know what they are wrong about, the explanation has no landing point.
 
@@ -14,7 +14,7 @@ Deliver an explanatory chain that can be retold: phenomenon → why → why that
 1. Which specific misconception is being corrected? — one misconception per video.
 2. Who is it for—people with no background at all, or people with some common sense who remember it wrong? — decides whether the first line enters from common sense or from a counterexample.
 3. Is there evidence that can be seen with one's own eyes—experiment, microscopy, cross-section, slow motion, comparison—and which can be produced? — if none, switch to an interview.
-4. Which sentence should the conclusion land on, and is this a 60–180 second short or a 5–10 minute medium-long version? — decides the chain's depth and number of links; if you cannot write the sentence, do not enter S1.
+4. Which sentence should the conclusion land on, and is this a 60–180 second short or a 5–10 minute medium-long version? — decides the chain's depth and number of links; if you cannot write the sentence, do not enter material selection and script planning.
 
 Conservative defaults if unanswered: dismantle one misconception, explain to zero-background viewers, one set of comparison experiments, 90 seconds. State they can be overridden.
 
@@ -23,9 +23,9 @@ Conservative defaults if unanswered: dismantle one misconception, explain to zer
 - Duration: short 60–180 seconds; medium-long 5–10 minutes (over 8 minutes add a subheading every 3–4 minutes). One core idea with a few supporting points—do not cram in extra topics. Keep the picture changing every few seconds (shots, charts, experiment footage all count); never hold one image for long stretches.
 - Structure (90-second base; the medium-long version expands each mechanism link into 2–3 links and keeps the seven segments, without adding supporting points): Anti-common-sense conclusion → Phenomenon anchoring → Mechanism link one → Mechanism link two → Analogy anchor → Boundaries and counterexamples → Retellable conclusion. Open with a conclusion opposite to common sense or an abnormal image; anchor in a concrete scene ("this is about me"); give the direct cause one cause and one effect per sentence; ask "then why" for a deeper second link—this is the line between explaining thoroughly and reciting; use one daily object as analogy and explain where the analogy does not map; state when the claim does not hold; land on one sentence that can be retold, not a repetition of the whole film.
 - Three hard constraints: connectives between mechanism segments must be causal (because, so, therefore), not "also, besides"; causal claims land on the image; the boundary/counterexample segment is present. The second mechanism link must answer "then why" with a deeper cause, not reword the first.
-- Rigor boundary: follow the evidence and rigor rules in [script and voice-over](../../methods/scriptsAndNarration.md) for sources, correlation versus causation, and conditions; put units, scale, and source on charts.
+- Rigor boundary: follow the evidence and rigor rules in [script and voice-over](references/methods/scriptsAndNarration.md) for sources, correlation versus causation, and conditions; put units, scale, and source on charts.
 - Run a retelling test: ask someone who has not seen it to retell it in their own words and note the missing links.
-- Shared reference-sheet, lighting, prompt and sound rules follow [asset design](../../methods/assetDesign.md), [light and color](../../methods/lightingAndColor.md), [prompt writing](../../methods/promptWriting.md) and [sound](../../methods/sound.md).
+- Methods: [script and voice-over](references/methods/scriptsAndNarration.md), [asset design](references/methods/assetDesign.md), [light and color](references/methods/lightingAndColor.md), [prompt writing](references/methods/promptWriting.md), [sound](references/methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 

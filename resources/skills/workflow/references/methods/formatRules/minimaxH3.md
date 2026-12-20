@@ -1,12 +1,12 @@
 # MiniMax H3 prompt structure
 
-Format and usage of MiniMax H3 video prompts. H3 reads the prompt as one timeline in order and generates audio and picture in the same pass. Always write emotion as body part, order, and degree; do not write abstract emotion words.
+Format and usage of MiniMax H3 video prompts. H3 reads the prompt as one timeline in order and generates audio and picture in the same pass. Shot craft belongs to `shot-continuity`, `cinematography`, `motion-design`, and `performance-direction`; general prompt wording to `references/methods/promptWriting.md`.
 
-Inside a generation node XML file under `canvases/<canvas>/nodes/<id>.xml`, always write `@{...}` semantic references in `<prompt>`; Openflow compiles them to `<Picture N>` / `<Video N>` / `<Audio N>` automatically, so never hand-write those tags in XML. For shots over 15 seconds or multi-segment chaining, use a 20-step quality tier (`MiniMax-H3`, not Turbo/Lite). For an uninterrupted same-camera continuation of any duration—including a short clip continued into another short clip—follow [long-video-chaining](../../../../long-video-chaining/SKILL.md) on demand for FL2V vs R2V mutual exclusion and handover wiring; it also covers shots over 15 seconds and multi-segment chaining. A cut, reverse angle, or intended time skip does not require same-camera handover wiring. A previous clip's tail frame is an ordinary reference by default; `long-video-chaining` owns the per-clip `first-frame` decision and wiring, and H3's mutually exclusive modes never mix frame roles with reference roles.
+Inside a generation node XML file under `canvases/<canvas>/nodes/<id>.xml`, write semantic `@{...}` references in `<prompt>` only; Openflow compiles them to `<Picture N>` / `<Video N>` / `<Audio N>` markers in the compiled preview, so never hand-write those tags in XML. Source syntax and node structure belong to `protocol/mentions` and `protocol/gen-node`. For shots over 15 seconds, multi-segment chaining, role exclusivity, and handover wiring, follow skill `long-video-chaining` on demand and check the active model schema or tier selector for the quality-tier option; a cut, reverse angle, or intended time skip needs no same-camera handover wiring. A previous clip's tail frame is an ordinary reference by default, and H3's mutually exclusive modes never mix frame roles with reference roles.
 
 **For the H3 model prompt:** key names, shot markers, tags, vocabulary, and fixed sentences are the model's fixed syntax and must be used in English as-is—do not translate them, change case, or coin new words. The narration inside key values follows the project content language; for a Chinese-language project, write it in Chinese.
 
-Write literal visual language only: describe what the camera can see—shape, proportion, colour, material, texture, light, pose, and motion—never metaphors, similes, idioms, chengyu, or literary epithets; a noun appears only when that object should actually be in the frame; replace abstract quality words (`高级感`, `cinematic`, `beautiful`) with the concrete light, lens, material, and framing they stand for. Quoted spoken dialogue is exempt. See the image-prompting literal visual language table for common figurative phrases and literal rewrites.
+Write literal visual language only; see skill `image-prompting` section "Literal visual language". Quoted spoken dialogue is exempt.
 
 ## 1. When to choose H3
 
@@ -28,11 +28,11 @@ Switching formats mid-way inevitably loses something; acknowledge the loss befor
 | Seedance → H3 | Positive locking, per-material physics, lighting contract, spatial geography | Compress into prose and a few negations; precision will be lost |
 | Seedance → H3 | Six cut types, shared reference numbering | Change to `[Shot N] At MM:SS.mmm`; switch to the four tag sets Subject / Picture / Video / Audio |
 
-## 2. Capacity (time-sensitive)
+## 2. Capacity
 
-Follow these values; when the user or the platform interface gives different numbers, use the new ones.
+Current limits below; recheck the active model schema or Inspector UI when it gives different numbers.
 
-| Item | Starting value |
+| Item | Current value |
 |---|---|
 | Duration | Integer seconds 4–15 |
 | Resolution | 768P or 2K |
@@ -47,6 +47,8 @@ Follow these values; when the user or the platform interface gives different num
 ## 3. Key structure
 
 Key order is fixed. The difference between three keys and six keys is not level of detail, it is **whether there are reference relationships**.
+
+Tag forms in the key examples are compiled preview only — write semantic `@{...}` in XML source.
 
 **Three keys** (no subject reused across shots):
 
@@ -80,7 +82,7 @@ non_diegetic_music:
 {relationship between score and reference audio; or N/A}
 ```
 
-Keep all six keys; delete the `<Video N>` / `<Audio N>` lines that are unused; write `N/A` when there is no score. Do not write summary and retention_analysis as picture description, otherwise the body becomes a manual and eats the character budget.
+Keep all six keys; delete the `<Video N>` / `<Audio N>` lines that are unused; write `non_diegetic_music: N/A` when there is no score. Do not write summary and retention_analysis as picture description, otherwise the body becomes a manual and eats the character budget.
 
 ## 4. Shot markers
 
@@ -90,9 +92,11 @@ Keep all six keys; delete the `<Video N>` / `<Audio N>` lines that are unused; w
 | Every following shot | `[Shot N] At MM:SS.mmm` |
 | Timestamp | Strictly increasing, not exceeding the total duration |
 
-Missing or non-increasing timestamps will cut it into a slideshow. Express distance changes with camera movement first; do not hard-cut into a new shot.
+Missing or non-increasing timestamps will cut it into a slideshow.
 
 ## 5. Inline tags
+
+Tag examples are compiled preview only — write semantic `@{...}` in XML source.
 
 | Tag | Semantics |
 |---|---|
@@ -104,8 +108,8 @@ Missing or non-increasing timestamps will cut it into a slideshow. Express dista
 - When an image is used only to define a character, product, scene, or clothing, write it in the `<Subject N>` definition and do not list `<Picture N>` separately; list it separately only when the image itself anchors some frame.
 - One `<Subject N>` can reference images, videos, and audio at the same time.
 - In fixed sentences write the bare names `Image 1` / `Video 1`; in other positions write `<Picture N>` / `<Video N>`.
-- A character `<Subject N>` preserves identity and body proportions, but its size in frame comes from `detailed_description`, not the reference's framing; a location subject keeps its real dimensions. Write the scale items from [shot design section 8](../shotDesign.md#8-scale) inside each `[Shot N]` of `detailed_description` (or `integrated_multimodal_description` for three keys), next to the shot size and camera position.
-- Identify a character `<Subject N>` and its body references by a stable visual role or appearance description, never by the character name: media models read bare names as drawable text or visual cues, so names appear only inside quoted spoken dialogue (`<d>...</d>`). On first appearance pair the character with one fixed visual anchor phrase for hair, outfit, and build, reuse it verbatim across shots, and afterwards refer by pronoun or visual role. In XML source a bare character reference compiles to the model marker plus visual description without the name; `#name` is for text prompts and quoted dialogue only.
+- A character `<Subject N>` preserves identity and body proportions; its size in frame comes from the description, not the reference's framing, and a location subject keeps its real dimensions. Write scale per `references/methods/shotDesign.md` section 8 inside each `[Shot N]` of `detailed_description` (or `integrated_multimodal_description` for three keys), next to shot size and camera position.
+- Identify a character `<Subject N>` and body references by a stable visual role or one fixed visual anchor phrase (hair, outfit, build), never by character name; names appear only inside quoted spoken dialogue (`<d>...</d>`). See `references/methods/promptWriting.md` and `protocol/mentions`.
 
 ## 6. Dialogue and lip sync
 
@@ -121,14 +125,10 @@ Missing or non-increasing timestamps will cut it into a slideshow. Express dista
 
 Number speakers in speaking order `(S1)`, `(S2)`, and reuse the same number for the same person in later shots; write identity, tone, and action outside the tag.
 
-**Get lip sync right at the generation layer; do not leave it to post-production**:
-
 1. At most one line per shot inside `<d>`; split long lines into shots—long lines are the number one cause of lip drift.
 2. Follow each line with an ending action (turn the head, set down the cup, lower the eyes) and write that the lips close; otherwise the mouth keeps moving after speaking.
-3. Use medium-close or closer shot sizes for dialogue shots; do not gamble on lip sync when the subject is too small.
-4. Describe tone and rhythm in the voice description (low and slow); keep the same character's timbre description identical word for word across shots.
-5. When using an audio reference, cut it to the target segment, leave a little silence at start and end, and match the length to the video.
-6. Lines must go into `<d>`; if they are not quoted, the voice becomes voice-over and the mouth does not move.
+3. Lines must go into `<d>`; if they are not quoted, the voice becomes voice-over and the mouth does not move.
+4. Silent shots explicitly write "no lines, lips closed throughout". Voice tone, timbre consistency, shot size for dialogue shots, and audio-reference preparation follow `references/methods/sound.md` and `performance-direction`.
 
 ## 7. Fixed vocabulary
 
@@ -159,7 +159,7 @@ Modifiers follow the camera movement word: amplitude `with small amplitude` / `w
 
 ## 8. Fixed sentences
 
-Use them verbatim; do not add or remove words. The alignment sentence occupies its own line and is written before the body keys.
+Compiled preview only — write semantic `@{...}` in XML source. Use these fixed sentences verbatim; do not add or remove words. The alignment sentence occupies its own line and is written before the body keys.
 
 ```
 Single-image anchoring (first frame):
@@ -183,6 +183,8 @@ in a plain studio with soft even lighting, full body in frame.
 
 When there is no image anchoring, there is no alignment line, and the body starts with `integrated_multimodal_description:`. Write the retention statement for action transfer into retention_analysis: `The body movement, rhythm and blocking of Video 1 are transferred with attribute_transfer to <Subject 1>, preserving the performance timing but not copying the picture.`
 
+**Action transfer in Openflow source:** keep the fixed action-transfer sentences verbatim in `<prompt>` and write the subject and motion source as semantic `@{...}` references in the same prompt (for example the subject appearance reference and `@{<video-node>}` for the body-movement source). The compiler numbers bound references in slot order and expands them to `<Picture N>` / `<Video N>` and `Image N` / `Video N`; the fixed sentences' `Image 1` / `Video 1` names refer to those compiled numbers. Never hand-write `<Picture N>`, `<Video N>`, or `<Audio N>` tags in XML source.
+
 ## 9. Negation and the capability boundary of references
 
 **There is no negative prompt; prose negation is the only negative control**, written at the end of detailed_description or on its own line. Three things must be locked:
@@ -191,30 +193,26 @@ When there is no image anchoring, there is no alignment line, and the body start
 - **If you do not want a score, explicitly write "no score"**; if you want a score, write instruments, rhythm, and dynamics, and do not also write `N/A`.
 - **A character or group that should not appear gets its own line.**
 
-Ask yourself item by item: what is the model most likely to draw too much, draw too little, move which prop, change which piece of clothing. Writing the negation as "no strange things" leaves the model not knowing what to lock.
+For precise negation wording, follow `references/methods/promptWriting.md`.
 
-**Action transfer is semantic-level following, not skeletal-level locking**: the transfer sentence states `body movement only`; retention_analysis uses `attribute_transfer` and writes "does not copy the picture"; for each action write who, does what, amplitude, speed, and end state; for rotation or complex camera movement add a mid-frame anchor; when multiple characters are in frame, give each a separate action sentence. Writing only "reference the video's action" will move the appearance along with it; writing the retention item as `fully_preserved` will copy the entire picture.
+**Action transfer is semantic-level following, not skeletal-level locking**: the fixed sentence states `body movement only`; retention_analysis uses `attribute_transfer` and says the picture is not copied; never write `fully_preserved` for the source video or the entire picture is copied. Write each action's who, amplitude, speed, and end state per `motion-design`; add a mid-frame anchor for rotation or complex camera movement, and give each character a separate action sentence.
 
-**Write the camera position as a spatial relationship**: where the camera is, which way it films, which way the subject faces, what the background is—write at least two of these four. The background is the anchor for verifying the camera position; when the camera position changes, the background description must change with it; in a shot/reverse-shot pair the two directions are opposite and the camera positions are paired to the sides (A films B from behind the right shoulder, so B films A from behind the left shoulder). Writing only "over-the-shoulder shot" will give a random height and orientation.
+**Write the camera position as a spatial relationship** (where the camera is, which way it films, which way the subject faces, what the background is); see `references/methods/shotDesign.md` and `cinematography` for camera placement, reverse-shot pairing, and background anchors.
 
 ## 10. How to trace failures
 
-Change only the root cause: wrong actions or jumbled order → write shot by shot and beat by beat, one main change plus end state per shot; stiff expressions → add gaze, eyelids, mouth corners, breathing, hands, and instructions for non-speaking characters; lip-sync drift → follow section 6; voice becomes voice-over → put the line in `<d>`; character or outfit drift → list specific preserved features and change the description when clothing changes; slideshow cuts → increase timestamps; a moving locked frame → add `Static Shot`; wrong music → write instruments, rhythm, dynamics, or `N/A` without contradiction; flipping background in rotation moves → add a mid-frame anchor; person oversized against the room → add frame share and a centimetre comparison with a fixed object in that `[Shot N]` (or anchor a composited first frame for exact scale). Final check: mentally walk through shot by shot—you can see the picture, hear the sound, and know how the camera moves.
+Failure triage and repair order belong to `references/methods/generationAndRevision.md`; generated-media inspection belongs to `visual-review`.
 
 ## 11. Pre-handoff self-check
 
-Check every item before handing off each prompt. Report the result in the reply, one item per line, writing the basis for each item (for example "reference numbers: this prompt uses 1–3 consecutively, definitions consistent with the body"); write "unchecked" when unsure, do not write a vague "all passed", do not merge them into one paragraph; do not paste them into the prompt body.
+Check every item before handing off each prompt. Report the result in the reply, one item per line, writing the basis for each item (for example "reference numbers: this prompt uses 1–3 consecutively, definitions consistent with the body"); write "unchecked" when unsure, never write a vague "all passed", never merge items into one paragraph, and never paste the self-check into the prompt body. General delivery, source-versus-compiled, dialogue-timing, continuity, and scale checks belong to skill `video-prompting`, `references/methods/sound.md`, `shot-continuity`, and `references/methods/shotDesign.md`.
 
-- [ ] The complete prompt text is saved somewhere: in the generation node XML under `canvases/<canvas>/nodes/`, or in a working draft file in the project directory; not only in the conversation
-- [ ] When several prompts are written in one file, each is a complete text usable on its own: do not write "same as the previous one"
-- [ ] The description does not paste art style text and does not restate the art style (the reference image already carries the style); only when this prompt has no reference image at all, put the Library style entity reference or its approved description at the beginning of the first description key (`integrated_multimodal_description` for three keys, `detailed_description` for six keys), matching the style entity description word for word
-- [ ] Key names, tags, and fixed vocabulary are written in English as in this document, and the key order is unchanged
+- [ ] The key set is three keys or six keys exactly, in fixed order, with key names kept verbatim; unused `<Video N>` / `<Audio N>` lines are deleted and `non_diegetic_music` is `N/A` or names instruments with no contradiction
+- [ ] Key names, tags, shot markers, camera words, and fixed sentences are English verbatim; key values follow the project content language; the prompt does not paste or restate art style when references carry it (with no reference image at all, the Library style entity reference or its approved description starts the first description key)
+- [ ] An image anchoring frame 0 has the alignment sentence on its own line before the body keys; with no image anchoring there is no alignment line and the body starts with `integrated_multimodal_description:`
+- [ ] Shot markers are `[Shot 1]` without a timestamp, then `[Shot N] At MM:SS.mmm`; timestamps strictly increase, do not exceed the total duration, and add up to the prompt duration
+- [ ] Dialogue uses `(S1): <d>[language] ...</d>` with at most one line per shot, followed by an ending action and closed lips; silent shots explicitly write "no lines, lips closed throughout"
 - [ ] Negations appear only as prose at the end of the description; the rest of the body is positive state
-- [ ] Check the opening against the first beat shot by shot: actions already completed in the opening are not done again in the description; the character's position and facing (face, torso, vehicle front) stay consistent
-- [ ] Perform only the actions within this storyboard's scope: do not redo what the previous one finished, do not do the next one early
-- [ ] Check once which side the camera is on: a person facing away from the camera has no visible face, so do not write light and expressions on the face; people and animals present in the previous prompt must either be in frame or have their exit written clearly; one hand holds only one thing at a time
-- [ ] Timestamps increase shot by shot and add up to this prompt's duration; because this prompt's duration is an integer number of seconds, it falls within the single-request range
-- [ ] All lines are inside `<d>` and word-for-word identical to the script; at most one line per shot inside `<d>`; shots without dialogue state that the lips are closed
-- [ ] Every line has enough time window to be spoken: characters ÷ seconds of the time window ≤ 5; calculate it sentence by sentence and write it into the self-check; if it exceeds the limit, split the shot or lengthen it
-- [ ] `<Subject N>` and `<Picture N>` are numbered consecutively from 1, with definitions consistent with the body; references that do not yet have an image are written as "to be added: {visual role or object}" and are not treated as already bound
-- [ ] Every shot that shows a person together with a location or prop reference states shot size, the person's share of frame height, and a same-depth size comparison with a fixed object (shotDesign scale rules)
+- [ ] XML source uses semantic `@{...}` only and no hand-written `<Picture N>` / `<Video N>` / `<Audio N>` tags; compiled `<Subject N>` / `<Picture N>` numbering runs consecutively from 1 with definitions consistent with the body; references without an image are written as "to be added: {visual role or object}" and are not treated as already bound
+- [ ] Duration is an integer 4–15 seconds, the prompt is at most 7000 characters, and references are within current limits (9 images, 3 videos, 3 audio, 12 files total; audio is not the only reference); recheck the active model schema or Inspector UI when limits differ
+- [ ] Reference roles and mutually exclusive modes match the active model schema or Inspector UI; frame roles never mix with reference roles on one node

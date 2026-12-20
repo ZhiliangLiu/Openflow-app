@@ -5,7 +5,7 @@ The picture's subject is the text itself: no actors, no scenes. Type size, weigh
 ## Applies / does not apply
 
 - Applies: an official lyric video for a song; a chorus clip before release (15–30 seconds); vertical lyric cards; multi-ratio derivatives of the same song.
-- Does not apply: actor performance and narrative → `musicVideo.md`; lip sync needed → `musicVideo.md`; footage cut to the beat → `beatSyncedMontage.md`; brand title sequence → `titleSequence.md`.
+- Does not apply: actor performance and narrative → `references/sop/musicAndMotion/musicVideo.md`; lip sync needed → `references/sop/musicAndMotion/musicVideo.md`; footage cut to the beat → `references/sop/musicAndMotion/beatSyncedMontage.md`; brand title sequence → `references/sop/musicAndMotion/titleSequence.md`.
 - Filling the whole screen with a verse in one go is not design. Words lead; motion is punctuation.
 
 ## Must ask before starting
@@ -15,7 +15,7 @@ The picture's subject is the text itself: no actors, no scenes. Type size, weigh
 3. Bilingual subtitles or one language? — decides line rows and layout.
 4. Which few keywords should the chorus hit hardest? — decides emphasis levels.
 
-If the answer is unclear, use one 27-second vertical chorus clip in one language and lay out the whole song separately. If the creative direction cannot be drawn out, offer two versions to choose from. State that defaults can be overridden.
+Conservative defaults if unanswered: one 27-second vertical chorus clip in one language, laying out the whole song separately. State they can be overridden. If the creative direction cannot be drawn out, offer two versions to choose from.
 
 ## What makes it work
 
@@ -24,15 +24,16 @@ If the answer is unclear, use one 27-second vertical chorus clip in one language
 - Whole song: Intro title small and held → Verse line by line → Chorus keywords enlarged → Interlude negative space or one word → Chorus two stronger → Outro last row holds.
 - Hard constraints: lock the words and word-by-word timecodes against the waveform before designing because layout is built on exact word timing; keep one to two rows per screen so each line can be read in time; use only three emphasis levels (whisper, normal, chorus accent) so the chorus accent stays clear; every text entry leads the vocal slightly—appearing later than the voice is the main amateur tell.
 - Break a long line at punctuation or before conjunctions so it stays readable rather than shrinking it. If a fast song would flash single words faster than they can be read, switch to full-line karaoke with the current word highlighted.
-- Shared reference-sheet, lighting, prompt and sound rules follow [asset design](../../methods/assetDesign.md), [light and color](../../methods/lightingAndColor.md), [prompt writing](../../methods/promptWriting.md) and [sound](../../methods/sound.md).
+- Auto-transcription is often half a beat late; verify every word against the waveform and never use raw auto timecodes.
+- Use a bolder typeface over patterns because thin type over a busy pattern is unreadable. Bilingual subtitles get one row per language and split the screen when too wide rather than squeezing four rows into frame.
+- Lay out each ratio separately with its own safe area so edge text is not pressed against platform UI. The cover frame is the first frame of the picture so the thumbnail shows the lyric design.
+- Methods: [asset design](references/methods/assetDesign.md), [light and color](references/methods/lightingAndColor.md), [prompt writing](references/methods/promptWriting.md), [sound](references/methods/sound.md).
 
 ## AI-generation specifics and pitfalls
 
 - Text never goes to the model: song title, lyrics and corner tags are always laid in post because the model cannot keep words and timing exact. Generation only makes background texture (grain, paper fibre, light spots, insert shots), one element per clip, with loops made separately.
 - Keep the background description constant across sections so it does not drift; use one layer of texture rather than "a sense of picture" and one layer of light so highlights do not eat the text. If the background is busy, darken it and add a dark backing or drop shadow so the words stay readable.
-- Auto-transcription is often half a beat late; verify every word against the waveform and never use raw auto timecodes.
-- Use a bolder typeface over patterns because thin type over a busy pattern is unreadable. Bilingual subtitles get one row per language and split the screen when too wide rather than squeezing four rows into frame.
-- Lay out each ratio separately—vertical has its own safe area and is not a scaled or cropped horizontal—so edge text is not pressed against platform UI. The cover frame is the first frame of the picture so the thumbnail shows the lyric design.
+- Pitfalls: a busy background or a highlight eats the text → keep one layer of texture and one layer of light, darken the background, and add a dark backing or drop shadow; text generated by the model cannot hold words or timing → lay song title, lyrics, and corner tags in post.
 
 ## Assets and reference sheets
 
