@@ -194,7 +194,20 @@ fn resolve_falls_back_to_graphite() {
     assert_eq!(theme.palette, PaletteId::default());
     assert_eq!(theme.mode, ResolvedMode::Dark);
     let graphite = registry.palette(&PaletteId::default()).unwrap();
-    assert_eq!(theme.colors, graphite.dark);
+    let raw = &graphite.dark;
+    assert_eq!(theme.colors.surface.canvas, raw.surface.canvas);
+    assert_eq!(theme.colors.surface.raised, raw.surface.raised);
+    assert_eq!(theme.colors.surface.node, raw.surface.node);
+    assert_eq!(theme.colors.text, raw.text);
+    assert_eq!(theme.colors.accent, raw.accent);
+    assert_eq!(theme.colors.state, raw.state);
+    assert_eq!(theme.colors.status, raw.status);
+    assert_eq!(theme.colors.canvas, raw.canvas);
+    assert_eq!(theme.colors.effect, raw.effect);
+    assert_eq!(theme.colors.border.focus, raw.border.focus);
+    let mut explicit = preference.clone();
+    explicit.palette = PaletteId::default();
+    assert_eq!(theme, registry.resolve(&explicit, None));
 }
 
 #[test]

@@ -335,6 +335,7 @@ impl AppTheme {
         if let Some(override_color) = accent_override {
             apply_accent_override(&mut colors, override_color, mode);
         }
+        derive_surface_hierarchy(&mut colors, mode);
         AppTheme {
             style_theme: style,
             palette: palette.id.clone(),
@@ -353,19 +354,27 @@ impl AppTheme {
     }
 
     pub fn border_strong(&self) -> Hsla {
+        let weight = match self.mode {
+            ResolvedMode::Light => 0.65,
+            ResolvedMode::Dark => 0.615,
+        };
         mix_srgb(
             self.colors.border.default.into(),
             self.colors.text.muted.into(),
-            0.65,
+            weight,
         )
         .into()
     }
 
     pub fn border_control(&self) -> Hsla {
+        let weight = match self.mode {
+            ResolvedMode::Light => 0.25,
+            ResolvedMode::Dark => 0.234,
+        };
         let base = mix_srgb(
             self.colors.border.default.into(),
             self.colors.text.muted.into(),
-            0.25,
+            weight,
         )
         .into();
         raise_contrast(
@@ -650,6 +659,36 @@ impl AppTheme {
     }
 }
 
+fn derive_surface_hierarchy(colors: &mut ColorTokens, mode: ResolvedMode) {
+    let panel: Hsla = mix_srgb(
+        colors.surface.panel.into(),
+        colors.surface.canvas.into(),
+        0.60,
+    )
+    .into();
+    colors.surface.panel = panel;
+    colors.border.subtle = mix_srgb(colors.border.subtle.into(), panel.into(), 0.75).into();
+    match mode {
+        ResolvedMode::Light => {}
+        ResolvedMode::Dark => {
+            colors.surface.sunken = mix_srgb(
+                colors.surface.sunken.into(),
+                colors.surface.canvas.into(),
+                0.50,
+            )
+            .into();
+            colors.border.default =
+                mix_srgb(colors.border.default.into(), panel.into(), 0.75).into();
+        }
+    }
+    colors.border.focus = raise_contrast(
+        colors.border.focus,
+        &[colors.surface.panel, colors.surface.sunken],
+        3.0,
+        mode,
+    );
+}
+
 fn gradient(angle: f32, from: Hsla, to: Hsla) -> Background {
     linear_gradient(
         angle,
@@ -853,14 +892,65 @@ mod tests {
     }
 
     #[test]
-    fn resolve_copies_tokens_without_override() {
+    fn resolve_derives_hierarchy_while_preserving_palette_identity() {
         let palette = palette_by_id("graphite");
         let theme = AppTheme::resolve(StyleTheme::Precision, &palette, ResolvedMode::Dark, None);
-        assert_eq!(theme.colors, palette.dark);
+        let raw = &palette.dark;
+        assert_eq!(theme.colors.surface.canvas, raw.surface.canvas);
+        assert_eq!(theme.colors.surface.raised, raw.surface.raised);
+        assert_eq!(theme.colors.surface.node, raw.surface.node);
+        assert_eq!(theme.colors.text, raw.text);
+        assert_eq!(theme.colors.accent, raw.accent);
+        assert_eq!(theme.colors.state, raw.state);
+        assert_eq!(theme.colors.status, raw.status);
+        assert_eq!(theme.colors.canvas, raw.canvas);
+        assert_eq!(theme.colors.effect, raw.effect);
+        assert_eq!(theme.colors.border.focus, raw.border.focus);
+        assert_ne!(theme.colors.surface.panel, raw.surface.panel);
+        assert_ne!(theme.colors.surface.sunken, raw.surface.sunken);
+        assert_ne!(theme.colors.border.default, raw.border.default);
+        assert_ne!(theme.colors.border.subtle, raw.border.subtle);
         assert_eq!(theme.style, *StyleTokens::for_style(StyleTheme::Precision));
         assert_eq!(theme.style_theme, StyleTheme::Precision);
         assert_eq!(theme.palette, palette.id);
         assert_eq!(theme.mode, ResolvedMode::Dark);
+    }
+
+    #[test]
+    fn resolved_surface_hierarchy_recedes_chrome_and_keeps_raised_distinct() {
+        for palette in builtin_palettes() {
+            for mode in [ResolvedMode::Light, ResolvedMode::Dark] {
+                let theme = AppTheme::resolve(StyleTheme::Precision, &palette, mode, None);
+                let raw = match mode {
+                    ResolvedMode::Light => &palette.light,
+                    ResolvedMode::Dark => &palette.dark,
+                };
+                assert_eq!(theme.colors.surface.canvas, raw.surface.canvas);
+                assert_eq!(theme.colors.surface.raised, raw.surface.raised);
+                assert_eq!(theme.colors.surface.node, raw.surface.node);
+                assert_eq!(theme.colors.text, raw.text);
+                assert_eq!(theme.colors.accent, raw.accent);
+                assert_eq!(theme.colors.state, raw.state);
+                assert_eq!(theme.colors.status, raw.status);
+                assert_eq!(theme.colors.canvas, raw.canvas);
+                assert_eq!(theme.colors.effect, raw.effect);
+                assert_eq!(theme.colors.border.focus, raw.border.focus);
+                assert_ne!(theme.colors.surface.panel, raw.surface.panel);
+                assert_ne!(theme.colors.border.subtle, raw.border.subtle);
+                assert!(
+                    contrast_ratio(theme.colors.surface.canvas, theme.colors.surface.panel)
+                        < contrast_ratio(raw.surface.canvas, raw.surface.panel)
+                );
+                assert!(
+                    contrast_ratio(theme.colors.surface.raised, theme.colors.surface.panel)
+                        > contrast_ratio(raw.surface.raised, raw.surface.panel)
+                );
+                assert!(
+                    contrast_ratio(theme.colors.surface.sunken, theme.colors.surface.panel)
+                        < contrast_ratio(raw.surface.sunken, raw.surface.panel)
+                );
+            }
+        }
     }
 
     #[test]
