@@ -92,10 +92,11 @@ impl WelcomeAction {
 }
 
 fn welcome_actions(has_recent_project: bool) -> Vec<WelcomeAction> {
-    let mut actions = vec![WelcomeAction::New, WelcomeAction::Open];
+    let mut actions = vec![WelcomeAction::New];
     if has_recent_project {
         actions.push(WelcomeAction::Resume);
     }
+    actions.push(WelcomeAction::Open);
     actions
 }
 
@@ -432,6 +433,7 @@ impl WelcomeView {
                                 pick_and_open_project(&this.app_state, cx);
                             })),
                         WelcomeAction::Resume => welcome_action_button(action, cx)
+                            .icon(Icon::new(concept(Concept::History)))
                             .label(t!("projects.welcome.resume"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.continue_last_project(cx);
@@ -964,8 +966,8 @@ mod tests {
             welcome_actions(true),
             vec![
                 WelcomeAction::New,
-                WelcomeAction::Open,
-                WelcomeAction::Resume
+                WelcomeAction::Resume,
+                WelcomeAction::Open
             ]
         );
         assert_eq!(WelcomeAction::New.id(), "welcome-new");

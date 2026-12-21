@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui_kit::base::{TestSupportExt as _, TestTextExt as _, h_flex, v_flex};
+use gpui_kit::base::{
+    Scrollbar, ScrollbarMode, TestSupportExt as _, TestTextExt as _, h_flex, v_flex,
+};
 use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -934,6 +936,7 @@ pub fn show_new_project_dialog(
     let initial_draft = dialog.read(cx).draft(cx);
     let initial_prompt = dialog.read(cx).prompt.read(cx).value();
     let content = dialog.clone();
+    let body_scroll = dialog.read(cx).body_scroll.clone();
     window.open_app_dialog(cx, move |_, cx| {
         let (can_submit, label, is_dirty, reason) = {
             let dialog = content.read(cx);
@@ -951,6 +954,7 @@ pub fn show_new_project_dialog(
         AppDialog::new("new-project")
             .variant(DialogVariant::Form)
             .size(DialogSize::Medium)
+            .body_scroll(body_scroll.clone())
             .dirty(is_dirty)
             .title(t!("projects.new.title"))
             .actions(
@@ -1078,6 +1082,7 @@ pub struct NewProjectDialog {
     error: Option<app::AppError>,
     validation_error: Option<SharedString>,
     picker_failed: bool,
+    body_scroll: ScrollHandle,
     _input_subscriptions: Vec<Subscription>,
 }
 
@@ -1270,6 +1275,7 @@ impl NewProjectDialog {
             error: None,
             validation_error: None,
             picker_failed: false,
+            body_scroll: ScrollHandle::new(),
             _input_subscriptions: input_subscriptions,
         }
     }
@@ -1949,7 +1955,7 @@ impl Render for NewProjectDialog {
         let creative_field = Field::new(t!("projects.new.creative_defaults")).child(
             v_flex()
                 .w_full()
-                .gap(theme.style.space.panel_padding)
+                .gap(theme.style.space.field_gap)
                 .child(creative_row_one)
                 .child(creative_row_two),
         );
@@ -1994,14 +2000,20 @@ impl Render for NewProjectDialog {
                 .disabled(self.submitting)
                 .h(theme.style.size_metrics(Size::Medium).input_height * 2.),
         );
+        let basics = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.field_gap)
+            .child(name_field)
+            .child(description_field)
+            .child(folder_field);
         v_flex()
             .id("new-project-dialog")
+            .relative()
             .w_full()
             .min_w_0()
             .gap(theme.style.space.section_gap)
-            .child(name_field)
-            .child(description_field)
-            .child(folder_field)
+            .child(basics)
             .child(creative_field)
             .child(models_field)
             .child(prompt_field)
@@ -2031,6 +2043,11 @@ impl Render for NewProjectDialog {
                     .tone(StatusTone::Danger),
                 )
             })
+            .child(
+                Scrollbar::vertical(&self.body_scroll)
+                    .id("new-project-scrollbar")
+                    .mode(ScrollbarMode::Always),
+            )
     }
 }
 
@@ -2043,7 +2060,8 @@ mod tests {
     use gpui_kit::component::{Root, WindowExt as _};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, IntoElement, Render, Styled as _, TestAppContext, Window, div,
+        AppContext as _, Context, IntoElement, Render, ScrollDelta, Styled as _, TestAppContext,
+        Window, div, point, px, size,
     };
     use theme::{ThemePreference, ThemeRegistry};
 
@@ -2221,6 +2239,61 @@ mod tests {
                     .any(|text| text.contains("查看迁移报告（原文）"))
             );
         });
+    }
+
+    #[gpui_kit::test]
+    fn new_project_dialog_body_scrolls_to_lower_fields_at_minimum_window(cx: &mut TestAppContext) {
+        struct DialogHost;
+
+        impl Render for DialogHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full()
+            }
+        }
+
+        let runtime = runtime();
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        install_test_theme(cx);
+        let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        let handle = harness.handle();
+        let app_state = cx.update(|cx| cx.new(|cx| AppState::new(handle, cx)));
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        window.simulate_resize(size(px(960.), px(700.)));
+        window.update(|window, cx| {
+            show_new_project_dialog(None, app_state, window, cx);
+        });
+        window.run_until_parked();
+        let prompt_label = "初始指令（可选）";
+        let before = window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            texts(window)
+                .into_iter()
+                .find(|text| text.text() == prompt_label)
+                .expect("the prompt label is laid out")
+                .bounds()
+        });
+        window.update(|window, cx| {
+            window.scroll(
+                (gpui_kit::ElementId::from("new-project"), "body"),
+                ScrollDelta::Pixels(point(px(0.), px(-400.))),
+                cx,
+            );
+        });
+        window.run_until_parked();
+        let after = window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            texts(window)
+                .into_iter()
+                .find(|text| text.text() == prompt_label)
+                .expect("the prompt label stays laid out after scrolling")
+                .bounds()
+        });
+        assert!(
+            after.top() < before.top(),
+            "the overflowing new project dialog body scrolls to its lower fields"
+        );
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
     #[test]
