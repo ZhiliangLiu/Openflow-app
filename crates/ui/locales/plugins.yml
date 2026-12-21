@@ -164,6 +164,24 @@ plugins.permission.node_write:
 plugins.permission.storage:
   en: 'Store plugin data on this computer (up to 16 MiB)'
   zh-CN: '可在本机保存插件数据（最多 16 MiB）'
+plugins.permission.assistant_prompt:
+  en: 'Can add content to the assistant''s system prompt'
+  zh-CN: '可向助手的系统提示添加内容'
+plugins.permission.assistant_prompt_replace:
+  en: 'Can replace the assistant''s entire system prompt (you must approve it or turn it on in settings)'
+  zh-CN: '可替换助手的整个系统提示（需要你在确认或设置中开启）'
+plugins.permission.assistant_input:
+  en: 'Can read and modify the messages you send to the assistant'
+  zh-CN: '可读取并修改你发给助手的消息'
+plugins.permission.assistant_observe:
+  en: 'Can read the assistant''s replies and add context to the next turn'
+  zh-CN: '可读取助手的回复，并给下一轮添加上下文'
+plugins.permission.assistant_tools:
+  en: 'Can provide tools to the assistant'
+  zh-CN: '可为助手提供工具'
+plugins.permission.assistant_commands:
+  en: 'Can add slash commands'
+  zh-CN: '可添加斜杠命令'
 plugins.permission.browser_control:
   en: 'Control browser tabs on %{origin}'
   zh-CN: '控制 %{origin} 上的浏览器标签页'

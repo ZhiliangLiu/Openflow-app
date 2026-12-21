@@ -1,5 +1,6 @@
 mod contracts;
 mod interactive_v1_3;
+mod interactive_v1_4;
 mod manifest;
 mod media_provider_v1_1;
 mod media_provider_v1_2;

@@ -554,6 +554,9 @@ error.plugins.invalid_input:
 error.plugins.kv_limit_exceeded:
   en: 'The plugin''s local data exceeded its limit.'
   zh-CN: '插件本地数据超出上限。'
+error.plugins.read_only:
+  en: 'The plugin tried to modify a read-only resource.'
+  zh-CN: '插件尝试修改只读资源。'
 error.agent.session_not_found:
   en: 'The assistant session is no longer open. Start a new chat.'
   zh-CN: '助手会话已关闭。请开始新的对话。'

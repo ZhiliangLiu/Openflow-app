@@ -127,7 +127,12 @@ impl HttpLimits {
             | CallPurpose::NodeAction
             | CallPurpose::HostEvent
             | CallPurpose::ProviderBind
-            | CallPurpose::ProviderCancel => {
+            | CallPurpose::ProviderCancel
+            | CallPurpose::AssistantPrompt
+            | CallPurpose::AssistantBeforeTurn
+            | CallPurpose::AssistantAfterReply
+            | CallPurpose::AssistantTool
+            | CallPurpose::AssistantCommand => {
                 if mode == ResponseMode::Staged {
                     return Err(plugin_error(PluginErrorCode::CapabilityUnavailable));
                 }

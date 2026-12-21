@@ -474,6 +474,18 @@ struct RegistryPermissions {
     #[serde(default)]
     storage: bool,
     #[serde(default)]
+    assistant_prompt: bool,
+    #[serde(default)]
+    assistant_prompt_replace: bool,
+    #[serde(default)]
+    assistant_input: bool,
+    #[serde(default)]
+    assistant_observe: bool,
+    #[serde(default)]
+    assistant_tools: bool,
+    #[serde(default)]
+    assistant_commands: bool,
+    #[serde(default)]
     browser_control_origins: Vec<String>,
     #[serde(default)]
     browser_external_origins: Vec<String>,
@@ -496,6 +508,12 @@ impl RegistryPermissions {
             node_output: grants.node_output(),
             node_write: grants.node_write(),
             storage: grants.storage(),
+            assistant_prompt: grants.assistant_prompt(),
+            assistant_prompt_replace: grants.assistant_prompt_replace(),
+            assistant_input: grants.assistant_input(),
+            assistant_observe: grants.assistant_observe(),
+            assistant_tools: grants.assistant_tools(),
+            assistant_commands: grants.assistant_commands(),
             browser_control_origins: grants.browser_control_origins().iter().cloned().collect(),
             browser_external_origins: grants.browser_external_origins().iter().cloned().collect(),
             browser_signin_origins: grants.browser_signin_origins().iter().cloned().collect(),
@@ -513,6 +531,12 @@ impl RegistryPermissions {
             .with_node_output(self.node_output)
             .with_node_write(self.node_write)
             .with_storage(self.storage)
+            .with_assistant_prompt(self.assistant_prompt)
+            .with_assistant_prompt_replace(self.assistant_prompt_replace)
+            .with_assistant_input(self.assistant_input)
+            .with_assistant_observe(self.assistant_observe)
+            .with_assistant_tools(self.assistant_tools)
+            .with_assistant_commands(self.assistant_commands)
             .with_browser_control_origins(self.browser_control_origins.iter().cloned())
             .with_browser_external_origins(self.browser_external_origins.iter().cloned())
             .with_browser_signin_origins(self.browser_signin_origins.iter().cloned())
@@ -5811,19 +5835,37 @@ mod tests {
         let permissions = RegistryPermissions::from_grants(
             &plugins::PermissionGrants::default()
                 .with_node_write(true)
-                .with_storage(true),
+                .with_storage(true)
+                .with_assistant_prompt(true)
+                .with_assistant_prompt_replace(true)
+                .with_assistant_input(true)
+                .with_assistant_observe(true)
+                .with_assistant_tools(true)
+                .with_assistant_commands(true),
         );
         let written = serde_json::to_vec(&permissions).expect("serialize");
         let read: RegistryPermissions = serde_json::from_slice(&written).expect("deserialize");
         let grants = read.to_grants();
         assert!(grants.node_write());
         assert!(grants.storage());
+        assert!(grants.assistant_prompt());
+        assert!(grants.assistant_prompt_replace());
+        assert!(grants.assistant_input());
+        assert!(grants.assistant_observe());
+        assert!(grants.assistant_tools());
+        assert!(grants.assistant_commands());
 
         let legacy: RegistryPermissions =
             serde_json::from_slice(br#"{"node_read":true}"#).expect("legacy");
         let legacy_grants = legacy.to_grants();
         assert!(!legacy_grants.node_write());
         assert!(!legacy_grants.storage());
+        assert!(!legacy_grants.assistant_prompt());
+        assert!(!legacy_grants.assistant_prompt_replace());
+        assert!(!legacy_grants.assistant_input());
+        assert!(!legacy_grants.assistant_observe());
+        assert!(!legacy_grants.assistant_tools());
+        assert!(!legacy_grants.assistant_commands());
     }
 }
 

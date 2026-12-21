@@ -765,3 +765,427 @@ loopback = true
         PluginErrorCode::IncompatibleVersion
     );
 }
+
+fn assistant_manifest(permissions: &str, assistant: &str) -> String {
+    format!(
+        r#"schema_version = 1
+id = "example.assistant"
+name = "Example Assistant"
+version = "1.0.0"
+world = "interactive-plugin"
+wit_version = "1.4.0"
+
+[permissions]
+{permissions}
+
+[contributions]
+settings_page = true
+
+{assistant}
+"#
+    )
+}
+
+#[test]
+fn interactive_wit_1_4_accepts_assistant_contributions_and_defaults() {
+    let manifest = parse_manifest(&assistant_manifest(
+        r#"assistant_prompt = true
+assistant_prompt_replace = true
+assistant_input = true
+assistant_observe = true
+assistant_tools = true
+assistant_commands = true
+"#,
+        r#"[contributions.assistant]
+short_name = "promptkit"
+skills = true
+teams = true
+
+[contributions.assistant.sections]
+scopes = ["main", "child", "scheduled", "prompt-help"]
+on_failure = "block"
+timeout_secs = 15
+replace_all = true
+
+[contributions.assistant.before_turn]
+scopes = ["child", "scheduled"]
+on_failure = "block"
+timeout_secs = 1
+
+[contributions.assistant.after_assistant]
+scopes = ["child"]
+on_failure = "block"
+timeout_secs = 2
+
+[[contributions.assistant.tools]]
+name = "lookup_glossary"
+description_key = "tools.lookup.description"
+parameters_schema = "tools/lookup.schema.json"
+access = "read"
+scopes = ["main", "scheduled"]
+timeout_secs = 120
+
+[[contributions.assistant.tools]]
+name = "write_note"
+description_key = "tools.note.description"
+parameters_schema = "tools/note.schema.json"
+access = "write"
+
+[[contributions.assistant.commands]]
+name = "mode"
+label_key = "commands.mode.label"
+description_key = "commands.mode.description"
+"#,
+    ))
+    .expect("assistant manifest");
+    assert_eq!(manifest.wit_version().to_string(), "1.4.0");
+    assert!(manifest.permissions().assistant_prompt());
+    assert!(manifest.permissions().assistant_prompt_replace());
+    assert!(manifest.permissions().assistant_input());
+    assert!(manifest.permissions().assistant_observe());
+    assert!(manifest.permissions().assistant_tools());
+    assert!(manifest.permissions().assistant_commands());
+    let assistant = manifest.contributions().assistant();
+    assert_eq!(assistant.short_name(), Some("promptkit"));
+    assert!(assistant.skills());
+    assert!(assistant.teams());
+    let sections = assistant.sections().expect("sections");
+    assert_eq!(
+        sections.scopes(),
+        &BTreeSet::from([
+            plugins::RunScope::Main,
+            plugins::RunScope::Child,
+            plugins::RunScope::Scheduled,
+            plugins::RunScope::PromptHelp,
+        ])
+    );
+    assert_eq!(sections.on_failure(), plugins::AssistantFailurePolicy::Block);
+    assert_eq!(sections.timeout_secs(), 15);
+    assert!(sections.replace_all());
+    let before_turn = assistant.before_turn().expect("before turn");
+    assert_eq!(
+        before_turn.scopes(),
+        &BTreeSet::from([plugins::RunScope::Child, plugins::RunScope::Scheduled])
+    );
+    assert_eq!(before_turn.timeout_secs(), 1);
+    let after_assistant = assistant.after_assistant().expect("after assistant");
+    assert_eq!(
+        after_assistant.scopes(),
+        &BTreeSet::from([plugins::RunScope::Child])
+    );
+    assert_eq!(
+        after_assistant.on_failure(),
+        plugins::AssistantFailurePolicy::Skip
+    );
+    assert_eq!(after_assistant.timeout_secs(), 2);
+    let tools = assistant.tools();
+    assert_eq!(tools.len(), 2);
+    assert_eq!(tools[0].name(), "lookup_glossary");
+    assert_eq!(tools[0].description_key(), "tools.lookup.description");
+    assert_eq!(tools[0].parameters_schema(), "tools/lookup.schema.json");
+    assert_eq!(tools[0].access(), plugins::AssistantToolAccess::Read);
+    assert_eq!(tools[0].timeout_secs(), 120);
+    assert_eq!(
+        tools[1].scopes(),
+        &BTreeSet::from([plugins::RunScope::Main])
+    );
+    assert_eq!(tools[1].access(), plugins::AssistantToolAccess::Write);
+    assert_eq!(tools[1].timeout_secs(), 60);
+    let commands = assistant.commands();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].name(), "mode");
+    assert_eq!(commands[0].label_key(), "commands.mode.label");
+    assert_eq!(commands[0].description_key(), "commands.mode.description");
+
+    let defaults = parse_manifest(&assistant_manifest(
+        "assistant_prompt = true\n",
+        "[contributions.assistant.sections]\nreplace_all = false\n",
+    ))
+    .expect("section defaults");
+    let assistant = defaults.contributions().assistant();
+    assert_eq!(assistant.short_name(), None);
+    assert!(!assistant.skills());
+    assert!(!assistant.teams());
+    assert!(assistant.before_turn().is_none());
+    assert!(assistant.after_assistant().is_none());
+    let sections = assistant.sections().expect("sections");
+    assert_eq!(
+        sections.scopes(),
+        &BTreeSet::from([plugins::RunScope::Main])
+    );
+    assert_eq!(
+        sections.on_failure(),
+        plugins::AssistantFailurePolicy::Skip
+    );
+    assert_eq!(sections.timeout_secs(), 5);
+    assert!(!sections.replace_all());
+}
+
+#[test]
+fn assistant_manifest_rejects_lower_versions_and_missing_permissions() {
+    for version in ["1.0.0", "1.2.0", "1.3.0"] {
+        let legacy = assistant_manifest(
+            "assistant_prompt = true\n",
+            "[contributions.assistant.sections]\n",
+        )
+        .replace("wit_version = \"1.4.0\"", &format!("wit_version = \"{version}\""));
+        assert_invalid(parse_manifest(&legacy));
+    }
+    for permission in [
+        "assistant_prompt",
+        "assistant_prompt_replace",
+        "assistant_input",
+        "assistant_observe",
+        "assistant_tools",
+        "assistant_commands",
+    ] {
+        let legacy = assistant_manifest(&format!("{permission} = true\n"), "")
+            .replace("wit_version = \"1.4.0\"", "wit_version = \"1.3.0\"");
+        assert_invalid(parse_manifest(&legacy));
+        let browser = assistant_manifest(&format!("{permission} = true\n"), "")
+            .replace("world = \"interactive-plugin\"", "world = \"browser-plugin\"")
+            .replace("wit_version = \"1.4.0\"", "wit_version = \"1.0.0\"");
+        assert_invalid(parse_manifest(&browser));
+        let media = assistant_manifest(&format!("{permission} = true\n"), "")
+            .replace(
+                "world = \"interactive-plugin\"",
+                "world = \"media-provider-plugin\"",
+            )
+            .replace("wit_version = \"1.4.0\"", "wit_version = \"1.2.0\"");
+        assert_invalid(parse_manifest(&media));
+    }
+    assert_invalid(parse_manifest(&assistant_manifest(
+        "",
+        "[contributions.assistant.sections]\n",
+    )));
+    assert_invalid(parse_manifest(&assistant_manifest(
+        "assistant_prompt = true\n",
+        "[contributions.assistant.sections]\nreplace_all = true\n",
+    )));
+    assert_invalid(parse_manifest(&assistant_manifest(
+        "assistant_prompt = true\n",
+        "[contributions.assistant.before_turn]\n",
+    )));
+    assert_invalid(parse_manifest(&assistant_manifest(
+        "assistant_input = true\n",
+        "[contributions.assistant.after_assistant]\n",
+    )));
+    assert_invalid(parse_manifest(&assistant_manifest(
+        "assistant_prompt = true\n",
+        r#"[[contributions.assistant.tools]]
+name = "lookup"
+description_key = "tools.lookup"
+parameters_schema = "tools/lookup.json"
+access = "read"
+"#,
+    )));
+    assert_invalid(parse_manifest(&assistant_manifest(
+        "assistant_prompt = true\n",
+        r#"[contributions.assistant]
+short_name = "helper"
+
+[[contributions.assistant.commands]]
+name = "mode"
+label_key = "commands.mode.label"
+description_key = "commands.mode.description"
+"#,
+    )));
+}
+
+#[test]
+fn assistant_manifest_rejects_bad_names_ranges_and_scopes() {
+    let long_short_name = "a".repeat(17);
+    for short_name in ["", "Helper", "with_underscore", long_short_name.as_str()] {
+        let manifest = assistant_manifest(
+            "assistant_prompt = true\nassistant_commands = true\n",
+            &format!(
+                r#"[contributions.assistant]
+short_name = "{short_name}"
+
+[[contributions.assistant.commands]]
+name = "mode"
+label_key = "commands.mode.label"
+description_key = "commands.mode.description"
+"#
+            ),
+        );
+        assert_invalid(parse_manifest(&manifest));
+    }
+    let manifest = assistant_manifest(
+        "assistant_prompt = true\nassistant_commands = true\n",
+        r#"[contributions.assistant]
+short_name = "abcdefghijklmnop"
+
+[[contributions.assistant.commands]]
+name = "mode"
+label_key = "commands.mode.label"
+description_key = "commands.mode.description"
+"#,
+    );
+    parse_manifest(&manifest).expect("sixteen character short name");
+
+    let long_tool_name = "a".repeat(41);
+    for name in ["", "Lookup", "lookup-tool", long_tool_name.as_str()] {
+        let manifest = assistant_manifest(
+            "assistant_tools = true\n",
+            &format!(
+                r#"[[contributions.assistant.tools]]
+name = "{name}"
+description_key = "tools.lookup"
+parameters_schema = "tools/lookup.json"
+access = "read"
+"#
+            ),
+        );
+        assert_invalid(parse_manifest(&manifest));
+    }
+    let duplicate_tools = assistant_manifest(
+        "assistant_tools = true\n",
+        r#"[[contributions.assistant.tools]]
+name = "lookup"
+description_key = "tools.lookup"
+parameters_schema = "tools/a.json"
+access = "read"
+
+[[contributions.assistant.tools]]
+name = "lookup"
+description_key = "tools.lookup"
+parameters_schema = "tools/b.json"
+access = "write"
+"#,
+    );
+    assert_invalid(parse_manifest(&duplicate_tools));
+    let bad_schema = assistant_manifest(
+        "assistant_tools = true\n",
+        r#"[[contributions.assistant.tools]]
+name = "lookup"
+description_key = "tools.lookup"
+parameters_schema = "lookup.json"
+access = "read"
+"#,
+    );
+    assert_invalid(parse_manifest(&bad_schema));
+    let bad_access = assistant_manifest(
+        "assistant_tools = true\n",
+        r#"[[contributions.assistant.tools]]
+name = "lookup"
+description_key = "tools.lookup"
+parameters_schema = "tools/lookup.json"
+access = "admin"
+"#,
+    );
+    assert_invalid(parse_manifest(&bad_access));
+    let missing_short_name = assistant_manifest(
+        "assistant_commands = true\n",
+        r#"[[contributions.assistant.commands]]
+name = "mode"
+label_key = "commands.mode.label"
+description_key = "commands.mode.description"
+"#,
+    );
+    assert_invalid(parse_manifest(&missing_short_name));
+    let long_command_name = "a".repeat(33);
+    for name in ["", "Run_Mode", "Run", long_command_name.as_str()] {
+        let manifest = assistant_manifest(
+            "assistant_commands = true\n",
+            &format!(
+                r#"[contributions.assistant]
+short_name = "helper"
+
+[[contributions.assistant.commands]]
+name = "{name}"
+label_key = "commands.mode.label"
+description_key = "commands.mode.description"
+"#
+            ),
+        );
+        assert_invalid(parse_manifest(&manifest));
+    }
+    let duplicate_commands = assistant_manifest(
+        "assistant_commands = true\n",
+        r#"[contributions.assistant]
+short_name = "helper"
+
+[[contributions.assistant.commands]]
+name = "mode"
+label_key = "commands.mode.label"
+description_key = "commands.mode.description"
+
+[[contributions.assistant.commands]]
+name = "mode"
+label_key = "commands.other.label"
+description_key = "commands.other.description"
+"#,
+    );
+    assert_invalid(parse_manifest(&duplicate_commands));
+
+    for timeout in [0, 16] {
+        assert_invalid(parse_manifest(&assistant_manifest(
+            "assistant_prompt = true\n",
+            &format!("[contributions.assistant.sections]\ntimeout_secs = {timeout}\n"),
+        )));
+        assert_invalid(parse_manifest(&assistant_manifest(
+            "assistant_input = true\n",
+            &format!("[contributions.assistant.before_turn]\ntimeout_secs = {timeout}\n"),
+        )));
+        assert_invalid(parse_manifest(&assistant_manifest(
+            "assistant_observe = true\n",
+            &format!("[contributions.assistant.after_assistant]\ntimeout_secs = {timeout}\n"),
+        )));
+    }
+    for timeout in [9, 121] {
+        assert_invalid(parse_manifest(&assistant_manifest(
+            "assistant_tools = true\n",
+            &format!(
+                r#"[[contributions.assistant.tools]]
+name = "lookup"
+description_key = "tools.lookup"
+parameters_schema = "tools/lookup.json"
+access = "read"
+timeout_secs = {timeout}
+"#
+            ),
+        )));
+    }
+    for section in [
+        "[contributions.assistant.sections]\non_failure = \"ignore\"\n",
+        "[contributions.assistant.before_turn]\non_failure = \"ignore\"\n",
+        "[contributions.assistant.after_assistant]\non_failure = \"ignore\"\n",
+    ] {
+        assert_invalid(parse_manifest(&assistant_manifest(
+            "assistant_prompt = true\nassistant_input = true\nassistant_observe = true\n",
+            section,
+        )));
+    }
+    for scopes in ["[]", "[\"global\"]", "[\"main\", \"main\"]"] {
+        assert_invalid(parse_manifest(&assistant_manifest(
+            "assistant_prompt = true\n",
+            &format!("[contributions.assistant.sections]\nscopes = {scopes}\n"),
+        )));
+    }
+    for section in [
+        "[contributions.assistant.before_turn]\n",
+        "[contributions.assistant.after_assistant]\n",
+    ] {
+        let permissions = if section.contains("before_turn") {
+            "assistant_input = true\n"
+        } else {
+            "assistant_observe = true\n"
+        };
+        assert_invalid(parse_manifest(&assistant_manifest(
+            permissions,
+            &format!("{section}scopes = [\"prompt-help\"]\n"),
+        )));
+    }
+    let tool_prompt_help = assistant_manifest(
+        "assistant_tools = true\n",
+        r#"[[contributions.assistant.tools]]
+name = "lookup"
+description_key = "tools.lookup"
+parameters_schema = "tools/lookup.json"
+access = "read"
+scopes = ["prompt-help"]
+"#,
+    );
+    assert_invalid(parse_manifest(&tool_prompt_help));
+}
