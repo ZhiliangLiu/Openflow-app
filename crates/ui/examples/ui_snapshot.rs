@@ -13,16 +13,18 @@ use app::{
     AppError, AppHandle, AssetType, CreativeDefaults, FileRevision, MediaProviderChange,
     MediaTrashCandidate, MediaTrashRequest, ModelConfig, NewSemanticProject, ProjectLocation,
     Protocol, ProviderConfig, ProviderDescriptor, ProviderModel, ProviderModelType, Settings,
-    SettingsPatch, TextProviderChange, TrashReason, WorkspacePath,
+    SettingsPatch, TextProviderChange, TrashReason, Viewport, WorkspacePath,
 };
 use gpui_kit::component::Root;
 use gpui_kit::component::WindowExt;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, ElementId, Entity, HeadlessAppContext, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, ScrollDelta,
-    SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, point, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, ElementId, Entity, HeadlessAppContext, Keystroke,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput,
+    ScrollDelta, ScrollEvent, ScrollSource, SharedString, TitlebarOptions, TouchPhase, Window,
+    WindowBounds, WindowOptions, point, px, size,
 };
+use node_graph::Viewport as CanvasViewport;
 use serde_json::{Value, json};
 use theme::{AppTheme, AppearanceMode, PaletteId, ResolvedMode, StyleTheme};
 use ui::assets::{AppAssets, window_icon};
@@ -2755,6 +2757,15 @@ fn snapshot_rect(bounds: Bounds<Pixels>) -> (f32, f32, f32, f32) {
     )
 }
 
+fn snapshot_rect_valid(rect: (f32, f32, f32, f32)) -> bool {
+    rect.0.is_finite()
+        && rect.1.is_finite()
+        && rect.2.is_finite()
+        && rect.3.is_finite()
+        && rect.2 > 0.0
+        && rect.3 > 0.0
+}
+
 fn snapshot_canvas_card_ids(shell: &Entity<AppShell>, cx: &App) -> Vec<String> {
     let Some(workspace) = shell.read(cx).workspace().cloned() else {
         return Vec::new();
@@ -2783,18 +2794,26 @@ fn snapshot_canvas_card_rects(
     let mut rects = Vec::with_capacity(ids.len());
     for id in ids {
         let rect = snapshot_rect(window.try_find(id)?.bounds());
-        if !(rect.0.is_finite()
-            && rect.1.is_finite()
-            && rect.2.is_finite()
-            && rect.3.is_finite())
-            || rect.2 <= 0.0
-            || rect.3 <= 0.0
-        {
+        if !snapshot_rect_valid(rect) {
             return None;
         }
         rects.push(rect);
     }
     Some(rects)
+}
+
+fn snapshot_canvas_layout_ready(window: &Window) -> bool {
+    [
+        "semantic-canvas-surface",
+        "semantic-canvas-toolbar",
+        "semantic-canvas-zoom",
+    ]
+    .into_iter()
+    .all(|id| {
+        window
+            .try_find(id)
+            .is_some_and(|snapshot| snapshot.visible())
+    })
 }
 
 fn wait_for_snapshot_canvas_cards(
@@ -2833,12 +2852,84 @@ fn wait_for_snapshot_canvas_cards(
     Ok(false)
 }
 
+const SNAPSHOT_CANVAS_PATH: &str = "canvases/main/canvas.json";
+
+#[derive(Clone, Copy)]
+struct SnapshotCanvasViewportState {
+    panel: CanvasViewport,
+    saved: Option<Viewport>,
+}
+
+fn snapshot_saved_canvas_viewport(shell: &Entity<AppShell>, cx: &App) -> Option<Viewport> {
+    let workspace = shell.read(cx).workspace().cloned()?;
+    workspace
+        .read(cx)
+        .canvas_viewport(SNAPSHOT_CANVAS_PATH, cx)
+}
+
+fn restore_snapshot_canvas_viewport(
+    shell: &Entity<AppShell>,
+    state: SnapshotCanvasViewportState,
+    handle: &AppHandle,
+    runtime: &tokio::runtime::Runtime,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    let fitted = cx.update(|cx| -> Result<Viewport, String> {
+        let workspace = shell
+            .read(cx)
+            .workspace()
+            .cloned()
+            .ok_or_else(|| {
+                "workspace is unavailable while restoring the snapshot canvas viewport".to_owned()
+            })?;
+        let panel = workspace
+            .read(cx)
+            .semantic_canvas_panel()
+            .cloned()
+            .ok_or_else(|| {
+                "semantic canvas panel is unavailable while restoring the snapshot canvas viewport"
+                    .to_owned()
+            })?;
+        let fitted = panel.read(cx).viewport();
+        let fitted = Viewport::new(
+            f64::from(fitted.offset.x),
+            f64::from(fitted.offset.y),
+            f64::from(fitted.zoom),
+        )
+        .map_err(|_| "fitted snapshot canvas viewport is invalid".to_owned())?;
+        panel.update(cx, |panel, cx| panel.set_viewport(state.panel, cx));
+        Ok(fitted)
+    })?;
+    let original_saved = state.saved.unwrap_or(Viewport::DEFAULT);
+    if fitted != original_saved {
+        let mut saved = false;
+        for _ in 0..300 {
+            if snapshot_saved_canvas_viewport(shell, cx).as_ref() == Some(&fitted) {
+                saved = true;
+                break;
+            }
+            settle(cx, Duration::from_millis(10));
+        }
+        if !saved {
+            return Err("fitted snapshot canvas viewport was not persisted".to_owned());
+        }
+    }
+    runtime
+        .block_on(handle.update_local_project_state(move |state| {
+            state.set_viewport(SNAPSHOT_CANVAS_PATH, original_saved);
+            Ok::<(), AppError>(())
+        }))
+        .map_err(|error| format!("failed to restore the snapshot canvas viewport: {error:?}"))?;
+    Ok(())
+}
+
 fn fit_snapshot_canvas(
     window_handle: AnyWindowHandle,
     shell: &Entity<AppShell>,
     cx: &mut HeadlessAppContext,
-) -> Result<(), String> {
+) -> Result<SnapshotCanvasViewportState, String> {
     let mut fitted = false;
+    let mut original = None;
     for _ in 0..300 {
         let ready = cx
             .update_window(window_handle, |_, window, cx| {
@@ -2850,12 +2941,17 @@ fn fit_snapshot_canvas(
                 let Some(panel) = workspace.read(cx).semantic_canvas_panel().cloned() else {
                     return false;
                 };
-                let ids = snapshot_canvas_card_ids(shell, cx);
-                if ids.is_empty()
-                    || !ids.iter().any(|id| window.try_find(id.clone()).is_some())
+                if panel.read(cx).projection().cards().is_empty()
+                    || !snapshot_canvas_layout_ready(window)
                 {
                     return false;
                 }
+                original = Some(SnapshotCanvasViewportState {
+                    panel: panel.read(cx).viewport(),
+                    saved: workspace
+                        .read(cx)
+                        .canvas_viewport(SNAPSHOT_CANVAS_PATH, cx),
+                });
                 panel.read(cx).fit_to_view(window);
                 true
             })
@@ -2866,11 +2962,14 @@ fn fit_snapshot_canvas(
             fitted = true;
             break;
         }
-        cx.run_until_parked();
+        settle(cx, Duration::from_millis(10));
     }
     if !fitted {
         return Err("semantic canvas panel never became ready for fitting".to_owned());
     }
+    let Some(original) = original else {
+        return Err("semantic canvas viewport was unavailable for fitting".to_owned());
+    };
     if !wait_for_snapshot_canvas_cards(window_handle, shell, cx)? {
         return Err("semantic canvas cards did not settle after fitting".to_owned());
     }
@@ -2887,33 +2986,61 @@ fn fit_snapshot_canvas(
     if !wait_for_snapshot_canvas_cards(window_handle, shell, cx)? {
         return Err("semantic canvas cards did not settle after refitting".to_owned());
     }
-    Ok(())
+    Ok(original)
 }
 
-const SNAPSHOT_SCRATCH_CONTROLS: [&str; 5] = [
-    "scratch-generation-provider",
-    "scratch-generation-model",
-    "semantic-scratch-generation-params-freeform",
-    "scratch-generation-continue",
-    "scratch-generation-regenerate",
-];
+fn snapshot_scratch_control_ids(window: &Window) -> Option<Vec<&'static str>> {
+    let params = [
+        "semantic-scratch-generation-params-freeform",
+        "semantic-scratch-generation-params-advanced",
+    ]
+    .into_iter()
+    .find(|id| window.try_find(*id).is_some())?;
+    Some(vec![
+        "scratch-generation-provider",
+        "scratch-generation-model",
+        params,
+        "scratch-generation-continue",
+        "scratch-generation-regenerate",
+    ])
+}
 
 fn snapshot_scratch_control_rects(window: &Window) -> Option<Vec<(f32, f32, f32, f32)>> {
-    let mut rects = Vec::with_capacity(SNAPSHOT_SCRATCH_CONTROLS.len());
-    for id in SNAPSHOT_SCRATCH_CONTROLS {
-        rects.push(snapshot_rect(window.try_find(id)?.bounds()));
+    let controls = snapshot_scratch_control_ids(window)?;
+    let mut rects = Vec::with_capacity(controls.len());
+    for id in controls {
+        let rect = snapshot_rect(window.try_find(id)?.bounds());
+        if !snapshot_rect_valid(rect) {
+            return None;
+        }
+        rects.push(rect);
     }
     Some(rects)
 }
 
 fn snapshot_scratch_controls_visible(window: &Window) -> bool {
-    let Some(scroll) = window.try_find("semantic-inspector-scroll") else {
+    let Some(scroll) = window
+        .try_find("semantic-inspector-scroll")
+        .filter(|element| element.visible())
+    else {
         return false;
     };
+    let Some(controls) = snapshot_scratch_control_ids(window) else {
+        return false;
+    };
+    if !controls
+        .iter()
+        .all(|id| window.try_find(*id).is_some_and(|element| element.visible()))
+    {
+        return false;
+    }
     let Some(controls) = snapshot_scratch_control_rects(window) else {
         return false;
     };
     let scroll = snapshot_rect(scroll.bounds());
+    if !snapshot_rect_valid(scroll) {
+        return false;
+    }
     let scroll_left = scroll.0;
     let scroll_top = scroll.1;
     let scroll_right = scroll.0 + scroll.2;
@@ -2964,6 +3091,19 @@ fn scroll_snapshot_scratch_into_view(
                     return false;
                 };
                 let scroll = snapshot_rect(scroll.bounds());
+                if !snapshot_rect_valid(scroll) {
+                    return false;
+                }
+                let viewport = window.viewport_size();
+                let center_x = scroll.0 + scroll.2 * 0.5;
+                let center_y = scroll.1 + scroll.3 * 0.5;
+                if center_x < 0.0
+                    || center_y < 0.0
+                    || center_x >= f32::from(viewport.width)
+                    || center_y >= f32::from(viewport.height)
+                {
+                    return false;
+                }
                 let controls_top = controls
                     .iter()
                     .map(|control| control.1)
@@ -3003,6 +3143,60 @@ fn scroll_snapshot_scratch_into_view(
         );
     }
     Ok(())
+}
+
+fn reset_snapshot_inspector_scroll(
+    window_handle: AnyWindowHandle,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    for _ in 0..300 {
+        let done = cx
+            .update_window(window_handle, |_, window, cx| {
+                window.simulate_next_frame(cx);
+                window.render_frame(cx);
+                let Some(scroll) = window
+                    .try_find("semantic-inspector-scroll")
+                    .filter(|element| element.visible())
+                else {
+                    return false;
+                };
+                let scroll = snapshot_rect(scroll.bounds());
+                if !snapshot_rect_valid(scroll) {
+                    return false;
+                }
+                let position = point(px(scroll.0 + 4.0), px(scroll.1 + 4.0));
+                let viewport = window.viewport_size();
+                if position.x < px(0.0)
+                    || position.y < px(0.0)
+                    || position.x >= viewport.width
+                    || position.y >= viewport.height
+                {
+                    return false;
+                }
+                window.dispatch_event(
+                    PlatformInput::Scroll(ScrollEvent {
+                        position,
+                        delta: ScrollDelta::Pixels(point(px(0.0), px(100_000.0))),
+                        modifiers: Modifiers::default(),
+                        touch_phase: TouchPhase::Moved,
+                        source: ScrollSource::Pointer,
+                    }),
+                    cx,
+                );
+                window.render_frame(cx);
+                true
+            })
+            .map_err(|error| {
+                format!(
+                    "window unavailable while resetting the snapshot inspector scroll: {error}"
+                )
+            })?;
+        if done {
+            return Ok(());
+        }
+        cx.run_until_parked();
+    }
+    Err("semantic inspector scroll region never became ready for reset".to_owned())
 }
 
 fn resync_snapshot_state(shell: &Entity<AppShell>, cx: &mut HeadlessAppContext) {
@@ -3201,6 +3395,7 @@ fn capture_route_inner(
     let output_path = snapshot_output_path(&options.output_directory, options.locale, mode, slug);
     reset_overlays(window_handle, cx)?;
     let semantic = is_semantic_fixture(spec.fixture);
+    let mut fitted_canvas_viewport = None;
     if spec.fixture == FixtureState::DeveloperUnlocked {
         cx.update(|cx| {
             preferences.update(cx, |preferences, cx| {
@@ -3438,9 +3633,10 @@ fn capture_route_inner(
             }
         }
         if snapshot_fixture_fits_canvas(spec.fixture) {
-            fit_snapshot_canvas(window_handle, shell, cx)?;
+            fitted_canvas_viewport = Some(fit_snapshot_canvas(window_handle, shell, cx)?);
         }
         if spec.fixture == FixtureState::SemanticInspectorGeneration {
+            reset_snapshot_inspector_scroll(window_handle, cx)?;
             scroll_snapshot_scratch_into_view(window_handle, cx)?;
         }
         settle(cx, ROUTE_SETTLE_DELAY);
@@ -3592,6 +3788,20 @@ fn capture_route_inner(
                 preferences.set_developer_unlocked(false, cx);
             });
         });
+    }
+    if spec.fixture == FixtureState::SemanticInspectorGeneration && result.is_ok() {
+        reset_snapshot_inspector_scroll(window_handle, cx)?;
+    }
+    if let Some(viewport) = fitted_canvas_viewport
+        && result.is_ok()
+    {
+        restore_snapshot_canvas_viewport(
+            shell,
+            viewport,
+            environment.projects.handle,
+            environment.projects.runtime,
+            cx,
+        )?;
     }
     result
 }
