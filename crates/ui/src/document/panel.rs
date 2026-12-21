@@ -803,6 +803,27 @@ impl DocumentPanel {
         self.open_reference_details(&editor, source.to_owned(), window, cx);
     }
 
+    pub fn snapshot_focus_reference_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.mode != DocumentViewMode::RichText {
+            return false;
+        }
+        let Some(editor) = self.editor.clone() else {
+            return false;
+        };
+        editor.update(cx, |editor, cx| editor.focus(window, cx));
+        true
+    }
+
+    pub fn snapshot_reference_completion_ready(&self) -> bool {
+        self.mode == DocumentViewMode::RichText
+            && self.mention.is_active()
+            && self.mention.selected().is_some()
+    }
+
     fn open_reference_details(
         &mut self,
         editor: &Entity<RichTextEditor>,
@@ -2716,6 +2737,133 @@ mod tests {
                 assert!(panel.editor_text(cx).contains("@{hero}"));
                 assert!(panel.is_dirty());
             });
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn snapshot_focus_opens_the_reference_picker_with_seeded_rows(cx: &mut TestAppContext) {
+        use gpui_kit::AppContext as _;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        crate::state::runtime::install(runtime.handle().clone());
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    app::NewSemanticProject::new(directory.path().to_path_buf(), "Picker")
+                        .with_creative_defaults(app::CreativeDefaults::default()),
+                ),
+            )
+            .expect("project");
+        let entity = app::WorkspacePath::parse("entities/linxiao.xml").expect("entity path");
+        let linxiao = r#"<entity id="linxiao" kind="character" name="林霄">
+  <summary>主角，左眉尾有一道浅疤</summary>
+  <variant id="default" name="少年"><desc>黑发微乱。</desc></variant>
+</entity>
+"#;
+        runtime
+            .block_on(handle.write_project_file(&entity, linxiao, None))
+            .expect("linxiao");
+        let path = app::WorkspacePath::parse("docs/script.md").expect("document path");
+        runtime
+            .block_on(handle.write_project_file(&path, "Hello\n", None))
+            .expect("document");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot");
+        let state = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+            cx.new(|cx| super::AppState::new(handle.clone(), cx))
+        });
+        let (panel, window) = cx.add_window_view(|window, cx| {
+            let prefs = cx.new(|cx| super::UiPreferences::new(handle.clone(), None, cx));
+            super::DocumentPanel::open(path, state.clone(), prefs, window, cx)
+        });
+        let mut focused = false;
+        for _ in 0..200 {
+            window.run_until_parked();
+            if window.update(|window, cx| {
+                panel.update(cx, |panel, cx| {
+                    panel.snapshot_focus_reference_editor(window, cx)
+                })
+            }) {
+                focused = true;
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            });
+        }
+        assert!(focused, "snapshot editor focus hook never became ready");
+        window.update(|window, cx| {
+            window.activate_window();
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            !window.update(|_, cx| panel.read(cx).snapshot_reference_completion_ready()),
+            "picker must not be ready before the mention input"
+        );
+        window.simulate_input("@");
+        let mut ready = false;
+        for _ in 0..200 {
+            window.update(|window, cx| {
+                window.draw(cx).clear(cx);
+            });
+            window.run_until_parked();
+            let state_ready =
+                window.update(|_, cx| panel.read(cx).snapshot_reference_completion_ready());
+            let rendered_ready = window.update(|window, _| {
+                [
+                    "doc-mention-overlay",
+                    "doc-mention-picker",
+                    "doc-mention-picker-count",
+                    "doc-mention-picker-linxiao",
+                    "doc-mention-picker-preview-name",
+                    "doc-mention-picker-preview-address",
+                    "doc-mention-picker-preview-text",
+                    "doc-mention-picker-hint",
+                ]
+                .into_iter()
+                .all(|id| window.try_find(id).is_some())
+            });
+            if state_ready && rendered_ready {
+                ready = true;
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            });
+        }
+        assert!(
+            ready,
+            "reference picker did not render its seeded candidate and metadata"
+        );
+        window.update(|_, cx| {
+            let panel = panel.read(cx);
+            let selected = panel.mention.selected().expect("selected candidate");
+            assert!(
+                panel
+                    .mention
+                    .candidates()
+                    .iter()
+                    .any(|candidate| candidate.address() == "linxiao")
+            );
+            assert_eq!(selected.address(), "linxiao");
+            assert_eq!(selected.label(), "林霄");
+            assert_eq!(selected.preview(), "主角，左眉尾有一道浅疤");
         });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }

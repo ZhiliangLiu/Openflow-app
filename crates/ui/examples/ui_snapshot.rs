@@ -2350,11 +2350,78 @@ fn snapshot_control_modifiers() -> Modifiers {
 
 fn open_reference_completion(
     window_handle: AnyWindowHandle,
+    shell: &Entity<AppShell>,
     cx: &mut HeadlessAppContext,
 ) -> Result<(), String> {
-    dispatch_pointer_click(window_handle, (560.0, 160.0), MouseButton::Left, 1, cx)?;
+    let mut editor_focused = false;
+    for _ in 0..300 {
+        let focused = cx
+            .update_window(window_handle, |_, window, cx| {
+                let Some(workspace) = shell.read(cx).workspace().cloned() else {
+                    return false;
+                };
+                let Some(document) = workspace.read(cx).document_panel().cloned() else {
+                    return false;
+                };
+                document.update(cx, |document, cx| {
+                    document.snapshot_focus_reference_editor(window, cx)
+                })
+            })
+            .map_err(|error| {
+                format!("window unavailable while focusing the reference editor: {error}")
+            })?;
+        if focused {
+            editor_focused = true;
+            break;
+        }
+        settle(cx, Duration::from_millis(10));
+        pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+    }
+    if !editor_focused {
+        return Err("reference editor did not become ready for the reference picker".to_owned());
+    }
+    pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
     dispatch_key(window_handle, "end", None, snapshot_control_modifiers(), cx)?;
     dispatch_key(window_handle, "@", Some("@"), Modifiers::default(), cx)?;
+    let mut picker_ready = false;
+    for _ in 0..300 {
+        let state_ready = cx.update(|cx| {
+            shell
+                .read(cx)
+                .workspace()
+                .is_some_and(|workspace| {
+                    workspace.read(cx).document_panel().is_some_and(|document| {
+                        document.read(cx).snapshot_reference_completion_ready()
+                    })
+                })
+        });
+        let rendered_ready = cx
+            .update_window(window_handle, |_, window, _| {
+                window.try_find("doc-mention-overlay").is_some()
+                    && window.try_find("doc-mention-picker").is_some()
+                    && window.try_find("doc-mention-picker-count").is_some()
+                    && window.try_find("doc-mention-picker-linxiao").is_some()
+                    && window.try_find("doc-mention-picker-inn").is_some()
+                    && window.try_find("doc-mention-picker-preview-name").is_some()
+                    && window.try_find("doc-mention-picker-preview-address").is_some()
+                    && window.try_find("doc-mention-picker-preview-text").is_some()
+                    && window.try_find("doc-mention-picker-hint").is_some()
+            })
+            .map_err(|error| {
+                format!("window unavailable while waiting for the reference picker: {error}")
+            })?;
+        if state_ready && rendered_ready {
+            picker_ready = true;
+            break;
+        }
+        settle(cx, Duration::from_millis(10));
+        pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+    }
+    if !picker_ready {
+        return Err(
+            "reference picker did not load its seeded candidates and preview metadata".to_owned(),
+        );
+    }
     settle(cx, ROUTE_SETTLE_DELAY);
     pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)
 }
@@ -3172,7 +3239,7 @@ fn capture_route_inner(
         settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
         if spec.slug == "document-reference-picker" {
-            open_reference_completion(window_handle, cx)?;
+            open_reference_completion(window_handle, shell, cx)?;
         }
     }
     let result = save_capture(window_handle, &output_path, slug, cx);
