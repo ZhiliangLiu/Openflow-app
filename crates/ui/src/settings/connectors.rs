@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::{Scrollbar, ScrollbarMode, h_flex, v_flex};
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
@@ -764,123 +764,149 @@ impl Render for AddConnectorDialog {
             * crate::design::text_scale(cx);
         let height = line * 3. + style.space.control_gap * 2.;
         v_flex()
+            .relative()
             .w_full()
             .min_w_0()
-            .gap(cx.global::<AppTheme>().style.space.section_gap)
+            .pr(Scrollbar::width())
+            .gap(style.space.field_gap)
             .child(
-                FieldRow::new()
+                v_flex()
+                    .id("connectors-add-fields")
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .gap(style.space.field_gap)
                     .child(
-                        Field::new(t!("connectors.mcp.name"))
-                            .id("connectors-add-name")
-                            .rejection_generation(self.rejection)
-                            .required()
-                            .error(self.errors.name.clone())
+                        FieldRow::new()
                             .child(
-                                InputField::new(&self.name)
-                                    .invalid(self.errors.name.is_some())
-                                    .aria_label(t!("connectors.mcp.name").into_owned()),
+                                Field::new(t!("connectors.mcp.name"))
+                                    .id("connectors-add-name")
+                                    .rejection_generation(self.rejection)
+                                    .required()
+                                    .error(self.errors.name.clone())
+                                    .child(
+                                        InputField::new(&self.name)
+                                            .invalid(self.errors.name.is_some())
+                                            .aria_label(t!("connectors.mcp.name").into_owned()),
+                                    ),
+                            )
+                            .child(
+                                Field::new(t!("connectors.mcp.transport")).child(
+                                    SelectField::new(&self.transport)
+                                        .accessibility_label(
+                                            t!("connectors.mcp.transport").into_owned(),
+                                        )
+                                        .w_full(),
+                                ),
                             ),
                     )
-                    .child(
-                        Field::new(t!("connectors.mcp.transport")).child(
-                            SelectField::new(&self.transport)
-                                .accessibility_label(t!("connectors.mcp.transport").into_owned())
-                                .w_full(),
-                        ),
-                    ),
-            )
-            .when(self.transport_http, |form| {
-                form.child(
-                    Field::new(t!("connectors.mcp.service_url"))
-                        .id("connectors-add-url")
-                        .rejection_generation(self.rejection)
-                        .required()
-                        .error(self.errors.connection.clone())
-                        .child(code_input(
-                            InputField::new(&self.url)
-                                .invalid(self.errors.connection.is_some())
-                                .aria_label(t!("connectors.mcp.service_url").into_owned()),
-                        )),
-                )
-                .child(
-                    Field::new(t!("connectors.mcp.request_headers"))
-                        .id("connectors-add-headers")
-                        .rejection_generation(self.rejection)
-                        .error(self.errors.headers.clone())
-                        .child(code_textarea(
-                            TextareaField::new(&self.headers)
-                                .invalid(self.errors.headers.is_some())
-                                .aria_label(t!("connectors.mcp.request_headers").into_owned())
-                                .h(height),
-                        )),
-                )
-            })
-            .when(!self.transport_http, |form| {
-                form.child(
-                    Field::new(t!("connectors.mcp.command"))
-                        .id("connectors-add-command")
-                        .rejection_generation(self.rejection)
-                        .required()
-                        .error(self.errors.connection.clone())
-                        .child(code_input(
-                            InputField::new(&self.command)
-                                .invalid(self.errors.connection.is_some())
-                                .aria_label(t!("connectors.mcp.command").into_owned()),
-                        )),
-                )
-                .child(
-                    Field::new(t!("connectors.mcp.arguments")).child(code_textarea(
-                        TextareaField::new(&self.args)
-                            .aria_label(t!("connectors.mcp.arguments").into_owned())
-                            .h(height),
-                    )),
-                )
-                .child(
-                    Field::new(t!("connectors.mcp.working_directory"))
-                        .child(code_input(InputField::new(&self.cwd).aria_label(
-                            t!("connectors.mcp.working_directory").into_owned(),
-                        ))),
-                )
-                .child(
-                    Field::new(t!("connectors.mcp.environment")).child(code_textarea(
-                        TextareaField::new(&self.env)
-                            .aria_label(t!("connectors.mcp.environment").into_owned())
-                            .h(height),
-                    )),
-                )
-            })
-            .child(
-                FormSection::new("connector-import-json")
-                    .title(t!("connectors.mcp.import_json"))
-                    .collapsible(true)
-                    .when_some(self.errors.import.clone(), |section, error| {
-                        section.child(
-                            InlineAlert::new("connector-import-error", error)
-                                .tone(StatusTone::Danger),
+                    .when(self.transport_http, |form| {
+                        form.child(
+                            Field::new(t!("connectors.mcp.service_url"))
+                                .id("connectors-add-url")
+                                .rejection_generation(self.rejection)
+                                .required()
+                                .error(self.errors.connection.clone())
+                                .child(code_input(
+                                    InputField::new(&self.url)
+                                        .invalid(self.errors.connection.is_some())
+                                        .aria_label(t!("connectors.mcp.service_url").into_owned()),
+                                )),
+                        )
+                        .child(
+                            Field::new(t!("connectors.mcp.request_headers"))
+                                .id("connectors-add-headers")
+                                .rejection_generation(self.rejection)
+                                .error(self.errors.headers.clone())
+                                .child(code_textarea(
+                                    TextareaField::new(&self.headers)
+                                        .invalid(self.errors.headers.is_some())
+                                        .aria_label(
+                                            t!("connectors.mcp.request_headers").into_owned(),
+                                        )
+                                        .h(height),
+                                )),
                         )
                     })
-                    .child(code_textarea(
-                        TextareaField::new(&self.import)
-                            .invalid(self.errors.import.is_some())
-                            .aria_label(t!("connectors.mcp.import_json").into_owned())
-                            .h(height + line),
-                    ))
-                    .child(
-                        h_flex().w_full().justify_end().child(
-                            action_button("connector-import", true, cx)
-                                .label(t!("connectors.mcp.import"))
-                                .on_click(move |_, window, cx| {
-                                    let imported = form
-                                        .update(cx, |form, cx| form.import_json(window, cx))
-                                        .unwrap_or(false);
-                                    if imported {
-                                        window.close_dialog(cx);
-                                    }
-                                }),
-                        ),
-                    ),
+                    .when(!self.transport_http, |form| {
+                        form.child(
+                            Field::new(t!("connectors.mcp.command"))
+                                .id("connectors-add-command")
+                                .rejection_generation(self.rejection)
+                                .required()
+                                .error(self.errors.connection.clone())
+                                .child(code_input(
+                                    InputField::new(&self.command)
+                                        .invalid(self.errors.connection.is_some())
+                                        .aria_label(t!("connectors.mcp.command").into_owned()),
+                                )),
+                        )
+                        .child(
+                            Field::new(t!("connectors.mcp.arguments")).child(code_textarea(
+                                TextareaField::new(&self.args)
+                                    .aria_label(t!("connectors.mcp.arguments").into_owned())
+                                    .h(height),
+                            )),
+                        )
+                        .child(
+                            Field::new(t!("connectors.mcp.working_directory")).child(
+                                code_input(InputField::new(&self.cwd).aria_label(
+                                    t!("connectors.mcp.working_directory").into_owned(),
+                                )),
+                            ),
+                        )
+                        .child(
+                            Field::new(t!("connectors.mcp.environment")).child(code_textarea(
+                                TextareaField::new(&self.env)
+                                    .aria_label(t!("connectors.mcp.environment").into_owned())
+                                    .h(height),
+                            )),
+                        )
+                    }),
             )
-            .child(caption(t!("connectors.mcp.next_turn_hint"), cx))
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(style.space.field_detail_gap)
+                    .child(
+                        FormSection::new("connector-import-json")
+                            .title(t!("connectors.mcp.import_json"))
+                            .collapsible(true)
+                            .when_some(self.errors.import.clone(), |section, error| {
+                                section.child(
+                                    InlineAlert::new("connector-import-error", error)
+                                        .tone(StatusTone::Danger),
+                                )
+                            })
+                            .child(code_textarea(
+                                TextareaField::new(&self.import)
+                                    .invalid(self.errors.import.is_some())
+                                    .aria_label(t!("connectors.mcp.import_json").into_owned())
+                                    .h(height + line),
+                            ))
+                            .child(
+                                h_flex().w_full().justify_end().child(
+                                    action_button("connector-import", true, cx)
+                                        .label(t!("connectors.mcp.import"))
+                                        .on_click(move |_, window, cx| {
+                                            let imported = form
+                                                .update(cx, |form, cx| form.import_json(window, cx))
+                                                .unwrap_or(false);
+                                            if imported {
+                                                window.close_dialog(cx);
+                                            }
+                                        }),
+                                ),
+                            ),
+                    )
+                    .child(caption(t!("connectors.mcp.next_turn_hint"), cx)),
+            )
+            .child(
+                Scrollbar::vertical(&self.body_scroll)
+                    .id("connectors-add-scrollbar")
+                    .mode(ScrollbarMode::Always),
+            )
     }
 }
 
@@ -2395,11 +2421,14 @@ mod tests {
     use std::path::Path;
 
     use app::test_support::TestAppHarness;
-    use gpui_kit::component::IndexPath;
+    use gpui_kit::base::test_support::texts;
+    use gpui_kit::component::{IndexPath, Root};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Role, TestAppContext};
+    use gpui_kit::{
+        AppContext as _, ElementId, Role, ScrollDelta, TestAppContext, point, px, size,
+    };
     use rust_i18n::t;
-    use theme::{ThemePreference, ThemeRegistry};
+    use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
     use super::{
         ConnectorsPage, MAX_IMPORT_SERVERS, MAX_JSON_BYTES, MAX_NAME_LENGTH, MAX_URL_CHARS,
@@ -2864,6 +2893,131 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(window.find(row_id).selected(), Some(true));
         });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn add_connector_dialog_shows_hint_at_default_size_and_environment_border_at_minimum_size(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let snapshot = runtime
+            .block_on(handle.connector_settings())
+            .expect("read connectors");
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let mut page_slot = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let mut page = ConnectorsPage::new(app_state, window, cx);
+            page.snapshot = Some(snapshot);
+            page_slot = Some(page.clone());
+            Root::new(page, window, cx)
+        });
+        let page = page_slot.expect("connectors page");
+        window.simulate_resize(size(px(960.), px(700.)));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            page.update(cx, |page, cx| {
+                page.open_add_connector(window, cx);
+            });
+        });
+        window.run_until_parked();
+        let body = window.update(|window, cx| {
+            window.render_frame(cx);
+            window.find((ElementId::from("connectors-add"), "body")).bounds()
+        });
+        let fields = window.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("connectors-add-fields").bounds()
+        });
+        let (gutter, padding) = cx.update(|cx| {
+            (
+                gpui_kit::base::Scrollbar::width(),
+                cx.global::<AppTheme>().style.dialog.body_padding,
+            )
+        });
+        assert!(
+            fields.bottom() <= body.bottom(),
+            "the environment textarea border stays inside the minimum-size body: {fields:?} vs {body:?}"
+        );
+        assert!(
+            fields.right() <= body.right() - padding - gutter,
+            "the form keeps a clear scrollbar gutter: {fields:?} vs {body:?}"
+        );
+        let footer_before = window.update(|window, cx| {
+            window.render_frame(cx);
+            [
+                window.find("connectors-add-cancel").bounds().origin,
+                window.find("connectors-add-primary").bounds().origin,
+            ]
+        });
+        window.simulate_resize(size(px(1280.), px(800.)));
+        window.update(|window, cx| window.render_frame(cx));
+        let (body, hint) = window.update(|window, cx| {
+            window.render_frame(cx);
+            let body = window.find((ElementId::from("connectors-add"), "body")).bounds();
+            let hint = texts(window)
+                .into_iter()
+                .find(|text| text.text() == "Takes effect on the next Assistant turn.")
+                .expect("the next turn hint is laid out")
+                .bounds();
+            (body, hint)
+        });
+        assert!(
+            hint.top() >= body.top() && hint.bottom() <= body.bottom(),
+            "the default add connector view fully shows the next turn hint: {hint:?} vs {body:?}"
+        );
+        window.simulate_resize(size(px(960.), px(700.)));
+        window.update(|window, cx| window.render_frame(cx));
+        window.update(|window, cx| {
+            window.scroll(
+                (ElementId::from("connectors-add"), "body"),
+                ScrollDelta::Pixels(point(px(0.), px(-10000.))),
+                cx,
+            );
+            window.render_frame(cx);
+        });
+        let (footer_after, body, import, hint) = window.update(|window, cx| {
+            window.render_frame(cx);
+            let footer = [
+                window.find("connectors-add-cancel").bounds().origin,
+                window.find("connectors-add-primary").bounds().origin,
+            ];
+            let body = window.find((ElementId::from("connectors-add"), "body")).bounds();
+            let import = texts(window)
+                .into_iter()
+                .find(|text| text.text() == "Import MCP JSON")
+                .expect("the import section label is laid out")
+                .bounds();
+            let hint = texts(window)
+                .into_iter()
+                .find(|text| text.text() == "Takes effect on the next Assistant turn.")
+                .expect("the next turn hint stays laid out")
+                .bounds();
+            (footer, body, import, hint)
+        });
+        assert_eq!(footer_after, footer_before);
+        assert!(
+            import.top() >= body.top() && import.bottom() <= body.bottom(),
+            "the overflowing form scrolls the import section into the body: {import:?} vs {body:?}"
+        );
+        assert!(
+            hint.top() >= body.top() && hint.bottom() <= body.bottom(),
+            "the overflowing form scrolls the next turn hint into the body: {hint:?} vs {body:?}"
+        );
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 }
