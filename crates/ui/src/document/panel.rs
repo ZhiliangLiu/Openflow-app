@@ -591,6 +591,7 @@ impl DocumentPanel {
                 | AppStateEvent::TrashChanged
                 | AppStateEvent::PluginsChanged
                 | AppStateEvent::PluginSettingsChanged { .. }
+                | AppStateEvent::PluginActivityChanged { .. }
                 | AppStateEvent::PluginNodeStatusChanged { .. }
                 | AppStateEvent::UpdateChanged
                 | AppStateEvent::SessionOpenRequested

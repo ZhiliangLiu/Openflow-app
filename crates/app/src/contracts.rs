@@ -915,6 +915,9 @@ pub enum AppEvent {
         generation: PluginGeneration,
         revision: u64,
     },
+    PluginActivityChanged {
+        plugin: plugins::PluginId,
+    },
     PluginNodeStatusChanged {
         project: ProjectEpoch,
         canvas: WorkspacePath,
@@ -5165,7 +5168,8 @@ pub struct PluginSettingsView {
     revision: u64,
     locale: String,
     localization: Arc<plugins::Localization>,
-    tree: Arc<plugins::UiTree>,
+    tree: Option<Arc<plugins::UiTree>>,
+    busy: bool,
 }
 
 impl PluginSettingsView {
@@ -5175,7 +5179,8 @@ impl PluginSettingsView {
         revision: u64,
         locale: String,
         localization: Arc<plugins::Localization>,
-        tree: Arc<plugins::UiTree>,
+        tree: Option<Arc<plugins::UiTree>>,
+        busy: bool,
     ) -> Self {
         Self {
             plugin,
@@ -5184,6 +5189,7 @@ impl PluginSettingsView {
             locale,
             localization,
             tree,
+            busy,
         }
     }
 
@@ -5207,8 +5213,12 @@ impl PluginSettingsView {
         self.localization.translate(&self.locale, key)
     }
 
-    pub fn tree(&self) -> &Arc<plugins::UiTree> {
-        &self.tree
+    pub fn tree(&self) -> Option<&Arc<plugins::UiTree>> {
+        self.tree.as_ref()
+    }
+
+    pub fn busy(&self) -> bool {
+        self.busy
     }
 }
 
@@ -5262,6 +5272,7 @@ pub struct PluginNodeAction {
     label: String,
     accessibility_label: String,
     destinations: Vec<String>,
+    disabled: bool,
 }
 
 impl PluginNodeAction {
@@ -5272,6 +5283,7 @@ impl PluginNodeAction {
         label: String,
         accessibility_label: String,
         destinations: Vec<String>,
+        disabled: bool,
     ) -> Self {
         Self {
             plugin,
@@ -5280,6 +5292,7 @@ impl PluginNodeAction {
             label,
             accessibility_label,
             destinations,
+            disabled,
         }
     }
 
@@ -5305,6 +5318,10 @@ impl PluginNodeAction {
 
     pub fn destinations(&self) -> &[String] {
         &self.destinations
+    }
+
+    pub fn disabled(&self) -> bool {
+        self.disabled
     }
 }
 

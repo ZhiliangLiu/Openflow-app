@@ -3015,6 +3015,7 @@ impl SemanticCanvasPanel {
                 | AppStateEvent::TrashChanged
                 | AppStateEvent::UpdateChanged
                 | AppStateEvent::PluginSettingsChanged { .. }
+                | AppStateEvent::PluginActivityChanged { .. }
                 | AppStateEvent::SessionOpenRequested
                 | AppStateEvent::OpenGenerationNode => {}
             },

@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 
 use uuid::Uuid;
 use workspace::Workspace;
@@ -17,6 +17,14 @@ const BUSY_RETRY_LIMIT: usize = 12;
 const BUSY_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(20);
 const STAGING_DIRECTORY: &str = ".openflow/tasks/staging";
 const STAGED_FILE_MAX_BYTES: u64 = 100 * 1024 * 1024;
+const KV_KEY_MAX_CHARACTERS: usize = 256;
+const KV_KEY_MAX_BYTES: usize = KV_KEY_MAX_CHARACTERS * 4;
+const KV_VALUE_MAX_BYTES: usize = 256 * 1024;
+const KV_TOTAL_MAX_BYTES: usize = 16 * 1024 * 1024;
+const KV_LIST_LIMIT: usize = 1000;
+const KV_ENTRY_HEADER_BYTES: usize = 8;
+const KV_ENTRY_MAX_BYTES: u64 =
+    (KV_ENTRY_HEADER_BYTES + KV_KEY_MAX_BYTES + KV_VALUE_MAX_BYTES) as u64;
 
 pub(crate) struct PluginStaging {
     workspace: Workspace,
@@ -125,6 +133,8 @@ pub(crate) async fn stage_plugin_media(
 pub(crate) struct DataPluginStorage {
     workspace: Workspace,
     _lease: ProjectEditLease,
+    kv_lock: tokio::sync::Mutex<()>,
+    kv_usage: std::sync::Mutex<HashMap<plugins::PluginId, usize>>,
 }
 
 impl DataPluginStorage {
@@ -140,6 +150,8 @@ impl DataPluginStorage {
         Ok(Self {
             workspace: Workspace::new(root),
             _lease: lease,
+            kv_lock: tokio::sync::Mutex::new(()),
+            kv_usage: std::sync::Mutex::new(HashMap::new()),
         })
     }
 
@@ -212,6 +224,21 @@ impl DataPluginStorage {
 
     fn config_directory(plugin: &plugins::PluginId) -> Result<WorkspacePath, plugins::PluginError> {
         parse_path(&format!("plugins/config/{}", plugin_segment(plugin)))
+    }
+
+    fn kv_directory(plugin: &plugins::PluginId) -> Result<WorkspacePath, plugins::PluginError> {
+        parse_path(&format!("plugins/kv/{}", plugin_segment(plugin)))
+    }
+
+    fn kv_path(
+        plugin: &plugins::PluginId,
+        key: &str,
+    ) -> Result<WorkspacePath, plugins::PluginError> {
+        let digest = blake3::hash(key.as_bytes()).to_hex().to_string();
+        parse_path(&format!(
+            "plugins/kv/{}/{digest}.kv",
+            plugin_segment(plugin)
+        ))
     }
 
     fn package_path(
@@ -552,6 +579,299 @@ impl DataPluginStorage {
             Err(error) => Err(storage_error(error)),
         }
     }
+
+    async fn remove_entry_recursive(
+        &self,
+        path: &WorkspacePath,
+    ) -> Result<(), plugins::PluginError> {
+        match self.workspace.prepare_deletion(path, true).await {
+            Ok(target) => self
+                .workspace
+                .remove(target.confirmed_by_user())
+                .await
+                .map_err(storage_error),
+            Err(WorkspaceError::NotFound) => Ok(()),
+            Err(error) => Err(storage_error(error)),
+        }
+    }
+
+    async fn kv_paths(
+        &self,
+        plugin: &plugins::PluginId,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<WorkspacePath>, plugins::PluginError> {
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        let directory = Self::kv_directory(plugin)?;
+        let entries = match self.workspace.list(&directory).await {
+            Ok(entries) => entries,
+            Err(WorkspaceError::NotFound) => return Ok(Vec::new()),
+            Err(error) => return Err(storage_error(error)),
+        };
+        let mut paths = Vec::new();
+        for entry in entries {
+            if entry.entry_type() != workspace::EntryType::File {
+                continue;
+            }
+            let Some(name) = entry.path().as_str().rsplit('/').next() else {
+                continue;
+            };
+            if is_kv_filename(name) {
+                paths.push(entry.path().clone());
+            }
+        }
+        Ok(paths)
+    }
+
+    async fn read_kv_entry(
+        &self,
+        path: &WorkspacePath,
+        cancel: &CancellationToken,
+    ) -> Result<Option<KvEntry>, plugins::PluginError> {
+        let Some((bytes, _)) = self.read_capped(path, KV_ENTRY_MAX_BYTES, cancel).await? else {
+            return Ok(None);
+        };
+        let (key, value) = decode_kv_entry(&bytes).ok_or_else(unavailable_error)?;
+        Ok(Some(KvEntry { key, value }))
+    }
+
+    async fn kv_entries(
+        &self,
+        plugin: &plugins::PluginId,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<KvEntry>, plugins::PluginError> {
+        let mut entries = Vec::new();
+        for path in self.kv_paths(plugin, cancel).await? {
+            if cancel.is_cancelled() {
+                return Err(cancelled_error());
+            }
+            match self.read_kv_entry(&path, cancel).await {
+                Ok(Some(entry)) => entries.push(entry),
+                Ok(None) => {}
+                Err(error) if error.code() == plugins::PluginErrorCode::CapabilityUnavailable => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(entries)
+    }
+
+    async fn kv_usage_for(
+        &self,
+        plugin: &plugins::PluginId,
+        cancel: &CancellationToken,
+    ) -> Result<usize, plugins::PluginError> {
+        if let Some(total) = self
+            .kv_usage
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(plugin)
+            .copied()
+        {
+            return Ok(total);
+        }
+        let entries = self.kv_entries(plugin, cancel).await?;
+        let total = entries.iter().map(|entry| entry.value.len()).sum();
+        self.kv_usage
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(plugin.clone(), total);
+        Ok(total)
+    }
+
+    pub(crate) async fn kv_get(
+        &self,
+        plugin: &plugins::PluginId,
+        key: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Option<String>, plugins::PluginError> {
+        let _guard = self.kv_lock.lock().await;
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        validate_kv_key(key)?;
+        let path = Self::kv_path(plugin, key)?;
+        let Some(entry) = self.read_kv_entry(&path, cancel).await? else {
+            return Ok(None);
+        };
+        if entry.key != key {
+            return Err(unavailable_error());
+        }
+        Ok(Some(entry.value))
+    }
+
+    pub(crate) async fn kv_set(
+        &self,
+        plugin: &plugins::PluginId,
+        key: &str,
+        value: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), plugins::PluginError> {
+        let _guard = self.kv_lock.lock().await;
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        validate_kv_key(key)?;
+        if value.len() > KV_VALUE_MAX_BYTES {
+            return Err(kv_limit_error());
+        }
+        self.ensure_directory(&parse_path("plugins")?).await?;
+        self.ensure_directory(&parse_path("plugins/kv")?).await?;
+        self.ensure_directory(&Self::kv_directory(plugin)?).await?;
+        let path = Self::kv_path(plugin, key)?;
+        let existing = self.read_kv_entry(&path, cancel).await?;
+        let old_size = existing
+            .as_ref()
+            .map(|entry| entry.value.len())
+            .unwrap_or(0);
+        let current = self.kv_usage_for(plugin, cancel).await?;
+        let next_total = current
+            .saturating_sub(old_size)
+            .saturating_add(value.len());
+        if next_total > KV_TOTAL_MAX_BYTES {
+            return Err(kv_limit_error());
+        }
+        let bytes = encode_kv_entry(key, value);
+        let options = WriteOptions::default()
+            .owner_only()
+            .with_cancel(cancel.clone());
+        self.workspace
+            .write_with_options(
+                &path,
+                &bytes,
+                WriteMode::Overwrite { expected: None },
+                options,
+            )
+            .await
+            .map_err(storage_error)?;
+        self.kv_usage
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(plugin.clone(), next_total);
+        Ok(())
+    }
+
+    pub(crate) async fn kv_delete(
+        &self,
+        plugin: &plugins::PluginId,
+        key: &str,
+        cancel: &CancellationToken,
+    ) -> Result<(), plugins::PluginError> {
+        let _guard = self.kv_lock.lock().await;
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        validate_kv_key(key)?;
+        let path = Self::kv_path(plugin, key)?;
+        let existing = self.read_kv_entry(&path, cancel).await?;
+        self.remove_entry(&path).await?;
+        if let Some(entry) = existing
+            && let Some(total) = self
+                .kv_usage
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .get_mut(plugin)
+        {
+            *total = total.saturating_sub(entry.value.len());
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn kv_list(
+        &self,
+        plugin: &plugins::PluginId,
+        prefix: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<String>, plugins::PluginError> {
+        let _guard = self.kv_lock.lock().await;
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        let entries = self.kv_entries(plugin, cancel).await?;
+        let mut keys: Vec<String> = entries
+            .into_iter()
+            .map(|entry| entry.key)
+            .filter(|key| key.starts_with(prefix))
+            .collect();
+        keys.sort();
+        keys.truncate(KV_LIST_LIMIT);
+        Ok(keys)
+    }
+
+    pub(crate) async fn delete_kv(
+        &self,
+        plugin: &plugins::PluginId,
+        cancel: &CancellationToken,
+    ) -> Result<(), plugins::PluginError> {
+        let _guard = self.kv_lock.lock().await;
+        if cancel.is_cancelled() {
+            return Err(cancelled_error());
+        }
+        let directory = Self::kv_directory(plugin)?;
+        self.remove_entry_recursive(&directory).await?;
+        self.kv_usage
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(plugin);
+        Ok(())
+    }
+}
+
+struct KvEntry {
+    key: String,
+    value: String,
+}
+
+fn validate_kv_key(key: &str) -> Result<(), plugins::PluginError> {
+    let characters = key.chars().count();
+    if (1..=KV_KEY_MAX_CHARACTERS).contains(&characters) {
+        Ok(())
+    } else {
+        Err(kv_limit_error())
+    }
+}
+
+fn kv_limit_error() -> plugins::PluginError {
+    plugins::PluginError::new(plugins::PluginErrorCode::KvLimitExceeded)
+}
+
+fn is_kv_filename(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".kv") else {
+        return false;
+    };
+    stem.len() == 64 && stem.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn encode_kv_entry(key: &str, value: &str) -> Vec<u8> {
+    let key = key.as_bytes();
+    let value = value.as_bytes();
+    let mut bytes = Vec::with_capacity(KV_ENTRY_HEADER_BYTES + key.len() + value.len());
+    bytes.extend_from_slice(&(key.len() as u32).to_be_bytes());
+    bytes.extend_from_slice(&(value.len() as u32).to_be_bytes());
+    bytes.extend_from_slice(key);
+    bytes.extend_from_slice(value);
+    bytes
+}
+
+fn decode_kv_entry(bytes: &[u8]) -> Option<(String, String)> {
+    let key_length = u32::from_be_bytes(bytes.get(0..4)?.try_into().ok()?) as usize;
+    let value_length = u32::from_be_bytes(bytes.get(4..8)?.try_into().ok()?) as usize;
+    if key_length > KV_KEY_MAX_BYTES || value_length > KV_VALUE_MAX_BYTES {
+        return None;
+    }
+    let key_end = KV_ENTRY_HEADER_BYTES.checked_add(key_length)?;
+    let value_end = key_end.checked_add(value_length)?;
+    if bytes.len() != value_end {
+        return None;
+    }
+    let key = std::str::from_utf8(bytes.get(KV_ENTRY_HEADER_BYTES..key_end)?)
+        .ok()?
+        .to_owned();
+    let value = std::str::from_utf8(bytes.get(key_end..value_end)?)
+        .ok()?
+        .to_owned();
+    validate_kv_key(&key).ok()?;
+    Some((key, value))
 }
 
 pub(crate) struct AppPluginHost {
@@ -565,6 +885,23 @@ impl AppPluginHost {
 
     fn handle(&self) -> Result<AppHandle, plugins::PluginError> {
         self.shared.upgrade().map(AppHandle).ok_or_else(stale_error)
+    }
+
+    fn kv_storage(
+        &self,
+        call: &plugins::CallContext,
+    ) -> Result<Arc<DataPluginStorage>, plugins::PluginError> {
+        let handle = self.handle()?;
+        handle
+            .state()
+            .available()
+            .map_err(|_| plugins::PluginError::new(plugins::PluginErrorCode::Cancelled))?;
+        let (grants, permissions) = handle.0.plugins.http_grants_for_call(call)?;
+        if !grants.storage() || !permissions.storage() {
+            return Err(permission_denied_error());
+        }
+        call.check()?;
+        handle.0.plugins.storage()
     }
 }
 
@@ -983,6 +1320,67 @@ impl plugins::HostServices for AppPluginHost {
                 .await
         })
     }
+
+    fn kv_get(
+        &self,
+        call: &plugins::CallContext,
+        key: String,
+    ) -> plugins::HostFuture<'_, Option<String>> {
+        let call = call.clone();
+        Box::pin(async move {
+            let storage = self.kv_storage(&call)?;
+            storage
+                .kv_get(call.plugin(), &key, call.cancellation())
+                .await
+        })
+    }
+
+    fn kv_set(
+        &self,
+        call: &plugins::CallContext,
+        key: String,
+        value: String,
+    ) -> plugins::HostFuture<'_, ()> {
+        let call = call.clone();
+        Box::pin(async move {
+            let storage = self.kv_storage(&call)?;
+            storage
+                .kv_set(call.plugin(), &key, &value, call.cancellation())
+                .await
+        })
+    }
+
+    fn kv_delete(
+        &self,
+        call: &plugins::CallContext,
+        key: String,
+    ) -> plugins::HostFuture<'_, ()> {
+        let call = call.clone();
+        Box::pin(async move {
+            let storage = self.kv_storage(&call)?;
+            storage
+                .kv_delete(call.plugin(), &key, call.cancellation())
+                .await
+        })
+    }
+
+    fn kv_list(
+        &self,
+        call: &plugins::CallContext,
+        prefix: String,
+    ) -> plugins::HostFuture<'_, Vec<String>> {
+        let call = call.clone();
+        Box::pin(async move {
+            let storage = self.kv_storage(&call)?;
+            storage
+                .kv_list(call.plugin(), &prefix, call.cancellation())
+                .await
+        })
+    }
+}
+
+fn permission_denied_error() -> plugins::PluginError {
+    plugins::PluginError::new(plugins::PluginErrorCode::PermissionDenied)
 }
 
 pub(crate) fn plugin_segment(plugin: &plugins::PluginId) -> String {
@@ -1165,5 +1563,212 @@ mod tests {
             retained.config().map(plugins::ConfigDocument::json),
             Some(r#"{"enabled":true}"#)
         );
+    }
+
+    async fn kv_storage() -> (tempfile::TempDir, DataPluginStorage) {
+        let directory = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(directory.path().join("plugins")).expect("lock directory");
+        let storage = DataPluginStorage::open(directory.path(), directory.path())
+            .await
+            .expect("storage");
+        (directory, storage)
+    }
+
+    fn test_plugin(id: &str) -> plugins::PluginId {
+        plugins::PluginId::parse(id).expect("plugin id")
+    }
+
+    #[tokio::test]
+    async fn kv_isolates_plugins_and_round_trips_keys() {
+        let (directory, storage) = kv_storage().await;
+        let first = test_plugin("example.first");
+        let second = test_plugin("example.second");
+        let cancel = CancellationToken::new();
+        assert_eq!(
+            storage.kv_get(&first, "template.one", &cancel).await.expect("get"),
+            None
+        );
+        storage
+            .kv_set(&first, "template.one", "first value", &cancel)
+            .await
+            .expect("set");
+        storage
+            .kv_set(&first, "../../template two/汉", "second value", &cancel)
+            .await
+            .expect("set");
+        assert_eq!(
+            storage.kv_get(&second, "template.one", &cancel).await.expect("get"),
+            None
+        );
+        storage
+            .kv_set(&second, "template.one", "other value", &cancel)
+            .await
+            .expect("set");
+        assert_eq!(
+            storage.kv_get(&first, "template.one", &cancel).await.expect("get"),
+            Some("first value".to_owned())
+        );
+        assert_eq!(
+            storage.kv_get(&second, "template.one", &cancel).await.expect("get"),
+            Some("other value".to_owned())
+        );
+        assert_eq!(
+            storage
+                .kv_get(&first, "../../template two/汉", &cancel)
+                .await
+                .expect("get"),
+            Some("second value".to_owned())
+        );
+        let kv_directory = directory.path().join("plugins/kv/example.first");
+        let files: Vec<_> = std::fs::read_dir(&kv_directory)
+            .expect("kv directory")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().all(|name| {
+            let name = name.to_string_lossy();
+            name.ends_with(".kv") && name.len() == 67
+        }));
+        storage
+            .kv_delete(&first, "missing", &cancel)
+            .await
+            .expect("delete missing");
+        storage
+            .kv_delete(&first, "template.one", &cancel)
+            .await
+            .expect("delete");
+        assert_eq!(
+            storage.kv_get(&first, "template.one", &cancel).await.expect("get"),
+            None
+        );
+        storage
+            .delete_kv(&first, &cancel)
+            .await
+            .expect("delete kv");
+        assert!(!kv_directory.exists());
+        assert_eq!(
+            storage
+                .kv_get(&second, "template.one", &cancel)
+                .await
+                .expect("other plugin kept"),
+            Some("other value".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn kv_enforces_key_and_value_limits_and_atomic_overwrite() {
+        let (_directory, storage) = kv_storage().await;
+        let plugin = test_plugin("example.limits");
+        let cancel = CancellationToken::new();
+        assert_eq!(
+            storage
+                .kv_set(&plugin, "", "value", &cancel)
+                .await
+                .expect_err("empty key")
+                .code(),
+            plugins::PluginErrorCode::KvLimitExceeded
+        );
+        let long_key = "k".repeat(KV_KEY_MAX_CHARACTERS + 1);
+        assert_eq!(
+            storage
+                .kv_set(&plugin, &long_key, "value", &cancel)
+                .await
+                .expect_err("long key")
+                .code(),
+            plugins::PluginErrorCode::KvLimitExceeded
+        );
+        let max_key = "键".repeat(KV_KEY_MAX_CHARACTERS);
+        storage
+            .kv_set(&plugin, &max_key, "value", &cancel)
+            .await
+            .expect("256 character key");
+        let oversized = "v".repeat(KV_VALUE_MAX_BYTES + 1);
+        assert_eq!(
+            storage
+                .kv_set(&plugin, "oversized", &oversized, &cancel)
+                .await
+                .expect_err("oversized value")
+                .code(),
+            plugins::PluginErrorCode::KvLimitExceeded
+        );
+        let largest = "a".repeat(KV_VALUE_MAX_BYTES);
+        storage
+            .kv_set(&plugin, "overwrite", &largest, &cancel)
+            .await
+            .expect("largest value");
+        storage
+            .kv_set(&plugin, "overwrite", "replacement", &cancel)
+            .await
+            .expect("atomic overwrite");
+        assert_eq!(
+            storage
+                .kv_get(&plugin, "overwrite", &cancel)
+                .await
+                .expect("get"),
+            Some("replacement".to_owned())
+        );
+        assert_eq!(
+            storage
+                .kv_list(&plugin, "overwrite", &cancel)
+                .await
+                .expect("list"),
+            vec!["overwrite".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn kv_enforces_total_limit_and_lists_in_order_capped_at_1000() {
+        let (_directory, storage) = kv_storage().await;
+        let plugin = test_plugin("example.total");
+        let cancel = CancellationToken::new();
+        let chunk = "x".repeat(KV_VALUE_MAX_BYTES);
+        for index in 0..(KV_TOTAL_MAX_BYTES / KV_VALUE_MAX_BYTES) {
+            storage
+                .kv_set(&plugin, &format!("chunk-{index:02}"), &chunk, &cancel)
+                .await
+                .expect("within total limit");
+        }
+        assert_eq!(
+            storage
+                .kv_set(&plugin, "chunk-extra", "x", &cancel)
+                .await
+                .expect_err("total limit")
+                .code(),
+            plugins::PluginErrorCode::KvLimitExceeded
+        );
+        storage
+            .kv_set(&plugin, "chunk-00", &chunk, &cancel)
+            .await
+            .expect("replacing at the limit");
+        storage
+            .kv_set(&plugin, "chunk-00", "small", &cancel)
+            .await
+            .expect("shrinking under the limit");
+
+        let many = test_plugin("example.many");
+        for key in ["b", "a", "c"] {
+            storage
+                .kv_set(&many, key, "v", &cancel)
+                .await
+                .expect("set");
+        }
+        assert_eq!(
+            storage.kv_list(&many, "", &cancel).await.expect("list"),
+            vec!["a".to_owned(), "b".to_owned(), "c".to_owned()]
+        );
+        assert_eq!(
+            storage.kv_list(&many, "b", &cancel).await.expect("prefix"),
+            vec!["b".to_owned()]
+        );
+        for index in 0..(KV_LIST_LIMIT + 1) {
+            storage
+                .kv_set(&many, &format!("item-{index:04}"), "v", &cancel)
+                .await
+                .expect("set");
+        }
+        let listed = storage.kv_list(&many, "item-", &cancel).await.expect("list");
+        assert_eq!(listed.len(), KV_LIST_LIMIT);
+        assert_eq!(listed.first().map(String::as_str), Some("item-0000"));
+        assert_eq!(listed.last().map(String::as_str), Some("item-0999"));
     }
 }

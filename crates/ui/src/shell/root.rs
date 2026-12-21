@@ -503,6 +503,7 @@ impl AppShell {
                 | AppStateEvent::UpdateChanged
                 | AppStateEvent::PluginsChanged
                 | AppStateEvent::PluginSettingsChanged { .. }
+                | AppStateEvent::PluginActivityChanged { .. }
                 | AppStateEvent::PluginNodeStatusChanged { .. }
                 | AppStateEvent::SessionOpenRequested => {}
             },
@@ -1019,6 +1020,14 @@ impl AppShell {
         self.settings
             .as_ref()
             .is_some_and(|settings| settings.read(cx).snapshot_media_add_provider_ready(cx))
+    }
+
+    pub fn snapshot_set_plugin_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        if let Some(settings) = self.settings.as_ref() {
+            settings.update(cx, |settings, cx| {
+                settings.snapshot_set_plugin_busy(busy, cx);
+            });
+        }
     }
 
     pub fn snapshot_close_plugin_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {

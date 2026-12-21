@@ -48,6 +48,9 @@ pub enum AppStateEvent {
     PluginSettingsChanged {
         plugin: app::PluginId,
     },
+    PluginActivityChanged {
+        plugin: app::PluginId,
+    },
     PluginNodeStatusChanged {
         canvas: WorkspacePath,
     },
@@ -379,6 +382,10 @@ impl AppState {
             }
             AppEvent::PluginSettingsChanged { plugin, .. } => {
                 cx.emit(AppStateEvent::PluginSettingsChanged { plugin });
+                false
+            }
+            AppEvent::PluginActivityChanged { plugin } => {
+                cx.emit(AppStateEvent::PluginActivityChanged { plugin });
                 false
             }
             AppEvent::PluginNodeStatusChanged { canvas, .. } => {

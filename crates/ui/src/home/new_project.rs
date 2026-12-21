@@ -1250,6 +1250,7 @@ impl NewProjectDialog {
                 | AppStateEvent::UpdateChanged
                 | AppStateEvent::RepositoryChanged
                 | AppStateEvent::TrashChanged
+                | AppStateEvent::PluginActivityChanged { .. }
                 | AppStateEvent::PluginNodeStatusChanged { .. } => {}
             },
         ));

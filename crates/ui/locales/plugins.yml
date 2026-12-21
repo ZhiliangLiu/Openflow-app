@@ -198,8 +198,11 @@ plugins.delete_data.title:
   en: 'Delete local data for %{name}?'
   zh-CN: '删除 %{name} 的本地数据？'
 plugins.delete_data.body:
-  en: 'This removes the installed package copy, configuration and credentials. Project content and published media are kept. This cannot be undone.'
-  zh-CN: '这将删除已安装的安装包副本、配置和凭据。项目内容和已发布的媒体会保留。此操作无法撤销。'
+  en: 'This removes the installed package copy, configuration, credentials and plugin data. Project content and published media are kept. This cannot be undone.'
+  zh-CN: '这将删除已安装的安装包副本、配置、凭据和插件数据。项目内容和已发布的媒体会保留。此操作无法撤销。'
+plugins.settings.busy:
+  en: 'The plugin is running a node action. Its settings will load when the action finishes.'
+  zh-CN: '插件正在执行节点操作，完成后会加载设置。'
 plugins.delete_data.confirm:
   en: 'Delete data'
   zh-CN: '删除数据'

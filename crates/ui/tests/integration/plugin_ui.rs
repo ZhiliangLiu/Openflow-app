@@ -62,6 +62,7 @@ impl Render for RenderHost {
         div().size_full().child(ui::plugin_ui::render_ui_tree(
             &plugin(),
             &self.tree,
+            0,
             &inputs,
             true,
             window,
@@ -113,6 +114,7 @@ impl Render for TextInputHost {
         div().size_full().child(ui::plugin_ui::render_ui_tree(
             &plugin(),
             &self.tree,
+            0,
             &self.inputs,
             true,
             window,
