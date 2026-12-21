@@ -18,11 +18,12 @@ use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
 use gpui_kit::{ListAlignment, ListState};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::skeleton::Skeleton;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, TypographyRole};
+use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
 use crate::design::dialog::{
     AppDialog, AppDialogWindowExt, DialogActions, DialogSize, DialogVariant,
@@ -36,7 +37,7 @@ use crate::design::media::viewer::{MediaViewer, ViewerOpenResult, ViewerOrigin};
 use crate::design::toast::Toast;
 use crate::design::{
     CheckboxField, EmptyState, EmptyStateVariant, InlineAlert, Row, SegmentedControl,
-    SegmentedItem, StatusTone, action_button_sized, typography,
+    SegmentedItem, StatusDot, StatusTone, action_button_sized, typography,
 };
 use crate::i18n::{localize_count, localize_error};
 use crate::state::runtime::{run_task, runtime_unavailable};
@@ -46,6 +47,7 @@ const SECONDS_PER_DAY: i64 = 86_400;
 const TRASH_INTEREST_OVERSCAN_ROWS: usize = 1;
 const TRASH_THUMBNAIL_CACHE_BYTES: usize = 32 << 20;
 const LIST_THUMBNAIL_SIDE: f32 = 40.;
+const MAX_PATH_CHARS: usize = 26;
 const SKELETON_IDS: [&str; 6] = [
     "project-trash-skeleton-one",
     "project-trash-skeleton-two",
@@ -123,7 +125,10 @@ struct TrashRowModel {
     entry: TrashEntry,
     asset_type: AssetType,
     title: SharedString,
+    path: SharedString,
+    removed: SharedString,
     caption: SharedString,
+    meta_tooltip: SharedString,
     caption_warning: bool,
 }
 
@@ -139,6 +144,7 @@ struct TrashRowContext {
     thumbnail_cache: Entity<ThumbnailCache>,
     extraction: Entity<ExtractionService>,
     selected: Arc<HashSet<TrashId>>,
+    focused: Option<TrashId>,
     panel_focused: bool,
     busy: bool,
 }
@@ -1018,6 +1024,25 @@ fn trash_file_name(path: &str) -> &str {
         .unwrap_or(path)
 }
 
+fn path_display(path: &str) -> String {
+    crate::format::middle_ellipsis(path, MAX_PATH_CHARS)
+}
+
+fn removed_time_label(removed_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    crate::format::date_time(
+        u64::try_from(removed_at.timestamp_millis()).unwrap_or_default(),
+        u64::try_from(now.timestamp_millis()).unwrap_or_default(),
+    )
+}
+
+fn deletes_time_label(expires_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    let time = crate::format::date_time(
+        u64::try_from(expires_at.timestamp_millis()).unwrap_or_default(),
+        u64::try_from(now.timestamp_millis()).unwrap_or_default(),
+    );
+    t!("project_trash.deletes_at", time = time).into_owned()
+}
+
 fn is_candidate_entry(entry: &TrashEntry) -> bool {
     matches!(
         entry.reason(),
@@ -1149,7 +1174,8 @@ fn row_model(
     snapshot: Option<&app::SemanticSnapshot>,
     now: DateTime<Utc>,
 ) -> TrashRowModel {
-    let file_name = trash_file_name(entry.original_path().as_str());
+    let original_path = entry.original_path().as_str();
+    let file_name = trash_file_name(original_path);
     let fallback_title = SharedString::from(file_name.to_owned());
     let title = entry
         .node()
@@ -1163,12 +1189,33 @@ fn row_model(
         .unwrap_or(fallback_title);
     let reason = reason_label(entry.reason());
     let (expiry, caption_warning) = expiry_caption(entry, now);
-    let caption = SharedString::from(format!("{reason} · {expiry}"));
+    let caption = SharedString::from(
+        t!(
+            "project_trash.row_meta",
+            reason = reason.as_str(),
+            size = crate::format::size(entry.size()),
+            expiry = expiry.as_str()
+        )
+        .into_owned(),
+    );
+    let removed = SharedString::from(
+        t!(
+            "project_trash.removed_at",
+            time = removed_time_label(entry.removed_at(), now)
+        )
+        .into_owned(),
+    );
+    let meta_tooltip = SharedString::from(
+        deletes_time_label(entry.expires_at(), now),
+    );
     TrashRowModel {
         entry: entry.clone(),
-        asset_type: entry_asset_type(entry.original_path().as_str()),
+        asset_type: entry_asset_type(original_path),
         title,
+        path: SharedString::from(original_path.to_owned()),
+        removed,
         caption,
+        meta_tooltip,
         caption_warning,
     }
 }
@@ -1370,7 +1417,10 @@ fn trash_row_element(
     let theme = cx.global::<AppTheme>().clone();
     let size = Size::Small;
     let selected = context.selected.contains(model.entry.id());
+    let focused = context.panel_focused && context.focused.as_ref() == Some(model.entry.id());
     let leading = trash_row_leading(model, context, window, cx);
+    let entry_id = model.entry.id().clone();
+    let title_tooltip = model.title.clone();
     let title = typography(
         div().w_full().min_w_0().truncate(),
         TypographyRole::Control,
@@ -1379,7 +1429,28 @@ fn trash_row_element(
     )
     .font_weight(FontWeight::MEDIUM)
     .text_color(theme.colors.text.primary)
+    .id(ElementId::Name(
+        format!("project-trash-title-{}", entry_id.as_str()).into(),
+    ))
+    .tooltip(move |window, cx| Tooltip::new(title_tooltip.clone()).build(window, cx))
     .child(model.title.clone());
+    let path_tooltip = model.path.clone();
+    let path = typography(
+        div().flex_1().min_w_0().truncate(),
+        TypographyRole::Code,
+        size,
+        cx,
+    )
+    .text_color(theme.colors.text.secondary)
+    .id(ElementId::Name(
+        format!("project-trash-path-{}", entry_id.as_str()).into(),
+    ))
+    .tooltip(move |window, cx| Tooltip::new(path_tooltip.clone()).build(window, cx))
+    .child(SharedString::from(path_display(model.path.as_str())));
+    let removed = typography(div().flex_shrink_0(), TypographyRole::Caption, size, cx)
+        .text_color(theme.colors.text.muted)
+        .child(model.removed.clone());
+    let meta_tooltip = model.meta_tooltip.clone();
     let caption = typography(
         div().w_full().min_w_0().truncate(),
         TypographyRole::Caption,
@@ -1391,9 +1462,15 @@ fn trash_row_element(
     } else {
         theme.colors.text.secondary
     })
+    .id(ElementId::Name(
+        format!("project-trash-meta-{}", entry_id.as_str()).into(),
+    ))
+    .tooltip(move |window, cx| Tooltip::new(meta_tooltip.clone()).build(window, cx))
     .child(model.caption.clone());
-    let accessible_label = SharedString::from(format!("{} · {}", model.title, model.caption));
-    let entry_id = model.entry.id().clone();
+    let accessible_label = SharedString::from(format!(
+        "{} · {} · {} · {}",
+        model.title, model.path, model.caption, model.removed
+    ));
     let row_id = SharedString::from(format!("project-trash-row-{}", entry_id.as_str()));
     let restore_id = SharedString::from(format!("project-trash-restore-{}", entry_id.as_str()));
     let delete_id = SharedString::from(format!("project-trash-delete-{}", entry_id.as_str()));
@@ -1442,16 +1519,18 @@ fn trash_row_element(
     };
     let restore = action_button_sized(restore_id, !busy, size, cx)
         .primary()
+        .icon(Icon::new(concept(Concept::Restore)))
         .label(restore_label)
         .when(busy, |button| button.tooltip(busy_reason.clone()))
         .on_click(on_restore);
     let delete = action_button_sized(delete_id, !busy, size, cx)
-        .ghost()
         .danger()
+        .outline()
+        .icon(Icon::new(concept(Concept::Delete)))
         .label(delete_label)
         .when(busy, |button| button.tooltip(busy_reason))
         .on_click(on_delete);
-    Row::new(row_id)
+    let row = Row::new(row_id)
         .with_size(size)
         .multiline()
         .leading(leading)
@@ -1464,6 +1543,15 @@ fn trash_row_element(
                 .min_w_0()
                 .gap(theme.style.space.field_detail_gap)
                 .child(title)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap(theme.style.space.control_gap)
+                        .child(path)
+                        .child(removed),
+                )
                 .child(caption),
         )
         .trailing_actions(
@@ -1475,7 +1563,18 @@ fn trash_row_element(
         )
         .selected(selected)
         .region_focused(context.panel_focused)
-        .on_click(on_click)
+        .on_click(on_click);
+    div()
+        .w_full()
+        .min_w_0()
+        .rounded(theme.style.radius.sm)
+        .when(focused, |wrapper| {
+            wrapper.shadow(theme.focus_ring(
+                FocusRingPlacement::Inset,
+                theme.colors.surface.raised,
+            ))
+        })
+        .child(row)
         .into_any_element()
 }
 
@@ -1597,6 +1696,12 @@ fn skeleton_rows(theme: &AppTheme) -> AnyElement {
                     )
                     .child(
                         Skeleton::new()
+                            .w(relative(0.6))
+                            .h(caption_height)
+                            .rounded(theme.style.radius.xs),
+                    )
+                    .child(
+                        Skeleton::new()
                             .w(relative(0.34))
                             .h(caption_height)
                             .rounded(theme.style.radius.xs),
@@ -1613,17 +1718,22 @@ impl Render for ProjectTrashPanel {
         let size = theme.style.default_size;
         let region_focused = self.focus_handle.contains_focused(window, cx);
         let entry_count = self.entries.len();
+        let loading = self.loading;
         let summary_key = if entry_count == 1 {
             "project_trash.summary_one"
         } else {
             "project_trash.summary"
         };
-        let summary = t!(
-            summary_key,
-            count = crate::format::integer(entry_count as i64),
-            size = crate::format::size(self.used_bytes)
-        )
-        .into_owned();
+        let summary = if loading && entry_count == 0 {
+            t!("project_trash.loading").into_owned()
+        } else {
+            t!(
+                summary_key,
+                count = crate::format::integer(entry_count as i64),
+                size = crate::format::size(self.used_bytes)
+            )
+            .into_owned()
+        };
         let now = Utc::now();
         let today = Local::now().date_naive();
         let snapshot = self.app_state.read(cx).semantic_snapshot().cloned();
@@ -1650,6 +1760,7 @@ impl Render for ProjectTrashPanel {
             thumbnail_cache: self.thumbnail_cache.clone(),
             extraction: self.extraction.clone(),
             selected: selected_arc,
+            focused: self.focused.clone(),
             panel_focused: region_focused,
             busy,
         };
@@ -1666,7 +1777,6 @@ impl Render for ProjectTrashPanel {
         let target_rows = rows.len();
         let error = self.error.clone();
         let notice = self.notice.clone();
-        let loading = self.loading;
         let has_entries = entry_count > 0;
         let retry = action_button_sized(
             "project-trash-retry",
@@ -1766,6 +1876,22 @@ impl Render for ProjectTrashPanel {
                     cx.notify();
                 }
             }));
+        let selected_summary = SharedString::from(
+            t!(
+                "design.selection.count",
+                count = crate::format::integer(selected_count as i64)
+            )
+            .into_owned(),
+        );
+        let deselect = action_button_sized("project-trash-deselect", true, Size::Small, cx)
+            .ghost()
+            .label(t!("design.selection.deselect"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.selected.clear();
+                this.focused = None;
+                this.anchor = None;
+                cx.notify();
+            }));
         let restore_selected_label = SharedString::from(
             t!(
                 "project_trash.restore_selected",
@@ -1780,6 +1906,7 @@ impl Render for ProjectTrashPanel {
             cx,
         )
         .primary()
+        .icon(Icon::new(concept(Concept::Restore)))
         .label(restore_selected_label)
         .when(busy, |button| {
             button.tooltip(t!("project_trash.busy_reason"))
@@ -1791,8 +1918,9 @@ impl Render for ProjectTrashPanel {
             Size::Small,
             cx,
         )
-        .ghost()
         .danger()
+        .outline()
+        .icon(Icon::new(concept(Concept::Delete)))
         .label(t!("project_trash.delete_permanently"))
         .when(busy, |button| {
             button.tooltip(t!("project_trash.busy_reason"))
@@ -1806,8 +1934,8 @@ impl Render for ProjectTrashPanel {
             Size::Small,
             cx,
         )
-        .ghost()
         .danger()
+        .outline()
         .icon(Icon::new(concept(Concept::Delete)))
         .label(t!("project_trash.purge.action"))
         .when_some(purge_tooltip, |button, tooltip| button.tooltip(tooltip))
@@ -1874,6 +2002,7 @@ impl Render for ProjectTrashPanel {
                         t!("project_trash.no_matches_title"),
                     )
                     .variant(EmptyStateVariant::Inline)
+                    .description(t!("project_trash.no_matches_body"))
                     .action(
                         action_button_sized(
                             "project-trash-show-all",
@@ -1989,6 +2118,9 @@ impl Render for ProjectTrashPanel {
                         cx,
                     )
                     .label(t!("project_trash.retry"))
+                    .when(loading || busy, |button| {
+                        button.tooltip(t!("project_trash.busy_reason"))
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                 )
         });
@@ -2037,7 +2169,20 @@ impl Render for ProjectTrashPanel {
                         typography(div().w_full().min_w_0(), TypographyRole::Caption, size, cx)
                             .text_color(theme.colors.text.secondary)
                             .child(t!("project_trash.retention_hint")),
-                    ),
+                    )
+                    .when(busy, |header| {
+                        header.child(
+                            h_flex()
+                                .items_center()
+                                .gap(theme.style.space.control_gap)
+                                .child(StatusDot::new(StatusTone::Running))
+                                .child(
+                                    typography(div().min_w_0(), TypographyRole::Caption, size, cx)
+                                        .text_color(theme.colors.text.secondary)
+                                        .child(t!("project_trash.busy_status")),
+                                ),
+                        )
+                    }),
             )
             .child(
                 v_flex()
@@ -2051,7 +2196,28 @@ impl Render for ProjectTrashPanel {
                             .justify_between()
                             .flex_wrap()
                             .gap(theme.style.space.control_gap)
-                            .child(select_all)
+                            .child(
+                                h_flex()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap(theme.style.space.control_gap)
+                                    .flex_wrap()
+                                    .child(select_all)
+                                    .when(selected_count > 0, |controls| {
+                                        controls
+                                            .child(
+                                                typography(
+                                                    div(),
+                                                    TypographyRole::Caption,
+                                                    size,
+                                                    cx,
+                                                )
+                                                .text_color(theme.colors.text.secondary)
+                                                .child(selected_summary),
+                                            )
+                                            .child(deselect)
+                                    }),
+                            )
                             .child(actions),
                     ),
             )
@@ -2085,7 +2251,8 @@ mod tests {
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{
-        ProjectTrashPanel, TrashDateGroup, date_group, entry_asset_type, remaining_days,
+        ProjectTrashPanel, TrashDateGroup, date_group, entry_asset_type, path_display,
+        remaining_days, removed_time_label,
     };
     use crate::design::toast::ToastLayer;
     use crate::state::AppState;
@@ -2118,6 +2285,24 @@ mod tests {
         assert_eq!(entry_asset_type("docs/notes.md"), AssetType::Document);
         assert_eq!(entry_asset_type("media/archive.zip"), AssetType::Other);
         assert_eq!(entry_asset_type("media/no-extension"), AssetType::Other);
+    }
+
+    #[test]
+    fn removed_time_label_uses_millisecond_timestamps() {
+        let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let moment = DateTime::from_timestamp(1_772_000_000, 0).expect("moment");
+        let label = removed_time_label(moment, moment);
+        assert!(!label.is_empty());
+        assert!(!label.contains("1970"));
+    }
+
+    #[test]
+    fn path_display_elides_long_paths_but_keeps_the_file_name() {
+        let path = "media/imports/very-long-folder-name/old-take.png";
+        let label = path_display(path);
+        assert!(label.contains('…'));
+        assert!(label.ends_with("old-take.png"));
+        assert_eq!(path_display("media/old.png"), "media/old.png");
     }
 
     #[test]

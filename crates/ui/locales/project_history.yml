@@ -48,8 +48,17 @@ project_history.history.empty_title:
   en: 'No checkpoints yet'
   zh-CN: '暂无检查点'
 project_history.history.empty_body:
-  en: 'Create a checkpoint to save the current project state.'
-  zh-CN: '创建检查点以保存当前项目状态。'
+  en: 'Create a checkpoint above to save the current project state.'
+  zh-CN: '在上方创建检查点以保存当前项目状态。'
+project_history.history.preview_target:
+  en: 'Checkpoint: %{title} · %{commit}'
+  zh-CN: '检查点：%{title} · %{commit}'
+project_history.history.preview_safety:
+  en: 'Compared with the current project. Nothing changes until you confirm a restore.'
+  zh-CN: '与当前项目对比。确认恢复前不会更改任何文件。'
+project_history.history.entry_time_tooltip:
+  en: 'Saved %{time}'
+  zh-CN: '保存于 %{time}'
 project_history.history.loading:
   en: 'Loading checkpoints…'
   zh-CN: '正在加载检查点…'
@@ -125,6 +134,9 @@ project_history.checkpoint.placeholder:
 project_history.checkpoint.disabled_hint:
   en: 'Enter a checkpoint title first.'
   zh-CN: '请先输入检查点标题。'
+project_history.checkpoint.saving:
+  en: 'Creating checkpoint…'
+  zh-CN: '正在创建检查点…'
 project_history.checkpoint.action:
   en: 'Create checkpoint'
   zh-CN: '创建检查点'
@@ -170,9 +182,15 @@ project_history.restore.done:
 project_history.restore.checkpoint_action:
   en: 'Create restore checkpoint'
   zh-CN: '创建恢复检查点'
+project_history.restore.checkpoint_loading:
+  en: 'Creating restore checkpoint…'
+  zh-CN: '正在创建恢复检查点…'
 project_history.restore.conflict:
   en: 'Resolve the listed media conflicts before restoring.'
   zh-CN: '请先处理列出的媒体冲突再恢复。'
+project_history.diff.heading:
+  en: 'Changes in %{path}'
+  zh-CN: '更改：%{path}'
 project_history.diff.binary:
   en: 'Binary file changed.'
   zh-CN: '二进制文件已更改。'
@@ -182,6 +200,9 @@ project_history.diff.truncated:
 project_history.error.title:
   en: 'History unavailable'
   zh-CN: '版本历史不可用'
+project_history.error.retry:
+  en: 'Retry'
+  zh-CN: '重试'
 project_trash.title:
   en: 'Trash'
   zh-CN: '回收站'
@@ -192,8 +213,8 @@ project_trash.summary_one:
   en: '%{count} item · %{size}'
   zh-CN: '%{count} 项 · %{size}'
 project_trash.retention_hint:
-  en: 'Items are deleted automatically after their countdown'
-  zh-CN: '倒计时结束后，条目会自动删除'
+  en: 'Items stay recoverable for 7 days, then are deleted permanently.'
+  zh-CN: '条目可保留 7 天，之后会被永久删除。'
 project_trash.loading:
   en: 'Loading trash…'
   zh-CN: '正在加载回收站…'
@@ -201,8 +222,8 @@ project_trash.empty_title:
   en: 'Trash is empty'
   zh-CN: '回收站为空'
 project_trash.empty_body:
-  en: 'Discarded candidates and replaced or removed media stay here until their countdown ends.'
-  zh-CN: '丢弃的候选结果以及被替换或移除的媒体会保留在这里，直到倒计时结束。'
+  en: 'Discarded candidates and replaced or removed media stay here for 7 days so you can restore them.'
+  zh-CN: '丢弃的候选结果以及被替换或移除的媒体会在这里保留 7 天，可随时恢复。'
 project_trash.reason.replaced:
   en: 'Replaced'
   zh-CN: '已替换'
@@ -296,9 +317,15 @@ project_trash.preview_unavailable:
 project_trash.busy_reason:
   en: 'Wait for the current trash action to finish'
   zh-CN: '请等待当前回收站操作完成'
+project_trash.busy_status:
+  en: 'Working on trash items…'
+  zh-CN: '正在处理回收站条目…'
 project_trash.no_matches_title:
   en: 'No items match this filter'
   zh-CN: '没有符合筛选条件的项目'
+project_trash.no_matches_body:
+  en: 'Try another filter or show all items.'
+  zh-CN: '请尝试其他筛选，或显示全部项目。'
 project_trash.show_all:
   en: 'Show all'
   zh-CN: '显示全部'
@@ -311,6 +338,12 @@ project_trash.retry:
 project_trash.row_meta:
   en: '%{reason} · %{size} · %{expiry}'
   zh-CN: '%{reason} · %{size} · %{expiry}'
+project_trash.removed_at:
+  en: 'Removed %{time}'
+  zh-CN: '移入于 %{time}'
+project_trash.deletes_at:
+  en: 'Deletes on %{time}'
+  zh-CN: '将于 %{time} 删除'
 project_trash.restored:
   en: 'Restored “%{path}”'
   zh-CN: '已恢复“%{path}”'
