@@ -102,41 +102,57 @@ fn transport_chrome_width(theme: &AppTheme) -> Pixels {
     theme.style.layout.floating_toolbar_padding_x * 2. + theme.style.border.width * 2.
 }
 
-fn wide_transport_width(
+fn transport_control_width(theme: &AppTheme, cx: &App) -> Pixels {
+    scaled(
+        theme.style.size_metrics(TRANSPORT_CONTROL_SIZE).button_height,
+        cx,
+    )
+}
+
+fn transport_rate_width(
     theme: &AppTheme,
-    time: &SharedString,
     rate_text: &SharedString,
     window: &Window,
     cx: &App,
 ) -> Pixels {
     let metrics = theme.style.size_metrics(TRANSPORT_CONTROL_SIZE);
-    let control = scaled(metrics.button_height, cx);
-    let leading = control
-        + theme.style.space.control_gap
-        + transport_text_width(
-            time,
-            TypographyRole::Metadata,
-            theme.style.default_size,
-            window,
-            cx,
-        );
-    let trailing = control
-        + theme.style.space.control_gap
-        + control
-        + theme.style.space.control_gap
-        + transport_text_width(
-            rate_text,
-            TypographyRole::Button,
-            TRANSPORT_CONTROL_SIZE,
-            window,
-            cx,
-        )
-        + scaled(metrics.button_padding_x, cx) * 2.;
+    transport_text_width(
+        rate_text,
+        TypographyRole::Button,
+        TRANSPORT_CONTROL_SIZE,
+        window,
+        cx,
+    ) + scaled(metrics.button_padding_x, cx) * 2.
+}
+
+fn wide_transport_width(
+    theme: &AppTheme,
+    control: Pixels,
+    time_width: Pixels,
+    rate_width: Pixels,
+) -> Pixels {
     transport_chrome_width(theme)
-        + leading
-        + trailing
+        + control * 3.
+        + rate_width
+        + time_width
+        + theme.style.space.control_gap * 3.
         + theme.style.space.section_gap * 2.
         + px(TIMELINE_WIDTH)
+}
+
+fn compact_transport_width_with_timecode(
+    theme: &AppTheme,
+    control: Pixels,
+    time_width: Pixels,
+    rate_width: Pixels,
+) -> Pixels {
+    transport_chrome_width(theme)
+        + control * 3.
+        + rate_width
+        + time_width
+        + theme.style.layout.floating_toolbar_gap * 5.
+        + px(TIMELINE_THUMB_RADIUS * 2.)
+        + control
 }
 
 struct Scrub {
@@ -1204,7 +1220,38 @@ impl VideoPlayer {
             .accessibility_label(play_label)
             .flex_shrink_0()
             .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx)));
-        let timeline_label: SharedString = t!("media.player.timeline").into_owned().into();
+        let control = transport_control_width(&theme, cx);
+        let time_width = transport_text_width(
+            &time,
+            TypographyRole::Metadata,
+            theme.style.default_size,
+            window,
+            cx,
+        );
+        let rate_width = transport_rate_width(&theme, &rate_text, window, cx);
+        let wide_layout = known_width.is_none_or(|width| {
+            width >= wide_transport_width(&theme, control, time_width, rate_width)
+        });
+        let show_time = wide_layout
+            || known_width.is_some_and(|width| {
+                width
+                    >= compact_transport_width_with_timecode(
+                        &theme,
+                        control,
+                        time_width,
+                        rate_width,
+                    )
+            });
+        let group_gap = if wide_layout {
+            theme.style.space.control_gap
+        } else {
+            theme.style.layout.floating_toolbar_gap
+        };
+        let timeline_label: SharedString = if show_time {
+            t!("media.player.timeline").into_owned().into()
+        } else {
+            format!("{} {}", t!("media.player.timeline"), time.as_ref()).into()
+        };
         let marker_positions = duration
             .map(|duration| marker_fractions(duration, &self.markers))
             .unwrap_or_default();
@@ -1220,10 +1267,6 @@ impl VideoPlayer {
             .min_w_0()
             .child(slider)
             .when_some(marker_ticks, |area, ticks| area.child(ticks));
-        let wide_layout = known_width.is_none_or(|width| {
-            width >= wide_transport_width(&theme, &time, &rate_text, window, cx)
-        });
-        // FloatingToolbar auto-sizes to its content, so the compact row needs an explicit width.
         let compact_row_width = known_width
             .map(|width| (width - transport_chrome_width(&theme)).max(px(0.)))
             .unwrap_or(px(0.));
@@ -1295,14 +1338,14 @@ impl VideoPlayer {
             .flex()
             .items_center()
             .flex_shrink_0()
-            .gap(theme.style.space.control_gap)
+            .gap(group_gap)
             .child(play)
-            .child(time_label);
+            .when(show_time, |leading| leading.child(time_label));
         let trailing = div()
             .flex()
             .items_center()
             .flex_shrink_0()
-            .gap(theme.style.space.control_gap)
+            .gap(group_gap)
             .child(loop_button)
             .child(mute_button)
             .child(rate_button);
@@ -2185,6 +2228,84 @@ mod tests {
         );
         assert!(slider.size.width > px(20.));
         assert!(slider.left() >= timeline.left() && slider.right() <= timeline.right());
+    }
+
+    fn assert_compact_transport_fits(
+        window: &mut VisualTestContext,
+        player: &Entity<VideoPlayer>,
+        width: Pixels,
+        min_slider: Pixels,
+        time_visible: Option<bool>,
+    ) {
+        let base = ElementId::from(0usize);
+        let id = |name: &'static str| ElementId::from((base.clone(), name));
+        let toolbar = bounds_of(window, id("toolbar"));
+        let play = bounds_of(window, id("play"));
+        let timeline = bounds_of(window, id("timeline"));
+        let loop_button = bounds_of(window, id("loop"));
+        let mute = bounds_of(window, id("mute"));
+        let rate = bounds_of(window, id("rate"));
+        let slider_id = player.read_with(window, |player, _| player.slider.entity_id());
+        let slider = bounds_of(window, ("slider", slider_id));
+        for (name, bounds) in [
+            ("play", play),
+            ("timeline", timeline),
+            ("loop", loop_button),
+            ("mute", mute),
+            ("rate", rate),
+        ] {
+            assert!(
+                bounds.left() >= toolbar.left() && bounds.right() <= toolbar.right(),
+                "{name} stays inside the transport toolbar: {bounds:?} outside {toolbar:?}"
+            );
+            assert!(
+                bounds.top() >= toolbar.top() && bounds.bottom() <= toolbar.bottom(),
+                "{name} stays inside the transport toolbar height"
+            );
+        }
+        assert!(toolbar.size.width <= width + px(0.5));
+        assert!(play.right() <= timeline.left());
+        assert!(timeline.right() <= loop_button.left());
+        assert!(loop_button.right() <= mute.left());
+        assert!(mute.right() <= rate.left());
+        assert!(timeline.size.width > px(40.));
+        assert!(slider.size.width >= min_slider);
+        assert!(slider.left() >= timeline.left() && slider.right() <= timeline.right());
+        if let Some(visible) = time_visible {
+            let time_id = id("time");
+            let time = window.update(move |window, _| {
+                window
+                    .try_find(time_id)
+                    .map(|snapshot| snapshot.bounds())
+            });
+            assert_eq!(time.is_some(), visible);
+            match time {
+                Some(time) => {
+                    assert!(time.left() >= toolbar.left() && time.right() <= toolbar.right());
+                    assert!(play.right() <= time.left());
+                    assert!(time.right() <= timeline.left());
+                }
+                None => assert!(play.right() <= timeline.left()),
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn video_transport_fits_narrow_panel_at_default_type(cx: &mut TestAppContext) {
+        let (window, _host, player, _fake) = video_at_width(cx, px(428.), px(14.));
+        assert_compact_transport_fits(window, &player, px(428.), px(32.), Some(true));
+    }
+
+    #[gpui_kit::test]
+    fn video_transport_keeps_timeline_usable_at_host_minimum(cx: &mut TestAppContext) {
+        let (window, _host, player, _fake) = video_at_width(cx, px(287.), px(17.5));
+        assert_compact_transport_fits(window, &player, px(287.), px(40.), Some(false));
+    }
+
+    #[gpui_kit::test]
+    fn video_transport_keeps_timeline_usable_near_narrow_boundary(cx: &mut TestAppContext) {
+        let (window, _host, player, _fake) = video_at_width(cx, px(303.), px(14.));
+        assert_compact_transport_fits(window, &player, px(303.), px(32.), None);
     }
 
     #[gpui_kit::test]
