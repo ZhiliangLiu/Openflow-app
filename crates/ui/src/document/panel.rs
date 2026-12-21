@@ -2842,7 +2842,7 @@ mod tests {
             let rendered_ready = completion.as_ref().is_some_and(
                 |(count, label, address, preview)| {
                     window.update(|window, _| {
-                        let visible = |id: &str| {
+                        let visible = |id: &'static str| {
                             window
                                 .try_find(id)
                                 .is_some_and(|snapshot| snapshot.visible())
@@ -2861,7 +2861,7 @@ mod tests {
                             && visible("doc-mention-picker-preview-text")
                             && visible("doc-mention-picker-hint")
                             && window
-                                .try_find(selected_row.as_str())
+                                .try_find(selected_row)
                                 .is_some_and(|snapshot| {
                                     snapshot.visible() && snapshot.selected() == Some(true)
                                 })
