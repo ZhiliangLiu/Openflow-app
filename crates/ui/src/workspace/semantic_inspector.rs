@@ -3366,6 +3366,22 @@ impl SemanticInspector {
         None
     }
 
+    fn scratch_generation_selection_unavailable(&self) -> bool {
+        let Some(state) = self.scratch_generation.as_ref() else {
+            return false;
+        };
+        let provider = state.recipe.provider();
+        let model = state.recipe.model();
+        !provider.trim().is_empty()
+            && !model.trim().is_empty()
+            && !self.generation_choices_loading
+            && !self.generation_choices.iter().any(|choice| {
+                choice.kind == GenerationKind::Image
+                    && choice.provider.as_str() == provider
+                    && choice.model.as_str() == model
+            })
+    }
+
     fn regenerate_scratch_generation(
         &mut self,
         window: &mut Window,
@@ -3387,6 +3403,17 @@ impl SemanticInspector {
             if let Some(state) = self.scratch_generation.as_mut() {
                 state.error = Some(
                     t!("workspace.inspector.missing_default_model_title")
+                        .into_owned()
+                        .into(),
+                );
+            }
+            cx.notify();
+            return;
+        }
+        if self.scratch_generation_selection_unavailable() {
+            if let Some(state) = self.scratch_generation.as_mut() {
+                state.error = Some(
+                    t!("semantic_diagnostics.project_model.model_unavailable")
                         .into_owned()
                         .into(),
                 );
@@ -14621,8 +14648,12 @@ impl SemanticInspector {
         let configured = !state.recipe.provider().trim().is_empty()
             && !state.recipe.model().trim().is_empty();
         let schema_reset_pending = state.schema_reset_pending;
-        let regenerate_enabled =
-            !self.saving && !active && configured && !schema_reset_pending;
+        let selection_unavailable = self.scratch_generation_selection_unavailable();
+        let regenerate_enabled = !self.saving
+            && !active
+            && configured
+            && !schema_reset_pending
+            && !selection_unavailable;
         let busy_tooltip = SharedString::from(
             t!("workspace.inspector.scratch_generation.busy_tooltip").into_owned(),
         );
@@ -14635,6 +14666,10 @@ impl SemanticInspector {
         } else if !configured {
             Some(SharedString::from(
                 t!("workspace.inspector.missing_default_model_body").into_owned(),
+            ))
+        } else if selection_unavailable {
+            Some(SharedString::from(
+                t!("semantic_diagnostics.project_model.model_unavailable").into_owned(),
             ))
         } else {
             None
@@ -24862,6 +24897,88 @@ summary: First episode
         let saved = String::from_utf8(saved).expect("utf8");
         assert!(saved.contains("resolution=\"720p\""), "{saved}");
         assert!(saved.contains("custom-flag=\"changed\""), "{saved}");
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn scratch_generation_disables_regenerate_when_selection_is_unavailable(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.simulate_resize(size(px(960.), px(1600.)));
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            !inspector.generation_choices_loading && !inspector.generation_choices_pending
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.select("hero", window, cx);
+                inspector.snapshot_seed_scratch_generation(window, cx);
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("scratch-generation-regenerate").disabled(),
+                Some(true)
+            );
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.generation_choices_loading = true;
+                inspector.generation_choices.clear();
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("scratch-generation-regenerate").disabled(),
+                None
+            );
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.generation_choices_loading = false;
+                inspector.generation_choices = vec![model_choice(
+                    "snapshot-media",
+                    "snapshot-image",
+                    project_model::GenerationKind::Image,
+                )];
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("scratch-generation-regenerate").disabled(),
+                None
+            );
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.generation_choices.clear();
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("scratch-generation-regenerate").disabled(),
+                Some(true)
+            );
+            inspector.update(cx, |inspector, cx| {
+                inspector.regenerate_scratch_generation(window, cx);
+            });
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("scratch-generation-retry").disabled(),
+                Some(true)
+            );
+            let inspector = inspector.read(cx);
+            let state = inspector.scratch_generation.as_ref().expect("scratch");
+            assert!(!state.busy);
+            assert!(state.error.is_some());
+        });
         project
             .runtime
             .block_on(project.harness.shutdown())
