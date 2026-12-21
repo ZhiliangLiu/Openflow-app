@@ -8,6 +8,7 @@ pub mod creative_workflow;
 mod credentials;
 mod directories;
 mod documents;
+mod generating_nodes;
 mod local_compositor;
 mod media_generation;
 mod operations;

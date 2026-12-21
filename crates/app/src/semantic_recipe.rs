@@ -240,10 +240,10 @@ fn prompt_edit_diagnostic(row: &project_model::SymbolRow) -> Diagnostic {
     )
 }
 
-struct RecipeTextEdit {
-    range: Range<usize>,
-    expected: String,
-    replacement: String,
+pub(crate) struct RecipeTextEdit {
+    pub(crate) range: Range<usize>,
+    pub(crate) expected: String,
+    pub(crate) replacement: String,
 }
 
 fn recipe_edits(
@@ -402,7 +402,7 @@ fn removal_edit(
     })
 }
 
-fn prompt_edit(
+pub(crate) fn prompt_edit(
     source: &str,
     recipe: &GenerationRecipeSource,
     prompt: &str,
@@ -429,7 +429,10 @@ fn prompt_edit(
     })
 }
 
-fn apply_descending_edits(source: &str, edits: &[RecipeTextEdit]) -> Result<String, AppError> {
+pub(crate) fn apply_descending_edits(
+    source: &str,
+    edits: &[RecipeTextEdit],
+) -> Result<String, AppError> {
     if edits
         .windows(2)
         .any(|pair| pair[1].range.end > pair[0].range.start)
@@ -446,7 +449,7 @@ fn apply_descending_edits(source: &str, edits: &[RecipeTextEdit]) -> Result<Stri
     Ok(updated)
 }
 
-fn checked_diagnostics(
+pub(crate) fn checked_diagnostics(
     path: &WorkspacePath,
     revision: &FileRevision,
     source: &str,

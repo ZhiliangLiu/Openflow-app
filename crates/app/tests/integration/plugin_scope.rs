@@ -276,6 +276,40 @@ async fn project_close_revokes_node_leases_without_events_after_shutdown() {
 }
 
 #[tokio::test]
+async fn v1_3_node_action_uses_source_prompt_host_services() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let _ = common::create_semantic_project(&handle, &temp, "prompt-write").await;
+    write_generation_node(&handle).await;
+    let (node, _media) = generation_node(&handle);
+    let canvas = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas");
+    let revision = open_canvas_revision(&handle, &canvas).await;
+    let bytes = test_support::package(
+        test_support::INTERACTIVE_V1_3_MANIFEST,
+        &test_support::interactive_v1_3_minimal(),
+        &[("en", test_support::INTERACTIVE_V1_3_LOCALE_EN)],
+    );
+    let installed = install_bytes(&handle, &temp, "enhance-v1_3.ofplugin", &bytes).await;
+    let request = PluginNodeActionRequest::new(
+        installed.plugin().clone(),
+        installed.generation(),
+        "enhance-image".to_owned(),
+        canvas,
+        revision,
+        node,
+    );
+    let task = handle
+        .invoke_plugin_node_action(request, CancellationToken::new())
+        .expect("invoke");
+    let error = task
+        .result()
+        .await
+        .expect_err("fixture writes a stale revision");
+    assert_eq!(error.code().as_str(), "plugins.node_conflict");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn node_action_menu_requires_active_generation_node_read_grant_and_node_type() {
     let temp = tempfile::tempdir().expect("temp");
     let (mut app, handle) = common::start_app(&temp).await;

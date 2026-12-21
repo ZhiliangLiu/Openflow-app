@@ -617,6 +617,44 @@ impl plugins::HostServices for AppPluginHost {
         })
     }
 
+    fn read_node_prompt_source(
+        &self,
+        call: &plugins::CallContext,
+        node: &plugins::NodeBinding,
+    ) -> plugins::HostFuture<'_, plugins::PromptSource> {
+        let handle = self.handle();
+        let call = call.clone();
+        let node = node.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .read_node_prompt_source(&handle, &call, &node)
+                .await
+        })
+    }
+
+    fn write_node_prompt(
+        &self,
+        call: &plugins::CallContext,
+        node: &plugins::NodeBinding,
+        expected_revision: String,
+        prompt: String,
+    ) -> plugins::HostFuture<'_, String> {
+        let handle = self.handle();
+        let call = call.clone();
+        let node = node.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .write_node_prompt(&handle, &call, &node, &expected_revision, &prompt)
+                .await
+        })
+    }
+
     fn set_node_status(
         &self,
         call: &plugins::CallContext,

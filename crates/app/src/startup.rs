@@ -134,6 +134,7 @@ impl App {
             settings,
             logs: logs.clone(),
             media: Arc::new(crate::media_generation::MediaCoordinator::new()),
+            generating_nodes: Arc::default(),
             plugins: Arc::new(crate::plugins_runtime::PluginCoordinator::new()),
             agent: Arc::new(crate::adapters::session_store::AgentCoordinator::new()),
             clipboard: StateMutex::new(None),

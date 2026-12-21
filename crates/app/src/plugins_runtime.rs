@@ -12,10 +12,16 @@ use uuid::Uuid;
 
 use plugins::PluginStorage as _;
 
-use project_model::{GenerationKind, MediaType as SemanticMediaType};
+use project_model::{
+    GenerationKind, MAX_PROMPT_CHARACTERS, MediaType as SemanticMediaType, parse_generation_node,
+    parse_generation_recipe_source,
+};
+use workspace::WorkspaceError;
+
+use crate::semantic_recipe::{apply_descending_edits, checked_diagnostics, prompt_edit};
 
 use crate::adapters::plugin_host::{
-    AppPluginHost, DataPluginStorage, stale_error, unavailable_error,
+    AppPluginHost, DataPluginStorage, cancelled_error, stale_error, unavailable_error,
 };
 use crate::*;
 
@@ -1076,14 +1082,20 @@ impl PluginCoordinator {
         node: &plugins::NodeBinding,
     ) -> Result<plugins::NodeInput, plugins::PluginError> {
         ensure_available(handle)?;
-        call.check()?;
+        let binding = self.binding_for_call(call)?;
+        let identity_check = uses_node_identity_check(&binding);
+        check_node_call(call, identity_check)?;
         if call.purpose() != plugins::CallPurpose::NodeAction {
             return Err(plugins::PluginError::new(
                 plugins::PluginErrorCode::PermissionDenied,
             ));
         }
-        let binding = self.binding_for_call(call)?;
-        let scope = validate_node_binding(handle, node)?;
+        self.ensure_node_lease(call, node, identity_check)?;
+        let scope = if identity_check {
+            validate_node_identity(handle, node).await?
+        } else {
+            validate_node_binding(handle, node)?
+        };
         if !binding
             .effective_grants()
             .allows_node_read(node.media_type())
@@ -1101,14 +1113,28 @@ impl PluginCoordinator {
         .await
         {
             Ok(Ok(prepared)) => prepared,
+            Ok(Err(error)) if identity_check && error.code().as_str() == "app.cancelled" => {
+                return Err(lease_error());
+            }
             Ok(Err(_)) => return Err(unavailable_error()),
             Err(_) => {
-                return Err(plugins::PluginError::new(plugins::PluginErrorCode::Timeout));
+                return Err(if identity_check {
+                    lease_error()
+                } else {
+                    plugins::PluginError::new(plugins::PluginErrorCode::Timeout)
+                });
             }
         };
         let current_session = handle.project_epoch().ok().map(|epoch| epoch.session());
-        if current_session != Some(node.epoch()) || cancel.is_cancelled() {
+        if current_session != Some(node.epoch()) {
             return Err(stale_error());
+        }
+        if cancel.is_cancelled() {
+            return Err(if identity_check {
+                lease_error()
+            } else {
+                stale_error()
+            });
         }
         match prepared {
             PreparedSemanticGeneration::Ready(prepared) => {
@@ -1136,6 +1162,217 @@ impl PluginCoordinator {
         }
     }
 
+    pub(crate) async fn read_node_prompt_source(
+        &self,
+        handle: &AppHandle,
+        call: &plugins::CallContext,
+        node: &plugins::NodeBinding,
+    ) -> Result<plugins::PromptSource, plugins::PluginError> {
+        ensure_available(handle)?;
+        let binding = self.binding_for_call(call)?;
+        let identity_check = uses_node_identity_check(&binding);
+        check_node_call(call, identity_check)?;
+        if call.purpose() != plugins::CallPurpose::NodeAction {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::PermissionDenied,
+            ));
+        }
+        self.ensure_node_lease(call, node, identity_check)?;
+        let scope = if identity_check {
+            validate_node_identity(handle, node).await?
+        } else {
+            validate_node_binding(handle, node)?
+        };
+        if !binding
+            .effective_grants()
+            .allows_node_read(node.media_type())
+        {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::PermissionDenied,
+            ));
+        }
+        let key = node_binding_key(node)?;
+        let row = scope
+            .snapshot()
+            .core()
+            .row_in_scope(key.scope(), key.id().as_str())
+            .ok_or_else(stale_error)?;
+        let path = WorkspacePath::parse(row.file()).map_err(|_| stale_error())?;
+        let (_project_id, workspace, _semantic) = handle
+            .transaction_target(Some(scope.epoch()))
+            .map_err(|_| stale_error())?;
+        let content = match workspace.read(&path, call.cancellation()).await {
+            Ok(content) => content,
+            Err(WorkspaceError::Cancelled) => {
+                return Err(if identity_check {
+                    lease_error()
+                } else {
+                    stale_error()
+                });
+            }
+            Err(WorkspaceError::NotFound) => return Err(stale_error()),
+            Err(WorkspaceError::Conflict | WorkspaceError::FileChanged) => {
+                return Err(if identity_check {
+                    node_conflict_error()
+                } else {
+                    stale_error()
+                });
+            }
+            Err(_) => return Err(unavailable_error()),
+        };
+        let (bytes, revision) = content.into_parts();
+        let source = std::str::from_utf8(&bytes).map_err(|_| stale_error())?;
+        let parsed = parse_generation_recipe_source(path.as_str(), source, revision.as_str());
+        if parsed.value().is_none() {
+            return Err(stale_error());
+        }
+        let node_parsed = parse_generation_node(source, revision.as_str());
+        let Some(node) = node_parsed.value() else {
+            return Err(stale_error());
+        };
+        Ok(plugins::PromptSource::new(
+            node.prompt().to_owned(),
+            revision.as_str().to_owned(),
+        ))
+    }
+
+    pub(crate) async fn write_node_prompt(
+        &self,
+        handle: &AppHandle,
+        call: &plugins::CallContext,
+        node: &plugins::NodeBinding,
+        expected_revision: &str,
+        prompt: &str,
+    ) -> Result<String, plugins::PluginError> {
+        ensure_available(handle)?;
+        let binding = self.binding_for_call(call)?;
+        let identity_check = uses_node_identity_check(&binding);
+        check_node_call(call, identity_check)?;
+        if call.purpose() != plugins::CallPurpose::NodeAction {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::PermissionDenied,
+            ));
+        }
+        self.ensure_node_lease(call, node, identity_check)?;
+        let key = node_binding_key(node)?;
+        if identity_check {
+            validate_node_identity(handle, node).await?;
+        } else {
+            validate_node_binding(handle, node)?;
+            validate_node_canvas(handle, node).await?;
+        }
+        if !binding
+            .effective_grants()
+            .allows_node_write(node.media_type())
+        {
+            return Err(plugins::PluginError::new(
+                plugins::PluginErrorCode::PermissionDenied,
+            ));
+        }
+        if prompt.chars().count() > MAX_PROMPT_CHARACTERS {
+            return Err(invalid_input_error());
+        }
+        if handle.is_node_generating(&key) {
+            return Err(node_busy_error());
+        }
+        let epoch = handle.project_epoch().map_err(|_| stale_error())?;
+        let (_project_id, workspace, semantic) = handle
+            .transaction_target(Some(&epoch))
+            .map_err(|_| stale_error())?;
+        let lane = semantic.lane.lock().await;
+        handle
+            .validate_epoch(&semantic, Some(&epoch))
+            .map_err(|_| stale_error())?;
+        check_node_call(call, identity_check)?;
+        if call.cancellation().is_cancelled() {
+            return Err(if identity_check {
+                lease_error()
+            } else {
+                cancelled_error()
+            });
+        }
+        self.ensure_node_lease(call, node, identity_check)?;
+        if identity_check {
+            validate_node_identity(handle, node).await?;
+        } else {
+            validate_node_binding(handle, node)?;
+        }
+        if handle.is_node_generating(&key) {
+            return Err(node_busy_error());
+        }
+        let snapshot = semantic.snapshot();
+        let row = snapshot
+            .core()
+            .row_in_scope(key.scope(), key.id().as_str())
+            .ok_or_else(stale_error)?;
+        let path = WorkspacePath::parse(row.file()).map_err(|_| stale_error())?;
+        let content = match workspace.read(&path, call.cancellation()).await {
+            Ok(content) => content,
+            Err(WorkspaceError::Cancelled) => {
+                return Err(if identity_check {
+                    lease_error()
+                } else {
+                    cancelled_error()
+                });
+            }
+            Err(WorkspaceError::NotFound) => return Err(stale_error()),
+            Err(WorkspaceError::Conflict | WorkspaceError::FileChanged) => {
+                return Err(node_conflict_error());
+            }
+            Err(_) => return Err(unavailable_error()),
+        };
+        let (bytes, revision) = content.into_parts();
+        if revision.as_str() != expected_revision {
+            return Err(node_conflict_error());
+        }
+        let source = std::str::from_utf8(&bytes).map_err(|_| stale_error())?;
+        let parsed = parse_generation_recipe_source(path.as_str(), source, revision.as_str());
+        let Some(recipe) = parsed.value() else {
+            return Err(stale_error());
+        };
+        let edit = prompt_edit(source, recipe, prompt).map_err(|_| invalid_input_error())?;
+        if source.get(edit.range.clone()) != Some(edit.expected.as_str()) {
+            return Err(node_conflict_error());
+        }
+        let updated = apply_descending_edits(source, std::slice::from_ref(&edit))
+            .map_err(|_| node_conflict_error())?;
+        checked_diagnostics(&path, &revision, source, &updated).map_err(|_| invalid_input_error())?;
+        check_node_call(call, identity_check)?;
+        if call.cancellation().is_cancelled() {
+            return Err(if identity_check {
+                lease_error()
+            } else {
+                cancelled_error()
+            });
+        }
+        self.ensure_node_lease(call, node, identity_check)?;
+        if handle.is_node_generating(&key) {
+            return Err(node_busy_error());
+        }
+        let mut transaction = ProjectTransaction::new(epoch).with_patch(ProjectPatch::text(
+            path.clone(),
+            revision.clone(),
+            edit.range.clone(),
+            edit.expected.clone(),
+            edit.replacement.clone(),
+        ));
+        if matches!(key.scope(), project_model::SymbolScope::Scratch(_)) {
+            transaction = transaction.without_undo();
+        }
+        match handle
+            .commit_locked(transaction, call.cancellation().clone())
+            .await
+        {
+            Ok(_) => {}
+            Err(error) => return Err(map_prompt_write_error(error, identity_check)),
+        }
+        let updated_revision = semantic
+            .source_revision(&path)
+            .unwrap_or_else(|| FileRevision::from_bytes(updated.as_bytes()));
+        drop(lane);
+        Ok(updated_revision.as_str().to_owned())
+    }
+
     pub(crate) async fn set_node_status(
         &self,
         handle: &AppHandle,
@@ -1145,15 +1382,21 @@ impl PluginCoordinator {
         cancellable: bool,
     ) -> Result<(), plugins::PluginError> {
         ensure_available(handle)?;
-        call.check()?;
+        let binding = self.binding_for_call(call)?;
+        let identity_check = uses_node_identity_check(&binding);
+        check_node_call(call, identity_check)?;
         if call.purpose() != plugins::CallPurpose::NodeAction {
             return Err(plugins::PluginError::new(
                 plugins::PluginErrorCode::PermissionDenied,
             ));
         }
-        let binding = self.binding_for_call(call)?;
-        validate_node_binding(handle, node)?;
-        validate_node_canvas(handle, node).await?;
+        self.ensure_node_lease(call, node, identity_check)?;
+        if identity_check {
+            validate_node_identity(handle, node).await?;
+        } else {
+            validate_node_binding(handle, node)?;
+            validate_node_canvas(handle, node).await?;
+        }
         if !binding
             .effective_grants()
             .allows_node_status(node.media_type())
@@ -1176,10 +1419,18 @@ impl PluginCoordinator {
         let (lease, evicted) = {
             let mut state = self.state_mut();
             let Some(lease) = find_lease(&state, call, node) else {
-                return Err(stale_error());
+                return Err(if identity_check {
+                    lease_error()
+                } else {
+                    stale_error()
+                });
             };
             let Some(action) = state.actions.get(&lease) else {
-                return Err(stale_error());
+                return Err(if identity_check {
+                    lease_error()
+                } else {
+                    stale_error()
+                });
             };
             let status = NodeStatusEntry {
                 project: action.project.clone(),
@@ -1200,6 +1451,22 @@ impl PluginCoordinator {
         let status = self.state().statuses.get(&lease).cloned();
         if let Some(status) = status {
             emit_status_events(handle, vec![status_event(&status, true)]);
+        }
+        Ok(())
+    }
+
+    fn ensure_node_lease(
+        &self,
+        call: &plugins::CallContext,
+        node: &plugins::NodeBinding,
+        identity_check: bool,
+    ) -> Result<(), plugins::PluginError> {
+        if !identity_check {
+            return Ok(());
+        }
+        let state = self.state();
+        if find_lease(&state, call, node).is_none() {
+            return Err(lease_error());
         }
         Ok(())
     }
@@ -2265,15 +2532,21 @@ impl PluginCoordinator {
         node: &plugins::NodeBinding,
     ) -> Result<(), plugins::PluginError> {
         ensure_available(handle)?;
-        call.check()?;
+        let binding = self.binding_for_call(call)?;
+        let identity_check = uses_node_identity_check(&binding);
+        check_node_call(call, identity_check)?;
         if call.purpose() != plugins::CallPurpose::NodeAction {
             return Err(plugins::PluginError::new(
                 plugins::PluginErrorCode::PermissionDenied,
             ));
         }
-        let binding = self.binding_for_call(call)?;
-        validate_node_binding(handle, node)?;
-        validate_node_canvas(handle, node).await?;
+        self.ensure_node_lease(call, node, identity_check)?;
+        if identity_check {
+            validate_node_identity(handle, node).await?;
+        } else {
+            validate_node_binding(handle, node)?;
+            validate_node_canvas(handle, node).await?;
+        }
         if !binding
             .effective_grants()
             .allows_node_status(node.media_type())
@@ -2285,7 +2558,11 @@ impl PluginCoordinator {
         let removed = {
             let mut state = self.state_mut();
             let Some(lease) = find_lease(&state, call, node) else {
-                return Err(stale_error());
+                return Err(if identity_check {
+                    lease_error()
+                } else {
+                    stale_error()
+                });
             };
             state.statuses.remove(&lease)
         };
@@ -4174,6 +4451,112 @@ fn node_binding_key(node: &plugins::NodeBinding) -> Result<NodeKey, plugins::Plu
     Ok(key)
 }
 
+fn uses_node_identity_check(binding: &ActivationBinding) -> bool {
+    binding.manifest.wit_version() >= &semver::Version::new(1, 3, 0)
+}
+
+fn lease_error() -> plugins::PluginError {
+    plugins::PluginError::new(plugins::PluginErrorCode::LeaseExpired)
+}
+
+fn node_conflict_error() -> plugins::PluginError {
+    plugins::PluginError::new(plugins::PluginErrorCode::NodeConflict)
+}
+
+fn node_busy_error() -> plugins::PluginError {
+    plugins::PluginError::new(plugins::PluginErrorCode::NodeBusy)
+}
+
+fn invalid_input_error() -> plugins::PluginError {
+    plugins::PluginError::new(plugins::PluginErrorCode::InvalidInput)
+}
+
+fn check_node_call(
+    call: &plugins::CallContext,
+    identity_check: bool,
+) -> Result<(), plugins::PluginError> {
+    if let Err(error) = call.check() {
+        return Err(if identity_check {
+            lease_error()
+        } else {
+            error
+        });
+    }
+    Ok(())
+}
+
+fn map_prompt_write_error(error: AppError, identity_check: bool) -> plugins::PluginError {
+    match error.code().as_str() {
+        "project_model.revision_conflict"
+        | "workspace.revision_conflict"
+        | "workspace.file_changed" => node_conflict_error(),
+        "app.cancelled" | "workspace.cancelled" => {
+            if identity_check {
+                lease_error()
+            } else {
+                cancelled_error()
+            }
+        }
+        "project_model.stale_plan" | "project_model.manifest.identity_changed" => stale_error(),
+        "workspace.not_found" => stale_error(),
+        _ => unavailable_error(),
+    }
+}
+
+fn validate_node_identity_snapshot(
+    handle: &AppHandle,
+    node: &plugins::NodeBinding,
+) -> Result<SemanticRunScope, plugins::PluginError> {
+    let state = handle.state();
+    state
+        .available()
+        .map_err(|_| plugins::PluginError::new(plugins::PluginErrorCode::Cancelled))?;
+    let project = state.project.as_ref().ok_or_else(stale_error)?;
+    let project_id = project.id;
+    let epoch = project.semantic.epoch().clone();
+    drop(state);
+    if node.project_id() != project_id || node.epoch() != epoch.session() {
+        return Err(stale_error());
+    }
+    let scope = handle.capture_semantic_scope().map_err(|_| stale_error())?;
+    if scope.epoch() != &epoch {
+        return Err(stale_error());
+    }
+    let key = node_binding_key(node).map_err(|_| stale_error())?;
+    let row = scope
+        .snapshot()
+        .core()
+        .row_in_scope(key.scope(), key.id().as_str())
+        .ok_or_else(stale_error)?;
+    if row.category() != SymbolCategory::GenerationNode {
+        return Err(stale_error());
+    }
+    let media = row_media_type(row)
+        .and_then(plugin_media_type)
+        .ok_or_else(stale_error)?;
+    if media != node.media_type() {
+        return Err(stale_error());
+    }
+    Ok(scope)
+}
+
+async fn validate_node_identity(
+    handle: &AppHandle,
+    node: &plugins::NodeBinding,
+) -> Result<SemanticRunScope, plugins::PluginError> {
+    let scope = validate_node_identity_snapshot(handle, node)?;
+    let canvas = WorkspacePath::parse(node.canvas_path()).map_err(|_| stale_error())?;
+    handle
+        .open_semantic_canvas(&canvas)
+        .await
+        .map_err(|_| stale_error())?;
+    let epoch = handle.project_epoch().map_err(|_| stale_error())?;
+    if epoch.session() != node.epoch() {
+        return Err(stale_error());
+    }
+    Ok(scope)
+}
+
 fn validate_node_binding(
     handle: &AppHandle,
     node: &plugins::NodeBinding,
@@ -5071,5 +5454,731 @@ mod tests {
         let legacy_grants = legacy.to_grants();
         assert!(!legacy_grants.node_write());
         assert!(!legacy_grants.storage());
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod prompt_tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::test_support::TestAppHarness;
+    use crate::{NewSemanticProject, ProjectTransaction};
+
+    const NODE_PATH_TEXT: &str = "canvases/main/nodes/shot.xml";
+    const OTHER_PATH_TEXT: &str = "canvases/main/nodes/other.xml";
+    const CANVAS_PATH_TEXT: &str = "canvases/main/canvas.json";
+    const NODE_ID: &str = "shot";
+
+    fn path(text: &str) -> WorkspacePath {
+        WorkspacePath::parse(text).expect("path")
+    }
+
+    fn node_source(prompt: &str) -> String {
+        format!(
+            "<image-gen id=\"shot\" name=\"Shot\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>{prompt}</prompt>\n</image-gen>\n"
+        )
+    }
+
+    fn other_node_source() -> &'static str {
+        "<image-gen id=\"other\" name=\"Other\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>other prompt</prompt>\n</image-gen>\n"
+    }
+
+    async fn setup(harness: &TestAppHarness, temp: &tempfile::TempDir) -> AppHandle {
+        let handle = harness.handle();
+        let directory = temp.path().join("prompt-project");
+        std::fs::create_dir_all(&directory).expect("project directory");
+        handle
+            .create_semantic_project(NewSemanticProject::new(directory, "Prompt Project"))
+            .await
+            .expect("create project");
+        handle
+            .write_project_file(&path(NODE_PATH_TEXT), &node_source("paint a doorway"), None)
+            .await
+            .expect("write node");
+        handle
+            .write_project_file(&path(OTHER_PATH_TEXT), other_node_source(), None)
+            .await
+            .expect("write other node");
+        handle
+            .refresh_semantic_snapshot()
+            .await
+            .expect("refresh snapshot");
+        handle
+    }
+
+    fn v1_3_manifest(id: &str, node_read: bool, node_write: bool) -> String {
+        let mut permissions = String::new();
+        if node_read {
+            permissions.push_str("node_read = true\n");
+        }
+        permissions.push_str("node_status = true\n");
+        if node_write {
+            permissions.push_str("node_write = true\n");
+        }
+        format!(
+            "schema_version = 1\nid = \"{id}\"\nname = \"Example Enhance\"\nversion = \"1.3.0\"\nworld = \"interactive-plugin\"\nwit_version = \"1.3.0\"\n\n[permissions]\n{permissions}\n[contributions]\n[[contributions.node_actions]]\nid = \"enhance-image\"\nlabel_key = \"actions.enhance\"\nnode_types = [\"image\"]\n"
+        )
+    }
+
+    async fn install_v1_3(
+        harness: &TestAppHarness,
+        id: &str,
+        node_read: bool,
+        node_write: bool,
+    ) -> plugins::PluginId {
+        let manifest = v1_3_manifest(id, node_read, node_write);
+        let bytes = plugins::test_support::package(
+            &manifest,
+            &plugins::test_support::interactive_v1_3_minimal(),
+            &[("en", plugins::test_support::INTERACTIVE_V1_3_LOCALE_EN)],
+        );
+        let installed = harness
+            .install_plugin_package(bytes)
+            .await
+            .expect("install 1.3 plugin");
+        installed.plugin().clone()
+    }
+
+    async fn install_v1_0(harness: &TestAppHarness) -> plugins::PluginId {
+        let bytes = plugins::test_support::package(
+            plugins::test_support::NODE_ACTION_MANIFEST,
+            &plugins::test_support::interactive_minimal(),
+            &[("en", plugins::test_support::NODE_ACTION_LOCALE_EN)],
+        );
+        let installed = harness
+            .install_plugin_package(bytes)
+            .await
+            .expect("install 1.0 plugin");
+        installed.plugin().clone()
+    }
+
+    struct PromptCall {
+        call: plugins::CallContext,
+        lease: PluginNodeLease,
+        cancel: CancellationToken,
+        binding: plugins::NodeBinding,
+    }
+
+    async fn prompt_call(
+        handle: &AppHandle,
+        plugin: &plugins::PluginId,
+        canvas_text: &str,
+        node_id: &str,
+        action: &str,
+    ) -> PromptCall {
+        let canvas = path(canvas_text);
+        let symbol = SymbolId::parse(node_id).expect("symbol");
+        let epoch = handle.project_epoch().expect("epoch");
+        let project_id = {
+            let state = handle.state();
+            state.project().expect("project").id
+        };
+        let scope = handle.capture_semantic_scope().expect("scope");
+        let key = node_key_for_canvas(&canvas, &symbol);
+        let row = scope
+            .snapshot()
+            .core()
+            .row_in_scope(key.scope(), key.id().as_str())
+            .expect("row");
+        let media = row_media_type(row)
+            .and_then(plugin_media_type)
+            .expect("media");
+        let node_revision = row.revision().to_owned();
+        let view = handle
+            .open_semantic_canvas(&canvas)
+            .await
+            .expect("canvas view");
+        let (plugin_handle, runtime_generation, app_generation, digest) = {
+            let state = handle.0.plugins.state();
+            let record = state.plugins.get(plugin).expect("plugin record");
+            let plugin_handle = record.handle.clone().expect("plugin handle");
+            let runtime_generation = plugin_handle.generation();
+            let binding = record.binding.clone().expect("activation binding");
+            (
+                plugin_handle,
+                runtime_generation,
+                record.generation,
+                binding.digest.clone(),
+            )
+        };
+        let project_scope = plugins::ProjectScope::new(
+            project_id,
+            epoch.session(),
+            scope.read_token().snapshot_version(),
+        );
+        let binding = plugins::NodeBinding::new(
+            project_scope,
+            canvas.as_str(),
+            revision_hash(view.revision()),
+            view.snapshot_version(),
+            symbol.as_str(),
+            node_revision,
+            media,
+        )
+        .with_action(action);
+        let cancel = CancellationToken::new();
+        let call = plugins::CallContext::new(
+            plugin.clone(),
+            digest,
+            runtime_generation,
+            plugins::CallPurpose::NodeAction,
+            Instant::now() + Duration::from_secs(60),
+            cancel.clone(),
+        );
+        let lease = PluginNodeLease::new(format!("test-lease-{}", uuid::Uuid::new_v4()));
+        handle.0.plugins.state_mut().actions.insert(
+            lease.clone(),
+            NodeActionEntry {
+                lease: plugins::NodeLease::new(lease.as_str()),
+                node: binding.clone(),
+                plugin: plugin.clone(),
+                app_generation,
+                runtime_generation,
+                project: epoch,
+                project_id,
+                canvas,
+                symbol,
+                cancel: cancel.clone(),
+                handle: plugin_handle,
+            },
+        );
+        PromptCall {
+            call,
+            lease,
+            cancel,
+            binding,
+        }
+    }
+
+    async fn file_text(handle: &AppHandle, path_text: &str) -> String {
+        let bytes = handle
+            .read_project_file(&path(path_text))
+            .await
+            .expect("read file");
+        String::from_utf8(bytes).expect("utf8")
+    }
+
+    async fn replace_file(handle: &AppHandle, path_text: &str, text: &str) {
+        let path = path(path_text);
+        let revision = handle
+            .semantic_source_revision(&path)
+            .expect("source revision")
+            .expect("tracked revision");
+        let epoch = handle.project_epoch().expect("epoch");
+        handle
+            .commit_project_edit(
+                ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
+                    path,
+                    text.as_bytes().to_vec(),
+                    Some(revision),
+                )),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("replace file");
+    }
+
+    fn revision(handle: &AppHandle, path_text: &str) -> FileRevision {
+        handle
+            .semantic_source_revision(&path(path_text))
+            .expect("source revision")
+            .expect("tracked revision")
+    }
+
+    #[tokio::test]
+    async fn read_prompt_source_works_when_the_node_has_compile_errors() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let temp = tempfile::tempdir().expect("temp");
+        let handle = setup(&harness, &temp).await;
+        let source = node_source("paint @{missing}");
+        replace_file(&handle, NODE_PATH_TEXT, &source).await;
+        let plugin = install_v1_3(&harness, "example.enhance", true, true).await;
+        let context = prompt_call(&handle, &plugin, CANVAS_PATH_TEXT, NODE_ID, "enhance-image").await;
+        let input_error = handle
+            .0
+            .plugins
+            .read_node_input(&handle, &context.call, &context.binding)
+            .await
+            .expect_err("compiled read-input refuses a node with compile errors");
+        assert_eq!(input_error.code(), plugins::PluginErrorCode::StaleHandle);
+        let prompt = handle
+            .0
+            .plugins
+            .read_node_prompt_source(&handle, &context.call, &context.binding)
+            .await
+            .expect("source prompt read");
+        assert_eq!(prompt.text(), "paint @{missing}");
+        assert_eq!(prompt.revision(), revision(&handle, NODE_PATH_TEXT).as_str());
+        harness.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn write_prompt_commits_once_with_cas_escaping_and_one_undo_step() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let temp = tempfile::tempdir().expect("temp");
+        let handle = setup(&harness, &temp).await;
+        let plugin = install_v1_3(&harness, "example.enhance", true, true).await;
+        let context = prompt_call(&handle, &plugin, CANVAS_PATH_TEXT, NODE_ID, "enhance-image").await;
+        let original = file_text(&handle, NODE_PATH_TEXT).await;
+        let original_revision = revision(&handle, NODE_PATH_TEXT);
+        let source = handle
+            .0
+            .plugins
+            .read_node_prompt_source(&handle, &context.call, &context.binding)
+            .await
+            .expect("source");
+        assert_eq!(source.text(), "paint a doorway");
+        assert_eq!(source.revision(), original_revision.as_str());
+
+        let conflict = handle
+            .0
+            .plugins
+            .write_node_prompt(
+                &handle,
+                &context.call,
+                &context.binding,
+                "stale-revision",
+                "new prompt",
+            )
+            .await
+            .expect_err("stale revision conflicts");
+        assert_eq!(conflict.code(), plugins::PluginErrorCode::NodeConflict);
+        assert_eq!(file_text(&handle, NODE_PATH_TEXT).await, original);
+
+        let new_prompt = "paint @{other} & <more>";
+        let updated_revision = handle
+            .0
+            .plugins
+            .write_node_prompt(
+                &handle,
+                &context.call,
+                &context.binding,
+                original_revision.as_str(),
+                new_prompt,
+            )
+            .await
+            .expect("write prompt");
+        assert_eq!(
+            updated_revision,
+            revision(&handle, NODE_PATH_TEXT).as_str()
+        );
+        assert_ne!(updated_revision, original_revision.as_str());
+        let updated = file_text(&handle, NODE_PATH_TEXT).await;
+        assert!(updated.contains("<prompt>paint @{other} &amp; &lt;more&gt;</prompt>"));
+        assert_eq!(
+            updated.replace(
+                "<prompt>paint @{other} &amp; &lt;more&gt;</prompt>",
+                "<prompt>paint a doorway</prompt>"
+            ),
+            original
+        );
+
+        handle
+            .undo_project()
+            .await
+            .expect("undo")
+            .expect("undo step");
+        assert_eq!(file_text(&handle, NODE_PATH_TEXT).await, original);
+
+        let changed_source = node_source("user edited prompt");
+        replace_file(&handle, NODE_PATH_TEXT, &changed_source).await;
+        let stale = handle
+            .0
+            .plugins
+            .write_node_prompt(
+                &handle,
+                &context.call,
+                &context.binding,
+                original_revision.as_str(),
+                "plugin prompt",
+            )
+            .await
+            .expect_err("changed source conflicts");
+        assert_eq!(stale.code(), plugins::PluginErrorCode::NodeConflict);
+        assert_eq!(
+            file_text(&handle, NODE_PATH_TEXT).await,
+            changed_source
+        );
+        harness.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn write_prompt_reports_busy_expired_and_invalid_inputs_without_writing() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let temp = tempfile::tempdir().expect("temp");
+        let handle = setup(&harness, &temp).await;
+        let plugin = install_v1_3(&harness, "example.enhance", true, true).await;
+        let context = prompt_call(&handle, &plugin, CANVAS_PATH_TEXT, NODE_ID, "enhance-image").await;
+        let original = file_text(&handle, NODE_PATH_TEXT).await;
+        let current_revision = revision(&handle, NODE_PATH_TEXT);
+
+        let key = NodeKey::new(
+            SymbolScope::Canvas(SymbolId::parse("main").expect("canvas")),
+            SymbolId::parse(NODE_ID).expect("node"),
+        );
+        let guard = handle
+            .0
+            .generating_nodes
+            .register(std::iter::once(key.clone()));
+        assert!(handle.is_node_generating(&key));
+        let busy = handle
+            .0
+            .plugins
+            .write_node_prompt(
+                &handle,
+                &context.call,
+                &context.binding,
+                current_revision.as_str(),
+                "new prompt",
+            )
+            .await
+            .expect_err("generating node is busy");
+        assert_eq!(busy.code(), plugins::PluginErrorCode::NodeBusy);
+        drop(guard);
+        assert!(!handle.is_node_generating(&key));
+        assert_eq!(file_text(&handle, NODE_PATH_TEXT).await, original);
+
+        let too_long = "a".repeat(MAX_PROMPT_CHARACTERS + 1);
+        let invalid_length = handle
+            .0
+            .plugins
+            .write_node_prompt(
+                &handle,
+                &context.call,
+                &context.binding,
+                current_revision.as_str(),
+                &too_long,
+            )
+            .await
+            .expect_err("over-length prompt rejected");
+        assert_eq!(
+            invalid_length.code(),
+            plugins::PluginErrorCode::InvalidInput
+        );
+        assert_eq!(file_text(&handle, NODE_PATH_TEXT).await, original);
+
+        let invalid_prompt = handle
+            .0
+            .plugins
+            .write_node_prompt(
+                &handle,
+                &context.call,
+                &context.binding,
+                current_revision.as_str(),
+                "bad \u{0} prompt",
+            )
+            .await
+            .expect_err("diagnostic prompt rejected");
+        assert_eq!(
+            invalid_prompt.code(),
+            plugins::PluginErrorCode::InvalidInput
+        );
+        assert_eq!(file_text(&handle, NODE_PATH_TEXT).await, original);
+
+        context.cancel.cancel();
+        let cancelled = handle
+            .0
+            .plugins
+            .write_node_prompt(
+                &handle,
+                &context.call,
+                &context.binding,
+                current_revision.as_str(),
+                "new prompt",
+            )
+            .await
+            .expect_err("cancelled lease expired");
+        assert_eq!(cancelled.code(), plugins::PluginErrorCode::LeaseExpired);
+        assert_eq!(file_text(&handle, NODE_PATH_TEXT).await, original);
+
+        let revoked =
+            prompt_call(&handle, &plugin, CANVAS_PATH_TEXT, NODE_ID, "enhance-image").await;
+        {
+            let mut state = handle.0.plugins.state_mut();
+            state.actions.remove(&context.lease);
+            state.actions.remove(&revoked.lease);
+        }
+        let expired = handle
+            .0
+            .plugins
+            .write_node_prompt(
+                &handle,
+                &revoked.call,
+                &revoked.binding,
+                current_revision.as_str(),
+                "new prompt",
+            )
+            .await
+            .expect_err("revoked lease expired");
+        assert_eq!(expired.code(), plugins::PluginErrorCode::LeaseExpired);
+        assert_eq!(file_text(&handle, NODE_PATH_TEXT).await, original);
+        revoked.cancel.cancel();
+        harness.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn prompt_permissions_are_enforced_for_read_and_write() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let temp = tempfile::tempdir().expect("temp");
+        let handle = setup(&harness, &temp).await;
+        let read_only = install_v1_3(&harness, "example.readonly", true, false).await;
+        let readable = prompt_call(
+            &handle,
+            &read_only,
+            CANVAS_PATH_TEXT,
+            NODE_ID,
+            "enhance-image",
+        )
+        .await;
+        handle
+            .0
+            .plugins
+            .read_node_prompt_source(&handle, &readable.call, &readable.binding)
+            .await
+            .expect("node read permission allows source read");
+        let denied = handle
+            .0
+            .plugins
+            .write_node_prompt(
+                &handle,
+                &readable.call,
+                &readable.binding,
+                revision(&handle, NODE_PATH_TEXT).as_str(),
+                "new prompt",
+            )
+            .await
+            .expect_err("missing node_write permission");
+        assert_eq!(
+            denied.code(),
+            plugins::PluginErrorCode::PermissionDenied
+        );
+
+        let no_read = install_v1_3(&harness, "example.noread", false, true).await;
+        let unreadable = prompt_call(
+            &handle,
+            &no_read,
+            CANVAS_PATH_TEXT,
+            NODE_ID,
+            "enhance-image",
+        )
+        .await;
+        let read_denied = handle
+            .0
+            .plugins
+            .read_node_prompt_source(&handle, &unreadable.call, &unreadable.binding)
+            .await
+            .expect_err("missing node_read permission");
+        assert_eq!(
+            read_denied.code(),
+            plugins::PluginErrorCode::PermissionDenied
+        );
+        harness.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn v1_3_identity_survives_other_edits_and_write_backs_while_v1_0_uses_snapshot() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let temp = tempfile::tempdir().expect("temp");
+        let handle = setup(&harness, &temp).await;
+        let v1_3 = install_v1_3(&harness, "example.enhance", true, true).await;
+        let context = prompt_call(
+            &handle,
+            &v1_3,
+            CANVAS_PATH_TEXT,
+            NODE_ID,
+            "enhance-image",
+        )
+        .await;
+        let before_version = handle
+            .capture_semantic_scope()
+            .expect("scope")
+            .read_token()
+            .snapshot_version();
+        assert_eq!(
+            handle
+                .0
+                .plugins
+                .read_node_input(&handle, &context.call, &context.binding)
+                .await
+                .expect("read input")
+                .prompt(),
+            "paint a doorway"
+        );
+        let changed_other = other_node_source().replace("other prompt", "changed");
+        replace_file(&handle, OTHER_PATH_TEXT, &changed_other).await;
+        let after_other = handle
+            .capture_semantic_scope()
+            .expect("scope")
+            .read_token()
+            .snapshot_version();
+        assert_ne!(after_other, before_version);
+
+        handle
+            .0
+            .plugins
+            .set_node_status(&handle, &context.call, &context.binding, "example.running", true)
+            .await
+            .expect("status after other edit");
+        handle
+            .0
+            .plugins
+            .clear_node_status(&handle, &context.call, &context.binding)
+            .await
+            .expect("clear status after other edit");
+        assert_eq!(
+            handle
+                .0
+                .plugins
+                .read_node_input(&handle, &context.call, &context.binding)
+                .await
+                .expect("read input after other edit")
+                .prompt(),
+            "paint a doorway"
+        );
+        let source = handle
+            .0
+            .plugins
+            .read_node_prompt_source(&handle, &context.call, &context.binding)
+            .await
+            .expect("source after other edit");
+        assert_eq!(source.text(), "paint a doorway");
+        let source_revision = source.revision().to_owned();
+
+        let new_prompt = "paint again & <ok>";
+        let new_revision = handle
+            .0
+            .plugins
+            .write_node_prompt(
+                &handle,
+                &context.call,
+                &context.binding,
+                &source_revision,
+                new_prompt,
+            )
+            .await
+            .expect("write after other edit");
+        assert_ne!(new_revision, source_revision);
+        let after_write = handle
+            .capture_semantic_scope()
+            .expect("scope")
+            .read_token()
+            .snapshot_version();
+        assert_ne!(after_write, after_other);
+
+        handle
+            .0
+            .plugins
+            .set_node_status(&handle, &context.call, &context.binding, "example.running", true)
+            .await
+            .expect("status after write-back");
+        handle
+            .0
+            .plugins
+            .clear_node_status(&handle, &context.call, &context.binding)
+            .await
+            .expect("clear status after write-back");
+        assert_eq!(
+            handle
+                .0
+                .plugins
+                .read_node_input(&handle, &context.call, &context.binding)
+                .await
+                .expect("read input after write-back")
+                .prompt(),
+            new_prompt
+        );
+        let after_write_source = handle
+            .0
+            .plugins
+            .read_node_prompt_source(&handle, &context.call, &context.binding)
+            .await
+            .expect("source after write-back");
+        assert_eq!(after_write_source.text(), new_prompt);
+        assert_eq!(after_write_source.revision(), new_revision.as_str());
+        let second_revision = handle
+            .0
+            .plugins
+            .write_node_prompt(
+                &handle,
+                &context.call,
+                &context.binding,
+                &new_revision,
+                "second write",
+            )
+            .await
+            .expect("second write after write-back");
+        assert_ne!(second_revision, new_revision);
+
+        let changed_type = "<video-gen id=\"shot\" name=\"Shot\">\n  <params provider=\"studio\" model=\"video-preview\" />\n  <prompt>paint a doorway</prompt>\n</video-gen>\n";
+        replace_file(&handle, NODE_PATH_TEXT, changed_type).await;
+        let stale = handle
+            .0
+            .plugins
+            .read_node_prompt_source(&handle, &context.call, &context.binding)
+            .await
+            .expect_err("media type change is stale");
+        assert_eq!(stale.code(), plugins::PluginErrorCode::StaleHandle);
+
+        let node_path = path(NODE_PATH_TEXT);
+        let node_revision = revision(&handle, NODE_PATH_TEXT);
+        let epoch = handle.project_epoch().expect("epoch");
+        handle
+            .commit_project_edit(
+                ProjectTransaction::new(epoch)
+                    .with_patch(ProjectPatch::delete(node_path, node_revision)),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("delete node");
+        let deleted = handle
+            .0
+            .plugins
+            .write_node_prompt(
+                &handle,
+                &context.call,
+                &context.binding,
+                &second_revision,
+                "deleted",
+            )
+            .await
+            .expect_err("deleted node is stale");
+        assert_eq!(deleted.code(), plugins::PluginErrorCode::StaleHandle);
+
+        let v1_0 = install_v1_0(&harness).await;
+        handle
+            .write_project_file(&path(NODE_PATH_TEXT), &node_source("paint a doorway"), None)
+            .await
+            .expect("recreate node");
+        handle
+            .refresh_semantic_snapshot()
+            .await
+            .expect("refresh recreated node");
+        let legacy = prompt_call(
+            &handle,
+            &v1_0,
+            CANVAS_PATH_TEXT,
+            NODE_ID,
+            "caption-image",
+        )
+        .await;
+        handle
+            .0
+            .plugins
+            .read_node_input(&handle, &legacy.call, &legacy.binding)
+            .await
+            .expect("1.0 read input");
+        replace_file(&handle, OTHER_PATH_TEXT, other_node_source()).await;
+        let legacy_stale = handle
+            .0
+            .plugins
+            .read_node_input(&handle, &legacy.call, &legacy.binding)
+            .await
+            .expect_err("1.0 snapshot version check");
+        assert_eq!(
+            legacy_stale.code(),
+            plugins::PluginErrorCode::StaleHandle
+        );
+        harness.shutdown().await.expect("shutdown");
     }
 }
