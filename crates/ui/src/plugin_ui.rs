@@ -17,7 +17,6 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, Category, TypographyRole};
 
-use crate::design::controls::{FieldFrameState, field_frame};
 use crate::design::dialog::{
     AppDialog, AppDialogWindowExt as _, DialogActions, DialogSize, DialogVariant,
 };
@@ -660,29 +659,15 @@ fn render_multiline_text_input(
         .line_height
         * crate::design::text_scale(cx);
     let height = line * rows as f32 + crate::design::scaled(style.space.control_gap, cx) * 2.;
-    let control_disabled = !(enabled && !disabled);
-    let focused = !control_disabled && state.read(cx).focus_handle(cx).is_focused(window);
     container
         .id(node_element_id(plugin, node.id()))
         .test_support()
         .child(
             Field::new(label).child(
-                field_frame(
-                    &theme,
-                    FieldFrameState {
-                        focused,
-                        invalid: false,
-                        disabled: control_disabled,
-                    },
-                )
-                .h(height)
-                .overflow_hidden()
-                .child(
-                    TextareaField::new(&state)
-                        .frameless(true)
-                        .disabled(control_disabled)
-                        .aria_label(a11y),
-                ),
+                TextareaField::new(&state)
+                    .disabled(!(enabled && !disabled))
+                    .aria_label(a11y)
+                    .h(height),
             ),
         )
         .into_any_element()
