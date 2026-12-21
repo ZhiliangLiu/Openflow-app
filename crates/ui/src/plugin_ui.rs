@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::{Scrollbar, ScrollbarMode, h_flex, v_flex};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::InputState;
@@ -14,7 +14,7 @@ use gpui_kit::component::{Disableable, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, TypographyRole};
+use theme::{AppTheme, Category, TypographyRole};
 
 use crate::design::dialog::{
     AppDialog, AppDialogWindowExt as _, DialogActions, DialogSize, DialogVariant,
@@ -22,8 +22,8 @@ use crate::design::dialog::{
 use crate::design::icons::{Concept, concept};
 use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, Field, IconButton, InlineAlert, InputField, SectionHeader, StatusBadge,
-    StatusDot, StatusTone, SwitchField, action_button, typography,
+    AppMenu, AppMenuItem, Field, FieldRow, IconButton, InlineAlert, InputField, SectionHeader,
+    StatusBadge, StatusDot, StatusTone, SwitchField, action_button, typography,
 };
 use crate::i18n::{LocalizedError, localize_error};
 use crate::state::AppState;
@@ -439,7 +439,7 @@ fn resolve_label(key: Option<&str>, resolve: PluginTextResolver<'_>) -> SharedSt
 }
 
 pub fn plugin_state_badge(plugin: &app::InstalledPlugin) -> StatusBadge {
-    match plugin.status() {
+    let badge = match plugin.status() {
         app::PluginRuntimeStatus::Active => {
             StatusBadge::new(StatusTone::Success, t!("plugins.state.active"))
         }
@@ -450,7 +450,76 @@ pub fn plugin_state_badge(plugin: &app::InstalledPlugin) -> StatusBadge {
             StatusBadge::new(StatusTone::Danger, t!("plugins.state.faulted"))
         }
         _ => StatusBadge::new(StatusTone::Warning, t!("plugins.state.unsupported")),
+    };
+    badge.id(scoped_element_id("plugin-state", plugin.plugin()))
+}
+
+pub(crate) fn plugin_summary_meta(plugin: &app::InstalledPlugin) -> SharedString {
+    SharedString::from(
+        t!(
+            "plugins.card.meta",
+            id = plugin.plugin().as_str(),
+            version = plugin.version().to_string()
+        )
+        .into_owned(),
+    )
+}
+
+pub(crate) fn plugin_summary_description(plugin: &app::InstalledPlugin) -> SharedString {
+    if matches!(plugin.status(), app::PluginRuntimeStatus::Faulted { .. }) {
+        let hint = t!("plugins.faulted.hint").into_owned();
+        return SharedString::from(
+            t!(
+                "plugins.card.meta_faulted",
+                id = plugin.plugin().as_str(),
+                version = plugin.version().to_string(),
+                hint = hint
+            )
+            .into_owned(),
+        );
     }
+    plugin_summary_meta(plugin)
+}
+
+pub(crate) fn plugin_faulted_hint(plugin: &app::InstalledPlugin) -> Option<SharedString> {
+    matches!(plugin.status(), app::PluginRuntimeStatus::Faulted { .. })
+        .then(|| SharedString::from(t!("plugins.faulted.hint").into_owned()))
+}
+
+pub(crate) fn sort_installed_plugins(plugins: &mut [app::InstalledPlugin]) {
+    plugins.sort_by(|left, right| {
+        left.name()
+            .to_lowercase()
+            .cmp(&right.name().to_lowercase())
+            .then_with(|| left.plugin().cmp(right.plugin()))
+    });
+}
+
+pub(crate) fn plugin_identity_line(plugin: &app::InstalledPlugin, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap(theme.style.space.control_gap)
+        .child(
+            Icon::new(concept(Concept::Plugins))
+                .small()
+                .flex_shrink_0()
+                .text_color(theme.category(Category::Tool)),
+        )
+        .child(
+            typography(
+                div().flex_1().min_w_0().whitespace_normal(),
+                TypographyRole::Caption,
+                size,
+                cx,
+            )
+            .text_color(theme.colors.text.muted)
+            .child(plugin_summary_meta(plugin)),
+        )
+        .into_any_element()
 }
 
 pub fn permission_element_id(token: &str) -> ElementId {
@@ -473,9 +542,14 @@ pub fn permission_rows(permissions: &[String], cx: &App) -> Vec<AnyElement> {
                 .with_size(Size::Small)
                 .flex_shrink_0()
                 .text_color(theme.colors.text.secondary);
-            let text = typography(div(), TypographyRole::Body, size, cx)
-                .text_color(theme.colors.text.primary)
-                .child(label);
+            let text = typography(
+                div().w_full().min_w_0().whitespace_normal(),
+                TypographyRole::Body,
+                size,
+                cx,
+            )
+            .text_color(theme.colors.text.primary)
+            .child(label);
             h_flex()
                 .id(permission_element_id(permission))
                 .test_support()
@@ -635,6 +709,7 @@ pub(crate) fn show_install_confirmation(
     }
     let state = Rc::new(RefCell::new(PluginDialogState::default()));
     let closed = Rc::new(Cell::new(false));
+    let body_scroll = ScrollHandle::new();
     let dialog_state = state.clone();
     let dialog_closed = closed.clone();
     let dialog_pending = pending.clone();
@@ -648,6 +723,7 @@ pub(crate) fn show_install_confirmation(
         let cancel_closed = dialog_closed.clone();
         let pending = &dialog_pending;
         let state = dialog_state.borrow();
+        let scroll = body_scroll.clone();
         let actions = DialogActions::new()
             .cancel(t!("shell.action.cancel"))
             .primary(t!("plugins.permission.confirm"))
@@ -666,39 +742,64 @@ pub(crate) fn show_install_confirmation(
         });
         let digest_text = pending.digest().to_hex();
         let digest_display = digest_text.get(..16).unwrap_or(&digest_text);
-        let mut body = v_flex()
+        let control_gap = cx.global::<AppTheme>().style.space.control_gap;
+        let metadata = v_flex()
             .w_full()
             .min_w_0()
-            .gap(cx.global::<AppTheme>().style.space.section_gap)
+            .gap(control_gap)
             .child(field_value(
                 t!("plugins.permission.source").into(),
                 SharedString::from(dialog_source.clone()),
                 cx,
             ))
-            .child(field_value(
-                t!("plugins.permission.id").into(),
-                SharedString::from(pending.plugin().as_str()),
-                cx,
-            ))
             .child(
-                Field::new(t!("plugins.permission.digest")).child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .items_center()
-                        .gap(cx.global::<AppTheme>().style.space.control_gap)
-                        .child(
-                            typography(
-                                div().flex_1().min_w_0().truncate(),
-                                TypographyRole::Code,
-                                cx.global::<AppTheme>().style.default_size,
-                                cx,
+                FieldRow::new()
+                    .child(field_value(
+                        t!("plugins.permission.id").into(),
+                        SharedString::from(pending.plugin().as_str()),
+                        cx,
+                    ))
+                    .child(field_value(
+                        t!("plugins.permission.version").into(),
+                        SharedString::from(pending.version().to_string()),
+                        cx,
+                    )),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(control_gap)
+                    .child(field_label(
+                        t!("plugins.permission.digest").into(),
+                        cx,
+                    ))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(control_gap)
+                            .child(
+                                typography(
+                                    div().flex_1().min_w_0().truncate(),
+                                    TypographyRole::Code,
+                                    cx.global::<AppTheme>().style.default_size,
+                                    cx,
+                                )
+                                .child(SharedString::from(digest_display.to_owned())),
                             )
-                            .child(SharedString::from(digest_display.to_owned())),
-                        )
-                        .child(copy_digest),
-                ),
+                            .child(copy_digest),
+                    ),
             );
+        let mut body = v_flex()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .pr(Scrollbar::width())
+            .gap(cx.global::<AppTheme>().style.space.section_gap)
+            .child(metadata);
         if let Some(replaces) = pending.replaces() {
             body = body.child(
                 InlineAlert::new(
@@ -724,13 +825,12 @@ pub(crate) fn show_install_confirmation(
         }
         let permissions = pending.permissions();
         let rows = permission_rows(permissions, cx);
-        body = body
-            .child(SectionHeader::new(t!("plugins.permission.permissions")))
-            .children(rows);
+        let permission_gap = cx.global::<AppTheme>().style.space.control_gap;
+        body = body.child(SectionHeader::new(t!("plugins.permission.permissions")));
         if permissions.is_empty() {
             body = body.child(
                 typography(
-                    div(),
+                    div().min_w_0().whitespace_normal(),
                     TypographyRole::Body,
                     cx.global::<AppTheme>().style.default_size,
                     cx,
@@ -738,20 +838,29 @@ pub(crate) fn show_install_confirmation(
                 .text_color(cx.global::<AppTheme>().colors.text.secondary)
                 .child(t!("plugins.permission.none")),
             );
-        } else if permissions
-            .iter()
-            .any(|permission| permission.contains(':'))
-        {
+        } else {
             body = body.child(
-                typography(
-                    div(),
-                    TypographyRole::Caption,
-                    cx.global::<AppTheme>().style.default_size,
-                    cx,
-                )
-                .text_color(cx.global::<AppTheme>().colors.text.muted)
-                .child(t!("plugins.permission.origin_note")),
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(permission_gap)
+                    .children(rows),
             );
+            if permissions
+                .iter()
+                .any(|permission| permission_has_origin(permission))
+            {
+                body = body.child(
+                    typography(
+                        div().min_w_0().whitespace_normal(),
+                        TypographyRole::Caption,
+                        cx.global::<AppTheme>().style.default_size,
+                        cx,
+                    )
+                    .text_color(cx.global::<AppTheme>().colors.text.muted)
+                    .child(t!("plugins.permission.origin_note")),
+                );
+            }
         }
         if state.submitting {
             body = body.child(
@@ -765,6 +874,11 @@ pub(crate) fn show_install_confirmation(
         if let Some(error) = state.error.clone() {
             body = body.child(error_alert("plugin-install-error", error));
         }
+        body = body.child(
+            Scrollbar::vertical(&scroll)
+                .id("plugin-install-scrollbar")
+                .mode(ScrollbarMode::Always),
+        );
         let state = dialog_state.clone();
         let handle = dialog_app_state.read(cx).handle().clone();
         let ticket = pending.ticket().clone();
@@ -776,6 +890,7 @@ pub(crate) fn show_install_confirmation(
         AppDialog::new("plugin-install")
             .variant(DialogVariant::Form)
             .size(DialogSize::Medium)
+            .body_scroll(scroll)
             .title(t!(
                 "plugins.permission.title",
                 name = pending.name(),
@@ -846,16 +961,49 @@ pub(crate) fn show_install_confirmation(
     });
 }
 
-fn field_value(label: SharedString, value: SharedString, cx: &App) -> Field {
-    Field::new(label).child(
-        typography(
-            div().w_full().min_w_0(),
-            TypographyRole::Body,
-            cx.global::<AppTheme>().style.default_size,
-            cx,
-        )
-        .child(value),
+fn field_label(label: SharedString, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    typography(
+        div().flex_shrink_0(),
+        TypographyRole::FieldLabel,
+        theme.style.default_size,
+        cx,
     )
+    .text_color(theme.colors.text.primary)
+    .child(label)
+    .into_any_element()
+}
+
+fn field_value(label: SharedString, value: SharedString, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let value = typography(
+        div().w_full().min_w_0().whitespace_normal(),
+        TypographyRole::Body,
+        theme.style.default_size,
+        cx,
+    )
+    .text_color(theme.colors.text.primary)
+    .child(value)
+    .into_any_element();
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_start()
+        .gap(theme.style.space.control_gap)
+        .child(field_label(label, cx))
+        .child(div().flex_1().min_w_0().child(value))
+        .into_any_element()
+}
+
+fn permission_has_origin(permission: &str) -> bool {
+    [
+        "network_origin:",
+        "browser_control_origin:",
+        "browser_external_origin:",
+        "browser_signin_origin:",
+    ]
+    .iter()
+    .any(|prefix| permission.starts_with(prefix))
 }
 
 fn defer_focus_restore(
@@ -944,11 +1092,13 @@ pub(crate) fn show_uninstall_confirmation(
         let cancel_restore = dialog_restore.clone();
         let confirm_fallback = dialog_fallback.clone();
         let cancel_fallback = dialog_fallback.clone();
+        let identity = plugin_identity_line(plugin, cx);
         let mut dialog = AppDialog::new("plugin-uninstall")
             .variant(DialogVariant::Destructive)
             .size(DialogSize::Small)
             .title(t!("plugins.uninstall.title", name = name.clone()))
-            .subtitle(t!("plugins.uninstall.body"));
+            .subtitle(t!("plugins.uninstall.body"))
+            .child(identity);
         if let Some(banner) = error_banner {
             dialog = dialog.child(banner);
         }
@@ -1071,11 +1221,13 @@ pub(crate) fn show_delete_data_confirmation(
         let cancel_restore = dialog_restore.clone();
         let confirm_fallback = dialog_fallback.clone();
         let cancel_fallback = dialog_fallback.clone();
+        let identity = plugin_identity_line(&plugin, cx);
         let mut dialog = AppDialog::new("plugin-delete-data")
             .variant(DialogVariant::Destructive)
             .size(DialogSize::Medium)
             .title(t!("plugins.delete_data.title", name = name.clone()))
-            .subtitle(t!("plugins.delete_data.body"));
+            .subtitle(t!("plugins.delete_data.body"))
+            .child(identity);
         if let Some(banner) = error_banner {
             dialog = dialog.child(banner);
         }
@@ -1200,9 +1352,20 @@ pub(crate) fn show_plugin_action_confirmation(
             .min_w_0()
             .gap(theme.style.space.section_gap)
             .child(
+                Field::new(t!("plugins.action.plugin")).child(
+                    typography(
+                        div().w_full().min_w_0().whitespace_normal(),
+                        TypographyRole::Body,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .child(plugin_name.clone()),
+                ),
+            )
+            .child(
                 Field::new(t!("plugins.action.node")).child(
                     typography(
-                        div().w_full().min_w_0(),
+                        div().w_full().min_w_0().whitespace_normal(),
                         TypographyRole::Body,
                         theme.style.default_size,
                         cx,
@@ -1210,23 +1373,36 @@ pub(crate) fn show_plugin_action_confirmation(
                     .child(node_title.clone()),
                 ),
             );
-        for destination in &destinations {
-            body = body.child(
-                typography(
-                    div().w_full().min_w_0(),
-                    TypographyRole::Code,
-                    theme.style.default_size,
-                    cx,
-                )
-                .child(SharedString::from(destination.clone())),
-            );
-        }
         if !destinations.is_empty() {
-            body = body.child(
-                typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
+            let mut destination_list = v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap);
+            for destination in &destinations {
+                destination_list = destination_list.child(
+                    typography(
+                        div().w_full().min_w_0().whitespace_normal(),
+                        TypographyRole::Code,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .child(SharedString::from(destination.clone())),
+                );
+            }
+            body = body
+                .child(
+                    Field::new(t!("plugins.action.destinations")).child(destination_list),
+                )
+                .child(
+                    typography(
+                        div().min_w_0().whitespace_normal(),
+                        TypographyRole::Caption,
+                        theme.style.default_size,
+                        cx,
+                    )
                     .text_color(theme.colors.text.muted)
                     .child(t!("plugins.permission.origin_note")),
-            );
+                );
         }
         let on_confirm = on_confirm.clone();
         let confirm_restore = dialog_restore.clone();
@@ -1377,8 +1553,48 @@ mod tests {
     };
     use theme::{ThemePreference, ThemeRegistry};
 
-    use super::{show_delete_data_confirmation, show_uninstall_confirmation};
+    use super::{
+        permission_has_origin, permission_text, show_delete_data_confirmation,
+        show_uninstall_confirmation,
+    };
+    use crate::i18n::{LocalePreference, scope_locale};
     use crate::state::AppState;
+
+    #[test]
+    fn permission_scopes_stay_exact_and_untrusted_origins_are_not_format_strings() {
+        let _locale = scope_locale(LocalePreference::En, None);
+        for (permission, origin) in [
+            (
+                "network_origin:https://api.example.com",
+                "https://api.example.com",
+            ),
+            (
+                "browser_control_origin:https://studio.example.com",
+                "https://studio.example.com",
+            ),
+            (
+                "browser_external_origin:https://docs.example.com",
+                "https://docs.example.com",
+            ),
+            (
+                "browser_signin_origin:https://login.example.com",
+                "https://login.example.com",
+            ),
+        ] {
+            assert!(permission_has_origin(permission));
+            let label = permission_text(permission);
+            assert_eq!(label.matches(origin).count(), 1);
+            assert!(!label.contains("%{"));
+        }
+        assert!(!permission_has_origin("custom_scope:value"));
+        assert_eq!(
+            permission_text("custom_scope:value").to_string(),
+            "custom_scope:value"
+        );
+        let origin = "https://api.example.com/%{origin}";
+        let label = permission_text(&format!("network_origin:{origin}"));
+        assert_eq!(label.matches(origin).count(), 1);
+    }
 
     fn install_theme(cx: &mut TestAppContext) {
         cx.update(|cx| {

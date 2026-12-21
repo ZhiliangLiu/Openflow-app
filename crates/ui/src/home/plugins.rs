@@ -6,6 +6,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -441,12 +442,7 @@ impl PluginsView {
         let theme = cx.global::<AppTheme>().clone();
         let plugin_id = plugin.plugin().clone();
         let name = SharedString::from(plugin.name().to_owned());
-        let meta = t!(
-            "plugins.card.meta",
-            id = plugin.plugin().as_str(),
-            version = plugin.version().to_string()
-        )
-        .into_owned();
+        let meta = plugin_ui::plugin_summary_meta(plugin);
         let focus = self.card_focus.get(&plugin_id);
         let configure_focus = focus.map(|focus| focus.configure.clone());
         let menu_focus = focus.map(|focus| focus.menu.clone());
@@ -541,16 +537,31 @@ impl PluginsView {
                 )
                 .build_in(popup, window, cx)
         });
+        let trailing_actions = h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(theme.style.space.control_gap)
+            .child(switch)
+            .child(menu);
         let mut actions = h_flex()
             .w_full()
             .min_w_0()
             .items_center()
-            .flex_wrap()
             .gap(theme.style.space.control_gap);
         if let Some(configure) = configure {
             actions = actions.child(configure);
         }
-        actions = actions.child(switch).child(menu);
+        actions = actions
+            .child(div().flex_1().min_w_0())
+            .child(trailing_actions);
+        let name_id = ElementId::NamedChild(
+            Arc::new(ElementId::Name("plugin-name".into())),
+            plugin_id.as_str().to_owned().into(),
+        );
+        let meta_id = ElementId::NamedChild(
+            Arc::new(ElementId::Name("plugin-meta".into())),
+            plugin_id.as_str().to_owned().into(),
+        );
         let mut card = Surface::new()
             .padding(theme.style.space.panel_padding)
             .child(
@@ -566,36 +577,56 @@ impl PluginsView {
                             .text_color(theme.category(Category::Tool)),
                     )
                     .child(
-                        typography(
-                            div().flex_1().min_w_0().truncate(),
-                            TypographyRole::Body,
-                            theme.style.default_size,
-                            cx,
-                        )
-                        .child(name),
+                        div()
+                            .id(name_id)
+                            .flex_1()
+                            .min_w_0()
+                            .tooltip({
+                                let name = name.clone();
+                                move |window, cx| Tooltip::new(name.clone()).build(window, cx)
+                            })
+                            .child(
+                                typography(
+                                    div().w_full().min_w_0().truncate(),
+                                    TypographyRole::Body,
+                                    theme.style.default_size,
+                                    cx,
+                                )
+                                .child(name),
+                            ),
                     )
                     .child(plugin_ui::plugin_state_badge(plugin)),
             )
             .child(
-                typography(
-                    div().w_full().min_w_0().truncate(),
-                    TypographyRole::Caption,
-                    theme.style.default_size,
-                    cx,
-                )
-                .text_color(theme.colors.text.muted)
-                .child(SharedString::from(meta)),
+                div()
+                    .id(meta_id)
+                    .w_full()
+                    .min_w_0()
+                    .tooltip({
+                        let meta = meta.clone();
+                        move |window, cx| Tooltip::new(meta.clone()).build(window, cx)
+                    })
+                    .child(
+                        typography(
+                            div().w_full().min_w_0().truncate(),
+                            TypographyRole::Caption,
+                            theme.style.default_size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.muted)
+                        .child(meta),
+                    ),
             );
-        if matches!(plugin.status(), app::PluginRuntimeStatus::Faulted { .. }) {
+        if let Some(hint) = plugin_ui::plugin_faulted_hint(plugin) {
             card = card.child(
                 typography(
-                    div().w_full().min_w_0(),
+                    div().w_full().min_w_0().whitespace_normal(),
                     TypographyRole::Caption,
                     theme.style.default_size,
                     cx,
                 )
                 .text_color(theme.colors.status.danger)
-                .child(t!("plugins.faulted.hint")),
+                .child(hint),
             );
         }
         card.child(actions).into_any_element()
@@ -611,26 +642,34 @@ impl PluginsView {
             .legacy
             .iter()
             .map(|entry| {
-                let type_label = match entry.plugin_type() {
-                    app::LegacyPluginType::Node => t!("plugins.legacy.type.node"),
-                    app::LegacyPluginType::Tool => t!("plugins.legacy.type.tool"),
-                    app::LegacyPluginType::Extension => t!("plugins.legacy.type.extension"),
-                    _ => t!("plugins.state.unsupported"),
+                let (type_key, type_label) = match entry.plugin_type() {
+                    app::LegacyPluginType::Node => ("node", t!("plugins.legacy.type.node")),
+                    app::LegacyPluginType::Tool => ("tool", t!("plugins.legacy.type.tool")),
+                    app::LegacyPluginType::Extension => {
+                        ("extension", t!("plugins.legacy.type.extension"))
+                    }
+                    _ => ("unsupported", t!("plugins.state.unsupported")),
                 };
-                let installed = entry
-                    .installed_at_ms()
-                    .map(|timestamp| {
-                        t!(
-                            "plugins.legacy.installed",
-                            date = crate::format::date(timestamp, now)
-                        )
-                        .into_owned()
-                    })
-                    .unwrap_or_default();
+                let installed = entry.installed_at_ms().map(|timestamp| {
+                    t!(
+                        "plugins.legacy.installed",
+                        date = crate::format::date(timestamp, now)
+                    )
+                    .into_owned()
+                });
                 let name = SharedString::from(entry.name().to_owned());
+                let entry_key = SharedString::from(format!("{type_key}:{}", entry.name()));
+                let name_id = ElementId::NamedChild(
+                    Arc::new(ElementId::Name("plugins-legacy-name".into())),
+                    entry_key.clone(),
+                );
+                let badge_id = ElementId::NamedChild(
+                    Arc::new(ElementId::Name("plugins-legacy-type".into())),
+                    entry_key.clone(),
+                );
                 let guide_id = ElementId::NamedChild(
                     Arc::new(ElementId::Name("plugins-legacy-guide".into())),
-                    entry.name().to_owned().into(),
+                    entry_key,
                 );
                 let handle = self.app_state.read(cx).handle().clone();
                 h_flex()
@@ -639,23 +678,40 @@ impl PluginsView {
                     .items_center()
                     .gap(theme.style.space.control_gap)
                     .child(
-                        typography(
-                            div().flex_1().min_w_0().truncate(),
-                            TypographyRole::Body,
-                            theme.style.default_size,
-                            cx,
-                        )
-                        .child(name),
+                        div()
+                            .id(name_id)
+                            .flex_1()
+                            .min_w_0()
+                            .tooltip({
+                                let name = name.clone();
+                                move |window, cx| Tooltip::new(name.clone()).build(window, cx)
+                            })
+                            .child(
+                                typography(
+                                    div().w_full().min_w_0().truncate(),
+                                    TypographyRole::Body,
+                                    theme.style.default_size,
+                                    cx,
+                                )
+                                .child(name),
+                            ),
                     )
-                    .child(StatusBadge::new(
-                        StatusTone::Warning,
-                        type_label.into_owned(),
-                    ))
                     .child(
-                        typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
+                        StatusBadge::new(StatusTone::Warning, type_label.into_owned())
+                            .id(badge_id),
+                    )
+                    .when_some(installed, |row, installed| {
+                        row.child(
+                            typography(
+                                div(),
+                                TypographyRole::Caption,
+                                theme.style.default_size,
+                                cx,
+                            )
                             .text_color(theme.colors.text.muted)
                             .child(installed),
-                    )
+                        )
+                    })
                     .child(
                         action_button(guide_id, true, cx)
                             .ghost()
@@ -815,12 +871,7 @@ impl Render for PluginsView {
                         .action(install),
                     );
                 } else {
-                    plugins.sort_by(|left, right| {
-                        left.name()
-                            .to_lowercase()
-                            .cmp(&right.name().to_lowercase())
-                            .then_with(|| left.plugin().cmp(right.plugin()))
-                    });
+                    plugin_ui::sort_installed_plugins(&mut plugins);
                     let cards = plugins
                         .iter()
                         .map(|plugin| self.render_card(plugin, window, cx))
@@ -896,6 +947,37 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             });
         }
+    }
+
+    #[gpui_kit::test]
+    fn installed_plugins_sort_by_display_name_then_id(cx: &mut TestAppContext) {
+        install_theme(cx);
+        let (runtime, harness) = start_app();
+        runtime
+            .block_on(harness.install_plugin_fixture("example.preferences"))
+            .expect("installed fixture");
+        runtime
+            .block_on(harness.install_plugin_fixture("example.captions"))
+            .expect("installed fixture");
+        let handle = harness.handle();
+        let mut plugins = handle
+            .plugin_inventory()
+            .expect("plugin inventory")
+            .plugins()
+            .to_vec();
+        crate::plugin_ui::sort_installed_plugins(&mut plugins);
+        let names = plugins
+            .iter()
+            .map(|plugin| plugin.name().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            vec![
+                "Example Captions".to_owned(),
+                "Example Preferences".to_owned()
+            ]
+        );
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
     #[gpui_kit::test]

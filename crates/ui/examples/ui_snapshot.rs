@@ -4019,19 +4019,19 @@ fn capture_overlay(
         }
         return Ok(());
     }
+    let plugin_confirmation = plugin_confirmation_dialog(overlay);
     let result = open_overlay(window_handle, shell, overlay, options.window_size, cx);
+    let mut dialog_shown = plugin_confirmation.is_none();
     if result.is_ok()
-        && matches!(
-            overlay,
-            SnapshotOverlay::PluginPermission
-                | SnapshotOverlay::PluginUninstall
-                | SnapshotOverlay::PluginDeleteData
-                | SnapshotOverlay::PluginActionPermission
-        )
+        && let Some(dialog) = plugin_confirmation
     {
+        let cancel_id = format!("{dialog}-cancel");
         for _ in 0..300 {
             let active = cx
-                .update_window(window_handle, |_, window, cx| window.has_active_dialog(cx))
+                .update_window(window_handle, |_, window, cx| {
+                    window.render_frame(cx);
+                    window.has_active_dialog(cx) && window.try_find(cancel_id.clone()).is_some()
+                })
                 .map_err(|error| {
                     format!(
                         "window unavailable while waiting for {}: {error}",
@@ -4039,13 +4039,23 @@ fn capture_overlay(
                     )
                 })?;
             if active {
+                dialog_shown = true;
                 break;
             }
             settle(cx, Duration::from_millis(10));
             pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
         }
     }
+    if result.is_ok() && !dialog_shown {
+        let error = format!("overlay {slug} did not show its confirmation dialog");
+        remove_stale_capture(&output_path, slug);
+        return Err(error);
+    }
     if let Err(error) = result {
+        if plugin_confirmation.is_some() {
+            remove_stale_capture(&output_path, slug);
+            return Err(error);
+        }
         eprintln!("skipped overlay {slug}: {error}");
         remove_stale_capture(&output_path, slug);
     } else {
@@ -5032,6 +5042,42 @@ fn capture_media_overlay(
     capture
 }
 
+fn plugin_confirmation_dialog(overlay: SnapshotOverlay) -> Option<&'static str> {
+    match overlay {
+        SnapshotOverlay::PluginPermission => Some("plugin-install"),
+        SnapshotOverlay::PluginUninstall => Some("plugin-uninstall"),
+        SnapshotOverlay::PluginDeleteData => Some("plugin-delete-data"),
+        SnapshotOverlay::PluginActionPermission => Some("plugin-action-confirm"),
+        _ => None,
+    }
+}
+
+fn needs_semantic_canvas_fixture(options: &SnapshotOptions) -> bool {
+    options
+        .routes
+        .iter()
+        .any(|route| {
+            matches!(
+                route.fixture,
+                FixtureState::SemanticCanvas | FixtureState::CanvasCandidateStrip
+            )
+        })
+        || options.overlays.iter().any(|overlay| {
+            matches!(
+                overlay,
+                SnapshotOverlay::CanvasContextMenu
+                    | SnapshotOverlay::CanvasNodeContextMenu
+                    | SnapshotOverlay::CanvasAddNodeMenu
+                    | SnapshotOverlay::CanvasPluginNodeMenu
+                    | SnapshotOverlay::PluginActionPermission
+            )
+        })
+        || options.routes.iter().any(|route| {
+            workspace_fixture(route.fixture).is_some()
+                && route.fixture != FixtureState::AssistantReferences
+        })
+}
+
 fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
     ui::snapshot::snapshot_pin_clock();
     ui::snapshot::snapshot_pin_storage_path("/home/openflow/.local/share/openflow");
@@ -5173,29 +5219,7 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
     runtime
         .block_on(prepare_semantic_sample(&handle, &project_directory))
         .map_err(|error| format!("failed to prepare semantic sample: {error:?}"))?;
-    let semantic_canvas_fixture = options
-        .routes
-        .iter()
-        .any(|route| {
-            matches!(
-                route.fixture,
-                FixtureState::SemanticCanvas | FixtureState::CanvasCandidateStrip
-            )
-        })
-        || options.overlays.iter().any(|overlay| {
-            matches!(
-                overlay,
-                SnapshotOverlay::CanvasContextMenu
-                    | SnapshotOverlay::CanvasNodeContextMenu
-                    | SnapshotOverlay::CanvasAddNodeMenu
-                    | SnapshotOverlay::CanvasPluginNodeMenu
-            )
-        })
-        || options.routes.iter().any(|route| {
-            workspace_fixture(route.fixture).is_some()
-                && route.fixture != FixtureState::AssistantReferences
-        });
-    if semantic_canvas_fixture {
+    if needs_semantic_canvas_fixture(&options) {
         runtime
             .block_on(prepare_semantic_canvas_sample(&handle))
             .map_err(|error| format!("failed to prepare semantic canvas sample: {error:?}"))?;
@@ -5310,8 +5334,9 @@ mod tests {
     use super::{
         DEFAULT_WINDOW_SIZE, FixtureState, GALLERY_SPECS, LocalePreference, ROUTE_SPECS,
         ResolvedMode, Route, SettingsSection, SnapshotOverlay, SnapshotPalette, WindowSize,
-        default_galleries, default_modes, default_overlays, default_routes, overlay_output_path,
-        parse_arguments, parse_overlays, parse_palette, parse_style, parse_window_size, route_slug,
+        default_galleries, default_modes, default_overlays, default_routes,
+        needs_semantic_canvas_fixture, overlay_output_path, parse_arguments, parse_overlays,
+        parse_palette, parse_style, parse_window_size, plugin_confirmation_dialog, route_slug,
         snapshot_fixture_fits_canvas, snapshot_output_path, snapshot_scratch_scroll_delta,
     };
     use std::path::{Path, PathBuf};
@@ -5554,6 +5579,62 @@ mod tests {
     #[test]
     fn rejects_unknown_overlay() {
         assert!(parse_overlays("not-an-overlay").is_err());
+    }
+
+    #[test]
+    fn plugin_confirmation_overlays_expect_their_own_dialogs() {
+        assert_eq!(
+            plugin_confirmation_dialog(SnapshotOverlay::PluginPermission),
+            Some("plugin-install")
+        );
+        assert_eq!(
+            plugin_confirmation_dialog(SnapshotOverlay::PluginUninstall),
+            Some("plugin-uninstall")
+        );
+        assert_eq!(
+            plugin_confirmation_dialog(SnapshotOverlay::PluginDeleteData),
+            Some("plugin-delete-data")
+        );
+        assert_eq!(
+            plugin_confirmation_dialog(SnapshotOverlay::PluginActionPermission),
+            Some("plugin-action-confirm")
+        );
+        assert_eq!(
+            plugin_confirmation_dialog(SnapshotOverlay::NewProject),
+            None
+        );
+    }
+
+    #[test]
+    fn plugin_action_permission_overlay_seeds_the_semantic_canvas_fixture() {
+        let parsed = parse_arguments([
+            "--out".to_owned(),
+            "/tmp/out".to_owned(),
+            "--routes".to_owned(),
+            "none".to_owned(),
+            "--overlays".to_owned(),
+            "plugin-action-permission".to_owned(),
+        ]);
+        assert!(parsed.is_ok());
+        if let Ok(options) = parsed {
+            assert_eq!(
+                options.overlays,
+                vec![SnapshotOverlay::PluginActionPermission]
+            );
+            assert!(needs_semantic_canvas_fixture(&options));
+        }
+        let parsed = parse_arguments([
+            "--out".to_owned(),
+            "/tmp/out".to_owned(),
+            "--routes".to_owned(),
+            "none".to_owned(),
+            "--overlays".to_owned(),
+            "plugin-permission".to_owned(),
+        ]);
+        assert!(parsed.is_ok());
+        if let Ok(options) = parsed {
+            assert!(!needs_semantic_canvas_fixture(&options));
+        }
     }
 
     #[test]
