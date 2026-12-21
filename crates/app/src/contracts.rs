@@ -5052,6 +5052,90 @@ impl PluginAssistantView {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AssistantCommandView {
+    plugin: plugins::PluginId,
+    plugin_name: String,
+    short_name: String,
+    name: String,
+    command: String,
+    label: String,
+    description: String,
+}
+
+impl AssistantCommandView {
+    pub(crate) fn new(
+        plugin: plugins::PluginId,
+        plugin_name: String,
+        short_name: String,
+        name: String,
+        command: String,
+        label: String,
+        description: String,
+    ) -> Self {
+        Self {
+            plugin,
+            plugin_name,
+            short_name,
+            name,
+            command,
+            label,
+            description,
+        }
+    }
+
+    pub fn plugin(&self) -> &plugins::PluginId {
+        &self.plugin
+    }
+
+    pub fn plugin_name(&self) -> &str {
+        &self.plugin_name
+    }
+
+    pub fn short_name(&self) -> &str {
+        &self.short_name
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn command(&self) -> &str {
+        &self.command
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub fn description(&self) -> &str {
+        &self.description
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AssistantCommandResult {
+    None,
+    InsertText(String),
+    Toast(String),
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum AssistantCommandError {
+    Busy,
+    Unavailable,
+    Failed(AppError),
+}
+
+impl AssistantCommandError {
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Self::Busy)
+    }
+}
+
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct PluginEnableRequest {

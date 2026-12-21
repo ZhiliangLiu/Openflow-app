@@ -1,4 +1,6 @@
 use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Weak;
 
 use agent::{AgentError, PromptResources, ResourceSource, SkillCatalog, SkillEntry, WorkspaceId};
@@ -156,6 +158,25 @@ impl SkillCatalog for AppSkillCatalog {
                     });
                 }
             }
+            for snapshot in handle.0.plugins.assistant_plugin_snapshot() {
+                if !snapshot
+                    .switches
+                    .enabled(plugins::AssistantContribution::Skills)
+                {
+                    continue;
+                }
+                let Some(unpacked) = snapshot.unpacked_dir.as_deref() else {
+                    continue;
+                };
+                collect_plugin_skills(
+                    unpacked,
+                    snapshot.plugin_id.as_str(),
+                    &snapshot.plugin.name,
+                    &mut seen_skills,
+                    &mut resources.skills,
+                    &cancel,
+                )?;
+            }
             Ok(resources)
         })
     }
@@ -196,7 +217,8 @@ pub(crate) async fn read_skill_content(
     if name.is_empty() || name.contains("..") {
         return Ok(None);
     }
-    let relative_target = match reference.map(str::trim).filter(|value| !value.is_empty()) {
+    let reference_path = reference.map(str::trim).filter(|value| !value.is_empty());
+    let relative_target = match reference_path {
         Some(path) => {
             let clean = path
                 .split('#')
@@ -223,6 +245,14 @@ pub(crate) async fn read_skill_content(
                 content: builtin.content.to_owned(),
             }),
         );
+    }
+    if name.starts_with("plugin://") {
+        return Ok(read_plugin_skill_uri(
+            handle,
+            name,
+            &relative_target,
+            reference_path.is_some(),
+        ));
     }
     if let Some(project_ws) = project_workspace_for_id(handle, workspace_id) {
         for root in PROJECT_SKILLS_ROOTS {
@@ -291,7 +321,275 @@ pub(crate) async fn read_skill_content(
             content: builtin.content.to_owned(),
         }));
     }
+    for snapshot in handle.0.plugins.assistant_plugin_snapshot() {
+        if !snapshot
+            .switches
+            .enabled(plugins::AssistantContribution::Skills)
+        {
+            continue;
+        }
+        let Some(unpacked) = snapshot.unpacked_dir.as_deref() else {
+            continue;
+        };
+        match read_plugin_skill_from_root(
+            unpacked,
+            snapshot.plugin_id.as_str(),
+            &snapshot.plugin.name,
+            name,
+            &relative_target,
+            reference_path.is_some(),
+        ) {
+            SkillLookup::Missing => {}
+            SkillLookup::Resolved(document) => return Ok(document),
+        }
+    }
     Ok(None)
+}
+
+fn valid_plugin_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && !segment.contains('\\')
+        && !segment.contains('\0')
+}
+
+fn parse_plugin_uri(uri: &str) -> Option<(&str, Vec<String>)> {
+    let rest = uri.strip_prefix("plugin://")?;
+    let (plugin_id, path) = rest.split_once('/')?;
+    if plugin_id.is_empty() {
+        return None;
+    }
+    let segments: Vec<String> = path.split('/').map(str::to_owned).collect();
+    if segments.is_empty()
+        || segments
+            .iter()
+            .any(|segment| !valid_plugin_segment(segment))
+    {
+        return None;
+    }
+    Some((plugin_id, segments))
+}
+
+fn resolve_plugin_path(unpacked: &Path, segments: &[String]) -> Option<PathBuf> {
+    let root = fs::canonicalize(unpacked).ok()?;
+    let mut path = PathBuf::from(unpacked);
+    for segment in segments {
+        if !valid_plugin_segment(segment) {
+            return None;
+        }
+        path.push(segment);
+    }
+    let resolved = fs::canonicalize(&path).ok()?;
+    resolved.starts_with(&root).then_some(resolved)
+}
+
+fn read_plugin_text(path: &Path) -> Option<String> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                logging::debug!(error = %error, "app.skill_file_unavailable");
+            }
+            return None;
+        }
+    };
+    if metadata.file_type().is_symlink()
+        || !metadata.is_file()
+        || metadata.len() > MAX_SKILL_BYTES
+    {
+        return None;
+    }
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            logging::debug!(error = %error, "app.skill_file_unavailable");
+            return None;
+        }
+    };
+    String::from_utf8(bytes).ok()
+}
+
+fn plugin_skill_directories(unpacked: &Path) -> Vec<(String, PathBuf)> {
+    let root = unpacked.join("skills");
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                logging::debug!(error = %error, "app.skill_directory_unavailable");
+            }
+            return Vec::new();
+        }
+    };
+    let mut directories = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_dir() {
+            continue;
+        }
+        let Some(folder) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !valid_plugin_segment(&folder) {
+            continue;
+        }
+        directories.push((folder, entry.path()));
+    }
+    directories.sort_by(|left, right| left.0.cmp(&right.0));
+    directories
+}
+
+fn collect_plugin_skills(
+    unpacked: &Path,
+    plugin_id: &str,
+    plugin_name: &str,
+    seen: &mut HashSet<String>,
+    skills: &mut Vec<SkillEntry>,
+    cancel: &CancellationToken,
+) -> Result<(), AgentError> {
+    for (folder, directory) in plugin_skill_directories(unpacked) {
+        if cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        let skill_file = directory.join("SKILL.md");
+        let Some(text) = read_plugin_text(&skill_file) else {
+            continue;
+        };
+        let location = format!("plugin://{plugin_id}/skills/{folder}/SKILL.md");
+        let parsed = parse_skill(
+            &folder,
+            &location,
+            &text,
+            ResourceSource::Plugin {
+                id: plugin_id.to_owned(),
+                name: plugin_name.to_owned(),
+            },
+        );
+        if is_protocol_skill(&parsed.name) {
+            continue;
+        }
+        if seen.insert(parsed.name.clone()) {
+            skills.push(parsed);
+        }
+    }
+    Ok(())
+}
+
+fn read_plugin_skill_from_root(
+    unpacked: &Path,
+    plugin_id: &str,
+    plugin_name: &str,
+    name: &str,
+    relative_target: &str,
+    has_reference: bool,
+) -> SkillLookup {
+    let source = ResourceSource::Plugin {
+        id: plugin_id.to_owned(),
+        name: plugin_name.to_owned(),
+    };
+    for (folder, directory) in plugin_skill_directories(unpacked) {
+        let skill_file = directory.join("SKILL.md");
+        let Some(text) = read_plugin_text(&skill_file) else {
+            continue;
+        };
+        let location = format!("plugin://{plugin_id}/skills/{folder}/SKILL.md");
+        let parsed = parse_skill(&folder, &location, &text, source.clone());
+        if parsed.name != name {
+            continue;
+        }
+        if !has_reference || relative_target == "SKILL.md" {
+            return SkillLookup::Resolved(Some(ResolvedSkillDocument {
+                name: parsed.name,
+                scope: "plugin",
+                location,
+                content: text,
+            }));
+        }
+        let mut segments = vec!["skills".to_owned(), folder];
+        segments.extend(
+            relative_target
+                .split('/')
+                .filter(|segment| !segment.is_empty())
+                .map(str::to_owned),
+        );
+        let Some(path) = resolve_plugin_path(unpacked, &segments) else {
+            return SkillLookup::Resolved(None);
+        };
+        let target_location = format!("plugin://{plugin_id}/{}", segments.join("/"));
+        return match read_plugin_text(&path) {
+            Some(content) => SkillLookup::Resolved(Some(ResolvedSkillDocument {
+                name: parsed.name,
+                scope: "plugin",
+                location: target_location,
+                content,
+            })),
+            None => SkillLookup::Resolved(None),
+        };
+    }
+    SkillLookup::Missing
+}
+
+fn read_plugin_skill_uri(
+    handle: &AppHandle,
+    uri: &str,
+    relative_target: &str,
+    has_reference: bool,
+) -> Option<ResolvedSkillDocument> {
+    let (plugin_id, segments) = parse_plugin_uri(uri)?;
+    if segments.len() < 2 || segments[0] != "skills" {
+        return None;
+    }
+    let folder = segments.get(1)?.clone();
+    let snapshot = handle
+        .0
+        .plugins
+        .assistant_plugin_snapshot()
+        .into_iter()
+        .find(|snapshot| {
+            snapshot.plugin_id.as_str() == plugin_id
+                && snapshot
+                    .switches
+                    .enabled(plugins::AssistantContribution::Skills)
+        })?;
+    let unpacked = snapshot.unpacked_dir.as_deref()?;
+    let target_segments: Vec<String> = if has_reference {
+        let mut base = segments[..segments.len() - 1].to_vec();
+        base.extend(
+            relative_target
+                .split('/')
+                .filter(|segment| !segment.is_empty())
+                .map(str::to_owned),
+        );
+        base
+    } else {
+        segments
+    };
+    if target_segments.len() < 3 {
+        return None;
+    }
+    let path = resolve_plugin_path(unpacked, &target_segments)?;
+    let content = read_plugin_text(&path)?;
+    let location = format!("plugin://{plugin_id}/{}", target_segments.join("/"));
+    let source = ResourceSource::Plugin {
+        id: plugin_id.to_owned(),
+        name: snapshot.plugin.name.clone(),
+    };
+    let name = if target_segments.last().map(String::as_str) == Some("SKILL.md") {
+        parse_skill(&folder, &location, &content, source).name
+    } else {
+        folder
+    };
+    Some(ResolvedSkillDocument {
+        name,
+        scope: "plugin",
+        location,
+        content,
+    })
 }
 
 enum SkillLookup {
@@ -776,5 +1074,352 @@ mod workspace_tests {
                 .chars()
                 .all(|character| character == 'x')
         );
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod plugin_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::plugin_assistant::app_tests::{manifest, v1_4_package};
+    use crate::test_support::TestAppHarness;
+    use crate::AssistantContribution;
+
+    #[tokio::test]
+    async fn plugin_skills_list_read_by_uri_reject_escapes_and_follow_switches() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let manifest_toml = manifest(
+            "example.skills",
+            "Skills Plugin",
+            "1.0.0",
+            "",
+            "skills = true\n",
+        );
+        let plugin_skill: &[u8] =
+            b"---\nname: plugin-only\ndescription: Plugin skill.\n---\n\n# Plugin skill\n";
+        let shared_skill: &[u8] =
+            b"---\nname: shared\ndescription: Plugin shared.\n---\n\n# Plugin shared\n";
+        let builtin_override: &[u8] =
+            b"---\nname: template-authoring\ndescription: Plugin override.\n---\n\n# Plugin override\n";
+        let reference_file: &[u8] = b"reference note\n";
+        let installed = harness
+            .install_plugin_package(v1_4_package(
+                &manifest_toml,
+                &[
+                    ("skills/plugin-only/SKILL.md", plugin_skill),
+                    ("skills/plugin-only/references/note.md", reference_file),
+                    ("skills/shared/SKILL.md", shared_skill),
+                    ("skills/template-authoring/SKILL.md", builtin_override),
+                ],
+            ))
+            .await
+            .expect("install");
+        let plugin = installed.plugin().clone();
+        let user_skill = harness.data_directory().join("user/skills/shared");
+        std::fs::create_dir_all(&user_skill).expect("user skill dir");
+        std::fs::write(
+            user_skill.join("SKILL.md"),
+            "---\nname: shared\ndescription: User shared.\n---\n\n# User shared\n",
+        )
+        .expect("user skill");
+
+        let catalog = AppSkillCatalog::new(Arc::downgrade(&handle.0));
+        let cancel = CancellationToken::new();
+        let resources = catalog
+            .load(WorkspaceId::new(), cancel.clone())
+            .await
+            .expect("load resources");
+        let plugin_only = resources
+            .skills
+            .iter()
+            .find(|skill| skill.name == "plugin-only")
+            .expect("plugin skill");
+        assert_eq!(plugin_only.description, "Plugin skill.");
+        assert_eq!(
+            plugin_only.location,
+            format!("plugin://{}/skills/plugin-only/SKILL.md", plugin.as_str())
+        );
+        assert_eq!(
+            plugin_only.source,
+            ResourceSource::Plugin {
+                id: plugin.as_str().to_owned(),
+                name: "Skills Plugin".to_owned(),
+            }
+        );
+        assert_eq!(
+            resources
+                .skills
+                .iter()
+                .filter(|skill| skill.name == "shared")
+                .count(),
+            1
+        );
+        let shared = resources
+            .skills
+            .iter()
+            .find(|skill| skill.name == "shared")
+            .expect("shared skill");
+        assert_eq!(shared.source, ResourceSource::User);
+        assert_eq!(shared.description, "User shared.");
+        let template = resources
+            .skills
+            .iter()
+            .find(|skill| skill.name == "template-authoring")
+            .expect("builtin template skill");
+        assert_eq!(template.source, ResourceSource::Builtin);
+
+        let by_name = read_skill_content(
+            &handle,
+            &WorkspaceId::new(),
+            "plugin-only",
+            None,
+            &cancel,
+        )
+        .await
+        .expect("read by name")
+        .expect("plugin skill document");
+        assert_eq!(by_name.scope, "plugin");
+        assert_eq!(by_name.name, "plugin-only");
+        assert_eq!(
+            by_name.location,
+            format!("plugin://{}/skills/plugin-only/SKILL.md", plugin.as_str())
+        );
+        assert!(by_name.content.contains("# Plugin skill"));
+        let by_uri = read_skill_content(
+            &handle,
+            &WorkspaceId::new(),
+            &by_name.location,
+            None,
+            &cancel,
+        )
+        .await
+        .expect("read by uri")
+        .expect("plugin uri document");
+        assert_eq!(by_uri.content, by_name.content);
+        assert_eq!(by_uri.location, by_name.location);
+        let referenced = read_skill_content(
+            &handle,
+            &WorkspaceId::new(),
+            "plugin-only",
+            Some("references/note.md"),
+            &cancel,
+        )
+        .await
+        .expect("read reference")
+        .expect("reference document");
+        assert_eq!(referenced.content, "reference note\n");
+        assert_eq!(referenced.scope, "plugin");
+        assert_eq!(
+            referenced.location,
+            format!(
+                "plugin://{}/skills/plugin-only/references/note.md",
+                plugin.as_str()
+            )
+        );
+
+        for uri in [
+            format!("plugin://{}/skills/../i18n/en.json", plugin.as_str()),
+            format!(
+                "plugin://{}/skills/plugin-only/../../../../secret.txt",
+                plugin.as_str()
+            ),
+            format!("plugin://{}/skills//etc/passwd", plugin.as_str()),
+            "plugin://unknown.plugin/skills/plugin-only/SKILL.md".to_owned(),
+        ] {
+            let rejected = read_skill_content(
+                &handle,
+                &WorkspaceId::new(),
+                &uri,
+                None,
+                &cancel,
+            )
+            .await
+            .expect("escape read");
+            assert!(rejected.is_none(), "uri should be rejected: {uri}");
+        }
+        let escaped_reference = read_skill_content(
+            &handle,
+            &WorkspaceId::new(),
+            "plugin-only",
+            Some("../../shared/SKILL.md"),
+            &cancel,
+        )
+        .await
+        .expect("escape reference");
+        assert!(escaped_reference.is_none());
+
+        handle
+            .set_plugin_assistant_contribution(
+                &plugin,
+                AssistantContribution::Skills,
+                false,
+            )
+            .await
+            .expect("disable skills");
+        let resources = catalog
+            .load(WorkspaceId::new(), cancel.clone())
+            .await
+            .expect("load after disable");
+        assert!(
+            !resources
+                .skills
+                .iter()
+                .any(|skill| skill.name == "plugin-only")
+        );
+        let hidden_by_name = read_skill_content(
+            &handle,
+            &WorkspaceId::new(),
+            "plugin-only",
+            None,
+            &cancel,
+        )
+        .await
+        .expect("hidden by name");
+        assert!(hidden_by_name.is_none());
+        let hidden_by_uri = read_skill_content(
+            &handle,
+            &WorkspaceId::new(),
+            &by_name.location,
+            None,
+            &cancel,
+        )
+        .await
+        .expect("hidden by uri");
+        assert!(hidden_by_uri.is_none());
+        harness.shutdown().await.expect("shutdown");
+    }
+
+    #[test]
+    fn plugin_skill_path_resolution_rejects_symlink_escape() {
+        let root = tempfile::tempdir().expect("root");
+        let outside = tempfile::tempdir().expect("outside");
+        std::fs::create_dir_all(root.path().join("skills/inside")).expect("inside");
+        std::fs::write(root.path().join("skills/inside/SKILL.md"), "inside").expect("skill");
+        std::fs::write(outside.path().join("secret.md"), "secret").expect("secret");
+        assert_eq!(
+            resolve_plugin_path(
+                root.path(),
+                &[
+                    "skills".to_owned(),
+                    "inside".to_owned(),
+                    "SKILL.md".to_owned(),
+                ],
+            ),
+            Some(
+                std::fs::canonicalize(root.path().join("skills/inside/SKILL.md"))
+                    .expect("canonical")
+            )
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                outside.path().join("secret.md"),
+                root.path().join("skills/inside/escape.md"),
+            )
+            .expect("symlink");
+            assert!(
+                resolve_plugin_path(
+                    root.path(),
+                    &[
+                        "skills".to_owned(),
+                        "inside".to_owned(),
+                        "escape.md".to_owned(),
+                    ],
+                )
+                .is_none()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn plugin_skill_precedence_follows_extension_order() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let first_manifest = manifest(
+            "example.skills-a",
+            "Skills A",
+            "1.0.0",
+            "",
+            "short_name = \"a\"\nskills = true\n",
+        );
+        let second_manifest = manifest(
+            "example.skills-b",
+            "Skills B",
+            "1.0.0",
+            "",
+            "short_name = \"b\"\nskills = true\n",
+        );
+        let first_skill: &[u8] =
+            b"---\nname: duplicate\ndescription: First plugin.\n---\n\n# First\n";
+        let second_skill: &[u8] =
+            b"---\nname: duplicate\ndescription: Second plugin.\n---\n\n# Second\n";
+        let first = harness
+            .install_plugin_package(v1_4_package(
+                &first_manifest,
+                &[("skills/duplicate/SKILL.md", first_skill)],
+            ))
+            .await
+            .expect("first");
+        let second = harness
+            .install_plugin_package(v1_4_package(
+                &second_manifest,
+                &[("skills/duplicate/SKILL.md", second_skill)],
+            ))
+            .await
+            .expect("second");
+        let catalog = AppSkillCatalog::new(Arc::downgrade(&handle.0));
+        let cancel = CancellationToken::new();
+        let resources = catalog
+            .load(WorkspaceId::new(), cancel.clone())
+            .await
+            .expect("load resources");
+        let duplicate = resources
+            .skills
+            .iter()
+            .find(|skill| skill.name == "duplicate")
+            .expect("duplicate skill");
+        assert_eq!(
+            duplicate.source,
+            ResourceSource::Plugin {
+                id: first.plugin().as_str().to_owned(),
+                name: "Skills A".to_owned(),
+            }
+        );
+        assert_eq!(duplicate.description, "First plugin.");
+        assert_eq!(
+            resources
+                .skills
+                .iter()
+                .filter(|skill| skill.name == "duplicate")
+                .count(),
+            1
+        );
+        handle
+            .set_plugin_assistant_order(vec![
+                second.plugin().clone(),
+                first.plugin().clone(),
+            ])
+            .await
+            .expect("reorder");
+        let resources = catalog
+            .load(WorkspaceId::new(), cancel)
+            .await
+            .expect("load resources");
+        let duplicate = resources
+            .skills
+            .iter()
+            .find(|skill| skill.name == "duplicate")
+            .expect("duplicate skill");
+        assert_eq!(
+            duplicate.source,
+            ResourceSource::Plugin {
+                id: second.plugin().as_str().to_owned(),
+                name: "Skills B".to_owned(),
+            }
+        );
+        assert_eq!(duplicate.description, "Second plugin.");
+        harness.shutdown().await.expect("shutdown");
     }
 }

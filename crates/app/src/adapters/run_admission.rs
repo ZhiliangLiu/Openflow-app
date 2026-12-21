@@ -28,6 +28,7 @@ use crate::adapters::model_stream::{AppModelResolver, AppModelStream};
 use crate::adapters::question_sink::AppQuestionSink;
 use crate::adapters::session_store::{AgentLifecycle, WorkspaceSessionStore};
 use crate::adapters::skill_catalog::{AppSkillCatalog, agent_system_prompt};
+use crate::adapters::plugin_tool_provider::PluginToolProvider;
 use crate::adapters::team_catalog::WorkspaceTeamCatalog;
 use crate::adapters::tool_provider::AppToolProvider;
 use crate::project_library::LegacyMigrationSource;
@@ -184,9 +185,18 @@ struct ProjectWorkspaceContext {
 
 struct DynamicWorkspaceStores {
     projects: Arc<StateMutex<HashMap<u64, ProjectWorkspaceContext>>>,
+    handle: Weak<Shared>,
 }
 
 impl DynamicWorkspaceStores {
+    fn plugin_teams(&self) -> Vec<crate::adapters::team_catalog::PluginTeamRoot> {
+        self.handle
+            .upgrade()
+            .map(AppHandle)
+            .map(|handle| crate::plugin_assistant::assistant_team_roots(&handle))
+            .unwrap_or_default()
+    }
+
     fn resolve(&self, workspace: &WorkspaceId) -> Option<(WorkspaceRoot, WorkspaceId)> {
         let projects = self
             .projects
@@ -327,6 +337,7 @@ impl TeamCatalog for DynamicWorkspaceStores {
                 return Ok(Vec::new());
             };
             WorkspaceTeamCatalog::new(root, workspace_id)
+                .with_plugin_teams(self.plugin_teams())
                 .list(workspace, cancel)
                 .await
         })
@@ -343,6 +354,7 @@ impl TeamCatalog for DynamicWorkspaceStores {
                 return Err(AgentError::InvalidCommand("workspace".to_owned()));
             };
             WorkspaceTeamCatalog::new(root, workspace_id)
+                .with_plugin_teams(self.plugin_teams())
                 .load(workspace, team_id, cancel)
                 .await
         })
@@ -361,6 +373,7 @@ impl TeamCatalog for DynamicWorkspaceStores {
                 return Err(AgentError::InvalidCommand("workspace".to_owned()));
             };
             WorkspaceTeamCatalog::new(root, workspace_id)
+                .with_plugin_teams(self.plugin_teams())
                 .write_resource(workspace, team_id, path, content, cancel)
                 .await
         })
@@ -603,6 +616,7 @@ impl AgentManager {
             let temporaries = Arc::new(ExecutionTemporaries::new());
             let dynamic = Arc::new(DynamicWorkspaceStores {
                 projects: Arc::clone(&projects),
+                handle: Weak::clone(&weak),
             });
             let tool_provider = Arc::new(AppToolProvider::new(vec![
                 Arc::new(AppCanvasAndWorkspaceToolProvider::new(
@@ -612,6 +626,7 @@ impl AgentManager {
                 Arc::new(GracefulConnectorToolProvider {
                     handle: Weak::clone(&weak),
                 }),
+                Arc::new(PluginToolProvider::new(Weak::clone(&weak))),
             ]));
             let mut dependencies = AgentDependencies::new(
                 Arc::new(AppModelStream::new(Weak::clone(&weak))),

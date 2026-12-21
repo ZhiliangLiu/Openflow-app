@@ -25,6 +25,7 @@ pub(crate) mod model_stream;
 pub(crate) mod plugin_agent_extensions;
 pub(crate) mod plugin_host;
 pub(crate) mod plugin_http;
+pub(crate) mod plugin_tool_provider;
 pub(crate) mod project_clone;
 pub(crate) mod project_export;
 pub(crate) mod prompt_help_tools;

@@ -2,6 +2,7 @@ mod adapters;
 mod adoption_binding;
 mod agent_queries;
 mod asset_library;
+mod assistant_commands;
 mod builtin_assets;
 pub mod contracts;
 pub mod creative_workflow;

@@ -282,6 +282,30 @@ fn contribution_state(
     plugins::ContributionState::new(kind, authorized, enabled)
 }
 
+pub(crate) fn assistant_team_roots(
+    handle: &AppHandle,
+) -> Vec<crate::adapters::team_catalog::PluginTeamRoot> {
+    handle
+        .0
+        .plugins
+        .assistant_plugin_snapshot()
+        .into_iter()
+        .filter(|snapshot| {
+            snapshot
+                .switches
+                .enabled(plugins::AssistantContribution::Teams)
+        })
+        .filter_map(|snapshot| {
+            let unpacked = snapshot.unpacked_dir?;
+            Some(crate::adapters::team_catalog::PluginTeamRoot::new(
+                snapshot.plugin_id.as_str().to_owned(),
+                snapshot.plugin.name.clone(),
+                unpacked.join("teams"),
+            ))
+        })
+        .collect()
+}
+
 /// One enabled, active 1.4.0 assistant plugin in extension order.
 #[derive(Clone, Debug)]
 pub(crate) struct AssistantPluginSnapshot {
@@ -385,6 +409,21 @@ impl PluginCoordinator {
         self.assistant_revision
             .fetch_add(1, Ordering::SeqCst)
             .wrapping_add(1)
+    }
+
+    pub(crate) fn assistant_plugin_text(
+        &self,
+        plugin: &plugins::PluginId,
+        locale: &str,
+        key: &str,
+    ) -> String {
+        let state = self.state();
+        state
+            .plugins
+            .get(plugin)
+            .and_then(|record| record.handle.as_ref())
+            .and_then(|handle| handle.translate(locale, key))
+            .unwrap_or_else(|| key.to_owned())
     }
 
     /// Returns enabled, active 1.4.0 assistant plugins in extension order.
@@ -2072,8 +2111,11 @@ teams = true
 }
 
 #[cfg(all(test, feature = "test-support"))]
-mod app_tests {
+pub(crate) mod app_tests {
     use std::time::{Duration, Instant};
+
+    use agent::{TeamCatalog, ToolProvider, ToolRequest, WorkspaceId};
+    use workspace::WorkspaceRoot;
 
     use super::*;
     use crate::*;
@@ -2096,7 +2138,7 @@ mod app_tests {
         !crc
     }
 
-    fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    pub(crate) fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = Vec::new();
         let mut central = Vec::new();
         for (name, data) in entries {
@@ -2151,13 +2193,13 @@ mod app_tests {
         out
     }
 
-    fn manifest(id: &str, name: &str, version: &str, permissions: &str, assistant: &str) -> String {
+    pub(crate) fn manifest(id: &str, name: &str, version: &str, permissions: &str, assistant: &str) -> String {
         format!(
             "schema_version = 1\nid = \"{id}\"\nname = \"{name}\"\nversion = \"{version}\"\nworld = \"interactive-plugin\"\nwit_version = \"1.4.0\"\n\n[permissions]\n{permissions}\n\n[contributions.assistant]\n{assistant}\n"
         )
     }
 
-    fn package_with_files(
+    pub(crate) fn package_with_files(
         manifest_toml: &str,
         component: &[u8],
         extra_files: &[(&str, &[u8])],
@@ -2171,7 +2213,7 @@ mod app_tests {
         stored_zip(&entries)
     }
 
-    fn v1_4_package(manifest_toml: &str, extra_files: &[(&str, &[u8])]) -> Vec<u8> {
+    pub(crate) fn v1_4_package(manifest_toml: &str, extra_files: &[(&str, &[u8])]) -> Vec<u8> {
         package_with_files(manifest_toml, &interactive_v1_4_minimal(), extra_files)
     }
 
@@ -3298,6 +3340,288 @@ mod app_tests {
         assert!(!registry_assistant.commands);
         assert!(!registry_assistant.before_turn);
         assert!(!registry_assistant.after_assistant);
+        harness.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn plugin_teams_are_listed_loaded_read_only_and_follow_switches() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let manifest_toml = manifest(
+            "example.teams",
+            "Teams Plugin",
+            "1.0.0",
+            "",
+            "teams = true\n",
+        );
+        let team_json: &[u8] = br#"{
+            "name": "plugin-team",
+            "displayName": "Plugin Team",
+            "description": "Plugin team description",
+            "version": "1.0.0",
+            "entry": "lead",
+            "members": {
+                "lead": {
+                    "description": "Leads",
+                    "instructions": "members/lead.md",
+                    "knowledge": ["notes.md"],
+                    "skills": ["helper"]
+                }
+            }
+        }"#;
+        let shared_plugin_json: &[u8] = br#"{
+            "name": "shared-team",
+            "displayName": "Plugin Shared",
+            "description": "Plugin copy",
+            "version": "1.0.0",
+            "entry": "lead",
+            "members": {
+                "lead": {
+                    "description": "Leads",
+                    "instructions": "members/lead.md"
+                }
+            }
+        }"#;
+        let lead_instructions: &[u8] = b"Lead instructions\n";
+        let team_notes: &[u8] = b"Team notes\n";
+        let helper_skill: &[u8] = b"Helper skill\n";
+        let shared_plugin_lead: &[u8] = b"Plugin shared instructions\n";
+        let installed = harness
+            .install_plugin_package(v1_4_package(
+                &manifest_toml,
+                &[
+                    ("teams/plugin-team/team.json", team_json),
+                    ("teams/plugin-team/members/lead.md", lead_instructions),
+                    ("teams/plugin-team/knowledge/notes.md", team_notes),
+                    (
+                        "teams/plugin-team/skills/helper/SKILL.md",
+                        helper_skill,
+                    ),
+                    ("teams/shared-team/team.json", shared_plugin_json),
+                    ("teams/shared-team/members/lead.md", shared_plugin_lead),
+                ],
+            ))
+            .await
+            .expect("install");
+        let plugin = installed.plugin().clone();
+
+        let project_directory = tempfile::tempdir().expect("project dir");
+        let project_team = project_directory.path().join("shared-team");
+        std::fs::create_dir_all(project_team.join("members")).expect("project team dir");
+        std::fs::write(
+            project_team.join("team.json"),
+            br#"{
+                "name": "shared-team",
+                "displayName": "Project Shared",
+                "description": "Project copy",
+                "version": "1.0.0",
+                "entry": "lead",
+                "members": {
+                    "lead": {
+                        "description": "Leads",
+                        "instructions": "members/lead.md"
+                    }
+                }
+            }"#,
+        )
+        .expect("project team manifest");
+        std::fs::write(project_team.join("members/lead.md"), "Project instructions")
+            .expect("project team member");
+        let workspace_id = WorkspaceId::new();
+        let root = WorkspaceRoot::open(project_directory.path())
+            .await
+            .expect("workspace root");
+        let roots = assistant_team_roots(&handle);
+        assert_eq!(roots.len(), 1);
+        let catalog =
+            crate::adapters::team_catalog::WorkspaceTeamCatalog::new(root, workspace_id.clone())
+                .with_plugin_teams(roots);
+        let summaries = catalog
+            .list(workspace_id.clone(), CancellationToken::new())
+            .await
+            .expect("list teams");
+        assert_eq!(summaries.len(), 2);
+        let plugin_team = summaries
+            .iter()
+            .find(|summary| summary.name == "plugin-team")
+            .expect("plugin team");
+        assert_eq!(plugin_team.display_name, "Plugin Team");
+        assert_eq!(plugin_team.description, "Plugin team description");
+        assert_eq!(
+            plugin_team.source,
+            ResourceSource::Plugin {
+                id: plugin.as_str().to_owned(),
+                name: "Teams Plugin".to_owned(),
+            }
+        );
+        let shared_team = summaries
+            .iter()
+            .find(|summary| summary.name == "shared-team")
+            .expect("shared team");
+        assert_eq!(shared_team.source, ResourceSource::Project);
+        assert_eq!(shared_team.display_name, "Project Shared");
+
+        let definition = catalog
+            .load(
+                workspace_id.clone(),
+                "plugin-team".to_owned(),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("load plugin team");
+        let lead = definition.members.get("lead").expect("lead member");
+        assert_eq!(lead.instructions_content, "Lead instructions");
+        assert_eq!(
+            definition.resources.get("knowledge/notes.md"),
+            Some(&vec!["Team notes".to_owned()])
+        );
+        assert!(definition.resources.contains_key("skills/helper/SKILL.md"));
+        let read_only = catalog
+            .write_resource(
+                workspace_id.clone(),
+                "plugin-team".to_owned(),
+                "knowledge/notes.md".to_owned(),
+                "changed".to_owned(),
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("plugin team is read-only");
+        assert_eq!(read_only.code(), "agent.invalid_command");
+        assert!(read_only.to_string().contains("plugins.read_only"));
+
+        handle
+            .set_plugin_assistant_contribution(
+                &plugin,
+                AssistantContribution::Teams,
+                false,
+            )
+            .await
+            .expect("disable teams");
+        assert!(assistant_team_roots(&handle).is_empty());
+        let catalog =
+            crate::adapters::team_catalog::WorkspaceTeamCatalog::new(
+                WorkspaceRoot::open(project_directory.path())
+                    .await
+                    .expect("workspace root"),
+                workspace_id.clone(),
+            )
+            .with_plugin_teams(assistant_team_roots(&handle));
+        let summaries = catalog
+            .list(workspace_id.clone(), CancellationToken::new())
+            .await
+            .expect("list teams after disable");
+        assert!(
+            !summaries
+                .iter()
+                .any(|summary| summary.name == "plugin-team")
+        );
+        let hidden = catalog
+            .load(
+                workspace_id.clone(),
+                "plugin-team".to_owned(),
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("plugin team hidden");
+        assert_eq!(hidden.code(), "agent.invalid_command");
+        harness.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn disabling_plugin_hides_tools_commands_skills_and_teams() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let manifest_toml = manifest(
+            "example.all",
+            "All Plugin",
+            "1.0.0",
+            "assistant_tools = true\nassistant_commands = true\n",
+            "short_name = \"all\"\nskills = true\nteams = true\n\n[[contributions.assistant.tools]]\nname = \"lookup\"\ndescription_key = \"tools.lookup.description\"\nparameters_schema = \"tools/lookup.schema.json\"\naccess = \"read\"\nscopes = [\"main\"]\n\n[[contributions.assistant.commands]]\nname = \"mode\"\nlabel_key = \"commands.mode.label\"\ndescription_key = \"commands.mode.description\"\n",
+        );
+        let skill_file: &[u8] =
+            b"---\nname: plugin-only\ndescription: Plugin skill.\n---\n\n# Plugin skill\n";
+        let team_json: &[u8] = br#"{
+            "name": "plugin-team",
+            "displayName": "Plugin Team",
+            "description": "Plugin team description",
+            "version": "1.0.0",
+            "entry": "lead",
+            "members": {
+                "lead": {
+                    "description": "Leads",
+                    "instructions": "members/lead.md"
+                }
+            }
+        }"#;
+        let team_member: &[u8] = b"Lead instructions\n";
+        let installed = harness
+            .install_plugin_package(v1_4_package(
+                &manifest_toml,
+                &[
+                    (
+                        "tools/lookup.schema.json",
+                        INTERACTIVE_V1_4_TOOL_SCHEMA.as_bytes(),
+                    ),
+                    ("skills/plugin-only/SKILL.md", skill_file),
+                    ("teams/plugin-team/team.json", team_json),
+                    ("teams/plugin-team/members/lead.md", team_member),
+                ],
+            ))
+            .await
+            .expect("install");
+        let plugin = installed.plugin().clone();
+        let tool_provider =
+            crate::adapters::plugin_tool_provider::PluginToolProvider::new(
+                Arc::downgrade(&handle.0),
+            );
+        let main_tools = tool_provider
+            .tools(
+                ToolRequest::new(WorkspaceId::new(), RunId::new(), ToolScope::Main),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("tools");
+        assert_eq!(main_tools.len(), 1);
+        assert_eq!(handle.assistant_commands().len(), 1);
+        let catalog =
+            crate::adapters::skill_catalog::AppSkillCatalog::new(Arc::downgrade(&handle.0));
+        let resources = catalog
+            .load(WorkspaceId::new(), CancellationToken::new())
+            .await
+            .expect("skills");
+        assert!(
+            resources
+                .skills
+                .iter()
+                .any(|skill| skill.name == "plugin-only")
+        );
+        assert_eq!(assistant_team_roots(&handle).len(), 1);
+
+        let generation = handle.plugin_inventory().expect("inventory").generation();
+        handle
+            .set_plugin_enabled(PluginEnableRequest::new(plugin, generation, false))
+            .await
+            .expect("disable plugin");
+        let main_tools = tool_provider
+            .tools(
+                ToolRequest::new(WorkspaceId::new(), RunId::new(), ToolScope::Main),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("tools after disable");
+        assert!(main_tools.is_empty());
+        assert!(handle.assistant_commands().is_empty());
+        let resources = catalog
+            .load(WorkspaceId::new(), CancellationToken::new())
+            .await
+            .expect("skills after disable");
+        assert!(
+            !resources
+                .skills
+                .iter()
+                .any(|skill| skill.name == "plugin-only")
+        );
+        assert!(assistant_team_roots(&handle).is_empty());
         harness.shutdown().await.expect("shutdown");
     }
 }
