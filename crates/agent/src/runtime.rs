@@ -2724,12 +2724,24 @@ impl RuntimeInner {
         }
     }
 
-    async fn start_prepared(self: Arc<Self>, prepared: PreparedRun) {
+    async fn start_prepared(self: Arc<Self>, mut prepared: PreparedRun) {
         if prepared.control.cancel.is_cancelled() {
             let mut turn = TurnState::default();
             turn.finish(&self, &prepared.state, &prepared.internal.run_id)
                 .await;
             prepared.control.finish(RunOutcome::Cancelled);
+            return;
+        }
+        if matches!(
+            &prepared.internal.source,
+            RunSource::SubAgent { .. } | RunSource::Automation { .. }
+        ) && !matches!(&prepared.kind, RunKind::Compact { .. })
+            && let Err(error) = self.apply_internal_before_turn(&mut prepared).await
+        {
+            let mut turn = TurnState::default();
+            turn.finish(&self, &prepared.state, &prepared.internal.run_id)
+                .await;
+            prepared.control.finish(run_failure(error));
             return;
         }
         if matches!(prepared.admission, RunAdmissionMode::External) {
@@ -2880,6 +2892,32 @@ impl Drop for CancelOnDrop {
 }
 
 impl RuntimeInner {
+    async fn apply_internal_before_turn(
+        &self,
+        prepared: &mut PreparedRun,
+    ) -> Result<(), AgentError> {
+        let source = prepared.internal.source.clone();
+        let original = prepared.message.content.clone();
+        let attachment_count = prepared.message.attachments.len() as u32;
+        let (rewritten, rewrites) = self
+            .apply_before_turn(
+                &prepared.state,
+                source,
+                DeliveryKind::Immediate,
+                original.clone(),
+                attachment_count,
+            )
+            .await?;
+        if rewritten == original && rewrites.is_empty() {
+            return Ok(());
+        }
+        prepared.message.content = rewritten;
+        prepared.message.validate()?;
+        crate::mentions::validate_mentions(&prepared.message.content, &prepared.message.mentions)?;
+        prepared.plugin_rewrites = rewrites;
+        Ok(())
+    }
+
     async fn apply_before_turn(
         &self,
         state: &SessionState,

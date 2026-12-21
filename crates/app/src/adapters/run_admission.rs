@@ -648,6 +648,11 @@ impl AgentManager {
             dependencies = dependencies.with_project_context(handle.agent_project_context());
             dependencies =
                 dependencies.with_memory_store(Arc::new(AppMemoryStore::new(Weak::clone(&weak))));
+            dependencies = dependencies.with_extensions(Arc::new(
+                crate::adapters::plugin_agent_extensions::PluginAgentExtensions::new(Weak::clone(
+                    &weak,
+                )),
+            ));
             let runtime = AgentRuntime::new(dependencies).map_err(AppError::from)?;
             Ok(Arc::new(Self {
                 handle: weak,
