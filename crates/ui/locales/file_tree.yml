@@ -237,8 +237,8 @@ file_tree.template.builtin.character_profile:
   en: 'Character profile'
   zh-CN: '人物设定'
 file_tree.template.builtin.character_profile.description:
-  en: 'Structured realistic character appearance and personality skeleton for entity <desc>.'
-  zh-CN: '用于实体 <desc> 的结构化写实人物外貌与性格骨架。'
+  en: 'Describe a character’s appearance and personality for an entity description.'
+  zh-CN: '描写人物的外貌与性格，用于实体描述。'
 file_tree.template.builtin.character_variant_state:
   en: 'Character variant state'
   zh-CN: '人物变体状态'

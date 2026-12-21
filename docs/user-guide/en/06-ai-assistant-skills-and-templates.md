@@ -233,7 +233,7 @@ Select a template to see its content under the `Template` heading; the selected 
 
 | Template Name | Kind | Path | Purpose |
 | :--- | :--- | :--- | :--- |
-| `Character profile` | `Drafting` | `character/profile.md` | Structured realistic character appearance and personality skeleton for entity `<desc>` |
+| `Character profile` | `Drafting` | `character/profile.md` | Describe a character’s appearance and personality for an entity description |
 | `Character variant state` | `Drafting` | `character/variant-state.md` | Delta skeleton for costume, age, or injury variants of an existing character |
 | `Script scene` | `Drafting` | `doc/script-scene.md` | Standard screenplay scene format with visible actions and dialogue |
 | `Storyboard table` | `Drafting` | `doc/storyboard-table.md` | Structured shot breakdown table for `docs/*.md` |

@@ -738,12 +738,12 @@ mod tests {
             (
                 LocalePreference::En,
                 "Character profile",
-                "Structured realistic character appearance and personality skeleton for entity <desc>.",
+                "Describe a character’s appearance and personality for an entity description.",
             ),
             (
                 LocalePreference::ZhCn,
                 "人物设定",
-                "用于实体 <desc> 的结构化写实人物外貌与性格骨架。",
+                "描写人物的外貌与性格，用于实体描述。",
             ),
         ];
         for (locale, expected_name, expected_description) in locales {
@@ -830,11 +830,11 @@ mod tests {
         let locales = [
             (
                 LocalePreference::En,
-                "Structured realistic character appearance and personality skeleton for entity <desc>.",
+                "Describe a character’s appearance and personality for an entity description.",
             ),
             (
                 LocalePreference::ZhCn,
-                "用于实体 <desc> 的结构化写实人物外貌与性格骨架。",
+                "描写人物的外貌与性格，用于实体描述。",
             ),
         ];
         for (locale, expected_description) in locales {
