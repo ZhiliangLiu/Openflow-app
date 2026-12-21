@@ -373,7 +373,7 @@ shows = "插件卸载确认对话框：显示插件 `id · version`，说明插�
 id = "plugin-delete-data"
 overlay = "plugin-delete-data"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "插件删除本地数据确认对话框：显示插件 `id · version`，说明将删除已安装的安装包副本、配置和凭据，保留项目内容与已发布的媒体且无法撤销，提供取消与 Delete data。"
+shows = "插件删除本地数据确认对话框：显示插件 `id · version`，说明将删除已安装的安装包副本、配置、凭据和插件数据，保留项目内容与已发布的媒体且无法撤销，提供取消与 Delete data。"
 
 [[screenshot]]
 id = "settings-general"
