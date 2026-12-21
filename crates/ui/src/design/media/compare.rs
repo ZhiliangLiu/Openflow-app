@@ -4,16 +4,16 @@ use gpui::base::motion::{Spring, spring};
 use gpui::component::{Icon, Sizable as _, Size as ControlSize, h_flex, v_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, Bounds, Context, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
-    RenderOnce, Role, ScrollEvent, SharedString, Size, StatefulInteractiveElement as _,
+    AnyElement, App, Bounds, Context, ElementId, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
+    Pixels, Point, RenderOnce, Role, ScrollEvent, SharedString, Size, StatefulInteractiveElement as _,
     Styled as _, Window, div, px,
 };
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, FocusRingPlacement, MediaBackdrop, TypographyRole};
 
 use super::cache::{ImageMetadata, ThumbnailPresentation};
-use super::frame::{MediaFit, MediaFrame, MediaItem};
+use super::frame::{MediaFit, MediaFrame, MediaItem, MediaState};
 use crate::design::icons::{Concept, concept};
 use crate::design::{InlineAlert, StatusTone, typography};
 use crate::format;
@@ -60,6 +60,7 @@ struct CompareSnapshot {
     offset: Point<f32>,
     before_viewport: Option<Bounds<Pixels>>,
     after_viewport: Option<Bounds<Pixels>>,
+    panning: bool,
 }
 
 pub struct CompareState {
@@ -68,7 +69,7 @@ pub struct CompareState {
     animate_ratio: bool,
     multiplier: f32,
     offset: Point<f32>,
-    dragging: bool,
+    divider_dragging: bool,
     pan_origin: Option<Point<Pixels>>,
     hovered: bool,
     before_viewport: Option<Bounds<Pixels>>,
@@ -83,7 +84,7 @@ impl CompareState {
             animate_ratio: false,
             multiplier: 1.,
             offset: Point::default(),
-            dragging: false,
+            divider_dragging: false,
             pan_origin: None,
             hovered: false,
             before_viewport: None,
@@ -103,6 +104,7 @@ impl CompareState {
             offset: self.offset,
             before_viewport: self.before_viewport,
             after_viewport: self.after_viewport,
+            panning: self.pan_origin.is_some(),
         }
     }
 
@@ -133,7 +135,22 @@ impl CompareState {
     }
 
     pub(crate) fn is_dragging(&self) -> bool {
-        self.dragging
+        self.divider_dragging || self.pan_origin.is_some()
+    }
+
+    fn at_fit(&self) -> bool {
+        (self.multiplier - 1.).abs() < 1e-4
+    }
+
+    pub(crate) fn zoom_level(&self, before: bool, native: Size<f32>) -> Option<f32> {
+        let viewport = self.viewport(before)?;
+        let viewport_size = Size {
+            width: viewport.size.width.as_f32(),
+            height: viewport.size.height.as_f32(),
+        };
+        let fit = fit_scale(native, viewport_size)?;
+        let zoom = fit * self.multiplier;
+        (zoom.is_finite() && zoom > 0.).then_some(zoom)
     }
 
     fn set_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
@@ -148,7 +165,7 @@ impl CompareState {
         if self.ratio == 0.5
             && self.multiplier == 1.
             && self.offset == Point::default()
-            && !self.dragging
+            && !self.divider_dragging
             && self.pan_origin.is_none()
             && !self.hovered
         {
@@ -158,10 +175,21 @@ impl CompareState {
         self.animate_ratio = true;
         self.multiplier = 1.;
         self.offset = Point::default();
-        self.dragging = false;
+        self.divider_dragging = false;
         self.pan_origin = None;
         self.hovered = false;
         cx.notify();
+    }
+
+    pub(crate) fn reset_view(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.multiplier == 1. && self.offset == Point::default() && self.pan_origin.is_none() {
+            return false;
+        }
+        self.multiplier = 1.;
+        self.offset = Point::default();
+        self.pan_origin = None;
+        cx.notify();
+        true
     }
 
     fn set_ratio(&mut self, ratio: f32, cx: &mut Context<Self>) {
@@ -169,7 +197,7 @@ impl CompareState {
     }
 
     pub fn snap_ratio(&mut self, ratio: f32, cx: &mut Context<Self>) {
-        if !self.dragging {
+        if !self.divider_dragging {
             self.update_ratio(ratio, true, cx);
         }
     }
@@ -194,25 +222,27 @@ impl CompareState {
     }
 
     fn begin_drag(&mut self, cx: &mut Context<Self>) {
-        if self.dragging {
+        if self.divider_dragging {
             return;
         }
-        self.dragging = true;
+        self.divider_dragging = true;
         cx.notify();
     }
 
     pub(crate) fn end_drag(&mut self, cx: &mut Context<Self>) {
-        self.pan_origin = None;
-        if !self.dragging {
-            return;
+        let changed = self.pan_origin.take().is_some() || self.divider_dragging;
+        self.divider_dragging = false;
+        if changed {
+            cx.notify();
         }
-        self.dragging = false;
-        cx.notify();
     }
 
     fn begin_pan(&mut self, origin: Point<Pixels>, cx: &mut Context<Self>) {
+        if !compare_pan_allowed(self.multiplier) {
+            return;
+        }
         self.pan_origin = Some(origin);
-        self.begin_drag(cx);
+        cx.notify();
     }
 
     fn move_pan(
@@ -222,6 +252,10 @@ impl CompareState {
         native: Size<f32>,
         cx: &mut Context<Self>,
     ) {
+        if !compare_pan_allowed(self.multiplier) {
+            self.end_drag(cx);
+            return;
+        }
         let Some(start) = self.pan_origin else {
             return;
         };
@@ -259,7 +293,10 @@ impl CompareState {
     }
 
     fn pan_common(&mut self, delta: Point<f32>, displayed: Size<f32>, cx: &mut Context<Self>) {
-        if displayed.width <= 0. || displayed.height <= 0. {
+        if !compare_pan_allowed(self.multiplier)
+            || displayed.width <= 0.
+            || displayed.height <= 0.
+        {
             return;
         }
         let offset = Point {
@@ -329,15 +366,54 @@ impl CompareState {
         let Some(fit) = fit_scale(native, viewport_size) else {
             return;
         };
-        if (self.multiplier - 1.).abs() < 1e-4 {
-            let target_zoom = (1. / fit).clamp(MIN_MANUAL_ZOOM, MAX_MANUAL_ZOOM);
-            let factor = target_zoom / (fit * self.multiplier);
+        if self.at_fit() {
+            let factor = 1. / (fit * self.multiplier);
             self.zoom_common(factor, pane_before, native, pointer, cx);
             return;
         }
         self.multiplier = 1.;
         self.offset = Point::default();
         cx.notify();
+    }
+
+    pub(crate) fn zoom_by_center(
+        &mut self,
+        factor: f32,
+        before: bool,
+        native: Size<f32>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if factor <= 1. && self.at_fit() {
+            return false;
+        }
+        let Some(viewport) = self.viewport(before) else {
+            return false;
+        };
+        let previous = (self.multiplier, self.offset);
+        self.zoom_common(factor, before, native, viewport.center(), cx);
+        (self.multiplier, self.offset) != previous
+    }
+
+    pub(crate) fn zoom_to_native(
+        &mut self,
+        before: bool,
+        native: Size<f32>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(viewport) = self.viewport(before) else {
+            return false;
+        };
+        let viewport_size = Size {
+            width: viewport.size.width.as_f32(),
+            height: viewport.size.height.as_f32(),
+        };
+        let Some(fit) = fit_scale(native, viewport_size) else {
+            return false;
+        };
+        let previous = (self.multiplier, self.offset);
+        let factor = 1. / (fit * self.multiplier);
+        self.zoom_common(factor, before, native, viewport.center(), cx);
+        (self.multiplier, self.offset) != previous
     }
 
     fn ratio_for_pointer(&self, x: Pixels) -> Option<f32> {
@@ -375,6 +451,118 @@ fn clamped_offset(offset: Point<f32>) -> Point<f32> {
         x: offset.x.clamp(-0.5, 0.5),
         y: offset.y.clamp(-0.5, 0.5),
     }
+}
+
+fn compare_pan_allowed(multiplier: f32) -> bool {
+    multiplier.is_finite() && multiplier > 1. + 1e-4
+}
+
+fn role_badge_label(role_key: &'static str, item: &MediaItem) -> SharedString {
+    t!("media.viewer.compare_badge", role = t!(role_key), name = item.label())
+        .into_owned()
+        .into()
+}
+
+fn presentation_state(item: &MediaItem, presentation: Option<&ThumbnailPresentation>) -> MediaState {
+    presentation
+        .map(|presentation| presentation.state().clone())
+        .unwrap_or_else(|| item.source().placeholder_state())
+}
+
+fn state_message(state: &MediaState) -> Option<SharedString> {
+    let message = match state {
+        MediaState::Broken => t!("media.frame.broken"),
+        MediaState::Missing => t!("media.frame.missing"),
+        MediaState::Unsupported(_) => t!("media.frame.unsupported"),
+        MediaState::TooLarge => t!("media.frame.too_large"),
+        MediaState::NoPermission => t!("media.frame.no_permission"),
+        MediaState::RemoteBlocked => t!("media.frame.remote_blocked"),
+        MediaState::PosterUnavailable => t!("media.type.image"),
+        MediaState::Loading | MediaState::Ready => return None,
+    };
+    Some(message.into_owned().into())
+}
+
+fn state_alert_message(before: &MediaState, after: &MediaState) -> Option<SharedString> {
+    let before_message: Option<SharedString> = state_message(before).map(|message| {
+        t!(
+            "media.viewer.compare_badge",
+            role = t!("media.viewer.original"),
+            name = message
+        )
+        .into_owned()
+        .into()
+    });
+    let after_message: Option<SharedString> = state_message(after).map(|message| {
+        t!(
+            "media.viewer.compare_badge",
+            role = t!("media.viewer.result"),
+            name = message
+        )
+        .into_owned()
+        .into()
+    });
+    before_message.or(after_message)
+}
+
+fn handle_pane_scroll(
+    state: &Entity<CompareState>,
+    before: bool,
+    native: Size<f32>,
+    event: &ScrollEvent,
+    cx: &mut App,
+) {
+    let Some(viewport) = state.read(cx).viewport(before) else {
+        return;
+    };
+    let viewport_size = Size {
+        width: viewport.size.width.as_f32(),
+        height: viewport.size.height.as_f32(),
+    };
+    let Some(fit) = fit_scale(native, viewport_size) else {
+        return;
+    };
+    let line_height = {
+        let theme = cx.global::<AppTheme>();
+        theme
+            .style
+            .typography(TypographyRole::Body, theme.style.default_size)
+            .line_height
+    };
+    let delta = event.delta.pixel_delta(line_height);
+    if event.modifiers.secondary(cx) {
+        let exponent = (delta.y.as_f32() / line_height.as_f32()).clamp(-4., 4.);
+        let factor = 1.25f32.powf(exponent);
+        let blocked = factor <= 1. && state.read(cx).at_fit();
+        if !blocked {
+            state.update(cx, |state, cx| {
+                state.zoom_common(factor, before, native, event.position, cx)
+            });
+        }
+        cx.stop_propagation();
+        return;
+    }
+    if event.modifiers.modified() {
+        return;
+    }
+    let multiplier = state.read(cx).multiplier;
+    if !compare_pan_allowed(multiplier) {
+        return;
+    }
+    let displayed = Size {
+        width: native.width * fit * multiplier,
+        height: native.height * fit * multiplier,
+    };
+    state.update(cx, |state, cx| {
+        state.pan_common(
+            Point {
+                x: delta.x.as_f32(),
+                y: delta.y.as_f32(),
+            },
+            displayed,
+            cx,
+        )
+    });
 }
 
 fn fit_scale(native: Size<f32>, viewport: Size<f32>) -> Option<f32> {
@@ -436,7 +624,13 @@ fn zoomed_plane(
         return None;
     }
     let current = plane_rect(native, viewport, multiplier, offset)?;
-    let target_zoom = (fit * multiplier * factor).clamp(MIN_MANUAL_ZOOM, MAX_MANUAL_ZOOM);
+    let current_zoom = fit * multiplier;
+    let target_zoom = (current_zoom * factor).clamp(MIN_MANUAL_ZOOM, MAX_MANUAL_ZOOM);
+    if (factor >= 1. && target_zoom < current_zoom)
+        || (factor <= 1. && target_zoom > current_zoom)
+    {
+        return None;
+    }
     let next_multiplier = target_zoom / fit;
     let next_width = native.width * fit * next_multiplier;
     let next_height = native.height * fit * next_multiplier;
@@ -610,13 +804,7 @@ fn badge(
     theme: &AppTheme,
     cx: &App,
 ) -> AnyElement {
-    let label: SharedString = t!(
-        "media.viewer.compare_badge",
-        role = t!(role_key),
-        name = item.label()
-    )
-    .into_owned()
-    .into();
+    let label = role_badge_label(role_key, item);
     div()
         .id(id)
         .min_w_0()
@@ -752,7 +940,7 @@ impl RenderOnce for CompareView {
         let scale = window.scale_factor();
         let (snapshot, hovered, dragging) = {
             let state = self.state.read(cx);
-            (state.snapshot(), state.hovered, state.dragging)
+            (state.snapshot(), state.hovered, state.divider_dragging)
         };
         let gap = theme.style.space.control_gap;
         let before_native = native_extent(&self.before, self.before_presentation.as_ref(), scale);
@@ -765,6 +953,10 @@ impl RenderOnce for CompareView {
                 .after_presentation
                 .as_ref()
                 .is_some_and(|presentation| presentation.image().is_some());
+        let alert_message = state_alert_message(
+            &presentation_state(&self.before, self.before_presentation.as_ref()),
+            &presentation_state(&self.after, self.after_presentation.as_ref()),
+        );
         match self.mode {
             CompareMode::SideBySide => {
                 let observe = self.state.clone();
@@ -855,10 +1047,24 @@ impl RenderOnce for CompareView {
                 let drag_move = state.clone();
                 let drag_up = state.clone();
                 let drag_up_out = state.clone();
+                let slider_down = state.clone();
                 let slider_move = state.clone();
                 let slider_up = state.clone();
                 let slider_up_out = state.clone();
+                let wheel_state = state.clone();
                 let key_state = state.clone();
+                let before_label = role_badge_label("media.viewer.original", &self.before);
+                let after_label = role_badge_label("media.viewer.result", &self.after);
+                let compare_label: SharedString = t!(
+                    "media.viewer.compare_title",
+                    before = before_label.clone(),
+                    after = after_label.clone()
+                )
+                .into_owned()
+                .into();
+                let waiting_copy: SharedString = alert_message.clone().unwrap_or_else(|| {
+                    t!("media.viewer.waiting_for_images").into_owned().into()
+                });
                 let handle = div()
                     .id(pane_id(&self.id, "divider"))
                     .absolute()
@@ -873,7 +1079,7 @@ impl RenderOnce for CompareView {
                     .role(Role::Slider)
                     .aria_label(t!("media.viewer.divider").into_owned())
                     .when(!ready, |handle| {
-                        handle.aria_description(t!("media.viewer.waiting_for_images").into_owned())
+                        handle.aria_description(waiting_copy.clone())
                     })
                     .aria_value(percent)
                     .track_focus(&focus)
@@ -909,7 +1115,7 @@ impl RenderOnce for CompareView {
                         },
                     )
                     .on_mouse_move(move |event: &MouseMoveEvent, _window, cx| {
-                        if !ready || !drag_move.read(cx).dragging {
+                        if !ready || !drag_move.read(cx).divider_dragging {
                             return;
                         }
                         drag_move.update(cx, |state, cx| {
@@ -920,9 +1126,11 @@ impl RenderOnce for CompareView {
                     })
                     .on_mouse_up(MouseButton::Left, move |_: &MouseUpEvent, _window, cx| {
                         drag_up.update(cx, |state, cx| state.end_drag(cx));
+                        cx.stop_propagation();
                     })
                     .on_mouse_up_out(MouseButton::Left, move |_: &MouseUpEvent, _window, cx| {
                         drag_up_out.update(cx, |state, cx| state.end_drag(cx));
+                        cx.stop_propagation();
                     })
                     .on_key_down(move |event, window, cx| {
                         if !ready
@@ -1077,18 +1285,46 @@ impl RenderOnce for CompareView {
                             .into_any_element(),
                     )
                 });
-                let viewport_element = div()
+                let slider_viewport = div()
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
+                    .on_scroll(move |event: &ScrollEvent, _window, cx| {
+                        handle_pane_scroll(&wheel_state, true, before_native, event, cx);
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        move |event: &MouseDownEvent, _window, cx| {
+                            slider_down.update(cx, |state, cx| {
+                                if event.click_count >= 2 {
+                                    state.end_drag(cx);
+                                    state.toggle_native(
+                                        true,
+                                        before_native,
+                                        event.position,
+                                        cx,
+                                    );
+                                    return;
+                                }
+                                state.begin_pan(event.position, cx);
+                            });
+                        },
+                    )
                     .on_mouse_move(move |event: &MouseMoveEvent, _window, cx| {
-                        if !slider_move.read(cx).dragging {
-                            return;
-                        }
                         slider_move.update(cx, |state, cx| {
-                            if let Some(ratio) = state.ratio_for_pointer(event.position.x) {
+                            if state.pan_origin.is_some() {
+                                if event.pressed_button != Some(MouseButton::Left) {
+                                    state.end_pan(cx);
+                                } else {
+                                    state.move_pan(event.position, true, before_native, cx);
+                                }
+                                return;
+                            }
+                            if state.divider_dragging
+                                && let Some(ratio) = state.ratio_for_pointer(event.position.x)
+                            {
                                 state.set_ratio(ratio, cx);
                             }
                         });
@@ -1100,23 +1336,40 @@ impl RenderOnce for CompareView {
                         slider_up_out.update(cx, |state, cx| state.end_drag(cx));
                     })
                     .id(pane_id(&self.id, "slider"))
-                    .child(plane_element(
-                        pane_id(&self.id, "slider-after"),
-                        &self.after,
-                        self.after_presentation.as_ref(),
-                        viewport,
-                        snapshot,
-                        scale,
-                        self.backdrop,
-                    ))
+                    .role(Role::Group)
+                    .aria_label(compare_label)
+                    .when(compare_pan_allowed(snapshot.multiplier), |element| {
+                        element.cursor_grab()
+                    })
+                    .when(snapshot.panning, |element| element.cursor_grabbing())
                     .child(
                         div()
+                            .id(pane_id(&self.id, "slider-after-group"))
+                            .absolute()
+                            .inset_0()
+                            .role(Role::Group)
+                            .aria_label(after_label)
+                            .child(plane_element(
+                                pane_id(&self.id, "slider-after"),
+                                &self.after,
+                                self.after_presentation.as_ref(),
+                                viewport,
+                                snapshot,
+                                scale,
+                                self.backdrop,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id(pane_id(&self.id, "slider-before-group"))
                             .absolute()
                             .top_0()
                             .left_0()
                             .h_full()
                             .w(px(clip))
                             .overflow_hidden()
+                            .role(Role::Group)
+                            .aria_label(before_label)
                             .child(
                                 div()
                                     .absolute()
@@ -1157,11 +1410,8 @@ impl RenderOnce for CompareView {
                                 .justify_center()
                                 .px(theme.style.space.panel_padding)
                                 .child(
-                                    InlineAlert::new(
-                                        pane_id(&self.id, "waiting"),
-                                        t!("media.viewer.waiting_for_images").into_owned(),
-                                    )
-                                    .tone(StatusTone::Info),
+                                    InlineAlert::new(pane_id(&self.id, "waiting"), waiting_copy)
+                                        .tone(StatusTone::Info),
                                 ),
                         )
                     })
@@ -1179,7 +1429,7 @@ impl RenderOnce for CompareView {
                             });
                         });
                     })
-                    .child(viewport_element)
+                    .child(slider_viewport)
                     .into_any_element()
             }
         }
@@ -1195,12 +1445,12 @@ fn side_column(
     let theme = cx.global::<AppTheme>().clone();
     let before = pane.before;
     let native = pane.native;
-    let wheel_theme = theme.clone();
     let wheel_state = state.clone();
     let down_state = state.clone();
     let move_state = state.clone();
     let up_state = state.clone();
     let up_out_state = state.clone();
+    let side_label = role_badge_label(pane.badge_key, pane.item);
     let viewport = pane.viewport;
     let badge_overlay = viewport
         .filter(|_| {
@@ -1243,48 +1493,14 @@ fn side_column(
         .min_h_0()
         .w_full()
         .overflow_hidden()
+        .role(Role::Group)
+        .aria_label(side_label)
+        .when(compare_pan_allowed(snapshot.multiplier), |element| {
+            element.cursor_grab()
+        })
+        .when(snapshot.panning, |element| element.cursor_grabbing())
         .on_scroll(move |event: &ScrollEvent, _window, cx| {
-            let Some(viewport) = wheel_state.read(cx).viewport(before) else {
-                return;
-            };
-            let viewport_size = Size {
-                width: viewport.size.width.as_f32(),
-                height: viewport.size.height.as_f32(),
-            };
-            let Some(fit) = fit_scale(native, viewport_size) else {
-                return;
-            };
-            let line_height = wheel_theme
-                .style
-                .typography(TypographyRole::Body, wheel_theme.style.default_size)
-                .line_height;
-            let delta = event.delta.pixel_delta(line_height);
-            if event.modifiers.secondary(cx) {
-                let factor = 1.25f32.powf((delta.y.as_f32() / line_height.as_f32()).clamp(-4., 4.));
-                wheel_state.update(cx, |state, cx| {
-                    state.zoom_common(factor, before, native, event.position, cx)
-                });
-                cx.stop_propagation();
-                return;
-            }
-            if event.modifiers.modified() {
-                return;
-            }
-            let multiplier = wheel_state.read(cx).multiplier;
-            let displayed = Size {
-                width: native.width * fit * multiplier,
-                height: native.height * fit * multiplier,
-            };
-            wheel_state.update(cx, |state, cx| {
-                state.pan_common(
-                    Point {
-                        x: delta.x.as_f32(),
-                        y: delta.y.as_f32(),
-                    },
-                    displayed,
-                    cx,
-                )
-            });
+            handle_pane_scroll(&wheel_state, before, native, event, cx);
         })
         .on_mouse_down(
             MouseButton::Left,
@@ -1434,6 +1650,7 @@ mod tests {
             offset: position(0.1, 0.1),
             before_viewport: None,
             after_viewport: None,
+            panning: false,
         };
         let settled =
             plane_rect(native, viewport, snapshot.multiplier, snapshot.offset).expect("settled");
@@ -1583,5 +1800,98 @@ mod tests {
         assert_eq!(apply("end", 0.5), Some(1.));
         assert_eq!(apply("down", 0.5), None);
         assert_eq!(apply("left", 0.), Some(0.));
+    }
+
+    fn compare_viewport(width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds::new(
+            point(px(0.), px(0.)),
+            Size {
+                width: px(width),
+                height: px(height),
+            },
+        )
+    }
+
+    #[gpui_kit::test]
+    fn double_click_native_uses_actual_zoom_and_fit_restores(cx: &mut TestAppContext) {
+        let state = cx.new(CompareState::new);
+        let viewport = compare_viewport(1000., 600.);
+        let native = extent(4000., 2000.);
+        state.update(cx, |state, cx| {
+            state.observe_viewports(Some(viewport), Some(viewport), cx);
+            state.toggle_native(true, native, viewport.center(), cx);
+            assert!((state.multiplier - 4.).abs() < 1e-4);
+            assert!((state.zoom_level(true, native).expect("zoom") - 1.).abs() < 1e-4);
+            state.toggle_native(true, native, viewport.center(), cx);
+            assert_eq!(state.multiplier, 1.);
+            assert_eq!(state.offset, Point::default());
+            let upscaled = extent(100., 50.);
+            state.toggle_native(true, upscaled, viewport.center(), cx);
+            assert!((state.zoom_level(true, upscaled).expect("zoom") - 1.).abs() < 1e-4);
+            assert_eq!(state.offset, Point::default());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn pan_stays_centered_at_fit_and_tracks_only_when_zoomed(cx: &mut TestAppContext) {
+        let state = cx.new(CompareState::new);
+        let viewport = compare_viewport(1000., 600.);
+        let native = extent(4000., 2000.);
+        let center = viewport.center();
+        state.update(cx, |state, cx| {
+            state.observe_viewports(Some(viewport), Some(viewport), cx);
+            state.begin_pan(center, cx);
+            assert!(state.pan_origin.is_none());
+            state.pan_common(position(20., 20.), extent(1000., 500.), cx);
+            assert_eq!(state.offset, Point::default());
+            assert!(state.zoom_by_center(2., true, native, cx));
+            assert!(state.multiplier > 1.);
+            state.begin_pan(center, cx);
+            assert!(state.is_dragging());
+            state.move_pan(point(px(450.), px(250.)), true, native, cx);
+            assert_ne!(state.offset, Point::default());
+            state.end_drag(cx);
+            assert!(!state.is_dragging());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn keyboard_zoom_to_native_and_reset_restore_shared_view(cx: &mut TestAppContext) {
+        let state = cx.new(CompareState::new);
+        let viewport = compare_viewport(1000., 600.);
+        let native = extent(4000., 2000.);
+        state.update(cx, |state, cx| {
+            state.observe_viewports(Some(viewport), Some(viewport), cx);
+            assert!(state.zoom_by_center(3., true, native, cx));
+            assert!(state.zoom_to_native(true, native, cx));
+            assert!((state.zoom_level(true, native).expect("zoom") - 1.).abs() < 1e-4);
+            assert!(state.reset_view(cx));
+            assert_eq!(state.multiplier, 1.);
+            assert_eq!(state.offset, Point::default());
+            assert!((state.zoom_level(true, native).expect("zoom") - 0.25).abs() < 1e-4);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn compare_zoom_stays_at_fit_and_never_inverts_clamped_limits(cx: &mut TestAppContext) {
+        let state = cx.new(CompareState::new);
+        let viewport = compare_viewport(1000., 600.);
+        let normal = extent(2000., 1000.);
+        let huge = extent(20000., 10000.);
+        let small = extent(100., 50.);
+        state.update(cx, |state, cx| {
+            state.observe_viewports(Some(viewport), Some(viewport), cx);
+            assert!(!state.zoom_by_center(0.8, true, normal, cx));
+            assert_eq!(state.multiplier, 1.);
+            assert!(state.zoom_by_center(1.25, true, normal, cx));
+            assert!(state.multiplier > 1.);
+            assert!(state.reset_view(cx));
+            assert!(!state.zoom_by_center(0.8, true, huge, cx));
+            assert_eq!(state.multiplier, 1.);
+            assert_eq!(state.offset, Point::default());
+            assert!(!state.zoom_by_center(1.25, true, small, cx));
+            assert_eq!(state.multiplier, 1.);
+            assert_eq!(state.offset, Point::default());
+        });
     }
 }
