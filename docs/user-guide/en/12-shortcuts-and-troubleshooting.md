@@ -93,10 +93,10 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 
 | Shortcut | Action |
 | --- | --- |
-| Arrow keys | Move focus in the thumbnail grid |
+| `↑` / `↓` | Move focus between rows |
 | `Space` | Open the media viewer for the focused image, video or audio item |
-| `Enter` | Restore the selection |
-| `Delete` / `Backspace` | Ask for permanent deletion of the selection |
+| `Enter` | Restore the selection, or the focused row when nothing is selected |
+| `Delete` / `Backspace` | Ask for permanent deletion of the selection, or the focused row when nothing is selected |
 | `Cmd/Ctrl+A` | Select all items in the current filter |
 | `Cmd/Ctrl` + click | Toggle one item in the selection |
 | `Shift` + click | Select a contiguous range |
@@ -145,7 +145,7 @@ In the tables below, `Cmd/Ctrl` means `Cmd` on macOS and `Ctrl` on Windows and L
 
 ### Command Palette (`Cmd/Ctrl+K`)
 
-Press `Cmd/Ctrl+K` to open the palette and type in `Search projects and commands…`. Results are grouped with shortcut keys on the right. The footer groups the keys for moving (`↑↓`), opening or running (`↵`) and closing (`Esc`).
+Press `Cmd/Ctrl+K` to open the palette and type in `Search projects and commands…`. Results are grouped with shortcut keys on the right. Matching text in available result labels and file directory paths is emphasized while you type; long labels and directory paths elide (directories in the middle) and show the full label or relative path in a tooltip, and disabled commands keep their shortcut dimmed beside the reason. The footer groups the keys for moving (`↑↓`), opening or running (`↵`) and closing (`Esc`).
 
 ![Command Palette overlay with grouped actions and shortcut badges](../assets/screenshots/en/command-palette.png)
 
@@ -162,7 +162,7 @@ Commands that require an active project (such as **Search project files**, openi
 
 ### Quick Open (`Cmd/Ctrl+P`)
 
-Press `Cmd+P` (macOS) or `Ctrl+P` (Windows/Linux) to open Quick Open in **Files** mode with an empty query, the placeholder `Search project files…` and a read-only `@ Files` badge above the search field, so you can jump directly to any canvas, script, or asset file in the current project. Typing `@` for files or `>` for commands still switches modes manually.
+Press `Cmd+P` (macOS) or `Ctrl+P` (Windows/Linux) to open Quick Open in **Files** mode with an empty query, the placeholder `Search project files…` and a read-only `@ Files` badge above the search field, so you can jump directly to any canvas, script, or asset file in the current project. Typing `@` for files or `>` for commands still switches modes manually. File results keep the file name and show the relative directory middle-elided beside it; hovering the name or directory shows the full relative path, and matching text is emphasized.
 
 Quick Open and the file tree open supported images, videos and audio in the media viewer. Other recognized binary files are revealed in your system file manager.
 

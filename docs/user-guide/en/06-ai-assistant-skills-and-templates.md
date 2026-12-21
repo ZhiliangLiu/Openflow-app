@@ -222,12 +222,14 @@ The new template appears in the `Templates` tab and in the `@` mention list of t
 
 ### Template Preview Panel (`TemplatePreviewPanel`)
 
-Select a template to see its content under the `Template` heading; the selected template stays highlighted in the left list while its preview is open. Built-in template names follow the app language and omit the file location and refresh control. Custom templates always show their own name. Available actions depend on the source.
+Select a template to see its content under the `Template` heading; the selected template stays highlighted in the left list while its preview is open. The preview header shows the localized built-in name and description, or the custom template's own name and trimmed description (omitted when empty), followed by `Drafting` or `Fragment` and `Built-in`, `Global`, or `Project` tags. Built-in templates hide the file location and refresh control. `Global` and `Project` templates show their file path, middle-elided with the full path in a tooltip, alongside a `Reveal in Finder` button; the refresh button by the title re-reads the template and disables with a `Refreshing…` tooltip while loading. If loading, opening the editor, or revealing fails, the error alert shows `Retry`, which repeats that failed action.
 
-- `Attach to chat`: Inserts the template into the Assistant composer as a context reference.
-- `Edit in editor`: Opens a writable `Global` or `Project` template in your local text editor.
-- `Copy & edit locally`: Copies a read-only `Built-in` template to a writable local copy and opens it in your editor.
-- `Open in workspace`: Opens a project-scoped template directly inside the Openflow Document Editor.
+The preview body is selectable and scrolls inside the panel with a scrollbar; wide tables scroll horizontally, and the scroll position resets when you switch templates. The action footer stays pinned under the body. Available actions depend on the template scope:
+
+- `Edit in editor` (`Global` and `Project`): Opens the writable template in your local text editor.
+- `Copy & edit locally` (`Built-in`): Copies the read-only built-in template to a writable local copy and opens it in your local text editor.
+- `Open in workspace` (`Project` only): Opens the template directly in the Openflow Document Editor.
+- `Attach to chat`: Adds the template to the Assistant composer as a context reference chip without sending a message.
 
 ### All 14 Built-In Templates
 

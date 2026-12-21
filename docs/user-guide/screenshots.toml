@@ -85,7 +85,7 @@ shows = "Workspace 分栏（Split）模式：中央画布与文档编辑器并�
 id = "workspace-search"
 route = "workspace-search"
 chapter = "02-projects-and-workspace.md"
-shows = "Workspace 全局搜索与替换面板：搜索框、区分大小写开关、替换框、按文件分组的匹配结果及勾选替换操作。"
+shows = "Workspace 全局搜索与替换面板：搜索框、区分大小写开关、替换框、按文件分组的匹配结果与勾选替换操作，匹配文字强调显示；结果列表带悬停滚动条。"
 
 [[screenshot]]
 id = "workspace-left-assets"
@@ -121,13 +121,13 @@ shows = "Workspace 顶部栏标签页右键菜单：关闭当前标签、关闭�
 id = "workspace-version-history"
 overlay = "workspace-version-history"
 chapter = "02-projects-and-workspace.md"
-shows = "Version history 抽屉：overlay 只显示一层 `Version history` 标题；检查点输入 + 带标签的 Create checkpoint 按钮；双行检查点条目（标题 + HEAD 徽章 + 作者/时间/短哈希）；变更摘要 pills、受影响文件容器、diff 与底部的 Restore project。"
+shows = "Version history 抽屉：overlay 只显示一层 `Version history` 标题；检查点输入 + 带标签的 Create checkpoint 按钮；双行检查点条目（标题 + HEAD 徽章 + 作者/时间/短哈希）；选中检查点显示目标身份、恢复前安全说明、变更摘要 pills、受影响文件行与底部 Restore project；单一滚动区（悬停滚动条）。"
 
 [[screenshot]]
 id = "workspace-trash"
 overlay = "workspace-trash"
 chapter = "02-projects-and-workspace.md"
-shows = "Trash 抽屉：overlay 只显示一层 `Trash` 标题；条目计数/总大小摘要与自动清理提示；All / Candidates / Media / Other 分段筛选与全选；Today / Yesterday / Earlier 分组缩略图卡片网格（含丢弃的候选、孤儿候选、被替换媒体、文档与即将到期条目）；卡片悬停恢复与更多操作。"
+shows = "Trash 抽屉：overlay 只显示一层 `Trash` 标题；条目计数/总大小摘要与保留 7 天提示；All / Candidates / Media / Other 分段筛选、全选与 Empty trash；按日期分组的虚拟化列表行，包含缩略图或类型图标、标题、项目相对路径、移入时间与原因 · 大小 · 清理倒计时（最后一天以警告色显示）。"
 
 [[screenshot]]
 id = "semantic-library"
@@ -259,7 +259,7 @@ shows = "Workspace 左侧栏 Skills 标签页：列出整合后的内置技能�
 id = "templates-tab-preview"
 route = "templates-tab-preview"
 chapter = "06-ai-assistant-skills-and-templates.md"
-shows = "左面板 Templates：筛选条、All/Drafting/Fragment、分组与 scope 徽章；Template preview 抽屉只有一层 overlay 标题，内置模板隐藏刷新与 `builtin://` URI，名称与说明随应用语言本地化。"
+shows = "左面板 Templates：筛选条、All/Drafting/Fragment、分组与 scope 徽章；Template preview 抽屉只有一层 overlay 标题，预览头部显示内置本地化名称、说明以及 Drafting、Built-in 标签，隐藏路径、Reveal 与刷新控件；正文可选中并可在面板内滚动，底部固定 Copy & edit locally 与主按钮 Attach to chat。"
 
 [[screenshot]]
 id = "previz-view"
@@ -331,49 +331,49 @@ shows = "媒体模型费用提醒设置对话框：启用超过金额提醒并�
 id = "settings-connectors"
 route = "settings-connectors"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "Settings > Connectors：条件化 search credentials、MCP servers 状态、A2A teams、Browser 路径、Web search/fetch、卡片 chrome、dirty 保存、inset 只读摘要；空态使用 Inline EmptyState。"
+shows = "Settings > Connectors：MCP servers 空态与 Add connector…、A2A teams 空态、Browser 可执行文件路径（System default 占位、Choose… 与禁用的 Save）、Web search 与 Web fetch 的数值范围提示及禁用的 Save，以及各卡片布局。"
 
 [[screenshot]]
 id = "settings-add-connector"
 overlay = "settings-add-connector"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "Add connector 对话框：header/body hairline、可折叠 FormSection、Name/Transport、命令或 URL、Arguments/Environment/Headers、Import JSON（textarea 高度 88、等宽字体）。"
+shows = "Add connector 对话框：header/body hairline、可折叠 FormSection、Name（必填）、Transport（stdio）、Launch command（必填）、Arguments、Working directory、Environment variables、折叠的 Import MCP JSON 与底部生效提示。"
 
 [[screenshot]]
 id = "plugins-installed"
 route = "plugins-installed"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "Plugins 路由：示例插件卡片、状态徽章、启用开关与更多操作菜单。"
+shows = "Plugins 路由：按显示名与 ID 排序的示例插件卡片（Example Captions、Example Preferences），显示名称、`id · version`、Enabled 状态徽章、启用开关、更多操作菜单，以及 Example Preferences 的 Configure…。"
 
 [[screenshot]]
 id = "settings-plugins-installed"
 route = "settings-plugins-installed"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "Settings > Plugins 页面：查看已安装插件列表、版本与权限摘要、启用状态开关与插件管理动作。"
+shows = "Settings > Plugins 页面：按显示名排序的已安装插件列表行（Example Captions、Example Preferences），显示名称、`id · version` 说明、Enabled 状态徽章、Configure…、启用开关与更多操作菜单。"
 
 [[screenshot]]
 id = "plugin-permission"
 overlay = "plugin-permission"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "插件安装/启用权限审批对话框：列出插件请求的权限范围与风险说明，等待用户授权或拒绝。"
+shows = "插件安装权限审批对话框：标题包含插件名称与版本，显示 Package、Plugin ID、Version、SHA-256 前 16 位及复制完整摘要按钮，逐项列出权限与精确来源地址及发送说明。"
 
 [[screenshot]]
 id = "plugin-action-permission"
 overlay = "plugin-action-permission"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "插件动作运行时权限确认对话框：在画布或工作区触发插件敏感动作前展示具体作用域并请求确认。"
+shows = "插件节点操作确认对话框：标题为运行指定操作，正文显示 Plugin、Node 与 Destinations 字段（列出精确目标来源地址及发送说明），并提供取消与 Run action。"
 
 [[screenshot]]
 id = "plugin-uninstall"
 overlay = "plugin-uninstall"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "卸载插件确认对话框：说明停用与移除插件包的影响，并提供确认卸载操作。"
+shows = "插件卸载确认对话框：显示插件 `id · version`，说明插件停止运行并撤销权限且保留配置、凭据和项目内容，提供左侧 Delete local data…、取消与主按钮 Uninstall。"
 
 [[screenshot]]
 id = "plugin-delete-data"
 overlay = "plugin-delete-data"
 chapter = "10-models-connectors-and-plugins.md"
-shows = "清除插件本地数据确认对话框：说明永久删除插件配置与本地缓存数据的风险。"
+shows = "插件删除本地数据确认对话框：显示插件 `id · version`，说明将删除已安装的安装包副本、配置和凭据，保留项目内容与已发布的媒体且无法撤销，提供取消与 Delete data。"
 
 [[screenshot]]
 id = "settings-general"
@@ -403,13 +403,13 @@ shows = "Settings > Developer（解锁态）：展示 AI 助手系统提示词�
 id = "settings-logs"
 route = "settings-logs-seeded"
 chapter = "11-settings-and-customization.md"
-shows = "Settings > Logs & diagnostics：时间范围、级别筛选、搜索、Export diagnostics、Time/Level/Source/Event 日志表（seeded fixture）。"
+shows = "Settings > Logs & diagnostics：Scope/时间范围/级别筛选、搜索、Export diagnostics、摘要条（总数、错误/警告计数与热点芯片）、Time/Level/Source/Event 日志表（seeded fixture，首行展开显示 Event 行、明细字段与复制按钮）。"
 
 [[screenshot]]
 id = "settings-logs-export"
 overlay = "settings-logs-export"
 chapter = "11-settings-and-customization.md"
-shows = "诊断包导出对话框：选择 Scope 与时间范围，生成自动脱敏的诊断归档。"
+shows = "诊断包导出对话框：选择 Scope 与时间范围，显示目标 exports 目录提示与带盾牌图标的自动脱敏说明，以及取消与导出按钮。"
 
 [[screenshot]]
 id = "settings-about"
@@ -421,10 +421,10 @@ shows = "Settings > About：Openflow Desktop、版本、Apache-2.0、GitHub 链�
 id = "command-palette"
 overlay = "command-palette"
 chapter = "12-shortcuts-and-troubleshooting.md"
-shows = "Command palette：过滤输入、全局命令列表与右侧快捷键提示。"
+shows = "Command palette：过滤输入、全局命令列表与右侧快捷键提示，底部显示分组按键提示。"
 
 [[screenshot]]
 id = "quick-open"
 overlay = "quick-open"
 chapter = "12-shortcuts-and-troubleshooting.md"
-shows = "Quick open：跨项目文件/实体快速搜索与路径提示。"
+shows = "Quick open：当前项目 Files 模式浮层，显示只读模式标签、占位提示、文件名与相对目录行以及底部快捷键提示。"

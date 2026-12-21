@@ -127,11 +127,12 @@ The workspace header is one rail containing the project switcher, open tabs, sav
 
 ### Workspace Search and Replace
 
-Click the magnifying-glass search icon in the header to open the **Workspace full-text search** panel across every script, entity XML, generation node, and text file in the project:
+Click the magnifying-glass search icon in the header to open the **Workspace full-text search** panel across every script, entity XML, generation node, and text file in the project. Opening the panel moves focus to the query field:
 
 - Enter a query, optionally select `Match case`, then press `Enter` or click `Search`. Changing either setting clears the results.
 - Enter replacement text in `Replace with` and check the target files. Verify the file and match counts on the replace button before confirming.
-- Click the close button beside the panel title or press `Esc` to close the search panel (when the query has text, `Esc` clears it first). Opening a file from the file tree or search results, or switching between `Canvas`, `Document`, and `Split`, also closes it. While search is open, the status bar hides canvas statistics and the Run action is unavailable.
+- Click the close button beside the panel title, click the header search icon again, or press `Esc` to close the search panel. Explicit dismissal returns focus to the previous control, or to a fallback when that control is no longer usable, unless a different destination already owns focus. `Esc` leaves active IME composition untouched in either the query or replacement field; otherwise it clears a non-empty query and its results and returns focus to the query, and closes the panel only when the query is empty. Opening a file from the file tree or search results, or switching between `Canvas`, `Document`, and `Split`, also closes it. While search is open, the status bar hides canvas statistics and the Run action is unavailable.
+- Long file paths and match snippets elide, with tooltips showing the full path or matching line; the results list has a hover scrollbar that returns to the top when a new report arrives, and matched text stays emphasized.
 
 ![Workspace Full-Text Search and Replace](../assets/screenshots/en/workspace-search.png)
 
@@ -188,11 +189,11 @@ Choose `More` → `Version history` or press `Cmd/Ctrl+Shift+H` to review local 
 
 ![Workspace Version History Drawer](../assets/screenshots/en/workspace-version-history.png)
 
-The `HEAD` badge marks the current checkpoint. Select a two-line entry to see counts for additions, modifications and deletions. Read any warnings above `Affected files` before restoring.
+The `HEAD` badge marks the current checkpoint. Selecting a checkpoint shows `Checkpoint: <title> · <short ID>` and the safety caption `Compared with the current project. Nothing changes until you confirm a restore.` above the change summary; hover a timestamp for `Saved <time>`. Read any warnings above `Affected files` before restoring.
 
 ### Manual and Automatic Checkpoints
 
-- **Manual checkpoints**: Enter a `Checkpoint title` (for example, `Locked Episode 1 storyboard`) and click `Create checkpoint`. If no files changed since the last checkpoint, Openflow reports `No changes to checkpoint.`.
+- **Manual checkpoints**: Enter a `Checkpoint title` (for example, `Locked Episode 1 storyboard`) and click `Create checkpoint`. If no files changed since the last checkpoint, Openflow reports `No changes to checkpoint.` While it is being created, the title field and button are disabled and the button tooltip reads `Creating checkpoint…`.
 - **Automatic checkpoints**: Openflow records automatic checkpoints at key boundaries and groups consecutive automatic entries (`N automatic checkpoints`):
   - `Project created`
   - `Before assistant edit`
@@ -202,7 +203,7 @@ The `HEAD` badge marks the current checkpoint. Select a two-line entry to see co
 
 ### Diff Preview and Restore
 
-Select any checkpoint to open `Preview changes`, which summarizes `Added`, `Modified`, and `Deleted` files along with inline text diffs (binary files show `Binary file changed.`). Before restoring, Openflow also reports media impact:
+Select any checkpoint to open `Preview changes`, which summarizes `Added`, `Modified`, and `Deleted` counts and lists each affected file with its path (middle-elided with a full-path tooltip) and change status. Select a file to view `Changes in <path>` as a numbered, wrapped diff; binary files show `Binary file changed.` Before restoring, Openflow also reports media impact:
 
 - Media files that will be restored automatically from `Trash`.
 - Missing media files or media conflicts with the working tree (resolve listed media conflicts before restoring).
@@ -210,7 +211,9 @@ Select any checkpoint to open `Preview changes`, which summarizes `Added`, `Modi
 You can restore at two granularities:
 
 - **Single-file restore**: Choose `Restore…` next to a file, check the path in the dialog, then click `Restore`. Only that file changes. You can undo the restore.
-- **Full project restore**. Review the changes and diff, then choose `Restore project…`. Check the checkpoint ID and the numbers of files to add, overwrite, and delete. Click `Restore project` to apply the changes or cancel to leave the project unchanged. Use `Create restore checkpoint` to record the restoration.
+- **Full project restore**. Review the changes and diff, then choose `Restore project…`. `Restore project…` stays disabled when there are no file changes and no media files to restore from Trash (tooltip `No changes relative to this checkpoint.`), and while media conflicts remain (`Resolve the listed media conflicts before restoring.`). Check the checkpoint ID and the numbers of files to add, overwrite, and delete. Click `Restore project` to apply the changes or cancel to leave the project unchanged. After a restore succeeds, a success alert shows `Project restored to <short ID>.` once with a `Create restore checkpoint` action to record the restoration; that button is disabled with a `Creating restore checkpoint…` tooltip while the checkpoint is being created.
+
+When the checkpoint list is empty, the panel shows `No checkpoints yet` and `Create a checkpoint above to save the current project state.` Loading shows `Loading checkpoints…`, and a failed history load shows an error alert with `Retry`.
 
 ## Trash (`Cmd/Ctrl+Shift+R`)
 
@@ -218,25 +221,25 @@ Discarded generation candidates, candidates whose generation node no longer exis
 
 ![Workspace Trash Drawer](../assets/screenshots/en/workspace-trash.png)
 
-The panel header shows the item count and total size, for example `5 items · 12.3 MB`, followed by the reminder that items are deleted automatically after their countdown. The panel groups entries by removal date (`Today`, `Yesterday`, and `Earlier`) and shows them as a thumbnail grid: images show a thumbnail, videos show a poster with a duration badge, audio shows a waveform or audio icon tile, and documents or other files show a type icon with the file extension. Candidate cards are titled with the node display name and take number (for example `Rainy doorway · #2`), falling back to the file name when the node no longer exists; other cards use the file name. Each card caption shows the reason (`Replaced`, `Variant removed`, `Source deleted`, `Superseded result`, `Candidate not adopted`, `Discarded`, or `Moved to trash`) and its cleanup countdown (`Cleans in N days`, or `Cleans soon`; the final day and cleanup-soon state use the warning color). Hovering or focusing a card reveals `Restore` and a `More actions` menu with `Preview` and `Delete permanently`.
+The panel header shows the item count and total size, for example `5 items · 12.3 MB`, followed by the reminder `Items stay recoverable for 7 days, then are deleted permanently.` The panel groups entries by removal date (`Today`, `Yesterday`, and `Earlier`) and lists them as rows. Each row starts with a compact square thumbnail for images or a video poster, or a type icon for audio, documents, and other files, followed by the title (candidate rows use the node display name and take number, for example `Rainy doorway · #2`, falling back to the file name when the node no longer exists), the project-relative path (long paths elide in the middle with a full-path tooltip), the `Removed <date/time>` timestamp, and a caption with `reason · size · cleanup`. The cleanup text reads `Cleans in N days`, uses the warning color on the final day (`Cleans in 1 day`), and reads `Cleans soon` when cleanup is imminent; hover the caption for `Deletes on <date/time>`. The reason is `Replaced`, `Variant removed`, `Source deleted`, `Superseded result`, `Candidate not adopted`, `Discarded`, or `Moved to trash`. Hovering, focusing, or selecting a row reveals a primary `Restore` button and a danger-outline `Delete permanently` button with their icons.
 
 ### Filtering and Selection
 
-- **Filters**: Use the `All`, `Candidates`, `Media`, and `Other` segments at the top of the panel. Each segment shows its item count, and selecting one immediately narrows the grid.
-- **Select items**: Click a card to select only that item, `Cmd/Ctrl` + click to toggle one item, or `Shift` + click to select a contiguous range. The `Select all` checkbox selects every item in the current filter (it shows a mixed state when only some items are selected).
-- **Keyboard**: Use the arrow keys to move focus in the grid, `Space` to open the media viewer for the focused image, video or audio item, `Enter` to restore the selection, `Delete` or `Backspace` to ask for permanent deletion, and `Cmd/Ctrl+A` to select all items in the current filter. Double-clicking a media card also opens the viewer.
-- **Bulk actions**: When a selection exists, the toolbar replaces `Empty trash` with `Restore N` and `Delete permanently`, with `Delete permanently` as the rightmost action. Filter changes remove items that are no longer visible from the selection.
+- **Filters**: Use the `All`, `Candidates`, `Media`, and `Other` segments at the top of the panel. Each segment shows its item count, and selecting one immediately narrows the list.
+- **Select items**: Click a row to select only that item, `Cmd/Ctrl` + click to toggle one item, or `Shift` + click to select a contiguous range. The `Select all` checkbox selects every item in the current filter (it shows a mixed state when only some items are selected).
+- **Keyboard**: Use `↑` and `↓` to move focus between rows, `Space` to open the media viewer for the focused image, video or audio item, `Enter` to restore the selection (or the focused row when nothing is selected), `Delete` or `Backspace` to ask for permanent deletion of the selection (or the focused row when nothing is selected), and `Cmd/Ctrl+A` to select all items in the current filter. Double-clicking a media row also opens the viewer.
+- **Bulk actions**: When a selection exists, the toolbar replaces `Empty trash` with `Restore N` and `Delete permanently`, with `Delete permanently` as the rightmost action, and shows `N selected` and `Deselect` beside `Select all`. Filter changes remove items that are no longer visible from the selection.
 
 ### Restoring and Permanent Deletion
 
-- **Restore**: Restore one item from its card or restore all selected items with `Restore N`. A restored discarded candidate returns to its node's candidate strip with a fresh 7-day retention period and shows a `Back in <node>'s candidates` toast with a `Show` action that centers the node on the canvas. If the candidate's generation node was deleted, it is restored to project assets under `media/outputs/` and shows `Node was deleted — restored to Assets (media/outputs/…)` with a `Show` action that reveals the restored file in Files. Other restored media returns to its original project path and its toast also offers `Show` to reveal the file in Files.
+- **Restore**: Restore one item from its row or restore all selected items with `Restore N`. A restored discarded candidate returns to its node's candidate strip with a fresh 7-day retention period and shows a `Back in <node>'s candidates` toast with a `Show` action that centers the node on the canvas. If the candidate's generation node was deleted, it is restored to project assets under `media/outputs/` and shows `Node was deleted — restored to Assets (media/outputs/…)` with a `Show` action that reveals the restored file in Files. Other restored media returns to its original project path and its toast also offers `Show` to reveal the file in Files.
 - **Restore feedback**: When several items are restored, Openflow shows one summary toast (`Restored N items`) and counts any failures; a failed restore shows a localized error message.
 - **Permanent deletion and `Empty trash`**: Both ask for confirmation in a destructive dialog that names the item count and total size and states `This can’t be undone`. Cancel closes the dialog without changing anything. Once deleted, the files are removed from the trash and their candidate records are dropped from the task record.
 - **Active-input protection**: Any file still referenced as an active input by an entity, node, or document is automatically protected and kept during `Empty trash`; the completion notice reports the freed space and how many items were kept (`N items were kept because they are still referenced.`).
 
 ### Panel States
 
-While the first load runs, the panel shows a skeleton card grid. When the trash is empty it shows a `Trash is empty` state explaining that discarded candidates and replaced or removed media stay here until their countdown ends. If a filter has no matches, the panel offers `Show all` to clear it. When loading fails, the panel shows the error with a `Retry` action; actions that are disabled while a trash operation is running explain the reason in a tooltip.
+While the first load runs, the header shows `Loading trash…` and the list shows skeleton rows. When the trash is empty it shows a `Trash is empty` state whose description reads `Discarded candidates and replaced or removed media stay here for 7 days so you can restore them.` If a filter has no matches, the panel shows `No items match this filter` with `Try another filter or show all items.` and a `Show all` action. When loading fails, it shows `Trash unavailable` with `Retry`. While an operation runs, the header shows `Working on trash items…`, and actions that are disabled explain the reason in a tooltip.
 
 ### Mid-panel restore from Inspector
 

@@ -178,12 +178,13 @@ Model Context Protocol (**MCP**) servers expose external tools and data sources 
 
 ![Add connector modal for configuring an MCP server](../assets/screenshots/en/settings-add-connector.png)
 
-1. Click **Add connector…** to open the **Add connector** dialog, or click **Import JSON** (**Import MCP JSON**) to import an existing MCP server JSON block.
-2. Enter a **Name** (up to 100 characters) and choose a **Transport**:
-   - **stdio**: Configure **Launch command**, **Arguments, one per line** (`--flag value`), optional **Working directory**, and **Environment variables** (`KEY=value, one per line`).
-   - **Streamable HTTP**: Configure **Service URL** and optional **Request headers** (`Header=value, one per line`).
-3. Click **Add**, then use **Test connection** to verify connectivity.
-4. **SHA-256 Approval Pinning**: Before launching a local `stdio` process (`Allow launching the configured MCP process.`) or connecting to a non-loopback HTTP endpoint (`Allow connecting to a non-loopback HTTP endpoint.`), Openflow opens the **Connector authorization** dialog and pins the approval to the configuration's SHA-256 digest (`Process launch approved` / `Non-loopback HTTP approved`). Approval covers the configuration digest only and does not cover later changes to external executables; if a configuration or bundle digest changes, Openflow prompts for approval again.
+1. Click **Add connector…** to open the **Add connector** dialog. To import existing MCP server JSON instead, open the collapsed **Import MCP JSON** section and click **Import JSON** after pasting one server object with a string `name`, an array of such server objects, or an object whose non-empty `mcpServers` object maps names to server objects (up to 128 server entries and 1 MiB, 1,048,576 bytes); entries that use the unsupported `sse` transport are skipped. Empty, malformed, oversized, or over-limit JSON shows an inline error (`Import at most 128 MCP servers at a time.` when it exceeds 128 entries), keeps the dialog open, and focuses the import field.
+2. Enter a **Name** (required, up to 100 characters) and choose a **Transport**:
+   - **stdio**: Configure **Launch command** (required), **Arguments** (`--flag value, one per line`), optional **Working directory** (`/path/to/project`), and **Environment variables** (`KEY=value, one per line`).
+   - **Streamable HTTP**: Configure **Service URL** (required) and optional **Request headers** (`Enter a JSON object or one Header=value per line`). The URL must be a full `http://` or `https://` URL of at most 8192 characters with no NUL character, username, password, or fragment; headers must be a JSON object with string values or one `Header=value` per line (`Use a JSON object with string values or one Header=value per line.` when invalid).
+3. Click **Add**. Local validation keeps the dialog open on errors, shows inline messages under each invalid field, scrolls to and focuses the first invalid field, and clears errors as you correct them.
+4. Use **Test connection** in the selected server's details to verify connectivity. Success shows `Connection test succeeded.` beside **Target**; failure shows the localized error under **Target** and lets you test again. Changing a server's configuration or removing it clears its previous test result. The **Browser**, **Web search**, and **Web fetch** cards' **Save** buttons stay disabled until a value changes and explain why (`Make a change to enable saving.` or `Saving connector settings…`); a successful save shows `Connector settings saved`.
+5. **SHA-256 Approval Pinning**: Before launching a local `stdio` process (`Allow launching the configured MCP process.`) or connecting to a non-loopback HTTP endpoint (`Allow connecting to a non-loopback HTTP endpoint.`), Openflow opens the **Connector authorization** dialog and pins the approval to the configuration's SHA-256 digest (`Process launch approved` / `Non-loopback HTTP approved`). Approval covers the configuration digest only and does not cover later changes to external executables; if a configuration or bundle digest changes, Openflow prompts for approval again.
 
 ### `.mcpb` Bundles
 
@@ -199,18 +200,20 @@ Under **A2A teams**, remote Agent-to-Agent (**A2A**) teams imported from legacy 
 
 ### Chromium Browser / CDP Connector
 
-Under **Browser**, click **Choose…** to select the **Executable path** of a Chromium-based browser (Chrome, Chromium, Edge, or Brave). When enabled, the AI assistant can drive browser tabs via the Chrome DevTools Protocol (**CDP**) for web research or interactive workflows, and you can take over the live browser session directly whenever manual sign-in, verification, or inspection is needed.
+Under **Browser**, click **Choose…** to select the **Executable path** of a Chromium-based browser (Chrome, Chromium, Edge, or Brave), or leave it empty to use the system default (`System default` placeholder). Saving validates that the path is empty or absolute; a relative path shows `Enter an absolute path to the browser executable, or leave it empty to use the system default.` under the field and keeps the setting unchanged. The saved path is shown on one line, truncated when long, with a full-path tooltip. When enabled, the AI assistant can drive browser tabs via the Chrome DevTools Protocol (**CDP**) for web research or interactive workflows, and you can take over the live browser session directly whenever manual sign-in, verification, or inspection is needed.
 
 ### Web Search and Web Fetch
 
 - **Web search**:
   - **Provider**: Choose **DuckDuckGo** (no API key required), **DeepSeek** (configure **DeepSeek key**), or **Tavily** (configure **Tavily key**).
-  - **Max results**: Limit the number of search results returned per query.
-  - **Timeout (ms)**: Request timeout in milliseconds.
+  - **Max results**: Whole number from 1 to 20 (`From 1 to 20.`), limiting the search results returned per query.
+  - **Timeout (ms)**: Whole number from 1000 to 60000 (`From 1000 to 60000 ms.`).
 - **Web fetch**:
-  - **Max characters**: Cap the extracted text length returned to the assistant per page.
-  - **Timeout (ms)**: Fetch timeout in milliseconds.
+  - **Max characters**: Whole number from 1000 to 100000 (`From 1000 to 100000.`), capping the extracted text length returned to the assistant per page.
+  - **Timeout (ms)**: Whole number from 1000 to 60000 (`From 1000 to 60000 ms.`).
   - **Network**: Choose **Direct connection** or **System proxy**.
+
+Saving a search or fetch card validates its numbers; an invalid value shows its inline message (`Enter a whole number from 1 to 20.`, `Enter a whole number from 1000 to 100000.`, or `Enter a timeout from 1000 to 60000 ms.`), focuses the first invalid field, and keeps the saved values unchanged.
 
 ---
 
@@ -218,18 +221,18 @@ Under **Browser**, click **Choose…** to select the **Executable path** of a Ch
 
 ### Plugins
 
-The **Plugins** sidebar route manages installed plugin packages. Each card shows the plugin name, id and version, a status badge, an enable switch and a **Configure…** action when the plugin contributes a settings page.
+The **Plugins** sidebar route manages installed plugin packages, ordered by display name and then id. Each card shows the plugin name (truncated with a full-name tooltip), its `id · version` line, a status badge (`Enabled`, `Disabled`, `Failed`, or `Incompatible`; `Starting` and `Stopping` appear briefly during state changes), an enable switch, an overflow menu, and **Configure…** when the plugin contributes a settings page. A `Failed` plugin also shows `This plugin stopped after an error. Disable and enable it to try again.`
 
 ![Plugins page with an installed plugin card](../assets/screenshots/en/plugins-installed.png)
 
-The same installed plugin list is also accessible under **Settings > Plugins**, which hosts each plugin's declarative configuration page:
+The same installed plugin list is also accessible under **Settings > Plugins**, which hosts each plugin's declarative configuration page; each row shows the same identity, status badge, enable switch, overflow menu, and **Configure…** action, with a failed plugin's retry hint included in its description.
 
 ![Settings Plugins page with installed plugin list](../assets/screenshots/en/settings-plugins-installed.png)
 
 #### Installing a Plugin
 
 1. Click **Install plugin…** and choose a `.ofplugin` package.
-2. Review the permission dialog. It names the package, **Plugin ID**, the first 16 characters of the **SHA-256** digest (use **Copy SHA-256** to copy the full value), and every requested permission with the exact origins it may contact. A provider that connects to an app running on this computer also lists **Connect to services running on this computer**.
+2. Review the permission dialog. It shows **Package**, **Plugin ID**, **Version**, and the first 16 characters of the **SHA-256** digest (use **Copy SHA-256** to copy the full value), then every requested permission with the exact origins it may contact; when any permission lists an origin, the dialog notes `Data is sent to these addresses only when you run an action that needs them.` A provider that connects to an app running on this computer also lists **Connect to services running on this computer**.
 3. Click **Install** to approve. Cancelling the dialog installs nothing; the inspected package must be selected again.
 4. When a newer package replaces an installed version, the dialog warns that the new package must be approved again. If the package bytes differ from the installed version, review every permission again.
 
@@ -239,7 +242,7 @@ The same installed plugin list is also accessible under **Settings > Plugins**, 
 
 - Use the card switch to disable or enable a plugin. A disabled plugin keeps its approved permissions and can be enabled again without another confirmation.
 - Open **Configure…** to load the plugin's own settings page in **Settings > Plugins**. The page comes from the plugin's declarative tree, so it contains only host-rendered headings, text, callouts, badges, buttons, switches, inputs and progress bars. **All plugins** returns to the installed list.
-- Open the card overflow menu and choose **Uninstall…** to stop the plugin and revoke its permissions. Configuration, credentials and project content are kept. Media providers contributed by the plugin keep their saved settings and API key; recover them with **Use {plugin name}** or remove them with **Delete provider** under **Settings > Media models**. The uninstall dialog also offers **Delete local data…**, which opens a second confirmation before removing the installed package copy, configuration and credentials. Project content and published media are never deleted by either dialog.
+- Open the card overflow menu and choose **Uninstall…** to open a destructive confirmation that shows the plugin's `id · version` and states `The plugin stops running and its permissions are revoked. Configuration, credentials and project content are kept.` **Uninstall** is the primary action; the leading **Delete local data…** action opens a second destructive confirmation that also shows `id · version` and states `This removes the installed package copy, configuration and credentials. Project content and published media are kept. This cannot be undone.` Media providers contributed by the plugin keep their saved settings and API key; recover them with **Use {plugin name}** or remove them with **Delete provider** under **Settings > Media models**. Project content and published media are never deleted by either dialog.
 
 ![Plugin uninstall confirmation dialog](../assets/screenshots/en/plugin-uninstall.png)
 
@@ -247,7 +250,7 @@ The same installed plugin list is also accessible under **Settings > Plugins**, 
 
 #### Plugin Actions and Status
 
-Plugins that declare node actions add a **Plugin actions** submenu to the semantic node context menu for the single selected node whose media type they support. If an action can contact network origins, Openflow first shows the destinations and asks for confirmation; actions without destinations run directly. While an action runs, the node card shows a read-only status row with the plugin label and a cancel button when the plugin allows cancellation.
+Plugins that declare node actions add a **Plugin actions** submenu to the semantic node context menu for the single selected node whose media type they support. If an action can contact network origins, Openflow first opens a confirmation showing the action title and labeled **Plugin**, **Node**, and **Destinations** fields; **Destinations** lists the exact origins, followed by `Data is sent to these addresses only when you run an action that needs them.` Actions without destinations run directly. While an action runs, the node card shows a read-only status row with the plugin label and a cancel button when the plugin allows cancellation.
 
 ![Plugin node action network origin confirmation dialog](../assets/screenshots/en/plugin-action-permission.png)
 
