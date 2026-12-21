@@ -6,8 +6,9 @@ use std::sync::Arc;
 use gpui_kit::base::{Scrollbar, ScrollbarMode, h_flex, v_flex};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::progress::Progress;
+use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{Disableable, Icon, Sizable as _, Size};
@@ -22,15 +23,18 @@ use crate::design::dialog::{
 use crate::design::icons::{Concept, concept};
 use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, Field, FieldRow, IconButton, InlineAlert, InputField, SectionHeader,
-    StatusBadge, StatusDot, StatusTone, SwitchField, action_button, typography,
+    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, Field, FieldRow, IconButton, InlineAlert,
+    InputField, SectionHeader, SelectField, StatusBadge, StatusDot, StatusTone, SwitchField,
+    TextareaField, action_button, typography,
 };
 use crate::i18n::{LocalizedError, localize_error};
+use crate::settings::{SettingsChoice, choice_select};
 use crate::state::AppState;
 
 pub const MAX_UI_TREE_NODES: usize = 512;
 pub const MAX_UI_TREE_DEPTH: usize = 16;
 pub const MAX_PLUGIN_NODE_MENU_ACTIONS: usize = 11;
+const DEFAULT_MULTILINE_ROWS: usize = 3;
 
 pub(crate) fn plugin_inventory_generation(
     handle: &app::AppHandle,
@@ -107,7 +111,9 @@ fn validate_node(
         return Err(UiTreeValidationError::DuplicateComponentId);
     }
     match node.content() {
-        app::UiContent::Column { children, .. } | app::UiContent::Row { children, .. } => {
+        app::UiContent::Column { children, .. }
+        | app::UiContent::Row { children, .. }
+        | app::UiContent::List { children, .. } => {
             for child in children {
                 validate_node(child, depth + 1, state)?;
             }
@@ -116,7 +122,7 @@ fn validate_node(
         | app::UiContent::Text
         | app::UiContent::Badge { .. }
         | app::UiContent::Callout { .. } => {
-            if node.label_key().is_none() {
+            if node.label_key().is_none() && node.text().is_none() {
                 return Err(UiTreeValidationError::MissingLabel);
             }
         }
@@ -134,7 +140,9 @@ fn validate_node(
                 }
             }
         }
-        app::UiContent::Switch { .. } | app::UiContent::TextInput { .. } => {
+        app::UiContent::Switch { .. }
+        | app::UiContent::TextInput { .. }
+        | app::UiContent::Select { .. } => {
             if node.label_key().is_none() {
                 return Err(UiTreeValidationError::MissingLabel);
             }
@@ -166,7 +174,9 @@ fn collect_text_inputs_from<'a>(
     inputs: &mut Vec<(&'a app::UiId, &'a str, bool)>,
 ) {
     match node.content() {
-        app::UiContent::Column { children, .. } | app::UiContent::Row { children, .. } => {
+        app::UiContent::Column { children, .. }
+        | app::UiContent::Row { children, .. }
+        | app::UiContent::List { children, .. } => {
             for child in children {
                 collect_text_inputs_from(child, inputs);
             }
@@ -195,6 +205,17 @@ fn node_text_is_resolved(node: &app::UiNode, resolve: PluginTextResolver<'_>) ->
         app::UiContent::Column { children, .. } | app::UiContent::Row { children, .. } => children
             .iter()
             .all(|child| node_text_is_resolved(child, resolve)),
+        app::UiContent::List { empty_key, children } => {
+            resolve(empty_key).is_some()
+                && children
+                    .iter()
+                    .all(|child| node_text_is_resolved(child, resolve))
+        }
+        app::UiContent::Select { options, .. } => options.iter().all(|option| {
+            option
+                .label_key()
+                .is_none_or(|key| resolve(key).is_some())
+        }),
         _ => true,
     }
 }
@@ -303,7 +324,7 @@ fn render_node(
         app::UiContent::Heading => div()
             .w_full()
             .min_w_0()
-            .child(SectionHeader::new(resolve_label(node.label_key(), resolve)))
+            .child(SectionHeader::new(resolve_node_text(node, resolve)))
             .into_any_element(),
         app::UiContent::Text => typography(
             div().min_w_0().whitespace_normal(),
@@ -312,7 +333,7 @@ fn render_node(
             cx,
         )
         .text_color(theme.colors.text.primary)
-        .child(resolve_label(node.label_key(), resolve))
+        .child(resolve_node_text(node, resolve))
         .into_any_element(),
         app::UiContent::Divider => div()
             .w_full()
@@ -321,13 +342,13 @@ fn render_node(
         app::UiContent::Badge { tone } => h_flex()
             .min_w_0()
             .child(
-                StatusBadge::new(tone_value(*tone), resolve_label(node.label_key(), resolve))
+                StatusBadge::new(tone_value(*tone), resolve_node_text(node, resolve))
                     .id(node_element_id(plugin, node.id())),
             )
             .into_any_element(),
         app::UiContent::Callout { tone } => InlineAlert::new(
             node_element_id(plugin, node.id()),
-            resolve_label(node.label_key(), resolve),
+            resolve_node_text(node, resolve),
         )
         .tone(tone_value(*tone))
         .into_any_element(),
@@ -369,19 +390,108 @@ fn render_node(
                 })
                 .into_any_element()
         }
-        app::UiContent::TextInput { disabled, .. } => {
+        app::UiContent::TextInput {
+            value,
+            disabled,
+            placeholder_key,
+            multiline,
+            rows,
+        } => {
             let label = resolve_label(node.label_key(), resolve);
             let a11y = resolve_label(node.a11y_key(), resolve);
-            let Some(input) = inputs.get(node.id().as_str()) else {
-                return div().into_any_element();
-            };
-            Field::new(label)
-                .child(
-                    InputField::new(input)
-                        .disabled(!(enabled && !disabled))
-                        .aria_label(a11y),
+            if *multiline {
+                let placeholder = placeholder_key
+                    .as_deref()
+                    .map(|key| resolve_label(Some(key), resolve))
+                    .unwrap_or_default();
+                render_multiline_text_input(
+                    plugin,
+                    node,
+                    label,
+                    a11y,
+                    value.as_str(),
+                    placeholder,
+                    *disabled,
+                    rows.unwrap_or(DEFAULT_MULTILINE_ROWS),
+                    enabled,
+                    window,
+                    cx,
+                    on_event,
                 )
+            } else {
+                let Some(input) = inputs.get(node.id().as_str()) else {
+                    return div().into_any_element();
+                };
+                Field::new(label)
+                    .child(
+                        InputField::new(input)
+                            .disabled(!(enabled && !disabled))
+                            .aria_label(a11y),
+                    )
+                    .into_any_element()
+            }
+        }
+        app::UiContent::Select {
+            value,
+            options,
+            disabled,
+        } => {
+            let label = resolve_label(node.label_key(), resolve);
+            let a11y = resolve_label(node.a11y_key(), resolve);
+            let mut selected_index = None;
+            let choices = options
+                .iter()
+                .enumerate()
+                .map(|(index, option)| {
+                    let value_text = option.value().to_owned();
+                    if value_text.as_str() == value.as_str() {
+                        selected_index = Some(index);
+                    }
+                    let label_text = match option.text() {
+                        Some(text) => SharedString::from(text.to_owned()),
+                        None => resolve_label(option.label_key(), resolve),
+                    };
+                    SettingsChoice::new(label_text, value_text)
+                })
+                .collect::<Vec<_>>();
+            render_select_input(
+                plugin,
+                node,
+                label,
+                a11y,
+                value.as_str(),
+                choices,
+                selected_index,
+                *disabled,
+                enabled,
+                window,
+                cx,
+                on_event,
+            )
+        }
+        app::UiContent::List { empty_key, children } => {
+            if children.is_empty() {
+                EmptyState::new(
+                    node_element_id(plugin, node.id()),
+                    Icon::new(concept(Concept::Document)),
+                    resolve_label(Some(empty_key.as_str()), resolve),
+                )
+                .variant(EmptyStateVariant::Inline)
                 .into_any_element()
+            } else {
+                let mut list = v_flex()
+                    .id(node_element_id(plugin, node.id()))
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .gap(theme.style.space.control_gap);
+                for child in children {
+                    list = list.child(render_node(
+                        plugin, child, inputs, enabled, window, cx, resolve, on_event,
+                    ));
+                }
+                list.into_any_element()
+            }
         }
         app::UiContent::Progress { value } => {
             let mut progress = Progress::new(node_element_id(plugin, node.id()));
@@ -400,6 +510,275 @@ fn render_node(
         }
         _ => div().into_any_element(),
     }
+}
+
+struct PluginTextareaState {
+    state: Entity<TextareaState>,
+    placeholder: SharedString,
+    rows: usize,
+    tree_value: String,
+    last_emitted: Option<String>,
+    component: app::UiId,
+    sink: PluginUiEventSink,
+    _subscription: Subscription,
+}
+
+struct PluginSelectState {
+    state: Entity<SelectState<Vec<SettingsChoice<String>>>>,
+    options: Vec<SettingsChoice<String>>,
+    tree_value: String,
+    component: app::UiId,
+    sink: PluginUiEventSink,
+    _subscription: Subscription,
+    _observe: Subscription,
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "rendering a plugin tree threads one shared context through recursion"
+)]
+fn render_multiline_text_input(
+    plugin: &app::PluginId,
+    node: &app::UiNode,
+    label: SharedString,
+    a11y: SharedString,
+    value: &str,
+    placeholder: SharedString,
+    disabled: bool,
+    rows: usize,
+    enabled: bool,
+    window: &mut Window,
+    cx: &mut App,
+    on_event: &PluginUiEventSink,
+) -> AnyElement {
+    let key = ElementId::NamedChild(
+        Arc::new(node_element_id(plugin, node.id())),
+        "textarea-state".into(),
+    );
+    let initial_value = value.to_owned();
+    let initial_placeholder = placeholder.clone();
+    let initial_tree_value = initial_value.clone();
+    let component = node.id().clone();
+    let sink = on_event.clone();
+    let holder = window.use_keyed_state(key, cx, move |window, cx| {
+        let state = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(rows)
+                .placeholder(initial_placeholder.clone())
+                .default_value(SharedString::from(initial_value))
+        });
+        let subscription = cx.subscribe_in(
+            &state,
+            window,
+            move |holder: &mut PluginTextareaState,
+                  _: &Entity<TextareaState>,
+                  event: &InputEvent,
+                  window: &mut Window,
+                  cx: &mut Context<PluginTextareaState>| {
+                match event {
+                    InputEvent::PressEnter { secondary: true, .. } | InputEvent::Blur => {
+                        commit_multiline_input(holder, window, cx);
+                    }
+                    InputEvent::Change => holder.last_emitted = None,
+                    InputEvent::Focus | InputEvent::PressEnter { .. } => {}
+                }
+                cx.notify();
+            },
+        );
+        PluginTextareaState {
+            state,
+            placeholder: initial_placeholder,
+            rows,
+            tree_value: initial_tree_value,
+            last_emitted: None,
+            component,
+            sink,
+            _subscription: subscription,
+        }
+    });
+    let state = holder.read(cx).state.clone();
+    let (tree_value, current_rows, current_placeholder) = {
+        let holder = holder.read(cx);
+        (
+            holder.tree_value.clone(),
+            holder.rows,
+            holder.placeholder.clone(),
+        )
+    };
+    let tree_changed = tree_value.as_str() != value;
+    let rows_changed = current_rows != rows;
+    let placeholder_changed = current_placeholder != placeholder;
+    if tree_changed || rows_changed || placeholder_changed {
+        let next_value = value.to_owned();
+        let next_placeholder = placeholder.clone();
+        holder.update(cx, |holder, _| {
+            if tree_changed {
+                holder.tree_value = next_value;
+                holder.last_emitted = None;
+            }
+            if rows_changed {
+                holder.rows = rows;
+            }
+            if placeholder_changed {
+                holder.placeholder = next_placeholder;
+            }
+        });
+        if rows_changed {
+            state.update(cx, |state, cx| state.set_rows(rows, cx));
+        }
+        if placeholder_changed {
+            state.update(cx, |state, cx| {
+                state.set_placeholder(placeholder.clone(), window, cx);
+            });
+        }
+        if tree_changed {
+            let focused = state.read(cx).focus_handle(cx).is_focused(window);
+            if !focused && state.read(cx).value().as_ref() != value {
+                state.update(cx, |state, cx| state.set_value(value.to_owned(), window, cx));
+            }
+        }
+    }
+    div()
+        .id(node_element_id(plugin, node.id()))
+        .test_support()
+        .w_full()
+        .min_w_0()
+        .child(
+            Field::new(label).child(
+                TextareaField::new(&state)
+                    .disabled(!(enabled && !disabled))
+                    .aria_label(a11y),
+            ),
+        )
+        .into_any_element()
+}
+
+fn commit_multiline_input(
+    holder: &mut PluginTextareaState,
+    window: &mut Window,
+    cx: &mut Context<PluginTextareaState>,
+) {
+    let value = {
+        let state = holder.state.read(cx);
+        if !state.is_editable() {
+            return;
+        }
+        state.value().to_string()
+    };
+    if holder.tree_value == value || holder.last_emitted.as_deref() == Some(value.as_str()) {
+        return;
+    }
+    holder.last_emitted = Some(value.clone());
+    let draft = PluginUiEventDraft {
+        component: holder.component.clone(),
+        kind: app::UiEventKind::Commit,
+        value: app::UiEventValue::Text(value),
+    };
+    (holder.sink)(draft, window, cx);
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "rendering a plugin tree threads one shared context through recursion"
+)]
+fn render_select_input(
+    plugin: &app::PluginId,
+    node: &app::UiNode,
+    label: SharedString,
+    a11y: SharedString,
+    value: &str,
+    choices: Vec<SettingsChoice<String>>,
+    selected_index: Option<usize>,
+    disabled: bool,
+    enabled: bool,
+    window: &mut Window,
+    cx: &mut App,
+    on_event: &PluginUiEventSink,
+) -> AnyElement {
+    let key = ElementId::NamedChild(
+        Arc::new(node_element_id(plugin, node.id())),
+        "select-state".into(),
+    );
+    let initial_choices = choices.clone();
+    let initial_tree_value = value.to_owned();
+    let component = node.id().clone();
+    let sink = on_event.clone();
+    let holder = window.use_keyed_state(key, cx, move |window, cx| {
+        let state = choice_select(initial_choices.clone(), selected_index, window, cx);
+        let subscription = cx.subscribe_in(
+            &state,
+            window,
+            move |holder: &mut PluginSelectState,
+                  _: &Entity<SelectState<Vec<SettingsChoice<String>>>>,
+                  event: &SelectEvent<Vec<SettingsChoice<String>>>,
+                  window: &mut Window,
+                  cx: &mut Context<PluginSelectState>| {
+                if let SelectEvent::Confirm(Some(value)) = event {
+                    let draft = PluginUiEventDraft {
+                        component: holder.component.clone(),
+                        kind: app::UiEventKind::Commit,
+                        value: app::UiEventValue::Text(value.clone()),
+                    };
+                    (holder.sink)(draft, window, cx);
+                }
+                cx.notify();
+            },
+        );
+        let observe = cx.observe(&state, |_, _, cx| cx.notify());
+        PluginSelectState {
+            state,
+            options: initial_choices,
+            tree_value: initial_tree_value,
+            component,
+            sink,
+            _subscription: subscription,
+            _observe: observe,
+        }
+    });
+    let state = holder.read(cx).state.clone();
+    let (current_options, current_tree_value) = {
+        let holder = holder.read(cx);
+        (holder.options.clone(), holder.tree_value.clone())
+    };
+    let options_changed = current_options != choices;
+    let tree_changed = current_tree_value.as_str() != value;
+    if options_changed || tree_changed {
+        let next_options = choices.clone();
+        let next_tree_value = value.to_owned();
+        holder.update(cx, |holder, _| {
+            if options_changed {
+                holder.options = next_options;
+            }
+            if tree_changed {
+                holder.tree_value = next_tree_value;
+            }
+        });
+        if options_changed {
+            state.update(cx, |state, cx| {
+                state.set_items(choices.clone(), window, cx);
+            });
+        }
+        if tree_changed {
+            let next_value = value.to_owned();
+            state.update(cx, |state, cx| {
+                state.set_selected_value(&next_value, window, cx);
+            });
+        }
+    }
+    div()
+        .id(node_element_id(plugin, node.id()))
+        .test_support()
+        .w_full()
+        .min_w_0()
+        .child(
+            Field::new(label).child(
+                SelectField::new(&state)
+                    .disabled(!(enabled && !disabled))
+                    .accessibility_label(a11y)
+                    .w_full(),
+            ),
+        )
+        .into_any_element()
 }
 
 fn event_drafter(
@@ -436,6 +815,13 @@ fn resolve_label(key: Option<&str>, resolve: PluginTextResolver<'_>) -> SharedSt
         return SharedString::default();
     };
     resolve(key).unwrap_or_default()
+}
+
+fn resolve_node_text(node: &app::UiNode, resolve: PluginTextResolver<'_>) -> SharedString {
+    match node.text() {
+        Some(text) => SharedString::from(text.to_owned()),
+        None => resolve_label(node.label_key(), resolve),
+    }
 }
 
 pub fn plugin_state_badge(plugin: &app::InstalledPlugin) -> StatusBadge {
@@ -589,6 +975,8 @@ pub fn permission_text(permission: &str) -> SharedString {
         "node_read" => t!("plugins.permission.node_read"),
         "node_status" => t!("plugins.permission.node_status"),
         "node_output" => t!("plugins.permission.node_output"),
+        "node_write" => t!("plugins.permission.node_write"),
+        "storage" => t!("plugins.permission.storage"),
         "browser_attach" => t!("plugins.permission.browser_attach"),
         "browser_capture" => t!("plugins.permission.browser_capture"),
         "loopback" => t!("plugins.permission.loopback"),

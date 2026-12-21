@@ -158,6 +158,12 @@ plugins.permission.node_status:
 plugins.permission.node_output:
   en: 'Write action results into the current project'
   zh-CN: '将操作结果写入当前项目'
+plugins.permission.node_write:
+  en: 'Can modify node prompts (undoable)'
+  zh-CN: '可修改节点提示词（可撤销）'
+plugins.permission.storage:
+  en: 'Store plugin data on this computer (up to 16 MiB)'
+  zh-CN: '可在本机保存插件数据（最多 16 MiB）'
 plugins.permission.browser_control:
   en: 'Control browser tabs on %{origin}'
   zh-CN: '控制 %{origin} 上的浏览器标签页'

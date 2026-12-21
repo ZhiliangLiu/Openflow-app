@@ -10,6 +10,9 @@ pub const MAX_UI_NODES: usize = 512;
 pub const MAX_UI_DEPTH: usize = 16;
 pub const MAX_UI_STRING_CHARS: usize = 4096;
 pub const MAX_UI_ID_CHARS: usize = 64;
+pub const MAX_UI_OPTIONS: usize = 100;
+pub const MAX_UI_OPTION_VALUE_CHARS: usize = 256;
+pub const MAX_UI_TEXTAREA_ROWS: usize = 20;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct UiId(String);
@@ -60,6 +63,7 @@ pub enum UiButtonVariant {
 pub struct UiNode {
     id: UiId,
     label_key: Option<String>,
+    text: Option<String>,
     a11y_key: Option<String>,
     content: UiContent,
 }
@@ -73,12 +77,37 @@ impl UiNode {
         self.label_key.as_deref()
     }
 
+    pub fn text(&self) -> Option<&str> {
+        self.text.as_deref()
+    }
+
     pub fn a11y_key(&self) -> Option<&str> {
         self.a11y_key.as_deref()
     }
 
     pub fn content(&self) -> &UiContent {
         &self.content
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct UiSelectOption {
+    value: String,
+    label_key: Option<String>,
+    text: Option<String>,
+}
+
+impl UiSelectOption {
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+
+    pub fn label_key(&self) -> Option<&str> {
+        self.label_key.as_deref()
+    }
+
+    pub fn text(&self) -> Option<&str> {
+        self.text.as_deref()
     }
 }
 
@@ -116,6 +145,17 @@ pub enum UiContent {
         value: String,
         disabled: bool,
         placeholder_key: Option<String>,
+        multiline: bool,
+        rows: Option<usize>,
+    },
+    Select {
+        value: String,
+        options: Vec<UiSelectOption>,
+        disabled: bool,
+    },
+    List {
+        empty_key: String,
+        children: Vec<UiNode>,
     },
     Progress {
         value: Option<f64>,
@@ -166,9 +206,9 @@ fn find_node<'a>(node: &'a UiNode, id: &UiId) -> Option<&'a UiNode> {
         return Some(node);
     }
     match &node.content {
-        UiContent::Column { children, .. } | UiContent::Row { children, .. } => {
-            children.iter().find_map(|child| find_node(child, id))
-        }
+        UiContent::Column { children, .. }
+        | UiContent::Row { children, .. }
+        | UiContent::List { children, .. } => children.iter().find_map(|child| find_node(child, id)),
         UiContent::Heading
         | UiContent::Text
         | UiContent::Divider
@@ -177,6 +217,7 @@ fn find_node<'a>(node: &'a UiNode, id: &UiId) -> Option<&'a UiNode> {
         | UiContent::Button { .. }
         | UiContent::Switch { .. }
         | UiContent::TextInput { .. }
+        | UiContent::Select { .. }
         | UiContent::Progress { .. } => None,
     }
 }
@@ -252,6 +293,20 @@ impl UiEvent {
                 UiEventKind::Commit,
                 UiEventValue::Text(text),
             ) if text.chars().count() <= MAX_UI_STRING_CHARS => Ok(()),
+            (
+                UiContent::Select {
+                    disabled: false,
+                    options,
+                    ..
+                },
+                UiEventKind::Commit,
+                UiEventValue::Text(value),
+            ) if options
+                .iter()
+                .any(|option| option.value() == value.as_str()) =>
+            {
+                Ok(())
+            }
             _ => Err(invalid_ui()),
         }
     }
@@ -303,6 +358,11 @@ impl TreeBuilder {
             disabled,
             value,
             placeholder_key,
+            text,
+            options,
+            empty_key,
+            multiline,
+            rows,
         } = raw;
         let id = UiId::parse(&id)?;
         if !self.ids.insert(id.clone()) {
@@ -311,8 +371,16 @@ impl TreeBuilder {
         self.node_count += 1;
         self.depth = self.depth.max(depth);
         let label_key = optional_key(label_key)?;
+        let text = optional_text(text)?;
         let a11y_key = optional_key(a11y_key)?;
-        if node_type.text_bearing() && label_key.is_none() {
+        if node_type.supports_dynamic_text() {
+            if label_key.is_some() == text.is_some() {
+                return Err(invalid_ui());
+            }
+        } else if text.is_some() {
+            return Err(invalid_ui());
+        }
+        if node_type.text_bearing() && label_key.is_none() && text.is_none() {
             return Err(invalid_ui());
         }
         if node_type.interactive() && a11y_key.is_none() {
@@ -326,6 +394,10 @@ impl TreeBuilder {
                     disabled.is_some(),
                     value.is_some(),
                     placeholder_key.is_some(),
+                    options.is_some(),
+                    empty_key.is_some(),
+                    multiline.is_some(),
+                    rows.is_some(),
                 ])?;
                 UiContent::Column {
                     spacing: spacing.map_or(UiSpacing::Normal, UiSpacing::from),
@@ -340,6 +412,10 @@ impl TreeBuilder {
                     disabled.is_some(),
                     value.is_some(),
                     placeholder_key.is_some(),
+                    options.is_some(),
+                    empty_key.is_some(),
+                    multiline.is_some(),
+                    rows.is_some(),
                 ])?;
                 UiContent::Row {
                     spacing: spacing.map_or(UiSpacing::Normal, UiSpacing::from),
@@ -357,6 +433,10 @@ impl TreeBuilder {
                     disabled.is_some(),
                     value.is_some(),
                     placeholder_key.is_some(),
+                    options.is_some(),
+                    empty_key.is_some(),
+                    multiline.is_some(),
+                    rows.is_some(),
                 ])?;
                 UiContent::Heading
             }
@@ -370,6 +450,10 @@ impl TreeBuilder {
                     disabled.is_some(),
                     value.is_some(),
                     placeholder_key.is_some(),
+                    options.is_some(),
+                    empty_key.is_some(),
+                    multiline.is_some(),
+                    rows.is_some(),
                 ])?;
                 UiContent::Text
             }
@@ -383,6 +467,10 @@ impl TreeBuilder {
                     disabled.is_some(),
                     value.is_some(),
                     placeholder_key.is_some(),
+                    options.is_some(),
+                    empty_key.is_some(),
+                    multiline.is_some(),
+                    rows.is_some(),
                 ])?;
                 UiContent::Divider
             }
@@ -395,6 +483,10 @@ impl TreeBuilder {
                     disabled.is_some(),
                     value.is_some(),
                     placeholder_key.is_some(),
+                    options.is_some(),
+                    empty_key.is_some(),
+                    multiline.is_some(),
+                    rows.is_some(),
                 ])?;
                 UiContent::Badge {
                     tone: tone.map_or(UiTone::Neutral, UiTone::from),
@@ -409,6 +501,10 @@ impl TreeBuilder {
                     disabled.is_some(),
                     value.is_some(),
                     placeholder_key.is_some(),
+                    options.is_some(),
+                    empty_key.is_some(),
+                    multiline.is_some(),
+                    rows.is_some(),
                 ])?;
                 UiContent::Callout {
                     tone: tone.map_or(UiTone::Neutral, UiTone::from),
@@ -422,6 +518,10 @@ impl TreeBuilder {
                     tone.is_some(),
                     value.is_some(),
                     placeholder_key.is_some(),
+                    options.is_some(),
+                    empty_key.is_some(),
+                    multiline.is_some(),
+                    rows.is_some(),
                 ])?;
                 let variant = variant.map_or(UiButtonVariant::Secondary, UiButtonVariant::from);
                 if variant == UiButtonVariant::Primary {
@@ -443,6 +543,10 @@ impl TreeBuilder {
                     tone.is_some(),
                     variant.is_some(),
                     placeholder_key.is_some(),
+                    options.is_some(),
+                    empty_key.is_some(),
+                    multiline.is_some(),
+                    rows.is_some(),
                 ])?;
                 let value = match value {
                     None => false,
@@ -461,11 +565,65 @@ impl TreeBuilder {
                     alignment.is_some(),
                     tone.is_some(),
                     variant.is_some(),
+                    options.is_some(),
+                    empty_key.is_some(),
                 ])?;
+                let multiline = multiline.unwrap_or(false);
+                let rows = match rows {
+                    Some(rows) if multiline && (1..=MAX_UI_TEXTAREA_ROWS).contains(&rows) => {
+                        Some(rows)
+                    }
+                    Some(_) => return Err(invalid_ui()),
+                    None => None,
+                };
                 UiContent::TextInput {
                     value: text_value(value)?,
                     disabled: disabled.unwrap_or(false),
                     placeholder_key: optional_key(placeholder_key)?,
+                    multiline,
+                    rows,
+                }
+            }
+            RawNodeType::Select => {
+                absent(&[
+                    children.is_some(),
+                    spacing.is_some(),
+                    alignment.is_some(),
+                    tone.is_some(),
+                    variant.is_some(),
+                    placeholder_key.is_some(),
+                    empty_key.is_some(),
+                    multiline.is_some(),
+                    rows.is_some(),
+                ])?;
+                let options = select_options(options)?;
+                let value = select_value(value)?;
+                if !options.iter().any(|option| option.value() == value.as_str()) {
+                    return Err(invalid_ui());
+                }
+                UiContent::Select {
+                    value,
+                    options,
+                    disabled: disabled.unwrap_or(false),
+                }
+            }
+            RawNodeType::List => {
+                absent(&[
+                    spacing.is_some(),
+                    alignment.is_some(),
+                    tone.is_some(),
+                    variant.is_some(),
+                    disabled.is_some(),
+                    value.is_some(),
+                    placeholder_key.is_some(),
+                    options.is_some(),
+                    multiline.is_some(),
+                    rows.is_some(),
+                ])?;
+                let empty_key = optional_key(empty_key)?.ok_or_else(invalid_ui)?;
+                UiContent::List {
+                    empty_key,
+                    children: self.build_children(children.unwrap_or_default(), depth)?,
                 }
             }
             RawNodeType::Progress => {
@@ -477,6 +635,10 @@ impl TreeBuilder {
                     variant.is_some(),
                     disabled.is_some(),
                     placeholder_key.is_some(),
+                    options.is_some(),
+                    empty_key.is_some(),
+                    multiline.is_some(),
+                    rows.is_some(),
                 ])?;
                 UiContent::Progress {
                     value: progress_value(value)?,
@@ -486,6 +648,7 @@ impl TreeBuilder {
         Ok(UiNode {
             id,
             label_key,
+            text,
             a11y_key,
             content,
         })
@@ -519,6 +682,53 @@ fn optional_key(value: Option<String>) -> Result<Option<String>, PluginError> {
         }
         Some(_) => Err(invalid_ui()),
     }
+}
+
+fn optional_text(value: Option<String>) -> Result<Option<String>, PluginError> {
+    optional_key(value)
+}
+
+fn select_value(value: Option<Value>) -> Result<String, PluginError> {
+    match value {
+        Some(Value::String(value))
+            if !value.is_empty() && value.chars().count() <= MAX_UI_OPTION_VALUE_CHARS =>
+        {
+            Ok(value)
+        }
+        _ => Err(invalid_ui()),
+    }
+}
+
+fn select_options(options: Option<Vec<RawOption>>) -> Result<Vec<UiSelectOption>, PluginError> {
+    let options = options.ok_or_else(invalid_ui)?;
+    if options.is_empty() || options.len() > MAX_UI_OPTIONS {
+        return Err(invalid_ui());
+    }
+    let mut values = BTreeSet::new();
+    let mut parsed = Vec::with_capacity(options.len());
+    for option in options {
+        let value = match option.value {
+            value
+                if !value.is_empty()
+                    && value.chars().count() <= MAX_UI_OPTION_VALUE_CHARS
+                    && values.insert(value.clone()) =>
+            {
+                value
+            }
+            _ => return Err(invalid_ui()),
+        };
+        let label_key = optional_key(option.label_key)?;
+        let text = optional_text(option.text)?;
+        if label_key.is_some() == text.is_some() {
+            return Err(invalid_ui());
+        }
+        parsed.push(UiSelectOption {
+            value,
+            label_key,
+            text,
+        });
+    }
+    Ok(parsed)
 }
 
 fn text_value(value: Option<Value>) -> Result<String, PluginError> {
@@ -557,6 +767,8 @@ enum RawNodeType {
     Button,
     Switch,
     TextInput,
+    Select,
+    List,
     Progress,
 }
 
@@ -570,9 +782,29 @@ impl RawNodeType {
             Self::Button => true,
             Self::Switch => true,
             Self::TextInput => true,
+            Self::Select => true,
             Self::Column => false,
             Self::Row => false,
             Self::Divider => false,
+            Self::List => false,
+            Self::Progress => false,
+        }
+    }
+
+    fn supports_dynamic_text(self) -> bool {
+        match self {
+            Self::Heading => true,
+            Self::Text => true,
+            Self::Badge => true,
+            Self::Callout => true,
+            Self::Column => false,
+            Self::Row => false,
+            Self::Divider => false,
+            Self::Button => false,
+            Self::Switch => false,
+            Self::TextInput => false,
+            Self::Select => false,
+            Self::List => false,
             Self::Progress => false,
         }
     }
@@ -582,8 +814,10 @@ impl RawNodeType {
             Self::Button => true,
             Self::Switch => true,
             Self::TextInput => true,
+            Self::Select => true,
             Self::Column => false,
             Self::Row => false,
+            Self::List => false,
             Self::Heading => false,
             Self::Text => false,
             Self::Divider => false,
@@ -694,4 +928,24 @@ struct RawNode {
     value: Option<Value>,
     #[serde(default)]
     placeholder_key: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    options: Option<Vec<RawOption>>,
+    #[serde(default)]
+    empty_key: Option<String>,
+    #[serde(default)]
+    multiline: Option<bool>,
+    #[serde(default)]
+    rows: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct RawOption {
+    value: String,
+    #[serde(default)]
+    label_key: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
 }
