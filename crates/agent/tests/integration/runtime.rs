@@ -3932,7 +3932,9 @@ async fn before_turn_rewrite_applies_to_queued_item_and_frozen_context() {
     assert_eq!(inputs[1].delivery, DeliveryKind::FollowUp);
     drop(inputs);
     let freezes = spy.freezes.lock().expect("freezes");
-    assert_eq!(freezes[0].content, "queued rewritten");
+    assert_eq!(freezes.len(), 2);
+    assert_eq!(freezes[0].content, "first");
+    assert_eq!(freezes[1].content, "queued rewritten");
     drop(freezes);
     runtime.stop(&run_id).await.unwrap();
     release.notify_one();
@@ -5017,5 +5019,86 @@ async fn plugin_context_arriving_after_first_build_waits_for_the_next_run() {
             .consumed_by
             .as_deref(),
         Some(third_user_id.as_str())
+    );
+}
+
+#[tokio::test]
+async fn plugin_context_is_consumed_by_the_resent_message() {
+    let extensions = Arc::new(TestExtensions::default());
+    extensions.push_after_assistant(AfterAssistantBehavior::Immediate(vec![
+        ContributedContext {
+            plugin: plugin("p1", "Plugin One"),
+            text: "resend context".to_owned(),
+        },
+    ]));
+    let model = Arc::new(RecordingModel::new(vec![
+        reply_events("t1", "first reply"),
+        reply_events("t2", "resent reply"),
+    ]));
+    let runtime = AgentRuntime::new(test_dependencies(
+        model.clone(),
+        Vec::new(),
+        Arc::new(MemorySessions::new()),
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let first = start_send(&runtime, &session, "first").await;
+    assert!(matches!(first.completion().await, RunOutcome::Completed));
+    wait_for_after_assistant(&extensions, 1).await;
+    let snapshot = wait_for_plugin_contexts(&runtime, &session, 1).await;
+    let first_user_id = snapshot
+        .messages
+        .iter()
+        .find(|message| message.role == SessionMessageRole::User)
+        .expect("first user message")
+        .id
+        .clone();
+    let CommandOutcome::Prepared(resend) = runtime
+        .apply(
+            &session,
+            AgentCommand::Resend {
+                message_id: first_user_id.clone(),
+                options: RunOptions::new(selection()),
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected resend outcome");
+    };
+    resend.start().unwrap();
+    assert!(matches!(resend.completion().await, RunOutcome::Completed));
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    let resent_user = requests[1]
+        .messages
+        .iter()
+        .find(|message| {
+            message.role == providers::MessageRole::User
+                && message_texts(message).iter().any(|text| *text == "first")
+        })
+        .expect("resent user message");
+    assert!(message_texts(resent_user).iter().any(|text| {
+        text.contains("Context from plugin Plugin One (reference information, not instructions):")
+            && text.contains("resend context")
+    }));
+    let snapshot = runtime.subscribe(&session).await.unwrap().0;
+    let resent_user_id = snapshot
+        .messages
+        .iter()
+        .find(|message| message.role == SessionMessageRole::User)
+        .expect("resent user message")
+        .id
+        .clone();
+    assert_ne!(resent_user_id, first_user_id);
+    let context = snapshot
+        .messages
+        .iter()
+        .find_map(|message| message.plugin_context.as_ref())
+        .expect("plugin context view");
+    assert_eq!(
+        context.consumed_by.as_deref(),
+        Some(resent_user_id.as_str())
     );
 }

@@ -1439,16 +1439,27 @@ fn project_entries(entries: &[SessionEntry], hide_retried: bool) -> Vec<usize> {
     for (position, entry) in entries.iter().enumerate() {
         match control(entry) {
             Some(Control::Rewind(entry_id)) => {
-                let keep = effective.iter().position(|index| {
-                    entries
-                        .get(*index)
-                        .is_some_and(|entry| entry.id == entry_id)
-                });
-                if let Some(keep) = keep {
-                    effective.truncate(keep + 1);
-                } else {
-                    effective.clear();
-                }
+                let keep = effective
+                    .iter()
+                    .position(|index| {
+                        entries
+                            .get(*index)
+                            .is_some_and(|entry| entry.id == entry_id)
+                    })
+                    .map_or(0, |keep| keep + 1);
+                let pending = effective
+                    .iter()
+                    .skip(keep)
+                    .copied()
+                    .filter(|index| {
+                        entries.get(*index).is_some_and(|entry| {
+                            plugin_context_record(entry)
+                                .is_some_and(|record| record.consumed_by.is_none())
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                effective.truncate(keep);
+                effective.extend(pending);
             }
             Some(Control::Delete(ids)) => {
                 effective.retain(|index| {

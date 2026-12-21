@@ -1550,6 +1550,7 @@ impl AgentRuntime {
                 .inner
                 .apply_before_turn(&state, RunSource::User, delivery, content.clone(), 0)
                 .await?;
+            crate::mentions::validate_mentions(&rewritten, &[])?;
             if rewritten.trim().is_empty() {
                 return Err(AgentError::InvalidCommand("queued_message".to_owned()));
             }
@@ -1875,6 +1876,7 @@ impl AgentRuntime {
                 message.content = rewritten;
                 message.validate()?;
                 crate::mentions::validate_mentions(&message.content, &message.mentions)?;
+                ensure_idle(&state)?;
                 message.mentions = crate::mentions::prepare_mentions(
                     session.workspace(),
                     &message.content,
