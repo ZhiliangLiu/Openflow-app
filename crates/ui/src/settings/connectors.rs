@@ -762,7 +762,7 @@ impl Render for AddConnectorDialog {
             .typography(TypographyRole::Multiline, style.default_size)
             .line_height
             * crate::design::text_scale(cx);
-        let height = line * 3. + style.space.control_gap * 2.;
+        let height = line * 3. + crate::design::scaled(style.space.control_gap, cx) * 2.;
         v_flex()
             .relative()
             .w_full()
@@ -905,7 +905,7 @@ impl Render for AddConnectorDialog {
             .child(
                 Scrollbar::vertical(&self.body_scroll)
                     .id("connectors-add-scrollbar")
-                    .mode(ScrollbarMode::Always),
+                    .mode(ScrollbarMode::Hover),
             )
     }
 }
