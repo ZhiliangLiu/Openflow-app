@@ -208,6 +208,8 @@ pub fn build_million_char_session_fixture() -> MillionCharFixture {
         report: None,
         peer_message: None,
         plugin_context: None,
+        rewritten_by: Vec::new(),
+        original: None,
     });
     let mut parts = Vec::new();
     parts.push(MessagePart::Thinking {
@@ -251,6 +253,8 @@ pub fn build_million_char_session_fixture() -> MillionCharFixture {
         report: None,
         peer_message: None,
         plugin_context: None,
+        rewritten_by: Vec::new(),
+        original: None,
     });
     let total_chars = messages
         .iter()

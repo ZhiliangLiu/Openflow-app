@@ -2184,6 +2184,8 @@ pub struct SessionMessage {
     pub report: Option<ReportView>,
     pub peer_message: Option<PeerMessageView>,
     pub plugin_context: Option<PluginContextView>,
+    pub rewritten_by: Vec<RewriteInfo>,
+    pub original: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2472,6 +2474,7 @@ pub struct SessionSnapshot {
     pub readonly: bool,
     pub terminal: Option<RunOutcome>,
     pub prompt_decisions: Vec<PromptDecisionView>,
+    pub plugin_session: PluginSessionView,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -3184,6 +3187,8 @@ pub struct PluginPromptSnapshotRecord {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginContributionRecord {
     pub plugin_id: String,
+    #[serde(default)]
+    pub plugin_name: String,
     pub plugin_version: String,
     pub package_digest: String,
     pub kind: String,
@@ -3193,6 +3198,26 @@ pub struct PluginContributionRecord {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginPromptDropRecord {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginSessionView {
+    pub participants: Vec<PluginSessionParticipant>,
+    pub replace_all: Option<PluginSessionParticipant>,
+    pub dropped: Vec<PluginPromptDropView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginSessionParticipant {
+    pub plugin_id: String,
+    pub plugin_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginPromptDropView {
     pub plugin_id: String,
     pub plugin_name: String,
     pub reason: String,
@@ -3483,6 +3508,14 @@ impl From<AgentError> for AppError {
             if let Some(message) = AppError::from(provider.clone()).external_message() {
                 builder = builder.external_message(message.as_str());
             }
+        }
+        if let AgentError::PluginRejected {
+            plugin_name, reason, ..
+        } = &error
+        {
+            builder = builder
+                .param("plugin_name", plugin_name.as_str())
+                .param("reason", reason.as_str());
         }
         builder.build()
     }

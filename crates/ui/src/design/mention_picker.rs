@@ -86,6 +86,10 @@ pub enum MentionCandidateKind {
         name: String,
         builtin: bool,
     },
+    PluginCommand {
+        command: String,
+        plugin_name: String,
+    },
     CanvasOutput {
         reference: app::MentionCandidateRef,
     },
@@ -361,6 +365,32 @@ impl MentionCandidate {
             kind: MentionCandidateKind::Skill {
                 name: entry.name.clone(),
                 builtin,
+            },
+            child_count: 0,
+            has_selectors: false,
+            parent_label: None,
+            is_selector: false,
+            match_ranges: Vec::new(),
+            pinyin_only: false,
+        }
+    }
+
+    pub fn from_plugin_command(
+        label: impl Into<String>,
+        command: impl Into<String>,
+        description: impl Into<String>,
+        plugin_name: impl Into<String>,
+    ) -> Self {
+        let command = command.into();
+        Self {
+            label: label.into(),
+            address: command.clone(),
+            insert_text: format!("{command} "),
+            preview: description.into(),
+            category: SymbolCategory::Document,
+            kind: MentionCandidateKind::PluginCommand {
+                command,
+                plugin_name: plugin_name.into(),
             },
             child_count: 0,
             has_selectors: false,
@@ -1670,7 +1700,9 @@ fn candidate_concept(kind: &MentionCandidateKind) -> Concept {
             _ => Concept::Folder,
         },
         MentionCandidateKind::Template { .. } => Concept::Document,
-        MentionCandidateKind::Skill { .. } => Concept::Plugins,
+        MentionCandidateKind::Skill { .. } | MentionCandidateKind::PluginCommand { .. } => {
+            Concept::Plugins
+        }
         MentionCandidateKind::CanvasOutput { .. } | MentionCandidateKind::CanvasFile { .. } => {
             Concept::Canvas
         }
@@ -1686,6 +1718,9 @@ fn candidate_kind_label(kind: &MentionCandidateKind) -> String {
         MentionCandidateKind::Category { .. } => t!("agent.mention.group.scopes").into_owned(),
         MentionCandidateKind::Template { .. } => t!("agent.mention.group.templates").into_owned(),
         MentionCandidateKind::Skill { .. } => t!("agent.mention.scope.skills").into_owned(),
+        MentionCandidateKind::PluginCommand { .. } => {
+            t!("agent.mention.group.plugin_commands").into_owned()
+        }
         MentionCandidateKind::CanvasOutput { .. } | MentionCandidateKind::CanvasFile { .. } => {
             t!("agent.mention.group.canvas").into_owned()
         }
@@ -1712,6 +1747,9 @@ fn candidate_group_label(kind: &MentionCandidateKind) -> String {
         MentionCandidateKind::Category { .. } => t!("agent.mention.group.scopes").into_owned(),
         MentionCandidateKind::Template { .. } => t!("agent.mention.group.templates").into_owned(),
         MentionCandidateKind::Skill { .. } => t!("agent.mention.scope.skills").into_owned(),
+        MentionCandidateKind::PluginCommand { .. } => {
+            t!("agent.mention.group.plugin_commands").into_owned()
+        }
         MentionCandidateKind::CanvasOutput { .. } | MentionCandidateKind::CanvasFile { .. } => {
             t!("agent.mention.group.canvas").into_owned()
         }
@@ -1749,6 +1787,7 @@ fn candidate_badge(kind: &MentionCandidateKind) -> Option<String> {
                 None
             }
         }
+        MentionCandidateKind::PluginCommand { plugin_name, .. } => Some(plugin_name.clone()),
         MentionCandidateKind::CanvasImage { .. } => {
             Some(t!("doc.mention.group.this_canvas").into_owned())
         }
@@ -1890,6 +1929,7 @@ fn picker_candidate_row(
         .map(str::to_owned)
         .unwrap_or_else(|| match candidate.kind() {
             MentionCandidateKind::Skill { name, .. } => format!("/skill:{name}"),
+            MentionCandidateKind::PluginCommand { command, .. } => command.clone(),
             _ => candidate.address().to_owned(),
         });
     let drill = if candidate.child_count() > 0 {

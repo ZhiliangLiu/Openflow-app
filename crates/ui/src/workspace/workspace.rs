@@ -1853,6 +1853,9 @@ impl WorkspaceShell {
                 | SnapshotFixture::AssistantApprovalQuestion
                 | SnapshotFixture::AssistantPatchApproval
                 | SnapshotFixture::AssistantStructuredQuestion
+                | SnapshotFixture::AssistantPluginCommands
+                | SnapshotFixture::AssistantPluginProcessing
+                | SnapshotFixture::AssistantPluginTranscript
         );
         let compact_right_open = assistant && self.is_compact();
         if self.compact_right_open != compact_right_open {
@@ -1942,6 +1945,33 @@ impl WorkspaceShell {
                 self.layout.right_collapsed = false;
                 self.agent.update(cx, |agent, cx| {
                     agent.snapshot_seed_structured_question(window, cx)
+                });
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::AssistantPluginCommands => {
+                self.right_tab = WorkspaceRightTab::Assistant;
+                self.layout.right_collapsed = false;
+                self.agent.update(cx, |agent, cx| {
+                    agent.snapshot_seed_plugin_commands(window, cx)
+                });
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::AssistantPluginProcessing => {
+                self.right_tab = WorkspaceRightTab::Assistant;
+                self.layout.right_collapsed = false;
+                self.agent.update(cx, |agent, cx| {
+                    agent.snapshot_seed_plugin_processing(window, cx)
+                });
+                cx.notify();
+                Ok(true)
+            }
+            SnapshotFixture::AssistantPluginTranscript => {
+                self.right_tab = WorkspaceRightTab::Assistant;
+                self.layout.right_collapsed = false;
+                self.agent.update(cx, |agent, cx| {
+                    agent.snapshot_seed_plugin_transcript(window, cx)
                 });
                 cx.notify();
                 Ok(true)
@@ -2060,15 +2090,37 @@ impl WorkspaceShell {
         }
     }
 
+    pub(crate) fn snapshot_open_plugin_tool_approval(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let compact_right_open = self.is_compact();
+        if self.compact_right_open != compact_right_open {
+            self.compact_right_open = compact_right_open;
+            self.reset_columns(cx);
+        }
+        self.right_tab = WorkspaceRightTab::Assistant;
+        self.layout.right_collapsed = false;
+        self.agent.update(cx, |agent, cx| {
+            agent.snapshot_seed_plugin_tool_approval(window, cx)
+        });
+        cx.notify();
+        Ok(())
+    }
+
     pub fn snapshot_fixture_ready(&self, fixture: SnapshotFixture, cx: &App) -> bool {
         match fixture {
             SnapshotFixture::AssistantPanel
             | SnapshotFixture::AssistantThinkingTools
             | SnapshotFixture::AssistantApprovalQuestion
             | SnapshotFixture::AssistantPatchApproval
-            | SnapshotFixture::AssistantStructuredQuestion => {
+            | SnapshotFixture::AssistantStructuredQuestion
+            | SnapshotFixture::AssistantPluginProcessing
+            | SnapshotFixture::AssistantPluginTranscript => {
                 self.agent.read(cx).snapshot_conversation_ready(cx)
             }
+            SnapshotFixture::AssistantPluginCommands => true,
             SnapshotFixture::AssistantReferences => {
                 self.canvas_path
                     .as_ref()
@@ -2969,7 +3021,8 @@ impl WorkspaceShell {
             | SnapshotOverlay::PluginUninstall
             | SnapshotOverlay::PluginDeleteData
             | SnapshotOverlay::PluginActionPermission
-            | SnapshotOverlay::CanvasPluginNodeMenu => Err(format!(
+            | SnapshotOverlay::CanvasPluginNodeMenu
+            | SnapshotOverlay::AssistantPluginToolApproval => Err(format!(
                 "{} is not a workspace file overlay",
                 overlay.slug()
             )),

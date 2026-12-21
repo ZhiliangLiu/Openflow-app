@@ -448,6 +448,9 @@ enum FixtureState {
     AssistantApprovalQuestion,
     AssistantPatchApproval,
     AssistantStructuredQuestion,
+    AssistantPluginCommands,
+    AssistantPluginProcessing,
+    AssistantPluginTranscript,
     TemplatesPreview,
     WorkspaceSplitView,
     WorkspaceSearch,
@@ -468,6 +471,7 @@ fn is_plugin_overlay(overlay: SnapshotOverlay) -> bool {
             | SnapshotOverlay::PluginDeleteData
             | SnapshotOverlay::PluginActionPermission
             | SnapshotOverlay::CanvasPluginNodeMenu
+            | SnapshotOverlay::AssistantPluginToolApproval
     )
 }
 
@@ -514,6 +518,9 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
         FixtureState::AssistantStructuredQuestion => {
             Some(SnapshotFixture::AssistantStructuredQuestion)
         }
+        FixtureState::AssistantPluginCommands => Some(SnapshotFixture::AssistantPluginCommands),
+        FixtureState::AssistantPluginProcessing => Some(SnapshotFixture::AssistantPluginProcessing),
+        FixtureState::AssistantPluginTranscript => Some(SnapshotFixture::AssistantPluginTranscript),
         FixtureState::TemplatesPreview => Some(SnapshotFixture::TemplatesPreview),
         FixtureState::WorkspaceSplitView => Some(SnapshotFixture::WorkspaceSplitView),
         FixtureState::WorkspaceSearch => Some(SnapshotFixture::WorkspaceSearch),
@@ -957,6 +964,27 @@ const OPT_IN_ROUTE_SPECS: &[RouteSpec] = &[
         fixture: FixtureState::PluginsInstalled,
         window_height: None,
     },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "assistant-plugin-commands",
+        aliases: &[],
+        fixture: FixtureState::AssistantPluginCommands,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "assistant-plugin-processing",
+        aliases: &[],
+        fixture: FixtureState::AssistantPluginProcessing,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "assistant-plugin-transcript",
+        aliases: &[],
+        fixture: FixtureState::AssistantPluginTranscript,
+        window_height: None,
+    },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1040,7 +1068,10 @@ fn default_galleries() -> Vec<GallerySpec> {
 }
 
 fn default_overlays() -> Vec<SnapshotOverlay> {
-    SnapshotOverlay::ALL.to_vec()
+    SnapshotOverlay::ALL
+        .into_iter()
+        .filter(|overlay| *overlay != SnapshotOverlay::AssistantPluginToolApproval)
+        .collect()
 }
 
 fn default_modes() -> Vec<ResolvedMode> {
@@ -2182,7 +2213,8 @@ fn overlay_gesture(overlay: SnapshotOverlay, window_size: WindowSize) -> Pointer
         | SnapshotOverlay::MediaViewerCompare
         | SnapshotOverlay::TaskCenter
         | SnapshotOverlay::WorkspaceVersionHistory
-        | SnapshotOverlay::WorkspaceTrash => PointerGesture::None,
+        | SnapshotOverlay::WorkspaceTrash
+        | SnapshotOverlay::AssistantPluginToolApproval => PointerGesture::None,
     }
 }
 
@@ -3924,6 +3956,9 @@ fn capture_route_inner(
                     | FixtureState::AssistantApprovalQuestion
                     | FixtureState::AssistantPatchApproval
                     | FixtureState::AssistantStructuredQuestion
+                    | FixtureState::AssistantPluginCommands
+                    | FixtureState::AssistantPluginProcessing
+                    | FixtureState::AssistantPluginTranscript
                     | FixtureState::TemplatesPreview
                     | FixtureState::WorkspaceSplitView
                     | FixtureState::WorkspaceSearch
@@ -5265,6 +5300,7 @@ fn needs_semantic_canvas_fixture(options: &SnapshotOptions) -> bool {
                     | SnapshotOverlay::CanvasAddNodeMenu
                     | SnapshotOverlay::CanvasPluginNodeMenu
                     | SnapshotOverlay::PluginActionPermission
+                    | SnapshotOverlay::AssistantPluginToolApproval
             )
         })
         || options.routes.iter().any(|route| {

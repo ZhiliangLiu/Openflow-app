@@ -23,6 +23,7 @@ use theme::{AppTheme, TypographyRole};
 use crate::builtin_names::builtin_template_name;
 use crate::design::icons::{Concept, concept};
 use crate::design::dialog::AppDialogWindowExt as _;
+use crate::design::toast::Toast;
 use crate::design::{
     ActionState, AppDialog, AppMenu, AppMenuItem, ComposerFrame, DialogActions, DialogSize,
     DialogVariant, Field, IconButton, InputField, MENTION_LIMIT, MentionAcceptance,
@@ -236,6 +237,144 @@ impl ComposerModel {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PluginCommand {
+    pub(crate) plugin_name: String,
+    pub(crate) short_name: String,
+    pub(crate) name: String,
+    pub(crate) command: String,
+    pub(crate) label: String,
+    pub(crate) description: String,
+}
+
+impl PluginCommand {
+    pub(crate) fn new(
+        plugin_name: impl Into<String>,
+        short_name: impl Into<String>,
+        name: impl Into<String>,
+        label: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        let short_name = short_name.into();
+        let name = name.into();
+        let command = format!("/{short_name}:{name}");
+        Self {
+            plugin_name: plugin_name.into(),
+            short_name,
+            name,
+            command,
+            label: label.into(),
+            description: description.into(),
+        }
+    }
+
+    pub(crate) fn from_view(view: app::AssistantCommandView) -> Self {
+        Self {
+            plugin_name: view.plugin_name().to_owned(),
+            short_name: view.short_name().to_owned(),
+            name: view.name().to_owned(),
+            command: view.command().to_owned(),
+            label: view.label().to_owned(),
+            description: view.description().to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PluginCommandInvocation {
+    pub(crate) short_name: String,
+    pub(crate) name: String,
+    pub(crate) args: String,
+    pub(crate) range: Range<usize>,
+    pub(crate) line: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingCommand {
+    original_text: String,
+    range: Range<usize>,
+    line: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PluginCommandEffect {
+    Clear,
+    Replace(String),
+    Toast(String),
+    Busy,
+    Unavailable,
+    Error(String),
+}
+
+pub(crate) fn plugin_command_effect(
+    result: Result<app::AssistantCommandResult, app::AssistantCommandError>,
+) -> PluginCommandEffect {
+    match result {
+        Ok(app::AssistantCommandResult::InsertText(text)) => PluginCommandEffect::Replace(text),
+        Ok(app::AssistantCommandResult::Toast(text)) => PluginCommandEffect::Toast(text),
+        Ok(app::AssistantCommandResult::None) => PluginCommandEffect::Clear,
+        Ok(_) => PluginCommandEffect::Clear,
+        Err(error) if error.is_busy() => PluginCommandEffect::Busy,
+        Err(app::AssistantCommandError::Unavailable) => PluginCommandEffect::Unavailable,
+        Err(app::AssistantCommandError::Failed(error)) => {
+            PluginCommandEffect::Error(crate::i18n::localize_error(&error).message)
+        }
+        Err(_) => PluginCommandEffect::Unavailable,
+    }
+}
+
+pub(crate) fn parse_plugin_command(
+    text: &str,
+    commands: &[PluginCommand],
+) -> Option<PluginCommandInvocation> {
+    let line_end = text.find('\n').unwrap_or(text.len());
+    let first_line = &text[..line_end];
+    if !text[line_end..].trim().is_empty() {
+        return None;
+    }
+    let leading = first_line.len() - first_line.trim_start().len();
+    let content = &first_line[leading..];
+    if !content.starts_with('/') {
+        return None;
+    }
+    for command in commands {
+        let Some(rest) = content.strip_prefix(command.command.as_str()) else {
+            continue;
+        };
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+            continue;
+        }
+        return Some(PluginCommandInvocation {
+            short_name: command.short_name.clone(),
+            name: command.name.clone(),
+            args: rest.trim().to_owned(),
+            range: leading..line_end,
+            line: content.to_owned(),
+        });
+    }
+    None
+}
+
+pub(crate) fn apply_plugin_command_text(
+    current: &str,
+    pending: &PendingCommand,
+    replacement: &str,
+) -> Option<String> {
+    if current != pending.original_text {
+        return None;
+    }
+    let existing = current.get(pending.range.clone())?;
+    if existing != pending.line {
+        return None;
+    }
+    let mut next =
+        String::with_capacity(current.len().saturating_sub(existing.len()) + replacement.len());
+    next.push_str(&current[..pending.range.start]);
+    next.push_str(replacement);
+    next.push_str(&current[pending.range.end..]);
+    Some(next)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingMention {
     pub key: String,
     pub label: String,
@@ -310,6 +449,12 @@ pub enum ComposerEvent {
     ContextLimitChanged(app::ContextLimit),
     Compact,
     Stop,
+    RunPluginCommand {
+        short_name: String,
+        name: String,
+        args: String,
+    },
+    CancelPluginProcessing,
     PreviewTemplate {
         id: String,
     },
@@ -468,6 +613,65 @@ pub(crate) fn matches_template(
         };
         let forms =
             SearchForms::for_candidate(candidate.label(), &aliases, &id, Some(detail.as_str()));
+        if let Some(result) = matcher.match_forms(&forms, &search) {
+            matched.push((
+                result.score(),
+                index,
+                candidate.with_match(result.label_ranges().to_vec(), result.pinyin_only()),
+            ));
+        }
+    }
+    matched.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| left.1.cmp(&right.1)));
+    matched
+        .into_iter()
+        .map(|(_, _, candidate)| candidate)
+        .collect()
+}
+
+pub(crate) fn matches_plugin_command(
+    commands: &[PluginCommand],
+    query: &str,
+) -> Vec<MentionCandidate> {
+    let search = SearchQuery::new(query);
+    if search.is_empty() {
+        return commands
+            .iter()
+            .map(|command| {
+                MentionCandidate::from_plugin_command(
+                    command.label.clone(),
+                    command.command.clone(),
+                    command.description.clone(),
+                    command.plugin_name.clone(),
+                )
+            })
+            .collect();
+    }
+    let mut matcher = SearchMatcher::new();
+    let mut matched = Vec::new();
+    for (index, command) in commands.iter().enumerate() {
+        let candidate = MentionCandidate::from_plugin_command(
+            command.label.clone(),
+            command.command.clone(),
+            command.description.clone(),
+            command.plugin_name.clone(),
+        );
+        let aliases = vec![
+            command.command.clone(),
+            command.short_name.clone(),
+            command.name.clone(),
+            command.plugin_name.clone(),
+        ];
+        let detail = if candidate.preview() == command.description.as_str() {
+            candidate.preview().to_owned()
+        } else {
+            format!("{}\n{}", candidate.preview(), command.description)
+        };
+        let forms = SearchForms::for_candidate(
+            candidate.label(),
+            &aliases,
+            &command.command,
+            Some(detail.as_str()),
+        );
         if let Some(result) = matcher.match_forms(&forms, &search) {
             matched.push((
                 result.score(),
@@ -647,6 +851,7 @@ pub(crate) fn pending_mention_from_candidate(candidate: &MentionCandidate) -> Op
         MentionCandidateKind::Symbol(_)
         | MentionCandidateKind::Category { .. }
         | MentionCandidateKind::Skill { .. }
+        | MentionCandidateKind::PluginCommand { .. }
         | MentionCandidateKind::CanvasFile { .. }
         | MentionCandidateKind::CanvasImage { .. }
         | MentionCandidateKind::AssetDirectory { .. } => None,
@@ -680,6 +885,7 @@ pub(crate) fn apply_mention_candidate(
             candidate.kind(),
             MentionCandidateKind::Category { .. }
                 | MentionCandidateKind::Skill { .. }
+                | MentionCandidateKind::PluginCommand { .. }
                 | MentionCandidateKind::CanvasFile { .. }
                 | MentionCandidateKind::AssetDirectory { .. }
         )
@@ -691,7 +897,8 @@ pub(crate) fn apply_mention_candidate(
     let outcome = match candidate.kind().clone() {
         MentionCandidateKind::Symbol(_)
         | MentionCandidateKind::CanvasImage { .. }
-        | MentionCandidateKind::Skill { .. } => {
+        | MentionCandidateKind::Skill { .. }
+        | MentionCandidateKind::PluginCommand { .. } => {
             let acceptance = mention.acceptance()?;
             match apply_mention(editor, &acceptance, window, cx) {
                 Ok(()) => MentionPickOutcome::Reference,
@@ -963,6 +1170,7 @@ pub struct Composer {
     snapshot: Option<Arc<app::SemanticSnapshot>>,
     templates: Vec<app::TemplateEntry>,
     skills: Vec<app::SkillEntry>,
+    plugin_commands: Vec<PluginCommand>,
     pending_mentions: Vec<PendingMention>,
     active_scope: Option<app::MentionScope>,
     mention_request_id: u64,
@@ -970,6 +1178,9 @@ pub struct Composer {
     remote_request: Option<RemoteMentionRequest>,
     running: bool,
     stopping: bool,
+    plugin_processing: bool,
+    command_running: bool,
+    pending_command: Option<PendingCommand>,
     models: Vec<ComposerModel>,
     selected_model: Option<usize>,
     default_thinking_level: Option<app::ThinkingLevel>,
@@ -1050,6 +1261,7 @@ impl Composer {
             snapshot: None,
             templates: Vec::new(),
             skills: Vec::new(),
+            plugin_commands: Vec::new(),
             pending_mentions: Vec::new(),
             active_scope: None,
             mention_request_id: 0,
@@ -1057,6 +1269,9 @@ impl Composer {
             remote_request: None,
             running: false,
             stopping: false,
+            plugin_processing: false,
+            command_running: false,
+            pending_command: None,
             models: Vec::new(),
             selected_model: None,
             default_thinking_level: None,
@@ -1138,6 +1353,132 @@ impl Composer {
         if slash_trigger_open {
             self.refresh_mention(cx);
         }
+    }
+
+    pub(crate) fn set_plugin_commands(
+        &mut self,
+        commands: Vec<app::AssistantCommandView>,
+        cx: &mut Context<Self>,
+    ) {
+        self.plugin_commands = commands.into_iter().map(PluginCommand::from_view).collect();
+        let slash_trigger_open = self.input.as_ref().is_some_and(|input| {
+            input.read(cx).caret_source().is_some_and(|caret| {
+                parse_slash_trigger(caret.text(), caret.offset()).is_some()
+            })
+        });
+        if slash_trigger_open {
+            self.refresh_mention(cx);
+        }
+    }
+
+    pub(crate) fn set_plugin_processing(&mut self, processing: bool, cx: &mut Context<Self>) {
+        if self.plugin_processing == processing {
+            return;
+        }
+        self.plugin_processing = processing;
+        cx.notify();
+    }
+
+    pub(crate) fn apply_plugin_command_result(
+        &mut self,
+        result: Result<app::AssistantCommandResult, app::AssistantCommandError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let effect = plugin_command_effect(result);
+        let pending = self.pending_command.take();
+        self.command_running = false;
+        if let Some(pending) = pending {
+            let replacement = match &effect {
+                PluginCommandEffect::Clear => Some(String::new()),
+                PluginCommandEffect::Replace(text) => Some(text.clone()),
+                PluginCommandEffect::Toast(_)
+                | PluginCommandEffect::Busy
+                | PluginCommandEffect::Unavailable
+                | PluginCommandEffect::Error(_) => None,
+            };
+            if let Some(replacement) = replacement {
+                let current = self.text(cx);
+                if apply_plugin_command_text(&current, &pending, &replacement).is_some()
+                    && let Some(input) = self.input.clone()
+                {
+                    match input.update(cx, |input, cx| {
+                        input.replace_caret_source_range(pending.range.clone(), "", window, cx)
+                    }) {
+                        Ok(()) => {
+                            if !replacement.is_empty()
+                                && let Err(error) = input.update(cx, |input, cx| {
+                                    input.insert_pasted_text(&replacement, window, cx)
+                                })
+                            {
+                                logging::warn!(
+                                    reason = ?error,
+                                    "composer command result inserted"
+                                );
+                            }
+                            self.refresh_references(cx);
+                            self.refresh_mention(cx);
+                            self.focus(window, cx);
+                        }
+                        Err(error) => {
+                            logging::warn!(reason = ?error, "composer command text cleared");
+                        }
+                    }
+                }
+            }
+        }
+        match effect {
+            PluginCommandEffect::Toast(text) => {
+                Toast::info(text).push(window, cx);
+            }
+            PluginCommandEffect::Busy => {
+                Toast::info(t!("agent.plugin.busy").into_owned()).push(window, cx);
+            }
+            PluginCommandEffect::Unavailable => {
+                Toast::error(t!("agent.plugin.command_unavailable").into_owned()).push(window, cx);
+            }
+            PluginCommandEffect::Error(message) => {
+                Toast::error(message).push(window, cx);
+            }
+            PluginCommandEffect::Clear | PluginCommandEffect::Replace(_) => {}
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn reset_command_state(&mut self, cx: &mut Context<Self>) {
+        self.command_running = false;
+        self.pending_command = None;
+        cx.notify();
+    }
+
+    pub(crate) fn snapshot_configure_plugin_commands(
+        &mut self,
+        commands: Vec<PluginCommand>,
+        skills: Vec<app::SkillEntry>,
+        cx: &mut Context<Self>,
+    ) {
+        self.plugin_commands = commands;
+        self.skills = skills;
+        cx.notify();
+    }
+
+    pub(crate) fn snapshot_open_slash_picker(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_value("", window, cx);
+        if let Some(input) = self.input.clone() {
+            if let Err(error) =
+                input.update(cx, |input, cx| input.insert_pasted_text("/", window, cx))
+            {
+                logging::warn!(reason = ?error, "composer snapshot slash text inserted");
+            }
+        }
+        self.refresh_references(cx);
+        self.refresh_mention(cx);
+        self.focus(window, cx);
+        cx.notify();
     }
 
     pub fn pending_mentions(&self) -> &[PendingMention] {
@@ -1349,14 +1690,30 @@ impl Composer {
         if let Some(trigger) = parse_slash_trigger(caret.text(), caret.offset()) {
             self.mention_request_id = self.mention_request_id.wrapping_add(1);
             self.active_scope = None;
-            let candidates = matches_skill(&self.skills, &trigger.query);
+            let skills_only = caret
+                .text()
+                .get(trigger.range.clone())
+                .is_some_and(|token| token.starts_with("/skill:"));
+            let mut candidates = matches_skill(&self.skills, &trigger.query);
+            let command_candidates = if skills_only {
+                Vec::new()
+            } else {
+                matches_plugin_command(&self.plugin_commands, &trigger.query)
+            };
+            let has_commands = !command_candidates.is_empty();
+            candidates.extend(command_candidates);
             if candidates.is_empty() {
                 self.dismiss_mention();
             } else {
+                let breadcrumb = if has_commands {
+                    t!("agent.mention.scope.skills_and_commands")
+                } else {
+                    t!("agent.mention.scope.skills")
+                };
                 self.mention.refresh_with_breadcrumb(
                     candidates,
                     trigger.range.clone(),
-                    Some(t!("agent.mention.scope.skills").into_owned().into()),
+                    Some(breadcrumb.into_owned().into()),
                 );
                 self.mention_context = Some(MentionContext::Slash(trigger));
             }
@@ -1534,7 +1891,10 @@ impl Composer {
             self.mention.select(index);
         }
         let selected_skill = self.mention.selected().is_some_and(|candidate| {
-            matches!(candidate.kind(), MentionCandidateKind::Skill { .. })
+            matches!(
+                candidate.kind(),
+                MentionCandidateKind::Skill { .. } | MentionCandidateKind::PluginCommand { .. }
+            )
         });
         if selected_skill {
             let Some(acceptance) = self.mention.acceptance() else {
@@ -2111,10 +2471,27 @@ impl Composer {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.has_text(cx) {
+        if !self.has_text(cx) || self.command_running {
             return;
         }
-        let text = outgoing_text(&self.text(cx), &self.pending_mentions);
+        let raw_text = self.text(cx);
+        if let Some(invocation) = parse_plugin_command(&raw_text, &self.plugin_commands) {
+            self.command_running = true;
+            self.pending_command = Some(PendingCommand {
+                original_text: raw_text,
+                range: invocation.range,
+                line: invocation.line,
+            });
+            self.dismiss_mention();
+            cx.emit(ComposerEvent::RunPluginCommand {
+                short_name: invocation.short_name,
+                name: invocation.name,
+                args: invocation.args,
+            });
+            cx.notify();
+            return;
+        }
+        let text = outgoing_text(&raw_text, &self.pending_mentions);
         let mentions = std::mem::take(&mut self.pending_mentions)
             .into_iter()
             .filter(|mention| !mention.is_default())
@@ -2606,6 +2983,30 @@ impl Composer {
     }
 
     fn render_action(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>();
+        if self.plugin_processing {
+            let cancel = action_button("agent-composer-cancel-plugin", true, cx)
+                .outline()
+                .small()
+                .icon(Icon::new(concept(Concept::Close)))
+                .label(t!("shell.action.cancel").into_owned())
+                .flex_shrink_0()
+                .on_click(cx.listener(|_, _, _, cx| {
+                    cx.emit(ComposerEvent::CancelPluginProcessing);
+                }));
+            let state = ActionState::Running { progress: None };
+            let processing = MultiStateButton::new("agent-composer-send", state)
+                .with_size(Size::Small)
+                .label(state, t!("agent.composer.plugin_processing").into_owned())
+                .variant(ButtonVariant::Primary)
+                .disabled(true);
+            return h_flex()
+                .items_center()
+                .gap(theme.style.space.field_detail_gap)
+                .child(cancel)
+                .child(processing)
+                .into_any_element();
+        }
         let running = self.running;
         let stopping = self.stopping;
         let has_text = self.has_text(cx);
@@ -2643,7 +3044,6 @@ impl Composer {
                     }
                 }))
         });
-        let theme = cx.global::<AppTheme>();
         h_flex()
             .items_center()
             .gap(theme.style.space.field_detail_gap)
@@ -5536,5 +5936,78 @@ mod tests {
             assert_eq!(refreshed.thinking_level, Some(app::ThinkingLevel::High));
             assert!(composer.refresh_selection(&removed).is_none());
         });
+    }
+
+    #[test]
+    fn plugin_command_parsing_uses_the_command_line_and_args() {
+        let commands = vec![PluginCommand::new(
+            "Prompt Kit",
+            "prompt-kit",
+            "mode",
+            "Switch mode",
+            "Switch modes",
+        )];
+        let text = "  /prompt-kit:mode dark  \n";
+        let parsed = parse_plugin_command(text, &commands).expect("plugin command");
+        assert_eq!(parsed.short_name, "prompt-kit");
+        assert_eq!(parsed.name, "mode");
+        assert_eq!(parsed.args, "dark");
+        assert_eq!(&text[parsed.range.clone()], parsed.line.as_str());
+        assert_eq!(parsed.line, "/prompt-kit:mode dark  ");
+        assert!(parse_plugin_command("/prompt-kit:modes", &commands).is_none());
+        assert!(parse_plugin_command("/prompt-kit:mode dark\nnext line", &commands).is_none());
+        assert!(parse_plugin_command("check /prompt-kit:mode", &commands).is_none());
+        assert!(parse_plugin_command("/helper:mode", &commands).is_none());
+    }
+
+    #[test]
+    fn plugin_command_matches_command_label_plugin_and_description() {
+        let commands = vec![PluginCommand::new(
+            "Prompt Kit",
+            "prompt-kit",
+            "mode",
+            "Switch mode",
+            "Switch strict and creative writing modes",
+        )];
+        let all = matches_plugin_command(&commands, "");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].label(), "Switch mode");
+        assert_eq!(all[0].address(), "/prompt-kit:mode");
+        assert_eq!(all[0].insert_text(), "/prompt-kit:mode ");
+        assert_eq!(all[0].preview(), "Switch strict and creative writing modes");
+        assert_eq!(matches_plugin_command(&commands, "prompt-kit:mode").len(), 1);
+        assert_eq!(matches_plugin_command(&commands, "Prompt Kit").len(), 1);
+        assert_eq!(matches_plugin_command(&commands, "creative").len(), 1);
+        assert!(matches_plugin_command(&commands, "unrelated").is_empty());
+    }
+
+    #[test]
+    fn plugin_command_text_replacement_requires_an_unchanged_command_line() {
+        let commands = vec![PluginCommand::new(
+            "Prompt Kit",
+            "prompt-kit",
+            "mode",
+            "Switch mode",
+            "Switch modes",
+        )];
+        let text = "/prompt-kit:mode dark";
+        let parsed = parse_plugin_command(text, &commands).expect("plugin command");
+        let pending = PendingCommand {
+            original_text: text.to_owned(),
+            range: parsed.range.clone(),
+            line: parsed.line.clone(),
+        };
+        assert_eq!(
+            apply_plugin_command_text(text, &pending, ""),
+            Some(String::new())
+        );
+        assert_eq!(
+            apply_plugin_command_text(text, &pending, "new draft"),
+            Some("new draft".to_owned())
+        );
+        assert_eq!(
+            apply_plugin_command_text("/prompt-kit:mode light", &pending, "new draft"),
+            None
+        );
     }
 }

@@ -15,6 +15,7 @@ use gpui_kit::Size as GeometrySize;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Copy, Escape, Input, InputState, TextareaState};
 use gpui_kit::component::message_scroller::MessageScroller;
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
@@ -23,7 +24,7 @@ use rust_i18n::t;
 use theme::{AppTheme, FocusRingPlacement, TypographyRole};
 
 use crate::agent::cards;
-use crate::agent::composer::{Composer, ComposerEvent, PendingMention};
+use crate::agent::composer::{Composer, ComposerEvent, PendingMention, PluginCommand};
 use crate::agent::history_and_auto::HistoryView;
 use crate::agent::markdown_block::{
     ChatSelectionEventLayer, ChatTextSelectionHandle, MarkdownReferenceContext,
@@ -53,11 +54,12 @@ use crate::design::mention_picker::{
 };
 use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, ArtTone, FilterChip, IconButton, InputField, OptionCard, PanelHeader,
-    ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent, Row, ScrollRegion, StageProgress,
-    StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant, SwitchField,
-    TextareaField, action_button, action_button_sized, apply_reference_edit, diagnostic_message,
-    option_media_size_for, reference_chips_with_canvas_candidates, typography,
+    AppMenu, AppMenuItem, ArtTone, FilterChip, IconButton, InlineAlert, InputField, OptionCard,
+    PanelHeader, ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent, Row, ScrollRegion,
+    StageProgress, StatusBadge, StatusBadgeVariant, StatusDot, StatusTone, Surface, SurfaceVariant,
+    SwitchField, TextareaField, action_button, action_button_sized, apply_reference_edit,
+    diagnostic_message, option_media_size_for, reference_chips_with_canvas_candidates,
+    typography,
 };
 use crate::i18n::localize_error;
 use crate::layout::WindowClass;
@@ -72,6 +74,7 @@ actions!(openflow_agent, [NewChat]);
 const MESSAGE_IMAGE_CACHE_BYTES: usize = 16_777_216;
 const RETRY_TICK: Duration = Duration::from_secs(1);
 const AGENT_BRAND_ART_SEED: u64 = 0x0f10_2029;
+const PLUGIN_PROCESSING_DELAY: Duration = Duration::from_millis(150);
 
 #[derive(Clone)]
 struct LastMessage {
@@ -1617,6 +1620,10 @@ pub struct AgentPanel {
     session_running: bool,
     stopping: bool,
     session_readonly: bool,
+    plugin_session: app::PluginSessionView,
+    pending_send_serial: Option<u64>,
+    pending_send_task: Option<Task<()>>,
+    send_delay_task: Option<Task<()>>,
     window_handle: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -1638,6 +1645,8 @@ impl AgentPanel {
         });
         let reference_details = cx.new(|cx| ReferenceDetails::new(app_state.clone(), cx));
         let handle = app_state.read(cx).handle().clone();
+        let commands = handle.assistant_commands();
+        composer.update(cx, |composer, cx| composer.set_plugin_commands(commands, cx));
         let thumbnails = cx.new(|cx| ThumbnailCache::new(handle, MESSAGE_IMAGE_CACHE_BYTES, cx));
         let approvals = app_state.read(cx).approvals().to_vec();
         let questions = app_state.read(cx).questions().to_vec();
@@ -1726,6 +1735,10 @@ impl AgentPanel {
             session_running: false,
             stopping: false,
             session_readonly: false,
+            plugin_session: app::PluginSessionView::default(),
+            pending_send_serial: None,
+            pending_send_task: None,
+            send_delay_task: None,
             window_handle,
             _subscriptions: Vec::new(),
         };
@@ -1764,6 +1777,10 @@ impl AgentPanel {
                         this.session_running = false;
                         this.stopping = false;
                         this.session_readonly = false;
+                        this.plugin_session = app::PluginSessionView::default();
+                        this.pending_send_serial = None;
+                        this.pending_send_task = None;
+                        this.send_delay_task = None;
                         this.deferred_prompts.append(&mut this.pending_prompts);
                         this.last_message = None;
                         this.error = None;
@@ -1774,10 +1791,12 @@ impl AgentPanel {
                         this.templates.clear();
                         this.refresh_approvals(cx);
                         this.refresh_questions(cx);
+                        this.refresh_plugin_commands(cx);
                         this.composer.update(cx, |composer, cx| {
                             composer.set_templates(Vec::new(), cx);
                             composer.set_skills(Vec::new(), cx);
                             composer.set_stopping(false, cx);
+                            composer.set_plugin_processing(false, cx);
                             composer.clear_pending_mentions(cx);
                         });
                         this.open_session(cx);
@@ -1787,6 +1806,7 @@ impl AgentPanel {
                     AppStateEvent::SnapshotReplaced => {
                         this.refresh_approvals(cx);
                         this.refresh_questions(cx);
+                        this.refresh_plugin_commands(cx);
                         this.open_session(cx);
                         this.load_templates(cx);
                         this.load_skills(cx);
@@ -1812,6 +1832,10 @@ impl AgentPanel {
                         cx.notify();
                     }
                     AppStateEvent::SettingsChanged => this.load_models(cx),
+                    AppStateEvent::PluginsChanged
+                    | AppStateEvent::PluginSettingsChanged { .. } => {
+                        this.refresh_plugin_commands(cx);
+                    }
                     AppStateEvent::ProjectsListChanged
                     | AppStateEvent::DocumentChanged
                     | AppStateEvent::TasksUpdated
@@ -1820,8 +1844,6 @@ impl AgentPanel {
                     | AppStateEvent::LocalModelsChanged
                     | AppStateEvent::RepositoryChanged
                     | AppStateEvent::TrashChanged
-                    | AppStateEvent::PluginsChanged
-                    | AppStateEvent::PluginSettingsChanged { .. }
                     | AppStateEvent::PluginActivityChanged { .. }
                     | AppStateEvent::PluginNodeStatusChanged { .. }
                     | AppStateEvent::UpdateChanged
@@ -1887,6 +1909,21 @@ impl AgentPanel {
                 }
                 ComposerEvent::Compact => this.compact_session(cx),
                 ComposerEvent::Stop => this.stop(cx),
+                ComposerEvent::RunPluginCommand {
+                    short_name,
+                    name,
+                    args,
+                } => {
+                    this.run_plugin_command(
+                        short_name.clone(),
+                        name.clone(),
+                        args.clone(),
+                        cx,
+                    );
+                }
+                ComposerEvent::CancelPluginProcessing => {
+                    this.cancel_pending_send(window, cx);
+                }
                 ComposerEvent::PreviewTemplate { id } => {
                     let mention = app::AgentMention {
                         id: format!("preview-{id}"),
@@ -2396,6 +2433,7 @@ impl AgentPanel {
         self.session_running = false;
         self.stopping = false;
         self.session_readonly = false;
+        self.plugin_session = app::PluginSessionView::default();
         self.rewind = None;
         self.clear_activity();
         self.clear_stale_run_error();
@@ -2486,6 +2524,7 @@ impl AgentPanel {
                 panel.session = Some(session.clone());
                 panel.current_file = Some(session.file().clone());
                 panel.parent_file = snapshot.parent_file.clone();
+                panel.plugin_session = active_plugin_session(&handle, &snapshot.plugin_session);
                 let approval_policy = panel.prefs.read(cx).agent_approval_policy();
                 if let Err(error) =
                     handle.set_agent_session_approval_policy(&session, approval_policy)
@@ -2535,6 +2574,7 @@ impl AgentPanel {
                 panel.composer.update(cx, |composer, cx| {
                     composer.set_running(running, cx);
                     composer.set_stopping(false, cx);
+                    composer.set_plugin_processing(false, cx);
                     composer.set_context_usage(context_usage, cx);
                     composer.set_session_context_limit(session_context_limit, cx);
                     composer.set_approval_policy(approval_policy, cx);
@@ -2786,9 +2826,13 @@ impl AgentPanel {
                                         {
                                             return;
                                         }
+                                        panel.plugin_session =
+                                            active_plugin_session(&handle, &snapshot.plugin_session);
                                         panel.transcript.update(cx, |model, cx| {
-                                            model.rebind_fork_entry_ids(&snapshot, cx)
+                                            model.sync_plugin_contexts(&snapshot, cx);
+                                            model.rebind_fork_entry_ids(&snapshot, cx);
                                         });
+                                        cx.notify();
                                     }) {
                                         logging::warn!(
                                             reason = ?error,
@@ -3182,6 +3226,7 @@ impl AgentPanel {
         self.parent_file = None;
         self.approvals.clear();
         self.questions.clear();
+        self.plugin_session = app::PluginSessionView::default();
         let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
         let default_label = semantic
             .as_ref()
@@ -3219,6 +3264,7 @@ impl AgentPanel {
                 cx,
             );
             composer.set_running(false, cx);
+            composer.set_plugin_processing(false, cx);
         });
         cx.notify();
     }
@@ -3233,6 +3279,7 @@ impl AgentPanel {
         self.approvals.clear();
         self.questions.clear();
         self.question_focuses.clear();
+        self.plugin_session = app::PluginSessionView::default();
         let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
         let default_label = semantic
             .as_ref()
@@ -3263,6 +3310,7 @@ impl AgentPanel {
                 cx,
             );
             composer.set_running(false, cx);
+            composer.set_plugin_processing(false, cx);
         });
         cx.notify();
     }
@@ -3277,6 +3325,7 @@ impl AgentPanel {
         self.approvals.clear();
         self.questions.clear();
         self.question_focuses.clear();
+        self.plugin_session = app::PluginSessionView::default();
         let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
         let default_label = semantic
             .as_ref()
@@ -3303,6 +3352,7 @@ impl AgentPanel {
                 cx,
             );
             composer.set_running(false, cx);
+            composer.set_plugin_processing(false, cx);
         });
         cx.notify();
     }
@@ -3335,6 +3385,7 @@ impl AgentPanel {
         self.questions.clear();
         self.question_answers = QuestionAnswers::default();
         self.question_drafts.clear();
+        self.plugin_session = app::PluginSessionView::default();
         let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
         let default_label = semantic
             .as_ref()
@@ -3637,6 +3688,7 @@ impl AgentPanel {
                 cx,
             );
             composer.set_running(true, cx);
+            composer.set_plugin_processing(false, cx);
         });
         cx.notify();
     }
@@ -3648,6 +3700,273 @@ impl AgentPanel {
     ) {
         self.snapshot_seed_approval_and_question(window, cx);
         self.approvals.clear();
+        cx.notify();
+    }
+
+    pub(crate) fn snapshot_seed_plugin_commands(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let zh = rust_i18n::locale().starts_with("zh");
+        self.history_open = false;
+        self.parent_file = None;
+        self.approvals.clear();
+        self.approval_answers = ApprovalAnswers::default();
+        self.questions.clear();
+        self.question_answers = QuestionAnswers::default();
+        self.question_drafts.clear();
+        self.question_focuses.clear();
+        self.plugin_session = app::PluginSessionView::default();
+        let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
+        self.transcript.update(cx, |transcript, cx| {
+            transcript.set_semantic_snapshot(semantic.clone(), cx);
+            transcript.snapshot_show_empty(cx);
+        });
+        let commands = vec![
+            PluginCommand::new(
+                "Prompt Kit",
+                "prompt-kit",
+                "mode",
+                if zh { "切换模式" } else { "Switch mode" },
+                if zh {
+                    "在严谨与创意模式之间切换当前会话的写作风格"
+                } else {
+                    "Switch the current session between strict and creative writing modes"
+                },
+            ),
+            PluginCommand::new(
+                "Prompt Kit",
+                "prompt-kit",
+                "rewrite",
+                if zh { "改写分镜" } else { "Rewrite storyboard" },
+                if zh {
+                    "按 Prompt Kit 的模板改写当前分镜文字"
+                } else {
+                    "Rewrite the current storyboard text with the Prompt Kit template"
+                },
+            ),
+        ];
+        let skills = vec![
+            app::SkillEntry {
+                name: "storyboard".to_owned(),
+                display_name: if zh {
+                    "分镜写作".to_owned()
+                } else {
+                    "Storyboard writing".to_owned()
+                },
+                description: if zh {
+                    "把场景拆成可直接生成的镜头分镜".to_owned()
+                } else {
+                    "Break a scene into shot-by-shot storyboard panels".to_owned()
+                },
+                location: "builtin://storyboard/SKILL.md".to_owned(),
+                disable_model_invocation: false,
+                source: app::ResourceSource::Builtin,
+            },
+            app::SkillEntry {
+                name: "continuity".to_owned(),
+                display_name: if zh {
+                    "连贯性检查".to_owned()
+                } else {
+                    "Continuity check".to_owned()
+                },
+                description: if zh {
+                    "核对角色外观与场景设定是否一致".to_owned()
+                } else {
+                    "Check character and location details stay consistent".to_owned()
+                },
+                location: "builtin://continuity/SKILL.md".to_owned(),
+                disable_model_invocation: false,
+                source: app::ResourceSource::Builtin,
+            },
+        ];
+        self.composer.update(cx, |composer, cx| {
+            composer.set_semantic_snapshot(semantic, cx);
+            composer.snapshot_configure_plugin_commands(commands, skills, cx);
+            composer.set_value("", window, cx);
+            composer.clear_pending_mentions(cx);
+            composer.set_context_usage(
+                Some(ContextUsage {
+                    tokens: 18_240,
+                    context_window: 200_000,
+                    model_context_window: 200_000,
+                    session_context_limit: app::ContextLimit::Auto,
+                    input_budget: 168_000,
+                    compact_at: 152_000,
+                    percent: 9.12,
+                }),
+                cx,
+            );
+            composer.set_running(false, cx);
+            composer.set_plugin_processing(false, cx);
+            composer.snapshot_open_slash_picker(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn snapshot_seed_plugin_processing(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.snapshot_seed_conversation(window, cx);
+        self.plugin_session = app::PluginSessionView::default();
+        self.composer.update(cx, |composer, cx| {
+            composer.set_value("", window, cx);
+            composer.clear_pending_mentions(cx);
+            composer.set_running(false, cx);
+            composer.set_plugin_processing(true, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn snapshot_seed_plugin_transcript(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.history_open = false;
+        self.parent_file = None;
+        self.approvals.clear();
+        self.approval_answers = ApprovalAnswers::default();
+        self.questions.clear();
+        self.question_answers = QuestionAnswers::default();
+        self.question_drafts.clear();
+        self.question_focuses.clear();
+        let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
+        let default_label = semantic
+            .as_ref()
+            .and_then(|snapshot| reference_display_name(snapshot.core(), "@{linxiao}"))
+            .unwrap_or_else(|| "linxiao".to_owned());
+        self.plugin_session = app::PluginSessionView {
+            participants: vec![
+                app::PluginSessionParticipant {
+                    plugin_id: "example.assistant".to_owned(),
+                    plugin_name: "Prompt Kit".to_owned(),
+                },
+                app::PluginSessionParticipant {
+                    plugin_id: "example.notes".to_owned(),
+                    plugin_name: "Scene Notes".to_owned(),
+                },
+            ],
+            replace_all: Some(app::PluginSessionParticipant {
+                plugin_id: "example.assistant".to_owned(),
+                plugin_name: "Prompt Kit".to_owned(),
+            }),
+            dropped: vec![app::PluginPromptDropView {
+                plugin_id: "example.style-guard".to_owned(),
+                plugin_name: "Style Guard".to_owned(),
+                reason: "budget".to_owned(),
+            }],
+        };
+        self.transcript.update(cx, |transcript, cx| {
+            transcript.set_semantic_snapshot(semantic.clone(), cx);
+            transcript.snapshot_show_plugin_conversation(cx);
+        });
+        self.composer.update(cx, |composer, cx| {
+            composer.set_semantic_snapshot(semantic, cx);
+            composer.set_value("", window, cx);
+            composer.seed_default_mention("@{linxiao}", default_label, cx);
+            composer.set_context_usage(
+                Some(ContextUsage {
+                    tokens: 21_860,
+                    context_window: 200_000,
+                    model_context_window: 200_000,
+                    session_context_limit: app::ContextLimit::Auto,
+                    input_budget: 168_000,
+                    compact_at: 152_000,
+                    percent: 10.93,
+                }),
+                cx,
+            );
+            composer.set_running(false, cx);
+            composer.set_plugin_processing(false, cx);
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn snapshot_seed_plugin_tool_approval(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let zh = rust_i18n::locale().starts_with("zh");
+        self.history_open = false;
+        self.parent_file = None;
+        self.questions.clear();
+        self.question_answers = QuestionAnswers::default();
+        self.question_drafts.clear();
+        self.question_focuses.clear();
+        self.plugin_session = app::PluginSessionView::default();
+        let semantic = self.app_state.read(cx).semantic_snapshot().cloned();
+        let default_label = semantic
+            .as_ref()
+            .and_then(|snapshot| reference_display_name(snapshot.core(), "@{linxiao}"))
+            .unwrap_or_else(|| "linxiao".to_owned());
+        let user_text = if zh {
+            "把 Prompt Kit 整理好的雨夜分镜备注写入分镜文件。"
+        } else {
+            "Write the rainy-night storyboard notes prepared by Prompt Kit into the storyboard files."
+        };
+        let assistant_text = if zh {
+            "我会先确认写入分镜备注所需的插件工具调用。"
+        } else {
+            "I will first confirm the plugin tool call needed to write the storyboard notes."
+        };
+        self.transcript.update(cx, |transcript, cx| {
+            transcript.set_semantic_snapshot(semantic.clone(), cx);
+            transcript.snapshot_show_conversation(user_text, assistant_text, cx);
+        });
+        let scene = if zh { "雨夜客栈" } else { "Rainy inn" };
+        let beats = if zh {
+            ["推门", "回头", "雨声渐强"]
+        } else {
+            ["Door opens", "Turns back", "Rain builds"]
+        };
+        let style = if zh {
+            "青色布衣，暖黄灯笼"
+        } else {
+            "Cyan linen robe, warm lantern light"
+        };
+        let arguments = serde_json::to_string_pretty(&serde_json::json!({
+            "scene": scene,
+            "beats": beats,
+            "style": style,
+        }))
+        .unwrap_or_else(|_| "{}".to_owned());
+        let approval = app::PluginToolApproval::new(
+            "snapshot-call-plugin-tool",
+            "example.assistant",
+            "Prompt Kit",
+            "update_storyboard_notes",
+            arguments,
+            app::ToolAccess::Mutating,
+        );
+        self.approvals = vec![app::PendingApproval::for_snapshot(
+            app::ApprovalId::from_host("snapshot-approval-plugin-tool"),
+            app::ApprovalRequest::AgentPluginTool { approval },
+        )];
+        self.approval_answers = ApprovalAnswers::default();
+        self.composer.update(cx, |composer, cx| {
+            composer.set_semantic_snapshot(semantic, cx);
+            composer.set_value("", window, cx);
+            composer.seed_default_mention("@{linxiao}", default_label, cx);
+            composer.set_context_usage(
+                Some(ContextUsage {
+                    tokens: 21_400,
+                    context_window: 200_000,
+                    model_context_window: 200_000,
+                    session_context_limit: app::ContextLimit::Auto,
+                    input_budget: 168_000,
+                    compact_at: 152_000,
+                    percent: 10.7,
+                }),
+                cx,
+            );
+            composer.set_running(true, cx);
+            composer.set_plugin_processing(false, cx);
+        });
         cx.notify();
     }
 
@@ -4218,6 +4537,170 @@ impl AgentPanel {
         .detach();
     }
 
+    fn refresh_plugin_commands(&mut self, cx: &mut Context<Self>) {
+        let commands = self.app_state.read(cx).handle().assistant_commands();
+        self.composer
+            .update(cx, |composer, cx| composer.set_plugin_commands(commands, cx));
+    }
+
+    fn run_plugin_command(
+        &mut self,
+        short_name: String,
+        name: String,
+        args: String,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self.app_state.read(cx).handle().clone();
+        let session_id = self
+            .session
+            .as_ref()
+            .map(|session| session.session_id().as_str().to_owned())
+            .unwrap_or_default();
+        let generation = self.generation;
+        let project_generation = self.project_generation;
+        let window_handle = self.window_handle;
+        let composer = self.composer.clone();
+        cx.spawn(async move |this, cx| {
+            let result = handle
+                .run_assistant_command(session_id, short_name, name, args)
+                .await;
+            let current = this
+                .read_with(cx, |panel, _| {
+                    panel.is_current_generation(generation, project_generation)
+                })
+                .unwrap_or(false);
+            if let Err(error) = window_handle.update(cx, move |_, window, cx| {
+                if current {
+                    composer.update(cx, |composer, cx| {
+                        composer.apply_plugin_command_result(result, window, cx);
+                    });
+                } else {
+                    composer.update(cx, |composer, cx| composer.reset_command_state(cx));
+                }
+            }) {
+                logging::warn!(
+                    reason = ?error,
+                    "agent panel released before plugin command result"
+                );
+            }
+        })
+        .detach();
+    }
+
+    fn finish_pending_send(&mut self, cx: &mut Context<Self>) {
+        self.pending_send_serial = None;
+        self.send_delay_task = None;
+        self.composer.update(cx, |composer, cx| {
+            composer.set_plugin_processing(false, cx);
+        });
+    }
+
+    fn cancel_pending_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending_send_serial.take().is_none() {
+            return;
+        }
+        self.pending_send_task = None;
+        self.send_delay_task = None;
+        self.submit_serial = self.submit_serial.wrapping_add(1);
+        self.session_running = false;
+        self.clear_activity();
+        let draft = self.last_message.take().map(|message| PendingDraft {
+            text: message.text,
+            mentions: message.mentions,
+        });
+        self.composer.update(cx, |composer, cx| {
+            composer.set_plugin_processing(false, cx);
+            composer.set_running(false, cx);
+            if let Some(draft) = draft {
+                composer.restore_draft(draft.text, draft.mentions, window, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    fn set_replace_all_contribution(
+        &mut self,
+        participant: app::PluginSessionParticipant,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(plugin) = app::PluginId::parse(&participant.plugin_id) else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let generation = self.generation;
+        let project_generation = self.project_generation;
+        let window_handle = self.window_handle;
+        if enabled {
+            self.plugin_session.replace_all = Some(participant.clone());
+        } else {
+            self.plugin_session.replace_all = None;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            match handle
+                .set_plugin_assistant_contribution(
+                    &plugin,
+                    app::AssistantContribution::ReplaceAll,
+                    enabled,
+                )
+                .await
+            {
+                Ok(_) => {
+                    if !enabled {
+                        let panel = this.clone();
+                        let undo_participant = participant.clone();
+                        if let Err(error) = window_handle.update(cx, move |_, window, cx| {
+                            let message = t!(
+                                "agent.plugin.replace_all_turned_off",
+                                plugin = participant.plugin_name.as_str()
+                            )
+                            .into_owned();
+                            Toast::info(message)
+                                .action(t!("agent.plugin.undo").into_owned(), move |_, cx| {
+                                    if let Some(panel) = panel.upgrade() {
+                                        panel.update(cx, |panel, cx| {
+                                            panel.set_replace_all_contribution(
+                                                undo_participant.clone(),
+                                                true,
+                                                cx,
+                                            );
+                                        });
+                                    }
+                                })
+                                .push(window, cx);
+                        }) {
+                            logging::warn!(
+                                reason = ?error,
+                                "agent panel released before replace-all toast"
+                            );
+                        }
+                    }
+                }
+                Err(error) => {
+                    if let Err(update) = this.update(cx, move |panel, cx| {
+                        if !panel.is_current_generation(generation, project_generation) {
+                            return;
+                        }
+                        if enabled {
+                            panel.plugin_session.replace_all = None;
+                        } else {
+                            panel.plugin_session.replace_all = Some(participant);
+                        }
+                        panel.report_error(error, cx);
+                        cx.notify();
+                    }) {
+                        logging::warn!(
+                            reason = ?update,
+                            "agent panel released before replace-all update"
+                        );
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
     fn send(
         &mut self,
         text: String,
@@ -4506,8 +4989,14 @@ impl AgentPanel {
         self.finished_turn = false;
         self.submit_serial = self.submit_serial.wrapping_add(1);
         let submit_serial = self.submit_serial;
-        self.composer
-            .update(cx, |composer, cx| composer.set_running(true, cx));
+        self.pending_send_serial = Some(submit_serial);
+        self.pending_send_task = None;
+        self.send_delay_task = None;
+        let show_processing = has_active_before_turn_plugin(&handle);
+        self.composer.update(cx, |composer, cx| {
+            composer.set_running(true, cx);
+            composer.set_plugin_processing(false, cx);
+        });
         self.set_waiting_activity(cx);
         let prompt_help_node = self.prompt_help_node();
         let prompt_help_turn = prompt_help_node.map(|node| {
@@ -4524,7 +5013,7 @@ impl AgentPanel {
         });
         let fallback_message = message.clone();
         let stop_generation = self.stop_generation;
-        cx.spawn(async move |this, cx| {
+        let send_task = cx.spawn(async move |this, cx| {
             let mut resolved = Vec::with_capacity(message.mentions.len());
             for item in &message.mentions {
                 if let Some(mention) = item.restored.clone() {
@@ -4589,7 +5078,7 @@ impl AgentPanel {
             match handle.send_agent_message(request).await {
                 Ok(run) => {
                     let mut pending_run = Some(run);
-                    if let Err(error) = this.update(cx, |panel, _cx| {
+                    if let Err(error) = this.update(cx, |panel, cx| {
                         let Some(run) = pending_run.take() else {
                             return;
                         };
@@ -4602,6 +5091,7 @@ impl AgentPanel {
                             return;
                         }
                         panel.run = Some(run);
+                        panel.finish_pending_send(cx);
                     }) {
                         if let Some(run) = pending_run.take() {
                             run.cancel();
@@ -4619,6 +5109,7 @@ impl AgentPanel {
                         }
                         panel.last_message = None;
                         panel.session_running = true;
+                        panel.finish_pending_send(cx);
                         panel.composer.update(cx, |composer, cx| {
                             composer.set_running(true, cx);
                         });
@@ -4642,8 +5133,24 @@ impl AgentPanel {
                     );
                 }
             }
-        })
-        .detach();
+        });
+        self.pending_send_task = Some(send_task);
+        if show_processing {
+            let send_serial = submit_serial;
+            self.send_delay_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PLUGIN_PROCESSING_DELAY).await;
+                if let Err(error) = this.update(cx, |panel, cx| {
+                    if panel.pending_send_serial == Some(send_serial) {
+                        panel.composer.update(cx, |composer, cx| {
+                            composer.set_plugin_processing(true, cx);
+                        });
+                        cx.notify();
+                    }
+                }) {
+                    logging::warn!(reason = ?error, "agent panel released before plugin processing state");
+                }
+            }));
+        }
     }
 
     fn set_session_context_limit(&mut self, limit: app::ContextLimit, cx: &mut Context<Self>) {
@@ -7648,6 +8155,89 @@ impl AgentPanel {
         )
     }
 
+    fn render_plugin_notices(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let session = &self.plugin_session;
+        if session.participants.is_empty()
+            && session.replace_all.is_none()
+            && session.dropped.is_empty()
+        {
+            return None;
+        }
+        let theme = cx.global::<AppTheme>();
+        let size = theme.style.default_size;
+        let mut column = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .px(theme.style.space.panel_padding)
+            .pt(theme.style.space.panel_padding);
+        if !session.participants.is_empty() {
+            let names = session.participants.iter().map(|participant| {
+                Tag::new()
+                    .outline()
+                    .with_size(Size::Small)
+                    .child(SharedString::from(participant.plugin_name.clone()))
+                    .into_any_element()
+            });
+            column = column.child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        Icon::new(concept(Concept::Plugins))
+                            .with_size(Size::Small)
+                            .text_color(theme.colors.text.secondary),
+                    )
+                    .child(
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .child(SharedString::from(
+                                t!("agent.plugin.participants").into_owned(),
+                            )),
+                    )
+                    .children(names),
+            );
+        }
+        if let Some(provider) = session.replace_all.clone() {
+            let provider_for_action = provider.clone();
+            let action = action_button("agent-plugin-replace-all-off", true, cx)
+                .small()
+                .label(t!("agent.plugin.turn_off").into_owned())
+                .on_click(cx.listener(move |panel, _, _, cx| {
+                    panel.set_replace_all_contribution(provider_for_action.clone(), false, cx);
+                }));
+            column = column.child(
+                InlineAlert::new(
+                    "agent-plugin-replace-all-banner",
+                    t!(
+                        "agent.plugin.replace_all_banner",
+                        plugin = provider.plugin_name.as_str()
+                    )
+                    .into_owned(),
+                )
+                .tone(StatusTone::Info)
+                .action(action),
+            );
+        }
+        for (index, dropped) in session.dropped.iter().enumerate() {
+            column = column.child(
+                InlineAlert::new(
+                    ElementId::Name(format!("agent-plugin-drop-{index}").into()),
+                    t!(
+                        "agent.plugin.prompt_dropped",
+                        plugin = dropped.plugin_name.as_str()
+                    )
+                    .into_owned(),
+                )
+                .tone(StatusTone::Warning),
+            );
+        }
+        Some(column.into_any_element())
+    }
+
     fn render_error(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let chat_error = self.error.as_ref()?;
         let localized = localize_error(&chat_error.error);
@@ -7694,6 +8284,56 @@ impl AgentPanel {
     }
 }
 
+fn active_plugin_session(
+    handle: &AppHandle,
+    session: &app::PluginSessionView,
+) -> app::PluginSessionView {
+    let mut session = session.clone();
+    if session
+        .replace_all
+        .as_ref()
+        .is_some_and(|participant| !plugin_replace_all_active(handle, participant))
+    {
+        session.replace_all = None;
+    }
+    session
+}
+
+fn plugin_replace_all_active(
+    handle: &AppHandle,
+    participant: &app::PluginSessionParticipant,
+) -> bool {
+    let Ok(plugin) = app::PluginId::parse(&participant.plugin_id) else {
+        return false;
+    };
+    handle
+        .plugin_assistant_view(&plugin)
+        .is_ok_and(|view| {
+            view.hook_status().is_active()
+                && view.contributions().iter().any(|contribution| {
+                    contribution.kind() == app::AssistantContribution::ReplaceAll
+                        && contribution.enabled()
+                })
+        })
+}
+
+fn has_active_before_turn_plugin(handle: &AppHandle) -> bool {
+    let Ok(inventory) = handle.plugin_inventory() else {
+        return false;
+    };
+    inventory.plugins().iter().any(|plugin| {
+        handle
+            .plugin_assistant_view(plugin.plugin())
+            .is_ok_and(|view| {
+                view.hook_status().is_active()
+                    && view.contributions().iter().any(|contribution| {
+                        contribution.kind() == app::AssistantContribution::BeforeTurn
+                            && contribution.enabled()
+                    })
+            })
+    })
+}
+
 fn restore_draft(
     window_handle: AnyWindowHandle,
     composer: &Entity<Composer>,
@@ -7738,6 +8378,7 @@ fn release_failed_prompt(
         {
             return None;
         }
+        panel.finish_pending_send(cx);
         if !keeps_running {
             panel.last_message = None;
             panel.session_running = false;
@@ -7786,6 +8427,7 @@ fn release_failed_rewind(
         {
             return None;
         }
+        panel.finish_pending_send(cx);
         panel.last_message = None;
         panel.session_running = false;
         panel.rewind = Some(rewind.clone());
@@ -8048,6 +8690,7 @@ fn fork_point_for(row: &TranscriptRow) -> Option<app::ForkPoint> {
         TranscriptRow::AssistantChunk { sealed: true, .. } => Some(app::ForkPoint::Through),
         TranscriptRow::AssistantChunk { sealed: false, .. }
         | TranscriptRow::Welcome
+        | TranscriptRow::PluginContext { .. }
         | TranscriptRow::AssistantReferences { .. }
         | TranscriptRow::ThinkingCard { .. }
         | TranscriptRow::ThinkingDetailChunk { .. }
@@ -8122,6 +8765,7 @@ fn row_element_id(row: &TranscriptRow) -> ElementId {
     match row {
         TranscriptRow::Welcome => ElementId::Name(SharedString::from("agent-welcome")),
         TranscriptRow::UserMessage { entry_id, .. } => ElementId::Name(entry_id.clone()),
+        TranscriptRow::PluginContext { entry_id, .. } => ElementId::Name(entry_id.clone()),
         TranscriptRow::AssistantChunk {
             entry_id, chunk_ix, ..
         } => ElementId::named_usize(entry_id.clone(), *chunk_ix),
@@ -8567,6 +9211,11 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                             }
                         },
                     );
+                    let rewrite = (!view.rewritten_by.is_empty()).then(|| cards::RewriteDisclosure {
+                        expanded: transcript.read(cx).rewrite_expanded(entry_id.as_ref()),
+                        transcript: transcript.downgrade(),
+                        entry_id: entry_id.clone(),
+                    });
                     cards::render_user_message_with_snapshot(
                         view,
                         thumbnails,
@@ -8575,6 +9224,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                         window.scale_factor(),
                         snapshot,
                         Some(selection),
+                        rewrite,
                         cx,
                     )
                 })
@@ -8606,6 +9256,18 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                     );
             }
             column.into_any_element()
+        }
+        TranscriptRow::PluginContext { entry_id, view } => {
+            let expanded = transcript.read(cx).plugin_context_expanded(&view.id);
+            let weak = transcript.downgrade();
+            cards::render_plugin_context(
+                entry_id,
+                view,
+                expanded,
+                &weak,
+                Some(selection),
+                cx,
+            )
         }
         TranscriptRow::AssistantChunk {
             entry_id,
@@ -9165,6 +9827,7 @@ impl Render for TranscriptViewportView {
                         }
                         TranscriptRow::AssistantChunk { sealed: false, .. }
                         | TranscriptRow::Welcome
+                        | TranscriptRow::PluginContext { .. }
                         | TranscriptRow::AssistantReferences { .. }
                         | TranscriptRow::ThinkingCard { .. }
                         | TranscriptRow::ThinkingDetailChunk { .. }
@@ -9326,6 +9989,7 @@ impl Render for AgentPanel {
         let activity = self.render_activity(cx);
         let rewind = self.render_rewind_banner(cx);
         let queue = self.render_queue(cx);
+        let plugin_notices = self.render_plugin_notices(cx);
 
         v_flex()
             .size_full()
@@ -9346,6 +10010,7 @@ impl Render for AgentPanel {
                 });
             })
             .child(self.render_header(cx))
+            .children(plugin_notices)
             .child(self.viewport.clone())
             .children(self.render_interactions(window, cx))
             .children(activity)
@@ -12702,6 +13367,68 @@ mod tests {
         window.update(|window, cx| {
             window.render_frame(cx);
             assert_eq!(window.find(chip_id).label(), Some("Generation 雨夜海报"));
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn plugin_rejected_send_restores_the_draft_and_shows_plugin_reason(
+        cx: &mut TestAppContext,
+    ) {
+        let _english = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        wait_for_current_session(&runtime, window, &panel);
+        let message = super::LastMessage {
+            text: "keep this draft".to_owned(),
+            mentions: Vec::new(),
+            selection: Some(test_selection()),
+        };
+        let error = AppError::from(app::AgentError::PluginRejected {
+            plugin_id: "example.assistant".to_owned(),
+            plugin_name: "Prompt Kit".to_owned(),
+            reason: "contains a blocked phrase".to_owned(),
+        });
+        window.update(|window, cx| {
+            let weak = panel.downgrade();
+            let generation = panel.read(cx).generation;
+            let project_generation = panel.read(cx).project_generation;
+            panel.update(cx, |panel, cx| {
+                panel.session_running = true;
+                panel.last_message = Some(message.clone());
+                panel.composer.update(cx, |composer, cx| {
+                    composer.set_running(true, cx);
+                });
+            });
+            cx.spawn(async move |cx| {
+                super::release_failed_prompt(
+                    weak,
+                    &message,
+                    Some(error),
+                    generation,
+                    project_generation,
+                    None,
+                    false,
+                    cx,
+                );
+            })
+            .detach();
+            window.draw(cx).clear(cx);
+        });
+        window.run_until_parked();
+        window.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert_eq!(panel.composer.read(cx).text(cx), "keep this draft");
+            assert!(!panel.session_running);
+            let chat_error = panel.error.as_ref().expect("plugin rejection error");
+            assert_eq!(
+                crate::i18n::localize_error(&chat_error.error).message,
+                "Prompt Kit declined to send: contains a blocked phrase"
+            );
         });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }

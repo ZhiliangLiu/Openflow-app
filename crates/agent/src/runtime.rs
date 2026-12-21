@@ -6087,6 +6087,7 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
         readonly: document.readonly(),
         terminal: terminal.clone(),
         prompt_decisions: document.prompt_decisions(),
+        plugin_session: document.plugin_session_view(),
     }
 }
 
@@ -6186,6 +6187,8 @@ fn partial_message(streaming: &StreamingMessage) -> SessionMessage {
         report: None,
         peer_message: None,
         plugin_context: None,
+        rewritten_by: Vec::new(),
+        original: None,
     }
 }
 
@@ -6275,6 +6278,8 @@ fn project_messages(document: &SessionDocument) -> Vec<SessionMessage> {
                         text: record.text,
                         consumed_by: record.consumed_by,
                     }),
+                    rewritten_by: Vec::new(),
+                    original: None,
                 });
             }
             continue;
@@ -6308,6 +6313,8 @@ fn project_messages(document: &SessionDocument) -> Vec<SessionMessage> {
                     report: None,
                     peer_message: Some(peer),
                     plugin_context: None,
+                    rewritten_by: Vec::new(),
+                    original: None,
                 });
                 continue;
             }
@@ -6335,6 +6342,8 @@ fn project_messages(document: &SessionDocument) -> Vec<SessionMessage> {
                     report: Some(report),
                     peer_message: None,
                     plugin_context: None,
+                    rewritten_by: Vec::new(),
+                    original: None,
                 });
             }
             continue;
@@ -6351,6 +6360,23 @@ fn project_messages(document: &SessionDocument) -> Vec<SessionMessage> {
             let content = metadata
                 .and_then(|metadata| metadata.content.clone())
                 .unwrap_or_else(|| entry.text_content());
+            let rewritten_by = metadata
+                .map(|metadata| {
+                    metadata
+                        .plugin_rewrites
+                        .iter()
+                        .map(|rewrite| RewriteInfo {
+                            plugin_name: rewrite.plugin.name.clone(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let original = metadata.and_then(|metadata| {
+                metadata
+                    .plugin_rewrites
+                    .first()
+                    .map(|rewrite| rewrite.original.clone())
+            });
             messages.push(SessionMessage {
                 id: entry.id.clone(),
                 entry_id: entry.id.clone(),
@@ -6372,6 +6398,8 @@ fn project_messages(document: &SessionDocument) -> Vec<SessionMessage> {
                 report: None,
                 peer_message: None,
                 plugin_context: None,
+                rewritten_by,
+                original,
             });
             continue;
         }
@@ -6535,6 +6563,8 @@ fn project_messages(document: &SessionDocument) -> Vec<SessionMessage> {
             report: None,
             peer_message: None,
             plugin_context: None,
+            rewritten_by: Vec::new(),
+            original: None,
         });
     }
     messages.retain(|message| {
@@ -9077,5 +9107,61 @@ mod tool_execution_tests {
         assert!(above.contains("yield_time_ms"), "{above}");
         assert!(validate_arguments(&schema, &serde_json::json!({"yield_time_ms": 0})).is_ok());
         assert!(validate_arguments(&schema, &serde_json::json!({"yield_time_ms": 600000})).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod plugin_view_tests {
+    use super::*;
+
+    #[test]
+    fn reloaded_user_messages_keep_plugin_rewrite_details() {
+        let timestamp = "2026-01-01T00:00:00.000Z";
+        let mut document = SessionDocument::new(
+            "session-id".to_owned(),
+            timestamp.to_owned(),
+            "workspace".to_owned(),
+        );
+        let entry_id = document
+            .append_message(
+                "user",
+                Value::String("rewritten request".to_owned()),
+                timestamp,
+            )
+            .expect("user message");
+        document
+            .append_custom(
+                "openflowUserMessage",
+                serde_json::json!({
+                    "messageId": entry_id,
+                    "content": "rewritten request",
+                    "attachments": [],
+                    "mentions": [],
+                    "pluginRewrites": [{
+                        "plugin": {
+                            "id": "example.assistant",
+                            "name": "Prompt Kit",
+                            "version": "1.4.0",
+                            "package_digest": "digest"
+                        },
+                        "original": "original request"
+                    }]
+                }),
+                timestamp,
+            )
+            .expect("metadata");
+        let messages = project_messages(&document);
+        let user = messages
+            .iter()
+            .find(|message| message.role == SessionMessageRole::User)
+            .expect("user message");
+        assert_eq!(user.content, "rewritten request");
+        assert_eq!(
+            user.rewritten_by,
+            vec![RewriteInfo {
+                plugin_name: "Prompt Kit".to_owned()
+            }]
+        );
+        assert_eq!(user.original.as_deref(), Some("original request"));
     }
 }

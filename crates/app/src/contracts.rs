@@ -16,8 +16,8 @@ pub use agent::{
     CommandApproval, ContextLimit, EventStream, ForkPoint, ForkedSession, PatchApproval,
     PluginToolApproval, PromptDecision, PromptDecisionView, QuestionAnswer, QuestionRequest,
     ResourceSource, RunOptions, RunOutcome,
-    SessionDelivery, SessionFile, SessionHandle, SessionSnapshot, ToolScope, UserMessage,
-    UserMessageDraft,
+    SessionDelivery, SessionFile, SessionHandle, SessionSnapshot, ToolAccess, ToolScope,
+    UserMessage, UserMessageDraft,
 };
 pub use agent::{
     AgentMention, AgentQueue, AgentStats, Automation, AutomationCommand, AutomationInput,
@@ -25,10 +25,10 @@ pub use agent::{
     ChecklistItem, ChecklistStatus, CommandStream, ContextUsage, DeliveryMode, GoalCommand,
     GoalState, GoalStatus, MIN_SESSION_CONTEXT_LIMIT, MentionSource, MessagePart, ModelSelection,
     PatchDiffLine, PatchDiffLineKind, PatchFileChange, PatchFileView, PatchPhase, PeerMessageView,
-    PlanState, PluginContextView, QuestionField, QuestionOption, QueueCommand, QueueOutcome,
-    QueuedMessage, ReportView, RewriteInfo, SessionMessage, SessionMessageRole, SessionRevision,
-    SessionSummary, SkillEntry, SubAgentStatus, SubAgentView, ToolCallView, ToolStatus,
-    UserMessageView,
+    PlanState, PluginContextView, PluginPromptDropView, PluginSessionParticipant,
+    PluginSessionView, QuestionField, QuestionOption, QueueCommand, QueueOutcome, QueuedMessage,
+    ReportView, RewriteInfo, SessionMessage, SessionMessageRole, SessionRevision, SessionSummary,
+    SkillEntry, SubAgentStatus, SubAgentView, ToolCallView, ToolStatus, UserMessageView,
 };
 pub use canvas::{
     ArrangeScope, Arrangement, ArrangementInput, CanvasChange, CanvasDocument, CanvasNode,

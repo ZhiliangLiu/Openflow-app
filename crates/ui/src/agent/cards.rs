@@ -45,6 +45,13 @@ const MESSAGE_IMAGE_FALLBACK_ASPECT: f32 = 4. / 3.;
 type MentionSelectHandler = Rc<dyn Fn(app::AgentMention, &mut Window, &mut App)>;
 pub(crate) type SkillOpenHandler = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 
+#[derive(Clone)]
+pub(crate) struct RewriteDisclosure {
+    pub(crate) expanded: bool,
+    pub(crate) transcript: WeakEntity<TranscriptModel>,
+    pub(crate) entry_id: SharedString,
+}
+
 pub fn visible_tail<T>(lines: &[T], limit: usize) -> &[T] {
     let start = lines.len().saturating_sub(limit);
     &lines[start..]
@@ -304,12 +311,22 @@ pub fn render_user_message(
     scale: f32,
     cx: &App,
 ) -> AnyElement {
-    render_user_message_with_snapshot(view, thumbnails, app, on_mention, scale, None, None, cx)
+    render_user_message_with_snapshot(
+        view,
+        thumbnails,
+        app,
+        on_mention,
+        scale,
+        None,
+        None,
+        None,
+        cx,
+    )
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "The user bubble keeps its view, media cache, host, mention handler, scale, snapshot and selection explicit."
+    reason = "The user bubble keeps its view, media cache, host, mention handler, scale, snapshot, selection and rewrite disclosure explicit."
 )]
 pub fn render_user_message_with_snapshot(
     view: &app::UserMessageView,
@@ -319,6 +336,7 @@ pub fn render_user_message_with_snapshot(
     scale: f32,
     snapshot: Option<&project_model::SemanticSnapshot>,
     selection: Option<&ChatTextSelectionHandle>,
+    rewrite: Option<RewriteDisclosure>,
     cx: &App,
 ) -> AnyElement {
     let content = readable_references_text(&view.content, snapshot);
@@ -352,14 +370,244 @@ pub fn render_user_message_with_snapshot(
             })
             .into_any_element()
     });
+    let rewrite = rewrite
+        .filter(|_| !view.rewritten_by.is_empty())
+        .map(|rewrite| render_rewrite_disclosure(view, rewrite, selection, cx));
     v_flex()
         .w_full()
         .min_w_0()
         .items_end()
         .gap(theme.style.space.control_gap)
         .when_some(bubble, |column, bubble| column.child(bubble))
+        .when_some(rewrite, |column, rewrite| column.child(rewrite))
         .when_some(attachments, |column, attachments| column.child(attachments))
         .into_any_element()
+}
+
+fn rewrite_label(rewrites: &[app::RewriteInfo]) -> String {
+    let names = rewrites
+        .iter()
+        .map(|rewrite| rewrite.plugin_name.as_str())
+        .collect::<Vec<_>>()
+        .join(if rust_i18n::locale().starts_with("zh") {
+            "、"
+        } else {
+            ", "
+        });
+    t!("agent.plugin.rewritten_by", plugin = names).into_owned()
+}
+
+fn render_rewrite_disclosure(
+    view: &app::UserMessageView,
+    rewrite: RewriteDisclosure,
+    selection: Option<&ChatTextSelectionHandle>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    let label = SharedString::from(rewrite_label(&view.rewritten_by));
+    let summary = h_flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(theme.style.space.field_detail_gap)
+        .child(
+            Icon::new(concept(Concept::Edit))
+                .with_size(Size::Small)
+                .text_color(theme.colors.text.muted),
+        )
+        .child(
+            typography(div().min_w_0().truncate(), TypographyRole::Caption, size, cx)
+                .text_color(theme.colors.text.secondary)
+                .child(label),
+        )
+        .into_any_element();
+    let original = view.original.clone().filter(|text| !text.is_empty());
+    let body = original.map(|original| {
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.field_detail_gap)
+            .child(
+                typography(div(), TypographyRole::Caption, size, cx)
+                    .text_color(theme.colors.text.muted)
+                    .child(t!("agent.plugin.original").into_owned()),
+            )
+            .child(
+                Surface::new()
+                    .variant(SurfaceVariant::Inset)
+                    .padding(theme.style.space.control_gap)
+                    .w_full()
+                    .min_w_0()
+                    .child(
+                        styled_plain_text(
+                            ElementId::Name(format!("agent-rewrite-original-{}", view.id).into()),
+                            SharedString::from(original),
+                            TypographyRole::Body,
+                            theme.colors.text.secondary,
+                            selection,
+                            cx,
+                        )
+                        .fit_content(),
+                    ),
+            )
+    });
+    let container = v_flex()
+        .w_full()
+        .max_w(relative(TRANSCRIPT_USER_BUBBLE_WIDTH_RATIO))
+        .min_w_0();
+    match body {
+        Some(body) => {
+            let toggle_transcript = rewrite.transcript;
+            let toggle_entry = rewrite.entry_id;
+            container
+                .child(
+                    Disclosure::new(ElementId::Name(format!("agent-rewrite-{}", view.id).into()))
+                        .with_size(Size::Small)
+                        .expanded(rewrite.expanded)
+                        .on_change(move |_, _, cx| {
+                            if let Err(error) = toggle_transcript.update(cx, |model, cx| {
+                                model.toggle_rewrite(toggle_entry.as_ref(), cx);
+                            }) {
+                                logging::warn!(
+                                    reason = ?error,
+                                    "transcript released before rewrite toggle"
+                                );
+                            }
+                        })
+                        .summary(summary)
+                        .child(body),
+                )
+                .into_any_element()
+        }
+        None => container.child(summary).into_any_element(),
+    }
+}
+
+pub(crate) fn plugin_context_is_long(text: &str) -> bool {
+    text.chars().count() > 280 || text.lines().count() > 4
+}
+
+pub(crate) fn render_plugin_context(
+    entry_id: &SharedString,
+    view: &app::PluginContextView,
+    expanded: bool,
+    transcript: &WeakEntity<TranscriptModel>,
+    selection: Option<&ChatTextSelectionHandle>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    let header = h_flex()
+        .flex_1()
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .gap(theme.style.space.control_gap)
+        .child(
+            Icon::new(concept(Concept::Plugins))
+                .with_size(Size::Small)
+                .text_color(theme.colors.text.secondary),
+        )
+        .child(
+            typography(
+                div().flex_1().min_w_0().truncate(),
+                TypographyRole::Caption,
+                size,
+                cx,
+            )
+            .text_color(theme.colors.text.secondary)
+            .child(SharedString::from(
+                t!(
+                    "agent.plugin.context.source",
+                    plugin = view.plugin_name.as_str()
+                )
+                .into_owned(),
+            )),
+        )
+        .when(!view.consumed(), |row| {
+            row.child(
+                StatusBadge::new(
+                    StatusTone::Warning,
+                    t!("agent.plugin.context.pending").into_owned(),
+                )
+                .variant(StatusBadgeVariant::Soft),
+            )
+        });
+    let text = div().min_w_0().child(
+        styled_plain_text(
+            ElementId::Name(format!("agent-plugin-context-text-{}", view.id).into()),
+            SharedString::from(view.text.clone()),
+            TypographyRole::Body,
+            theme.colors.text.primary,
+            selection,
+            cx,
+        )
+        .fit_content(),
+    );
+    if plugin_context_is_long(&view.text) {
+        let toggle_transcript = transcript.clone();
+        let toggle_id = view.id.clone();
+        surface_inset(cx)
+            .child(
+                Disclosure::new(ElementId::Name(
+                    format!("agent-plugin-context-{}", entry_id).into(),
+                ))
+                .with_size(Size::Small)
+                .expanded(expanded)
+                .on_change(move |_, _, cx| {
+                    if let Err(error) = toggle_transcript.update(cx, |model, cx| {
+                        model.toggle_plugin_context(&toggle_id, cx);
+                    }) {
+                        logging::warn!(
+                            reason = ?error,
+                            "transcript released before plugin context toggle"
+                        );
+                    }
+                })
+                .summary(header)
+                .child(text),
+            )
+            .into_any_element()
+    } else {
+        surface_inset(cx)
+            .child(header)
+            .child(text)
+            .into_any_element()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PluginToolApprovalSummary {
+    pub(crate) plugin_name: String,
+    pub(crate) plugin_id: String,
+    pub(crate) tool: String,
+    pub(crate) access: String,
+    pub(crate) arguments_preview: String,
+}
+
+pub(crate) fn plugin_tool_access_label(access: app::ToolAccess) -> String {
+    match access {
+        app::ToolAccess::ReadOnly => t!("agent.approval.plugin_tool.read").into_owned(),
+        app::ToolAccess::Mutating => t!("agent.approval.plugin_tool.write").into_owned(),
+    }
+}
+
+pub(crate) fn plugin_tool_approval_summary(
+    approval: &app::PluginToolApproval,
+) -> PluginToolApprovalSummary {
+    let arguments_preview = if approval.arguments_preview.trim().is_empty() {
+        "{}".to_owned()
+    } else {
+        approval.arguments_preview.clone()
+    };
+    PluginToolApprovalSummary {
+        plugin_name: approval.plugin_name.clone(),
+        plugin_id: approval.plugin_id.clone(),
+        tool: approval.tool.clone(),
+        access: plugin_tool_access_label(approval.access),
+        arguments_preview,
+    }
 }
 
 fn tool_tone(status: app::ToolStatus) -> (StatusTone, SharedString) {
@@ -1372,6 +1620,78 @@ pub fn render_approval_with_max_height(
                 Some(detail),
             )
         }
+        app::ApprovalRequest::AgentPluginTool { approval } => {
+            let summary = plugin_tool_approval_summary(approval);
+            let access_tone = match approval.access {
+                app::ToolAccess::ReadOnly => StatusTone::Info,
+                app::ToolAccess::Mutating => StatusTone::Warning,
+            };
+            let detail = v_flex()
+                .gap_2()
+                .w_full()
+                .min_w_0()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Icon::new(concept(Concept::Plugins))
+                                .with_size(Size::Small)
+                                .text_color(theme.colors.text.secondary),
+                        )
+                        .child(
+                            typography(
+                                div().flex_1().min_w_0().truncate(),
+                                TypographyRole::Control,
+                                size,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.primary)
+                            .child(SharedString::from(summary.plugin_name.clone())),
+                        )
+                        .child(
+                            StatusBadge::new(
+                                access_tone,
+                                SharedString::from(summary.access.clone()),
+                            )
+                            .variant(StatusBadgeVariant::Soft),
+                        ),
+                )
+                .child(
+                    typography(div().min_w_0(), TypographyRole::Body, size, cx)
+                        .text_color(theme.colors.text.secondary)
+                        .child(SharedString::from(
+                            t!(
+                                "agent.approval.plugin_tool.tool",
+                                tool = summary.tool.as_str()
+                            )
+                            .into_owned(),
+                        )),
+                )
+                .child(
+                    typography(div().min_w_0(), TypographyRole::Caption, size, cx)
+                        .text_color(muted)
+                        .child(SharedString::from(
+                            t!(
+                                "agent.approval.plugin_tool.source",
+                                plugin_id = summary.plugin_id.as_str()
+                            )
+                            .into_owned(),
+                        )),
+                )
+                .child(command_code_block(
+                    format!("agent-approval-plugin-arguments-{approval_id}"),
+                    &summary.arguments_preview,
+                ))
+                .into_any_element();
+            (
+                Concept::Plugins,
+                t!("agent.approval.plugin_tool").into_owned(),
+                Some(detail),
+            )
+        }
         _ => (
             Concept::Logs,
             t!("agent.approval.generic").into_owned(),
@@ -2153,8 +2473,8 @@ mod tests {
         APPROVAL_PATH_MAX_CHARS, COMMAND_OUTPUT_MAX_LINES, MESSAGE_IMAGE_MAX_HEIGHT,
         MESSAGE_IMAGE_MAX_WIDTH, allow_all_sandboxed_available, approval_diff_lines,
         attachment_asset_type, fenced_markdown, fitted_frame, patch_content_line_count,
-        shortened_path, skill_summary, truncated_patch_path, user_message_copy_payload,
-        visible_tail,
+        plugin_context_is_long, plugin_tool_approval_summary, shortened_path, skill_summary,
+        truncated_patch_path, user_message_copy_payload, visible_tail,
     };
     use crate::agent::tool_details::{SkillRead, ToolPresentation};
 
@@ -2446,5 +2766,47 @@ mod tests {
         assert_eq!(patch_content_line_count(&file), 3);
         assert_eq!(approval_diff_lines(&file, Some(2)).len(), 3);
         assert_eq!(approval_diff_lines(&file, None).len(), 5);
+    }
+
+    #[test]
+    fn plugin_tool_approval_summary_carries_plugin_tool_access_arguments_and_source() {
+        let _english = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let approval = app::PluginToolApproval::new(
+            "call-1",
+            "example.assistant",
+            "Prompt Kit",
+            "update_notes",
+            "{\n  \"scene\": \"inn\"\n}",
+            app::ToolAccess::Mutating,
+        );
+        let summary = plugin_tool_approval_summary(&approval);
+        assert_eq!(summary.plugin_name, "Prompt Kit");
+        assert_eq!(summary.plugin_id, "example.assistant");
+        assert_eq!(summary.tool, "update_notes");
+        assert_eq!(summary.access, "Write");
+        assert!(summary.arguments_preview.contains("\"scene\""));
+        let read = app::PluginToolApproval::new(
+            "call-2",
+            "example.assistant",
+            "Prompt Kit",
+            "lookup",
+            "   ",
+            app::ToolAccess::ReadOnly,
+        );
+        let read_summary = plugin_tool_approval_summary(&read);
+        assert_eq!(read_summary.access, "Read");
+        assert_eq!(read_summary.arguments_preview, "{}");
+        drop(_english);
+        let _chinese = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        let chinese = plugin_tool_approval_summary(&approval);
+        assert_eq!(chinese.access, "写入");
+    }
+
+    #[test]
+    fn plugin_context_is_long_for_long_text_or_many_lines() {
+        assert!(!plugin_context_is_long("short context"));
+        assert!(!plugin_context_is_long("line one\nline two\nline three\nline four"));
+        assert!(plugin_context_is_long(&"长".repeat(281)));
+        assert!(plugin_context_is_long("one\ntwo\nthree\nfour\nfive"));
     }
 }

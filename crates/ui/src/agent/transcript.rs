@@ -50,6 +50,10 @@ pub enum TranscriptRow {
         steered: bool,
         from_automation: bool,
     },
+    PluginContext {
+        entry_id: SharedString,
+        view: app::PluginContextView,
+    },
     AssistantChunk {
         entry_id: SharedString,
         chunk_ix: usize,
@@ -161,6 +165,16 @@ impl TranscriptRow {
                 )
                 .height_px
             }
+            Self::PluginContext { view, .. } => {
+                BlockMetrics::estimate_markdown(
+                    &view.text,
+                    DEFAULT_ESTIMATE_WIDTH_PX,
+                    DEFAULT_LINE_HEIGHT_PX,
+                    DEFAULT_ROW_PADDING_PX + 24.0,
+                    false,
+                )
+                .height_px
+            }
             Self::AssistantChunk { display, .. } => {
                 BlockMetrics::estimate_markdown(
                     display,
@@ -215,6 +229,7 @@ enum PreparedContent {
         view: UserMessageView,
         from_automation: bool,
     },
+    PluginContext(app::PluginContextView),
     Text(String),
     Thinking {
         content: String,
@@ -523,14 +538,22 @@ fn prepare_rows(messages: Vec<SessionMessage>) -> Vec<PreparedRow> {
                             mentions: message.mentions.clone(),
                             delivery: message.delivery,
                             automation: message.automation.clone(),
-                            rewritten_by: Vec::new(),
-                            original: None,
+                            rewritten_by: message.rewritten_by.clone(),
+                            original: message.original.clone(),
                         },
                         from_automation: message.automation.is_some(),
                     },
                 });
             }
-            SessionMessageRole::PluginContext => {}
+            SessionMessageRole::PluginContext => {
+                if let Some(view) = message.plugin_context.clone() {
+                    prepared.push(PreparedRow {
+                        entry_id,
+                        chunk_ix: 0,
+                        content: PreparedContent::PluginContext(view),
+                    });
+                }
+            }
             SessionMessageRole::Assistant => {
                 let message_id = message.id.clone();
                 let references = reference_addresses(&message.content);
@@ -601,6 +624,10 @@ fn build_prepared_row(row: PreparedRow, skills: &[app::SkillEntry]) -> Transcrip
             steered: false,
             from_automation,
         },
+        PreparedContent::PluginContext(view) => TranscriptRow::PluginContext {
+            entry_id: row.entry_id,
+            view,
+        },
         PreparedContent::Text(text) => {
             let display = Arc::<str>::from(text.as_str());
             TranscriptRow::AssistantChunk {
@@ -663,6 +690,8 @@ pub struct TranscriptModel {
     index: TranscriptIndex,
     image_generation: u64,
     expanded_tools: HashSet<SharedString>,
+    expanded_rewrites: HashSet<SharedString>,
+    expanded_plugin_contexts: HashSet<SharedString>,
     scroller: Entity<MessageScrollerState>,
     session_name: Option<SharedString>,
     unread: usize,
@@ -720,6 +749,8 @@ impl TranscriptModel {
             index: TranscriptIndex::default(),
             image_generation: 0,
             expanded_tools: HashSet::new(),
+            expanded_rewrites: HashSet::new(),
+            expanded_plugin_contexts: HashSet::new(),
             scroller,
             session_name: None,
             unread: 0,
@@ -806,6 +837,7 @@ impl TranscriptModel {
                     *count = count.saturating_add(1);
                 }
                 TranscriptRow::Welcome
+                | TranscriptRow::PluginContext { .. }
                 | TranscriptRow::AssistantReferences { .. }
                 | TranscriptRow::BrowserTurn { .. }
                 | TranscriptRow::CommandCall { .. }
@@ -862,6 +894,7 @@ impl TranscriptModel {
                 TranscriptRow::AssistantChunk { sealed: false, .. }
                 | TranscriptRow::Welcome
                 | TranscriptRow::UserMessage { .. }
+                | TranscriptRow::PluginContext { .. }
                 | TranscriptRow::AssistantReferences { .. }
                 | TranscriptRow::ThinkingCard { .. }
                 | TranscriptRow::ToolCall { .. }
@@ -1117,6 +1150,86 @@ impl TranscriptModel {
         self.expanded_tools.contains(tool_id)
     }
 
+    pub fn rewrite_expanded(&self, entry_id: &str) -> bool {
+        self.expanded_rewrites.contains(entry_id)
+    }
+
+    pub fn toggle_rewrite(&mut self, entry_id: &str, cx: &mut Context<Self>) {
+        let entry_id = SharedString::from(entry_id);
+        if !self.expanded_rewrites.remove(&entry_id) {
+            self.expanded_rewrites.insert(entry_id.clone());
+        }
+        if let Some(index) = self.rows.iter().position(|row| {
+            matches!(row, TranscriptRow::UserMessage { entry_id: current, .. } if *current == entry_id)
+        }) {
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.remeasure_items(index..index + 1, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn plugin_context_expanded(&self, id: &str) -> bool {
+        self.expanded_plugin_contexts.contains(id)
+    }
+
+    pub fn toggle_plugin_context(&mut self, id: &str, cx: &mut Context<Self>) {
+        let id = SharedString::from(id);
+        if !self.expanded_plugin_contexts.remove(&id) {
+            self.expanded_plugin_contexts.insert(id.clone());
+        }
+        if let Some(index) = self.rows.iter().position(|row| {
+            matches!(row, TranscriptRow::PluginContext { view, .. } if view.id.as_str() == id.as_ref())
+        }) {
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.remeasure_items(index..index + 1, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn sync_plugin_contexts(&mut self, snapshot: &SessionSnapshot, cx: &mut Context<Self>) {
+        let mut changed = false;
+        let mut appended = false;
+        for message in &snapshot.messages {
+            if message.role != SessionMessageRole::PluginContext {
+                continue;
+            }
+            let Some(view) = message.plugin_context.as_ref() else {
+                continue;
+            };
+            let existing = self.rows.iter_mut().find_map(|row| match row {
+                TranscriptRow::PluginContext {
+                    view: current, ..
+                } if current.id == view.id => Some(current),
+                _ => None,
+            });
+            if let Some(current) = existing {
+                if *current != *view {
+                    *current = view.clone();
+                    changed = true;
+                }
+                continue;
+            }
+            self.rows.push(TranscriptRow::PluginContext {
+                entry_id: SharedString::from(message.entry_id.clone()),
+                view: view.clone(),
+            });
+            changed = true;
+            appended = true;
+        }
+        if appended {
+            self.rebuild_indices();
+            let count = self.rows.len();
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.reset(count, cx);
+            });
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
     pub fn toggle_prompt_proposal(&mut self, call_id: &str, cx: &mut Context<Self>) {
         let mut changed = None;
         for (index, row) in self.rows.iter_mut().enumerate() {
@@ -1284,6 +1397,8 @@ impl TranscriptModel {
         self.load_generation = self.load_generation.saturating_add(1);
         let generation = self.load_generation;
         self.expanded_tools.clear();
+        self.expanded_rewrites.clear();
+        self.expanded_plugin_contexts.clear();
         self.reply_diagnostics.clear();
         self.reset_streaming_state();
         self.set_session_name(Some(SharedString::from("雨夜推门分镜")), cx);
@@ -1317,6 +1432,108 @@ impl TranscriptModel {
             });
         }
         self.install_prepared(prepared, Vec::new(), Vec::new(), generation, cx);
+    }
+
+    pub(crate) fn snapshot_show_empty(&mut self, cx: &mut Context<Self>) {
+        self.load_generation = self.load_generation.saturating_add(1);
+        let generation = self.load_generation;
+        self.expanded_tools.clear();
+        self.expanded_rewrites.clear();
+        self.expanded_plugin_contexts.clear();
+        self.reply_diagnostics.clear();
+        self.reset_streaming_state();
+        self.set_session_name(None, cx);
+        self.install_prepared(Vec::new(), Vec::new(), Vec::new(), generation, cx);
+    }
+
+    pub(crate) fn snapshot_show_plugin_conversation(&mut self, cx: &mut Context<Self>) {
+        let zh = rust_i18n::locale().starts_with("zh");
+        self.load_generation = self.load_generation.saturating_add(1);
+        let generation = self.load_generation;
+        self.expanded_tools.clear();
+        self.expanded_rewrites.clear();
+        self.expanded_plugin_contexts.clear();
+        self.reply_diagnostics.clear();
+        self.reset_streaming_state();
+        self.set_session_name(
+            Some(SharedString::from(if zh {
+                "雨夜分镜 · 插件协作"
+            } else {
+                "Rainy Night Storyboard · Plugin Collaboration"
+            })),
+            cx,
+        );
+        let original = if zh {
+            "把雨夜客栈门口的分镜改成三格，保持青色布衣。"
+        } else {
+            "Turn the rainy inn entrance into a three-panel storyboard, keeping the cyan linen robe."
+        };
+        let rewritten = if zh {
+            "请把雨夜客栈门口的场景改成三格分镜，突出青色布衣与左眉浅疤，并补上雨声节奏。"
+        } else {
+            "Rewrite the rainy inn entrance as a three-panel storyboard, emphasizing the cyan robe and left brow scar, and add rain pacing."
+        };
+        let context_text = if zh {
+            "上一轮确认：雨夜场景保持青色与暖黄灯笼的对比，镜头从门槛外缓慢推近。"
+        } else {
+            "Confirmed last turn: keep the contrast between cyan and warm lantern light in the rainy scene, and push slowly in from outside the threshold."
+        };
+        let assistant = if zh {
+            "已按 Prompt Kit 的格式整理为三格分镜，并保留青色布衣与左眉浅疤的设定。下一轮会带上这条上下文。"
+        } else {
+            "Formatted the three-panel storyboard with Prompt Kit and kept the cyan robe and left brow scar. This context will be attached next turn."
+        };
+        let view = UserMessageView {
+            id: "snapshot-plugin-user".to_owned(),
+            queue_id: None,
+            content: rewritten.to_owned(),
+            attachments: Vec::new(),
+            mentions: Vec::new(),
+            delivery: None,
+            automation: None,
+            rewritten_by: vec![app::RewriteInfo {
+                plugin_name: "Prompt Kit".to_owned(),
+            }],
+            original: Some(original.to_owned()),
+        };
+        let context = app::PluginContextView {
+            id: "snapshot-plugin-context-1".to_owned(),
+            plugin_id: "example.assistant".to_owned(),
+            plugin_name: "Prompt Kit".to_owned(),
+            plugin_version: "1.4.0".to_owned(),
+            text: context_text.to_owned(),
+            consumed_by: None,
+        };
+        let mut prepared = vec![
+            PreparedRow {
+                entry_id: SharedString::from("snapshot-plugin-user"),
+                chunk_ix: 0,
+                content: PreparedContent::User {
+                    view,
+                    from_automation: false,
+                },
+            },
+            PreparedRow {
+                entry_id: SharedString::from("snapshot-plugin-context-1"),
+                chunk_ix: 0,
+                content: PreparedContent::PluginContext(context),
+            },
+        ];
+        for (chunk_ix, chunk) in split_markdown_source(assistant, MARKDOWN_CHUNK_BYTES)
+            .into_iter()
+            .enumerate()
+        {
+            prepared.push(PreparedRow {
+                entry_id: SharedString::from("snapshot-plugin-assistant"),
+                chunk_ix,
+                content: PreparedContent::Text(chunk),
+            });
+        }
+        self.install_prepared(prepared, Vec::new(), Vec::new(), generation, cx);
+        self.expanded_rewrites
+            .insert(SharedString::from("snapshot-plugin-user"));
+        self.rebuild_indices();
+        cx.notify();
     }
 
     pub(crate) fn snapshot_show_references(
@@ -1357,6 +1574,8 @@ impl TranscriptModel {
         self.load_generation = self.load_generation.saturating_add(1);
         let generation = self.load_generation;
         self.expanded_tools.clear();
+        self.expanded_rewrites.clear();
+        self.expanded_plugin_contexts.clear();
         self.reply_diagnostics.clear();
         self.reset_streaming_state();
         self.set_session_name(
@@ -1532,6 +1751,8 @@ impl TranscriptModel {
         self.load_generation = self.load_generation.saturating_add(1);
         let generation = self.load_generation;
         self.expanded_tools.clear();
+        self.expanded_rewrites.clear();
+        self.expanded_plugin_contexts.clear();
         self.reply_diagnostics.clear();
         self.reset_streaming_state();
         self.set_session_name(
@@ -1597,6 +1818,8 @@ impl TranscriptModel {
         self.load_generation = self.load_generation.saturating_add(1);
         let generation = self.load_generation;
         self.expanded_tools.clear();
+        self.expanded_rewrites.clear();
+        self.expanded_plugin_contexts.clear();
         self.reply_diagnostics.clear();
         self.clear_entrances(cx);
         self.reset_streaming_state();
@@ -2705,6 +2928,8 @@ mod tests {
             report: None,
             peer_message: None,
             plugin_context: None,
+            rewritten_by: Vec::new(),
+            original: None,
         };
         let rows = prepare_rows(vec![message]);
         assert!(rows.iter().any(|row| matches!(
@@ -3591,6 +3816,8 @@ mod tests {
             report: None,
             peer_message: None,
             plugin_context: None,
+            rewritten_by: Vec::new(),
+            original: None,
         };
         let durations = prepare_rows(vec![message])
             .into_iter()
@@ -3795,6 +4022,8 @@ mod tests {
                 report: None,
                 peer_message: None,
                 plugin_context: None,
+                rewritten_by: Vec::new(),
+                original: None,
             });
         }
         let prepared = prepare_rows(messages);
@@ -3927,5 +4156,79 @@ mod tests {
                 assert_eq!(text, "clean retried reply");
             });
         });
+    }
+
+    #[test]
+    fn reloaded_messages_keep_rewrite_details_and_plugin_context() {
+        let message = SessionMessage {
+            id: "user-1".to_owned(),
+            entry_id: "user-1".to_owned(),
+            role: SessionMessageRole::User,
+            content: "rewritten request".to_owned(),
+            parts: Vec::new(),
+            reply_to: None,
+            error: None,
+            streaming: false,
+            attachments: Vec::new(),
+            mentions: Vec::new(),
+            automation: None,
+            queue_id: None,
+            delivery: None,
+            report: None,
+            peer_message: None,
+            plugin_context: None,
+            rewritten_by: vec![app::RewriteInfo {
+                plugin_name: "Prompt Kit".to_owned(),
+            }],
+            original: Some("original request".to_owned()),
+        };
+        let prepared = prepare_rows(vec![message]);
+        let user = prepared
+            .iter()
+            .find_map(|row| match &row.content {
+                PreparedContent::User { view, .. } => Some(view),
+                _ => None,
+            })
+            .expect("user view");
+        assert_eq!(user.rewritten_by.len(), 1);
+        assert_eq!(user.rewritten_by[0].plugin_name, "Prompt Kit");
+        assert_eq!(user.original.as_deref(), Some("original request"));
+
+        let plugin_context = SessionMessage {
+            id: "ctx-1".to_owned(),
+            entry_id: "ctx-1".to_owned(),
+            role: SessionMessageRole::PluginContext,
+            content: "Keep the rain motif.".to_owned(),
+            parts: Vec::new(),
+            reply_to: None,
+            error: None,
+            streaming: false,
+            attachments: Vec::new(),
+            mentions: Vec::new(),
+            automation: None,
+            queue_id: None,
+            delivery: None,
+            report: None,
+            peer_message: None,
+            plugin_context: Some(app::PluginContextView {
+                id: "ctx-1".to_owned(),
+                plugin_id: "example.assistant".to_owned(),
+                plugin_name: "Prompt Kit".to_owned(),
+                plugin_version: "1.4.0".to_owned(),
+                text: "Keep the rain motif.".to_owned(),
+                consumed_by: Some("user-2".to_owned()),
+            }),
+            rewritten_by: Vec::new(),
+            original: None,
+        };
+        let prepared = prepare_rows(vec![plugin_context]);
+        let row = build_prepared_row(prepared.into_iter().next().expect("row"), &[]);
+        match row {
+            TranscriptRow::PluginContext { view, .. } => {
+                assert_eq!(view.plugin_name, "Prompt Kit");
+                assert!(view.consumed());
+            }
+            _ => panic!("expected a plugin context row"),
+        }
     }
 }

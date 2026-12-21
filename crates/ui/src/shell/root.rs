@@ -1189,6 +1189,14 @@ impl AppShell {
                     })
                 })
             }
+            SnapshotOverlay::AssistantPluginToolApproval => {
+                let Some(workspace) = self.workspace.as_ref() else {
+                    return Err("workspace view is unavailable".to_owned());
+                };
+                workspace.update(cx, |workspace, cx| {
+                    workspace.snapshot_open_plugin_tool_approval(window, cx)
+                })
+            }
             SnapshotOverlay::SettingsAddConnector
             | SnapshotOverlay::SettingsTextProviderEditor
             | SnapshotOverlay::SettingsTextModelEditor
