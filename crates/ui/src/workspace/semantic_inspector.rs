@@ -755,6 +755,7 @@ pub struct SemanticInspector {
     generation_choices: Vec<GenerationModelChoice>,
     generation_choices_loading: bool,
     generation_choices_pending: bool,
+    media_generation_choices_loaded: bool,
     generation_kind: Option<GenerationKind>,
     generation_params_expanded: bool,
     generation_advanced_params_expanded: bool,
@@ -1162,6 +1163,7 @@ impl SemanticInspector {
             generation_choices: Vec::new(),
             generation_choices_loading: false,
             generation_choices_pending: false,
+            media_generation_choices_loaded: false,
             generation_kind: None,
             generation_params_expanded: true,
             generation_advanced_params_expanded: false,
@@ -2870,6 +2872,7 @@ impl SemanticInspector {
             state.schema_error = None;
             state.schema_loading = false;
             state.schema_reset_pending = false;
+            state.error = None;
         }
         self.sync_scratch_generation_selects(window, cx);
         self.refresh_scratch_generation_schema(true, window, cx);
@@ -3374,7 +3377,9 @@ impl SemanticInspector {
         let model = state.recipe.model();
         !provider.trim().is_empty()
             && !model.trim().is_empty()
+            && self.media_generation_choices_loaded
             && !self.generation_choices_loading
+            && !self.generation_choices_pending
             && !self.generation_choices.iter().any(|choice| {
                 choice.kind == GenerationKind::Image
                     && choice.provider.as_str() == provider
@@ -11755,6 +11760,12 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.generation_choices_loading = false;
+        if std::mem::take(&mut self.generation_choices_pending) {
+            self.refresh_generation_choices(window, cx);
+            return;
+        }
+        let media_loaded = media.is_ok();
         let mut choices = Vec::new();
         match media {
             Ok(media) => {
@@ -11845,7 +11856,7 @@ impl SemanticInspector {
             }
         }
         self.generation_choices = choices;
-        self.generation_choices_loading = false;
+        self.media_generation_choices_loaded = media_loaded;
         if let Some(recipe) = self.generation_recipe.clone() {
             self.sync_generation_selects(&recipe.provider, &recipe.model, window, cx);
         }
@@ -11853,9 +11864,6 @@ impl SemanticInspector {
             self.sync_scratch_generation_selects(window, cx);
         }
         cx.notify();
-        if std::mem::take(&mut self.generation_choices_pending) {
-            self.refresh_generation_choices(window, cx);
-        }
     }
 
     fn select_generation_provider(
@@ -24907,6 +24915,7 @@ summary: First episode
     fn scratch_generation_disables_regenerate_when_selection_is_unavailable(
         cx: &mut gpui_kit::TestAppContext,
     ) {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
         let project = start_inspector_project(cx);
         let (inspector, window) = cx.add_window_view(|window, cx| {
             SemanticInspector::new(project.state.clone(), window, cx)
@@ -24917,6 +24926,7 @@ summary: First episode
         });
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| {
+                inspector.set_current_canvas(Some(Arc::new(canvas_with_nodes(Vec::new()))), cx);
                 inspector.select("hero", window, cx);
                 inspector.snapshot_seed_scratch_generation(window, cx);
             });
@@ -24925,9 +24935,48 @@ summary: First episode
                 window.find("scratch-generation-regenerate").disabled(),
                 Some(true)
             );
+            assert_eq!(
+                window.find("scratch-generation-continue").disabled(),
+                None
+            );
+            let inspector = inspector.read(cx);
+            let state = inspector.scratch_generation.as_ref().expect("scratch");
+            assert_eq!(state.recipe.provider(), "snapshot-media");
+            assert_eq!(state.recipe.model(), "snapshot-image");
+            assert_eq!(
+                inspector
+                    .provider_select
+                    .read(cx)
+                    .selected_value()
+                    .map(|value| value.as_str()),
+                Some("snapshot-media")
+            );
+            assert_eq!(
+                inspector
+                    .model_select
+                    .read(cx)
+                    .selected_value()
+                    .map(|value| value.as_str()),
+                Some("snapshot-image")
+            );
         });
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| {
+                inspector.media_generation_choices_loaded = false;
+                inspector.generation_choices_loading = false;
+                inspector.generation_choices_pending = false;
+                inspector.generation_choices.clear();
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("scratch-generation-regenerate").disabled(),
+                None
+            );
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.media_generation_choices_loaded = true;
                 inspector.generation_choices_loading = true;
                 inspector.generation_choices.clear();
                 cx.notify();
@@ -24941,11 +24990,8 @@ summary: First episode
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| {
                 inspector.generation_choices_loading = false;
-                inspector.generation_choices = vec![model_choice(
-                    "snapshot-media",
-                    "snapshot-image",
-                    project_model::GenerationKind::Image,
-                )];
+                inspector.generation_choices_pending = true;
+                inspector.generation_choices.clear();
                 cx.notify();
             });
             window.draw(cx).clear(cx);
@@ -24953,6 +24999,51 @@ summary: First episode
                 window.find("scratch-generation-regenerate").disabled(),
                 None
             );
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.generation_choices_pending = false;
+                inspector.generation_choices = vec![
+                    model_choice(
+                        "other-media",
+                        "snapshot-image",
+                        project_model::GenerationKind::Image,
+                    ),
+                    model_choice(
+                        "snapshot-media",
+                        "other-image",
+                        project_model::GenerationKind::Image,
+                    ),
+                    model_choice(
+                        "snapshot-media",
+                        "snapshot-image",
+                        project_model::GenerationKind::Video,
+                    ),
+                ];
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("scratch-generation-regenerate").disabled(),
+                Some(true)
+            );
+            inspector.update(cx, |inspector, cx| {
+                inspector.generation_choices.push(model_choice(
+                    "snapshot-media",
+                    "snapshot-image",
+                    project_model::GenerationKind::Image,
+                ));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                window.find("scratch-generation-regenerate").disabled(),
+                None
+            );
+            let inspector = inspector.read(cx);
+            let state = inspector.scratch_generation.as_ref().expect("scratch");
+            assert_eq!(state.recipe.provider(), "snapshot-media");
+            assert_eq!(state.recipe.model(), "snapshot-image");
         });
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| {
@@ -24974,10 +25065,16 @@ summary: First episode
                 window.find("scratch-generation-retry").disabled(),
                 Some(true)
             );
+            assert_eq!(
+                window.find("scratch-generation-continue").disabled(),
+                None
+            );
             let inspector = inspector.read(cx);
             let state = inspector.scratch_generation.as_ref().expect("scratch");
             assert!(!state.busy);
-            assert!(state.error.is_some());
+            assert_eq!(state.error.as_deref(), Some("所选模型不可用"));
+            assert_eq!(state.recipe.provider(), "snapshot-media");
+            assert_eq!(state.recipe.model(), "snapshot-image");
         });
         project
             .runtime
@@ -25048,6 +25145,10 @@ summary: First episode
                 .as_ref()
                 .is_some_and(|state| state.schema.is_some())
         });
+        wait_for_inspector(window, &project.runtime, &inspector, |_| {
+            provider.recorded_requests().len() == 1
+        });
+        assert_eq!(provider.recorded_requests().len(), 1);
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| {
                 let state = inspector.scratch_generation.as_ref().expect("scratch");
