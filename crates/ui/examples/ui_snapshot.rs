@@ -21,7 +21,7 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, ElementId, Entity, HeadlessAppContext, Keystroke, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta,
-    ScrollEvent, ScrollSource, SharedString, TitlebarOptions, TouchPhase, WindowBounds,
+    ScrollEvent, ScrollSource, SharedString, TitlebarOptions, TouchPhase, Window, WindowBounds,
     WindowOptions, point, px, size,
 };
 use serde_json::{Value, json};
@@ -2385,13 +2385,116 @@ fn snapshot_control_modifiers() -> Modifiers {
     }
 }
 
+fn reference_completion_ready(
+    window: &Window,
+    candidate_count: usize,
+    label: &str,
+    address: &str,
+    preview: &str,
+) -> bool {
+    let visible = |id: &'static str| {
+        window
+            .try_find(id)
+            .is_some_and(|snapshot| snapshot.visible())
+    };
+    let selected_row = format!("doc-mention-picker-{address}");
+    candidate_count > 0
+        && !label.is_empty()
+        && !address.is_empty()
+        && !preview.is_empty()
+        && visible("doc-mention-overlay")
+        && visible("doc-mention-picker")
+        && visible("doc-mention-picker-count")
+        && visible("doc-mention-picker-linxiao")
+        && visible("doc-mention-picker-inn")
+        && visible("doc-mention-picker-preview-name")
+        && visible("doc-mention-picker-preview-address")
+        && visible("doc-mention-picker-preview-text")
+        && visible("doc-mention-picker-hint")
+        && window
+            .try_find(selected_row)
+            .is_some_and(|snapshot| snapshot.visible() && snapshot.selected() == Some(true))
+}
+
 fn open_reference_completion(
     window_handle: AnyWindowHandle,
+    shell: &Entity<AppShell>,
     cx: &mut HeadlessAppContext,
 ) -> Result<(), String> {
-    dispatch_pointer_click(window_handle, (560.0, 160.0), MouseButton::Left, 1, cx)?;
+    let mut editor_focused = false;
+    for _ in 0..300 {
+        let focused = cx
+            .update_window(window_handle, |_, window, cx| {
+                let Some(workspace) = shell.read(cx).workspace().cloned() else {
+                    return false;
+                };
+                let Some(document) = workspace.read(cx).document_panel().cloned() else {
+                    return false;
+                };
+                document.update(cx, |document, cx| {
+                    document.snapshot_focus_reference_editor(window, cx)
+                })
+            })
+            .map_err(|error| {
+                format!("window unavailable while focusing the reference editor: {error}")
+            })?;
+        if focused {
+            editor_focused = true;
+            break;
+        }
+        settle(cx, Duration::from_millis(10));
+        pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+    }
+    if !editor_focused {
+        return Err("reference editor did not become ready for the reference picker".to_owned());
+    }
+    pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
     dispatch_key(window_handle, "end", None, snapshot_control_modifiers(), cx)?;
     dispatch_key(window_handle, "@", Some("@"), Modifiers::default(), cx)?;
+    let mut picker_ready = false;
+    for _ in 0..300 {
+        let completion = cx.update(|cx| {
+            shell
+                .read(cx)
+                .workspace()
+                .and_then(|workspace| workspace.read(cx).document_panel())
+                .and_then(|document| {
+                    document
+                        .read(cx)
+                        .snapshot_reference_completion()
+                        .map(|(count, selected)| {
+                            (
+                                count,
+                                selected.label().to_owned(),
+                                selected.address().to_owned(),
+                                selected.preview().to_owned(),
+                            )
+                        })
+                })
+        });
+        let rendered_ready = match completion {
+            Some((count, label, address, preview)) => cx
+                .update_window(window_handle, |_, window, _| {
+                    reference_completion_ready(window, count, &label, &address, &preview)
+                })
+                .map_err(|error| {
+                    format!("window unavailable while waiting for the reference picker: {error}")
+                })?,
+            None => false,
+        };
+        if rendered_ready {
+            picker_ready = true;
+            break;
+        }
+        settle(cx, Duration::from_millis(10));
+        pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+    }
+    if !picker_ready {
+        return Err(
+            "reference picker did not render its visible count, highlighted preview and hints"
+                .to_owned(),
+        );
+    }
     settle(cx, ROUTE_SETTLE_DELAY);
     pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)
 }
@@ -3209,7 +3312,7 @@ fn capture_route_inner(
         settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
         if spec.slug == "document-reference-picker" {
-            open_reference_completion(window_handle, cx)?;
+            open_reference_completion(window_handle, shell, cx)?;
         }
     }
     let result = save_capture(window_handle, &output_path, slug, cx);
