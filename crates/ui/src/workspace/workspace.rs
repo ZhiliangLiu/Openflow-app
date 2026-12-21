@@ -357,6 +357,7 @@ pub struct WorkspaceShell {
     library_overlay: bool,
     left_auto_collapsed: bool,
     assemble_film_collapsed_left: bool,
+    snapshot_assemble_film_locked: bool,
     library_width: f32,
     right_tab: WorkspaceRightTab,
     local_state: Option<app::ProjectLocalState>,
@@ -465,6 +466,7 @@ impl WorkspaceShell {
             library_overlay: false,
             left_auto_collapsed: false,
             assemble_film_collapsed_left: false,
+            snapshot_assemble_film_locked: false,
             library_width: LIBRARY_WIDTH_DEFAULT,
             right_tab: WorkspaceRightTab::Assistant,
             local_state: None,
@@ -996,6 +998,7 @@ impl WorkspaceShell {
                 .update(cx, |panel, cx| panel.clear(cx));
             self.left
                 .update(cx, |left, cx| left.set_previewed_template(None, cx));
+            self.snapshot_assemble_film_locked = false;
             self.assemble_film
                 .update(cx, |panel, cx| panel.reset_project_state(cx));
             self.inline_prompt
@@ -1684,6 +1687,7 @@ impl WorkspaceShell {
             return;
         }
         if self.assemble_film.read(cx).is_open() && self.assemble_film_left_collapse_needed(cx) {
+            self.snapshot_assemble_film_locked = false;
             self.assemble_film
                 .update(cx, |panel, cx| panel.close_panel(cx));
             self.assemble_film_collapsed_left = false;
@@ -1835,6 +1839,9 @@ impl WorkspaceShell {
     ) -> Result<bool, String> {
         self.show_search = false;
         self.clear_search_focus_return();
+        if !matches!(fixture, SnapshotFixture::AssembleFilm) {
+            self.snapshot_assemble_film_locked = false;
+        }
         self.assemble_film
             .update(cx, |panel, cx| panel.close_panel(cx));
         let assistant = matches!(
@@ -2009,6 +2016,12 @@ impl WorkspaceShell {
                 Ok(true)
             }
             SnapshotFixture::AssembleFilm => {
+                if self.app_state.read(cx).semantic_snapshot().is_none()
+                    || self.semantic_canvas.is_none()
+                {
+                    return Ok(false);
+                }
+                self.snapshot_assemble_film_locked = true;
                 let timeline = FilmTimeline {
                     fps: 24,
                     width: 1920,
@@ -2078,7 +2091,15 @@ impl WorkspaceShell {
             SnapshotFixture::DocumentSourceMode | SnapshotFixture::DocumentPreviewMode => self
                 .active_document()
                 .is_some_and(|document| document.read(cx).is_loaded()),
-            SnapshotFixture::AssembleFilm => self.assemble_film.read(cx).is_open(),
+            SnapshotFixture::AssembleFilm => {
+                let panel = self.assemble_film.read(cx);
+                panel.is_open()
+                    && panel
+                        .state()
+                        .timeline
+                        .as_ref()
+                        .is_some_and(|timeline| !timeline.clips.is_empty())
+            }
         }
     }
 
@@ -4279,6 +4300,7 @@ impl WorkspaceShell {
     ) {
         match event {
             AssembleFilmEvent::ClosePanel => {
+                self.snapshot_assemble_film_locked = false;
                 self.sync_assemble_film_left_collapse(cx);
                 cx.notify();
             }
@@ -4776,7 +4798,7 @@ impl WorkspaceShell {
     }
 
     fn refresh_assemble_film(&mut self, cx: &mut Context<Self>) {
-        if !self.assemble_film.read(cx).is_open() {
+        if self.snapshot_assemble_film_locked || !self.assemble_film.read(cx).is_open() {
             return;
         }
         let Some(snapshot) = self.app_state.read(cx).semantic_snapshot().cloned() else {
@@ -4814,7 +4836,10 @@ impl WorkspaceShell {
             .on_dismiss(move |_, cx| {
                 panel.update(cx, |panel, cx| panel.close_panel(cx));
                 if let Some(workspace) = workspace.upgrade() {
-                    workspace.update(cx, |_workspace, cx| cx.notify());
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.snapshot_assemble_film_locked = false;
+                        cx.notify();
+                    });
                 }
             })
             .child(self.assemble_film.clone())
@@ -5967,6 +5992,7 @@ impl Render for WorkspaceShell {
             }))
             .on_action(cx.listener(|this, _: &ToggleAssembleFilm, window, cx| {
                 if this.assemble_film.read(cx).is_open() {
+                    this.snapshot_assemble_film_locked = false;
                     this.assemble_film
                         .update(cx, |panel, cx| panel.close_panel(cx));
                     this.sync_assemble_film_left_collapse(cx);

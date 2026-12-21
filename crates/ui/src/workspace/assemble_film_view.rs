@@ -1,12 +1,13 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use app::playback::PlaybackStatus;
+use app::playback::{PlaybackSnapshot, PlaybackStatus};
 use app::{AppError, AssetType, CancellationToken, FilmPreviewFile, WorkspacePath};
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
@@ -16,7 +17,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use project_model::{FilmClip, FilmTimeline, SemanticSnapshot, SymbolId};
 use rust_i18n::t;
-use theme::{AppTheme, TypographyRole};
+use theme::{AppTheme, MediaBackdrop, ResolvedMode, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
 use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
@@ -34,6 +35,7 @@ use crate::design::{
 };
 use crate::format;
 use crate::i18n::localize_error;
+use crate::layout::HeightClass;
 use crate::shell::menu_and_window::OpenSettings;
 use crate::state::{AppState, AppStateEvent};
 use crate::workspace::assemble_film::AssembleFilmState;
@@ -41,6 +43,63 @@ use crate::workspace::assemble_film::AssembleFilmState;
 const ASSEMBLE_THUMBNAIL_WIDTH: Pixels = px(64.);
 const ASSEMBLE_MEDIA_ASPECT: f32 = 16.0 / 9.0;
 const THUMBNAIL_CACHE_BYTES: usize = 64 << 20;
+const PREVIEW_VIEWPORT_HEIGHT_RATIO: f32 = 0.31;
+const PREVIEW_SHORT_WARNING_REDUCTION: f32 = 0.045;
+const PREVIEW_MIN_VIEWPORT_HEIGHT_RATIO: f32 = 0.18;
+const PREVIEW_MIN_HEIGHT: Pixels = px(96.);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PreviewStage {
+    content: Size<Pixels>,
+    media_height: Pixels,
+}
+
+fn timeline_aspect_ratio(width: u32, height: u32) -> f32 {
+    if width == 0 || height == 0 {
+        ASSEMBLE_MEDIA_ASPECT
+    } else {
+        width as f32 / height as f32
+    }
+}
+
+fn preview_max_media_height(viewport_height: Pixels, warning_count: usize) -> Pixels {
+    let reduction = match HeightClass::from_height(viewport_height) {
+        HeightClass::Short => PREVIEW_SHORT_WARNING_REDUCTION * warning_count as f32,
+        HeightClass::Regular => 0.,
+    };
+    let ratio =
+        (PREVIEW_VIEWPORT_HEIGHT_RATIO - reduction).max(PREVIEW_MIN_VIEWPORT_HEIGHT_RATIO);
+    (viewport_height * ratio).max(PREVIEW_MIN_HEIGHT)
+}
+
+fn fit_preview_stage(available_width: Pixels, max_height: Pixels, aspect: f32) -> PreviewStage {
+    let aspect = if aspect.is_finite() && aspect > 0. {
+        aspect
+    } else {
+        ASSEMBLE_MEDIA_ASPECT
+    };
+    let available_width = available_width.max(px(1.));
+    let max_height = max_height.max(px(1.));
+    let media_height = (available_width / aspect).min(max_height).max(px(1.));
+    let content_width = (media_height * aspect).min(available_width).max(px(1.));
+    PreviewStage {
+        content: Size {
+            width: content_width,
+            height: media_height,
+        },
+        media_height,
+    }
+}
+
+fn preview_controls_height(theme: &AppTheme) -> Pixels {
+    theme.style.space.control_gap
+        + theme.style.layout.floating_toolbar_height
+        + theme.style.space.panel_padding
+}
+
+fn count_display(count: usize) -> String {
+    format::integer(i64::try_from(count).unwrap_or(i64::MAX))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AssembleFilmEvent {
@@ -126,13 +185,10 @@ impl FilmFrames {
         source: MediaSource,
         kind: AssetType,
         fit: MediaFit,
-        width: Pixels,
+        size: Size<Pixels>,
+        filmstrip: bool,
         cx: &App,
     ) -> impl IntoElement + use<> {
-        let size = Size {
-            width,
-            height: width / ASSEMBLE_MEDIA_ASPECT,
-        };
         let item = self.item(id.clone(), source.clone(), kind);
         let request = ThumbnailRequest::new(item, size, self.scale, fit, DecodeTier::Thumbnail);
         let presentation = self
@@ -143,18 +199,24 @@ impl FilmFrames {
             .as_ref()
             .map(frame_presentation)
             .unwrap_or_else(|| self.cache.read(cx).presentation(&request));
+        let aspect = if size.height > px(0.) {
+            size.width / size.height
+        } else {
+            ASSEMBLE_MEDIA_ASPECT
+        };
         let interest = self.interest.clone();
         div()
             .relative()
-            .w_full()
+            .w(size.width)
+            .h(size.height)
             .child(
                 MediaFrame::new(id, source)
                     .asset_type(kind)
                     .presentation(presentation)
                     .fit(fit)
-                    .aspect(Some(ASSEMBLE_MEDIA_ASPECT))
-                    .paint_size((width == ASSEMBLE_THUMBNAIL_WIDTH).then_some(size))
-                    .filmstrip(width == ASSEMBLE_THUMBNAIL_WIDTH),
+                    .aspect(Some(aspect))
+                    .paint_size(Some(size))
+                    .filmstrip(filmstrip),
             )
             .child(
                 canvas(
@@ -262,6 +324,7 @@ pub struct AssembleFilmPanel {
     preview_generation: u64,
     preview_renderer: Option<Rc<PreviewRenderer>>,
     clip_scroll: ScrollHandle,
+    measured_width: Option<Pixels>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -298,6 +361,7 @@ impl AssembleFilmPanel {
             preview_generation: 0,
             preview_renderer: None,
             clip_scroll: ScrollHandle::new(),
+            measured_width: None,
             focus_handle: cx.focus_handle().tab_stop(true),
             _subscriptions: subscriptions,
         }
@@ -673,6 +737,16 @@ impl AssembleFilmPanel {
                 return;
             }
         };
+        self.show_ready_preview(timeline, file, player, cx);
+    }
+
+    fn show_ready_preview(
+        &mut self,
+        timeline: FilmTimeline,
+        file: FilmPreviewFile,
+        player: Entity<VideoPlayer>,
+        cx: &mut Context<Self>,
+    ) {
         let current_index =
             clip_index_for_position(&file.clip_starts_ms, player.read(cx).snapshot().position);
         let subscription = cx.observe(&player, |this, player, cx| {
@@ -1078,6 +1152,71 @@ impl AssembleFilmPanel {
         cx.notify();
     }
 
+    pub fn snapshot_preview_ready(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(timeline) = self
+            .state
+            .selected_timeline()
+            .filter(|timeline| !timeline.clips.is_empty())
+        else {
+            return Err("assemble-film-ready requires a non-empty timeline".to_owned());
+        };
+        let Some(project_directory) = self
+            .app_state
+            .read(cx)
+            .project()
+            .map(|project| project.directory().to_path_buf())
+        else {
+            return Err("assemble-film-ready requires an open project".to_owned());
+        };
+        let Some(file) = snapshot_preview_file(&project_directory, &timeline) else {
+            return Err("assemble-film-ready sample clip path is invalid".to_owned());
+        };
+        self.stop_preview(cx);
+        let markers = file
+            .clip_starts_ms
+            .iter()
+            .map(|start| duration_from_milliseconds(*start))
+            .collect::<Vec<_>>();
+        let path = file.path.clone();
+        let label = SharedString::from(t!("assemble_film.title").into_owned());
+        let source = PlaybackSource::new(path)
+            .label(label)
+            .origin(PlaybackOrigin::Viewer);
+        let player = cx.new(|cx| {
+            VideoPlayer::new(
+                ElementId::Name("assemble-film-preview-player".into()),
+                source,
+                window,
+                cx,
+            )
+            .autoplay_muted(false)
+            .loop_(false)
+            .markers(markers)
+        });
+        self.show_ready_preview(timeline, file, player, cx);
+        Ok(())
+    }
+
+    pub fn snapshot_preview_timeline_duration(&self) -> Option<Duration> {
+        self.state
+            .selected_timeline()
+            .filter(|timeline| !timeline.clips.is_empty())
+            .map(|timeline| duration_from_milliseconds(timeline.total_duration_ms))
+    }
+
+    pub fn snapshot_preview_playback(&self, cx: &App) -> Option<PlaybackSnapshot> {
+        let FilmPreviewState::Ready { player, .. } = self.preview.as_ref()? else {
+            return None;
+        };
+        let player = player.read(cx);
+        player.session()?;
+        Some(player.snapshot().clone())
+    }
+
     fn render_header(&self, summary: String, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>();
         let space = theme.style.space.clone();
@@ -1095,18 +1234,24 @@ impl AssembleFilmPanel {
                     .flex_1()
                     .min_w_0()
                     .gap(space.field_detail_gap)
-                    .child(typography(
-                        div().truncate().child(t!("assemble_film.title").to_string()),
-                        TypographyRole::PanelTitle,
-                        theme.style.default_size,
-                        cx,
-                    ))
-                    .child(typography(
-                        div().truncate().child(summary),
-                        TypographyRole::Caption,
-                        ControlSize::Small,
-                        cx,
-                    )),
+                    .child(
+                        typography(
+                            div().truncate().child(t!("assemble_film.title").to_string()),
+                            TypographyRole::PanelTitle,
+                            theme.style.default_size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.primary),
+                    )
+                    .child(
+                        typography(
+                            div().truncate().child(summary),
+                            TypographyRole::Caption,
+                            ControlSize::Small,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.secondary),
+                    ),
             )
             .child(
                 IconButton::new(
@@ -1173,6 +1318,17 @@ impl AssembleFilmPanel {
                 .flatten();
             let media_source = studio_media_source(Some(&clip.visual_path));
             let media_id = SharedString::from(format!("assemble-film-media-{}", clip.node_id));
+            let thumbnail_size = Size {
+                width: ASSEMBLE_THUMBNAIL_WIDTH,
+                height: ASSEMBLE_THUMBNAIL_WIDTH / ASSEMBLE_MEDIA_ASPECT,
+            };
+            let order_label = SharedString::from(
+                t!(
+                    "assemble_film.clip.order",
+                    index = count_display(index + 1)
+                )
+                .into_owned(),
+            );
             let duration_label = self
                 .clip_duration(
                     frames,
@@ -1243,6 +1399,16 @@ impl AssembleFilmPanel {
                     .items_center()
                     .gap(space.control_gap)
                     .child(
+                        typography(
+                            div().flex_shrink_0().whitespace_nowrap(),
+                            TypographyRole::Metadata,
+                            ControlSize::Small,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.secondary)
+                        .child(order_label),
+                    )
+                    .child(
                         div()
                             .id(SharedString::from(format!(
                                 "assemble-film-clip-check-wrap-{}",
@@ -1263,7 +1429,8 @@ impl AssembleFilmPanel {
                                 media_source,
                                 AssetType::Video,
                                 MediaFit::Cover,
-                                ASSEMBLE_THUMBNAIL_WIDTH,
+                                thumbnail_size,
+                                true,
                                 cx,
                             )),
                     ),
@@ -1352,17 +1519,26 @@ impl AssembleFilmPanel {
         .into_any_element()
     }
 
-    fn render_preview(&self, frames: &FilmFrames, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_preview(
+        &self,
+        frames: &FilmFrames,
+        preview_stage: PreviewStage,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let preview = self.preview.as_ref()?;
         let theme = cx.global::<AppTheme>().clone();
         let space = theme.style.space.clone();
-        let preview_frame = |child: AnyElement| {
+        let backdrop = match theme.mode {
+            ResolvedMode::Light => MediaBackdrop::Light,
+            ResolvedMode::Dark => MediaBackdrop::Dark,
+        };
+        let preview_frame = |height: Pixels| {
             div()
                 .w_full()
-                .aspect_ratio(ASSEMBLE_MEDIA_ASPECT)
+                .h(height)
                 .overflow_hidden()
-                .bg(theme.colors.surface.sunken)
-                .child(child)
+                .rounded(theme.style.radius.sm)
+                .bg(theme.media_backdrop(backdrop))
         };
         let caption = |text: String, cx: &App| {
             typography(
@@ -1371,11 +1547,11 @@ impl AssembleFilmPanel {
                     .test_support()
                     .w_full()
                     .truncate(),
-                TypographyRole::Caption,
+                TypographyRole::Control,
                 ControlSize::Small,
                 cx,
             )
-            .text_color(theme.colors.text.secondary)
+            .text_color(theme.colors.text.primary)
             .child(text)
         };
         match preview {
@@ -1390,12 +1566,7 @@ impl AssembleFilmPanel {
                     )
                     .to_string(),
                 );
-                let mut frame = div()
-                    .relative()
-                    .w_full()
-                    .aspect_ratio(ASSEMBLE_MEDIA_ASPECT)
-                    .overflow_hidden()
-                    .bg(theme.colors.surface.sunken);
+                let mut frame = preview_frame(preview_stage.media_height).relative();
                 if let Some(clip) = timeline.clips.first() {
                     let media_source = studio_media_source(Some(&clip.visual_path));
                     let media_id = SharedString::from(format!(
@@ -1406,13 +1577,17 @@ impl AssembleFilmPanel {
                         div()
                             .absolute()
                             .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .opacity(theme.style.disabled_opacity())
                             .child(frames.frame(
                                 media_id,
                                 media_source,
                                 AssetType::Video,
-                                MediaFit::Cover,
-                                px(360.),
+                                MediaFit::Contain,
+                                preview_stage.content,
+                                false,
                                 cx,
                             )),
                     );
@@ -1494,18 +1669,20 @@ impl AssembleFilmPanel {
                 let clip = timeline.clips.get(clip_index)?;
                 let caption_text = t!(
                     "assemble_film.preview.position",
-                    index = clip_index + 1,
-                    count = timeline.clips.len(),
+                    index = count_display(clip_index + 1),
+                    count = count_display(timeline.clips.len()),
                     title = clip.title.clone()
                 )
                 .to_string();
                 let stale = !self.preview_selection_matches();
+                let player_height =
+                    preview_stage.media_height + preview_controls_height(&theme);
                 let mut area = v_flex()
                     .w_full()
                     .flex_shrink_0()
                     .gap(space.field_detail_gap)
                     .pb(space.control_gap)
-                    .child(preview_frame(player.clone().into_any_element()))
+                    .child(preview_frame(player_height).child(player.clone().into_any_element()))
                     .child(caption(caption_text, cx));
                 if stale {
                     area = area.child(self.render_stale_banner(cx));
@@ -1516,23 +1693,41 @@ impl AssembleFilmPanel {
                 let clip = preview.clips.get(preview.index)?;
                 let caption_text = t!(
                     "assemble_film.preview.position",
-                    index = preview.index + 1,
-                    count = preview.clips.len(),
+                    index = count_display(preview.index + 1),
+                    count = count_display(preview.clips.len()),
                     title = clip.title.clone()
                 )
                 .to_string();
                 let stale = !self.preview_selection_matches();
-                let player_area = preview
-                    .player
-                    .clone()
-                    .map(|player| player.into_any_element())
-                    .unwrap_or_else(|| div().into_any_element());
+                let stage_height = preview_stage.media_height + preview_controls_height(&theme);
+                let player_area = match &preview.player {
+                    Some(player) => player.clone().into_any_element(),
+                    None => div()
+                        .w_full()
+                        .h(preview_stage.media_height)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(frames.frame(
+                            SharedString::from(format!(
+                                "assemble-film-fallback-poster-{}",
+                                clip.node_id
+                            )),
+                            studio_media_source(Some(&clip.visual_path)),
+                            AssetType::Video,
+                            MediaFit::Contain,
+                            preview_stage.content,
+                            false,
+                            cx,
+                        ))
+                        .into_any_element(),
+                };
                 let mut area = v_flex()
                     .w_full()
                     .flex_shrink_0()
                     .gap(space.field_detail_gap)
                     .pb(space.control_gap)
-                    .child(preview_frame(player_area))
+                    .child(preview_frame(stage_height).child(player_area))
                     .child(caption(caption_text, cx))
                     .child(
                         InlineAlert::new(
@@ -1600,66 +1795,77 @@ impl AssembleFilmPanel {
         for shot in &timeline.missing_video {
             let locate_node_id = shot.node_id.clone();
             let render_node_id = shot.node_id.clone();
+            let row = Row::new(SharedString::from(format!(
+                "assemble-film-missing-{}",
+                shot.node_id
+            )))
+            .multiline()
+            .label(shot.title.clone())
+            .with_size(ControlSize::Small)
+            .trailing(
+                typography(
+                    div().whitespace_nowrap(),
+                    TypographyRole::Caption,
+                    ControlSize::Small,
+                    cx,
+                )
+                .text_color(theme.colors.text.muted)
+                .child(t!("assemble_film.missing.not_rendered")),
+            );
+            let actions = h_flex()
+                .w_full()
+                .min_w_0()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(space.control_gap)
+                .pr(space.control_padding_x)
+                .child(
+                    action_button_sized(
+                        SharedString::from(format!(
+                            "assemble-film-missing-render-{}",
+                            shot.node_id
+                        )),
+                        true,
+                        ControlSize::Small,
+                        cx,
+                    )
+                    .label(t!("assemble_film.action.render").to_string())
+                    .outline()
+                    .flex_shrink_0()
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(AssembleFilmEvent::RenderNode(
+                            render_node_id.clone(),
+                        ));
+                    })),
+                )
+                .child(
+                    action_button_sized(
+                        SharedString::from(format!(
+                            "assemble-film-locate-{}",
+                            shot.node_id
+                        )),
+                        true,
+                        ControlSize::Small,
+                        cx,
+                    )
+                    .label(t!("assemble_film.locate").to_string())
+                    .icon(concept(Concept::Focus))
+                    .ghost()
+                    .flex_shrink_0()
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(AssembleFilmEvent::LocateNode(
+                            locate_node_id.clone(),
+                        ));
+                    })),
+                );
             rows = rows.child(
-                Row::new(SharedString::from(format!(
-                    "assemble-film-missing-{}",
-                    shot.node_id
-                )))
-                .label(shot.title.clone())
-                .with_size(ControlSize::Small)
-                .trailing(
-                    h_flex()
-                        .min_w_0()
-                        .items_center()
-                        .gap(space.control_gap)
-                        .child(
-                            typography(
-                                div().whitespace_nowrap(),
-                                TypographyRole::Caption,
-                                ControlSize::Small,
-                                cx,
-                            )
-                            .text_color(theme.colors.text.muted)
-                            .child(t!("assemble_film.missing.not_rendered")),
-                        )
-                        .child(
-                            action_button_sized(
-                                SharedString::from(format!(
-                                    "assemble-film-missing-render-{}",
-                                    shot.node_id
-                                )),
-                                true,
-                                ControlSize::Small,
-                                cx,
-                            )
-                            .label(t!("assemble_film.action.render").to_string())
-                            .primary()
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(AssembleFilmEvent::RenderNode(
-                                    render_node_id.clone(),
-                                ));
-                            })),
-                        )
-                        .child(
-                            action_button_sized(
-                                SharedString::from(format!(
-                                    "assemble-film-locate-{}",
-                                    shot.node_id
-                                )),
-                                true,
-                                ControlSize::Small,
-                                cx,
-                            )
-                            .label(t!("assemble_film.locate").to_string())
-                            .icon(concept(Concept::Focus))
-                            .ghost()
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(AssembleFilmEvent::LocateNode(
-                                    locate_node_id.clone(),
-                                ));
-                            })),
-                        ),
-                ),
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(space.field_detail_gap)
+                    .child(row)
+                    .child(actions),
             );
         }
         v_flex()
@@ -1669,7 +1875,7 @@ impl AssembleFilmPanel {
                 div().child(
                     t!(
                         "assemble_film.missing.title",
-                        count = timeline.missing_video.len()
+                        count = count_display(timeline.missing_video.len())
                     )
                     .to_string(),
                 ),
@@ -1680,6 +1886,31 @@ impl AssembleFilmPanel {
             .child(rows)
             .into_any_element()
     }
+}
+
+fn panel_width_probe(panel: WeakEntity<AssembleFilmPanel>, known: Option<Pixels>) -> AnyElement {
+    container_query(move |size, window, cx| {
+        if known != Some(size.width) {
+            let width = size.width;
+            if let Some(panel) = panel.upgrade() {
+                window.defer(cx, move |_, cx| {
+                    panel.update(cx, |panel, cx| {
+                        if panel.measured_width != Some(width) {
+                            panel.measured_width = Some(width);
+                            cx.notify();
+                        }
+                    });
+                });
+            }
+        }
+        div()
+    })
+    .absolute()
+    .top_0()
+    .left_0()
+    .w_full()
+    .h_0()
+    .into_any_element()
 }
 
 fn duration_from_milliseconds(milliseconds: u64) -> Duration {
@@ -1715,6 +1946,27 @@ fn studio_media_source(path: Option<&str>) -> MediaSource {
     .unwrap_or(MediaSource::Placeholder(MediaState::PosterUnavailable))
 }
 
+fn snapshot_preview_file(
+    project_directory: &Path,
+    timeline: &FilmTimeline,
+) -> Option<FilmPreviewFile> {
+    let first_clip = timeline.clips.first()?;
+    let relative_path = WorkspacePath::parse(&first_clip.visual_path)
+        .ok()
+        .filter(|path| !path.as_str().is_empty())?;
+    let mut clip_starts_ms = Vec::with_capacity(timeline.clips.len());
+    let mut total_ms = 0u64;
+    for clip in &timeline.clips {
+        clip_starts_ms.push(total_ms);
+        total_ms = total_ms.saturating_add(clip.duration_ms.unwrap_or(100).max(100));
+    }
+    Some(FilmPreviewFile::new(
+        project_directory.join(relative_path.as_str()),
+        clip_starts_ms,
+        total_ms,
+    ))
+}
+
 impl EventEmitter<AssembleFilmEvent> for AssembleFilmPanel {}
 
 impl Render for AssembleFilmPanel {
@@ -1738,6 +1990,12 @@ impl Render for AssembleFilmPanel {
         let space = theme.style.space.clone();
         let border_width = theme.style.border.width;
         let border_color = theme.colors.border.subtle;
+        let width_probe = panel_width_probe(cx.weak_entity(), self.measured_width);
+        let preview_available_width = self.measured_width.map_or_else(
+            || (theme.style.layout.creative_studio_width - space.panel_padding * 2.).max(px(1.)),
+            |width| width.max(px(1.)),
+        );
+        let secondary_text = theme.colors.text.secondary;
         let timeline = self.state.timeline.clone();
         let mut selected_clip_count = 0usize;
         let mut total_duration_ms = 0u64;
@@ -1761,7 +2019,7 @@ impl Render for AssembleFilmPanel {
         }
         let summary = t!(
             "assemble_film.summary",
-            clips = selected_clip_count,
+            clips = count_display(selected_clip_count),
             duration = format::media_duration(duration_from_milliseconds(total_duration_ms))
         )
         .to_string();
@@ -1778,7 +2036,27 @@ impl Render for AssembleFilmPanel {
         };
         let rendering = self.state.rendering;
         let previewing = self.preview.is_some();
-        let preview_area = self.render_preview(&frames, cx);
+        let preview_warning_count = usize::from(
+            timeline
+                .as_ref()
+                .is_some_and(|timeline| !timeline.missing_video.is_empty()),
+        ) + match self.preview.as_ref() {
+            None => 0,
+            Some(FilmPreviewState::Preparing { .. }) => 0,
+            Some(FilmPreviewState::Ready { .. }) => usize::from(!self.preview_selection_matches()),
+            Some(FilmPreviewState::Fallback(_)) => {
+                1 + usize::from(!self.preview_selection_matches())
+            }
+            Some(FilmPreviewState::Error { .. }) => 0,
+        };
+        let preview_aspect = timeline.as_ref().map_or(ASSEMBLE_MEDIA_ASPECT, |timeline| {
+            timeline_aspect_ratio(timeline.width, timeline.height)
+        });
+        let preview_max_height =
+            preview_max_media_height(window.viewport_size().height, preview_warning_count);
+        let preview_stage =
+            fit_preview_stage(preview_available_width, preview_max_height, preview_aspect);
+        let preview_area = self.render_preview(&frames, preview_stage, cx);
 
         let body = match &timeline {
             None => EmptyState::new(
@@ -1801,7 +2079,8 @@ impl Render for AssembleFilmPanel {
             }
             Some(timeline) => {
                 let mut region = ScrollRegion::new("assemble-film-scroll")
-                    .scroll_handle(self.clip_scroll.clone());
+                    .scroll_handle(self.clip_scroll.clone())
+                    .scrollbar(true);
                 let rows = self.render_clips(timeline, &frames, cx);
                 let row_count = rows.len();
                 for (index, row) in rows.into_iter().enumerate() {
@@ -1834,6 +2113,7 @@ impl Render for AssembleFilmPanel {
         let preview_button = action_button("assemble-film-preview", preview_enabled, cx)
             .label(preview_label)
             .outline()
+            .flex_shrink_0()
             .with_size(ControlSize::Small)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.toggle_preview(window, cx);
@@ -1850,6 +2130,7 @@ impl Render for AssembleFilmPanel {
         .label(t!("assemble_film.action.generate").to_string())
         .primary()
         .loading(rendering)
+        .flex_shrink_0()
         .with_size(ControlSize::Small)
         .on_click(cx.listener(|_, _, _, cx| {
             cx.emit(AssembleFilmEvent::StartRender);
@@ -1860,9 +2141,11 @@ impl Render for AssembleFilmPanel {
         };
 
         v_flex()
+            .relative()
             .size_full()
             .min_h_0()
             .track_focus(&self.focus_handle)
+            .child(width_probe)
             .child(frames.commit())
             .child(self.render_header(summary, cx))
             .child(
@@ -1874,28 +2157,70 @@ impl Render for AssembleFilmPanel {
                     .child(div().flex_1().min_h_0().child(body)),
             )
             .child(
-                h_flex()
+                v_flex()
                     .w_full()
                     .flex_shrink_0()
-                    .items_center()
-                    .justify_end()
                     .gap(space.control_gap)
                     .pt(space.control_gap)
                     .border_t(border_width)
                     .border_color(border_color)
-                    .when(rendering, |row| {
-                        row.child(
-                            action_button("assemble-film-cancel", true, cx)
-                                .label(t!("shell.action.cancel").to_string())
-                                .ghost()
-                                .with_size(ControlSize::Small)
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(AssembleFilmEvent::CancelRender);
-                                })),
+                    .when(rendering, |footer| {
+                        let progress_label = SharedString::from(
+                            t!("assemble_film.render.rendering").into_owned(),
+                        );
+                        footer.child(
+                            h_flex()
+                                .id("assemble-film-render-status")
+                                .test_support()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .gap(space.control_gap)
+                                .child(
+                                    typography(
+                                        div().flex_shrink_0().whitespace_nowrap(),
+                                        TypographyRole::Caption,
+                                        ControlSize::Small,
+                                        cx,
+                                    )
+                                    .text_color(secondary_text)
+                                    .child(progress_label.clone()),
+                                )
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        Progress::new(SharedString::from(
+                                            "assemble-film-render-progress",
+                                        ))
+                                        .small()
+                                        .loading(true)
+                                        .accessibility_label(progress_label),
+                                    ),
+                                ),
                         )
                     })
-                    .child(preview_button)
-                    .child(generate_button),
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_end()
+                            .gap(space.control_gap)
+                            .when(rendering, |row| {
+                                row.child(
+                                    action_button("assemble-film-cancel", true, cx)
+                                        .label(t!("shell.action.cancel").to_string())
+                                        .ghost()
+                                        .flex_shrink_0()
+                                        .with_size(ControlSize::Small)
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            cx.emit(AssembleFilmEvent::CancelRender);
+                                        })),
+                                )
+                            })
+                            .child(preview_button)
+                            .child(generate_button),
+                    ),
             )
             .into_any_element()
     }
@@ -1903,12 +2228,101 @@ impl Render for AssembleFilmPanel {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::time::Duration;
 
+    use gpui_kit::px;
+    use project_model::{FilmClip, FilmTimeline};
+
     use super::{
-        ASSEMBLE_MEDIA_ASPECT, clip_index_for_position, preview_percent, studio_media_source,
+        ASSEMBLE_MEDIA_ASPECT, clip_index_for_position, fit_preview_stage,
+        preview_max_media_height, preview_percent, snapshot_preview_file, studio_media_source,
+        timeline_aspect_ratio,
     };
     use crate::design::media::frame::{MediaSource, MediaState};
+
+    #[test]
+    fn snapshot_preview_file_uses_fixture_clip_paths_and_starts() {
+        let timeline = FilmTimeline {
+            fps: 24,
+            width: 1920,
+            height: 1080,
+            clips: vec![
+                FilmClip {
+                    order: 0,
+                    node_id: "shot_a".to_owned(),
+                    title: "Shot A".to_owned(),
+                    visual_path: "media/outputs/shot-a.mp4".to_owned(),
+                    duration_ms: Some(4_200),
+                },
+                FilmClip {
+                    order: 1,
+                    node_id: "shot_b".to_owned(),
+                    title: "Shot B".to_owned(),
+                    visual_path: "media/outputs/shot-b.mp4".to_owned(),
+                    duration_ms: Some(3_600),
+                },
+            ],
+            missing_video: Vec::new(),
+            total_duration_ms: 7_800,
+        };
+        let file = snapshot_preview_file(Path::new("/tmp/openflow-semantic-sample"), &timeline)
+            .expect("snapshot preview file");
+        assert_eq!(
+            file.path,
+            Path::new("/tmp/openflow-semantic-sample/media/outputs/shot-a.mp4")
+        );
+        assert_eq!(file.clip_starts_ms, vec![0, 4_200]);
+        assert_eq!(file.total_ms, 7_800);
+        let mut invalid = timeline.clone();
+        invalid.clips[0].visual_path = "../private.mp4".to_owned();
+        assert!(snapshot_preview_file(Path::new("/tmp"), &invalid).is_none());
+        let mut empty = timeline;
+        empty.clips.clear();
+        assert!(snapshot_preview_file(Path::new("/tmp"), &empty).is_none());
+    }
+
+    #[test]
+    fn timeline_aspect_ratio_uses_timeline_dimensions_with_landscape_fallback() {
+        assert!((timeline_aspect_ratio(1920, 1080) - 16. / 9.).abs() < 1e-4);
+        assert!((timeline_aspect_ratio(1080, 1920) - 9. / 16.).abs() < 1e-4);
+        assert!((timeline_aspect_ratio(0, 1080) - ASSEMBLE_MEDIA_ASPECT).abs() < f32::EPSILON);
+        assert!((timeline_aspect_ratio(1920, 0) - ASSEMBLE_MEDIA_ASPECT).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn preview_stage_fits_proportionally_inside_available_space() {
+        let landscape = fit_preview_stage(px(428.), px(200.), 16. / 9.);
+        assert_eq!(landscape.media_height, px(200.));
+        assert!((landscape.content.width / landscape.content.height - 16. / 9.).abs() < 1e-4);
+        assert!(landscape.content.width <= px(428.));
+        let full = fit_preview_stage(px(428.), px(260.), 16. / 9.);
+        assert!((full.content.width.as_f32() - 428.).abs() < 0.01);
+        assert!((full.content.width / full.content.height - 16. / 9.).abs() < 1e-4);
+        let portrait = fit_preview_stage(px(428.), px(200.), 9. / 16.);
+        assert_eq!(portrait.media_height, px(200.));
+        assert!((portrait.content.width / portrait.content.height - 9. / 16.).abs() < 1e-4);
+        assert!(portrait.content.width <= px(428.));
+        let wide = fit_preview_stage(px(428.), px(300.), 2.39);
+        assert!((wide.content.width.as_f32() - 428.).abs() < 0.01);
+        assert!(wide.media_height <= px(300.));
+        let narrow = fit_preview_stage(px(276.), px(200.), 16. / 9.);
+        assert!((narrow.content.width.as_f32() - 276.).abs() < 0.01);
+        assert!(narrow.media_height <= px(200.));
+    }
+
+    #[test]
+    fn preview_cap_shrinks_for_short_window_warnings_only() {
+        assert_eq!(
+            preview_max_media_height(px(800.), 0),
+            preview_max_media_height(px(800.), 2)
+        );
+        let none = preview_max_media_height(px(700.), 0);
+        let one = preview_max_media_height(px(700.), 1);
+        let two = preview_max_media_height(px(700.), 2);
+        assert!(two < one && one < none);
+        assert!(two >= px(96.));
+    }
 
     #[test]
     fn clip_index_from_position_matches_clip_boundaries() {
