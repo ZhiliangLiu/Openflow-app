@@ -773,7 +773,7 @@ impl SessionDocument {
     }
 
     pub(crate) fn has_plugin_prompt_snapshot(&self, sha256: &str) -> bool {
-        self.branch().into_iter().any(|entry| {
+        self.entries.iter().any(|entry| {
             entry.custom_type() == Some(PLUGIN_PROMPT_SNAPSHOT_ENTRY)
                 && entry
                     .data()
@@ -799,15 +799,15 @@ impl SessionDocument {
     }
 
     pub(crate) fn plugin_prompt_snapshots(&self) -> Vec<PluginPromptSnapshotRecord> {
-        self.branch()
-            .into_iter()
+        self.entries
+            .iter()
             .filter(|entry| entry.custom_type() == Some(PLUGIN_PROMPT_SNAPSHOT_ENTRY))
             .filter_map(|entry| serde_json::from_value(entry.data()?.clone()).ok())
             .collect()
     }
 
     pub(crate) fn last_plugin_contributions(&self) -> Option<Vec<PluginContributionRecord>> {
-        self.branch().into_iter().rev().find_map(|entry| {
+        self.entries.iter().rev().find_map(|entry| {
             if entry.custom_type() != Some(PLUGIN_CONTRIBUTIONS_ENTRY) {
                 return None;
             }

@@ -4453,8 +4453,15 @@ impl RuntimeInner {
         if builtin_tool_names(scope).contains(&"tool_search")
             && names.insert("tool_search".to_owned())
         {
+            let plan_active = self.plan_active_for(state);
             let available = tools
                 .iter()
+                .filter(|tool| {
+                    let definition = tool.definition();
+                    !(plan_active
+                        && definition.plugin.is_some()
+                        && definition.access == ToolAccess::Mutating)
+                })
                 .map(|tool| {
                     let definition = tool.definition();
                     (definition.name, definition.description)

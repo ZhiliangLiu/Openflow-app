@@ -561,15 +561,6 @@ impl RuntimeInner {
             cheat_sheet.as_deref(),
             memory_index.as_deref(),
         );
-        let scope = if prompt_help {
-            ToolScope::PromptHelp
-        } else if subagent {
-            ToolScope::Child
-        } else if scheduled {
-            ToolScope::Scheduled
-        } else {
-            ToolScope::Main
-        };
         let (run_id, source) = {
             let active = state
                 .active
@@ -579,6 +570,15 @@ impl RuntimeInner {
                 Some(active) => (active.run_id.clone(), active.source.clone()),
                 None => (types::RunId::new(), RunSource::User),
             }
+        };
+        let scope = if prompt_help {
+            ToolScope::PromptHelp
+        } else if subagent || matches!(&source, RunSource::SubAgent { .. }) {
+            ToolScope::Child
+        } else if scheduled || matches!(&source, RunSource::Automation { .. }) {
+            ToolScope::Scheduled
+        } else {
+            ToolScope::Main
         };
         let request = PromptSectionRequest {
             session_id: state.handle.session_id().as_str().to_owned(),
@@ -2477,6 +2477,11 @@ impl PromptAssembler {
         (start, self.length)
     }
 
+    fn push_base(&mut self, value: &str) {
+        self.push(value);
+        self.has_segment = true;
+    }
+
     fn push_contribution(
         &mut self,
         kind: &'static str,
@@ -2585,7 +2590,7 @@ pub(crate) fn assemble_system_prompt(
             applied,
         );
     } else {
-        assembler.push(&parts.base);
+        assembler.push_base(&parts.base);
     }
     assembler.push_plugin_parts("prefix", &plugin_prompt.prefix);
     for extra in &parts.extras_before_modes {
