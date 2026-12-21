@@ -269,3 +269,6 @@ plugins.capture.confirm:
 plugins.capture.dismiss:
   en: 'Discard'
   zh-CN: '丢弃'
+plugins.assistant.before_turn_failed:
+  en: 'Plugin %{name} could not process this message'
+  zh-CN: '插件 %{name} 未能处理这条消息'
