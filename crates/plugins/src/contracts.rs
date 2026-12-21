@@ -194,6 +194,7 @@ pub enum PluginErrorCode {
     LeaseExpired,
     InvalidInput,
     KvLimitExceeded,
+    ReadOnly,
 }
 
 impl PluginErrorCode {
@@ -218,6 +219,7 @@ impl PluginErrorCode {
             Self::LeaseExpired => "plugins.lease_expired",
             Self::InvalidInput => "plugins.invalid_input",
             Self::KvLimitExceeded => "plugins.kv_limit_exceeded",
+            Self::ReadOnly => "plugins.read_only",
         }
     }
 
@@ -246,6 +248,7 @@ impl PluginErrorCode {
             "plugins.lease_expired" => Some(Self::LeaseExpired),
             "plugins.invalid_input" => Some(Self::InvalidInput),
             "plugins.kv_limit_exceeded" => Some(Self::KvLimitExceeded),
+            "plugins.read_only" => Some(Self::ReadOnly),
             _ => None,
         }
     }
@@ -419,6 +422,12 @@ pub struct PermissionSet {
     node_output: bool,
     node_write: bool,
     storage: bool,
+    assistant_prompt: bool,
+    assistant_prompt_replace: bool,
+    assistant_input: bool,
+    assistant_observe: bool,
+    assistant_tools: bool,
+    assistant_commands: bool,
     browser_control_origins: BTreeSet<String>,
     browser_external_origins: BTreeSet<String>,
     browser_signin_origins: BTreeSet<String>,
@@ -455,6 +464,36 @@ impl PermissionSet {
 
     pub fn with_storage(mut self, enabled: bool) -> Self {
         self.storage = enabled;
+        self
+    }
+
+    pub fn with_assistant_prompt(mut self, enabled: bool) -> Self {
+        self.assistant_prompt = enabled;
+        self
+    }
+
+    pub fn with_assistant_prompt_replace(mut self, enabled: bool) -> Self {
+        self.assistant_prompt_replace = enabled;
+        self
+    }
+
+    pub fn with_assistant_input(mut self, enabled: bool) -> Self {
+        self.assistant_input = enabled;
+        self
+    }
+
+    pub fn with_assistant_observe(mut self, enabled: bool) -> Self {
+        self.assistant_observe = enabled;
+        self
+    }
+
+    pub fn with_assistant_tools(mut self, enabled: bool) -> Self {
+        self.assistant_tools = enabled;
+        self
+    }
+
+    pub fn with_assistant_commands(mut self, enabled: bool) -> Self {
+        self.assistant_commands = enabled;
         self
     }
 
@@ -525,6 +564,30 @@ impl PermissionSet {
         self.storage
     }
 
+    pub fn assistant_prompt(&self) -> bool {
+        self.assistant_prompt
+    }
+
+    pub fn assistant_prompt_replace(&self) -> bool {
+        self.assistant_prompt_replace
+    }
+
+    pub fn assistant_input(&self) -> bool {
+        self.assistant_input
+    }
+
+    pub fn assistant_observe(&self) -> bool {
+        self.assistant_observe
+    }
+
+    pub fn assistant_tools(&self) -> bool {
+        self.assistant_tools
+    }
+
+    pub fn assistant_commands(&self) -> bool {
+        self.assistant_commands
+    }
+
     pub fn browser_control_origins(&self) -> &BTreeSet<String> {
         &self.browser_control_origins
     }
@@ -567,6 +630,24 @@ impl PermissionSet {
         if self.storage {
             lines.push(PermissionLine::Storage);
         }
+        if self.assistant_prompt {
+            lines.push(PermissionLine::AssistantPrompt);
+        }
+        if self.assistant_prompt_replace {
+            lines.push(PermissionLine::AssistantPromptReplace);
+        }
+        if self.assistant_input {
+            lines.push(PermissionLine::AssistantInput);
+        }
+        if self.assistant_observe {
+            lines.push(PermissionLine::AssistantObserve);
+        }
+        if self.assistant_tools {
+            lines.push(PermissionLine::AssistantTools);
+        }
+        if self.assistant_commands {
+            lines.push(PermissionLine::AssistantCommands);
+        }
         lines.extend(
             self.browser_control_origins
                 .iter()
@@ -604,6 +685,12 @@ impl PermissionSet {
             && !self.node_output
             && !self.node_write
             && !self.storage
+            && !self.assistant_prompt
+            && !self.assistant_prompt_replace
+            && !self.assistant_input
+            && !self.assistant_observe
+            && !self.assistant_tools
+            && !self.assistant_commands
             && self.browser_control_origins.is_empty()
             && self.browser_external_origins.is_empty()
             && self.browser_signin_origins.is_empty()
@@ -621,6 +708,12 @@ pub struct PermissionGrants {
     node_output: bool,
     node_write: bool,
     storage: bool,
+    assistant_prompt: bool,
+    assistant_prompt_replace: bool,
+    assistant_input: bool,
+    assistant_observe: bool,
+    assistant_tools: bool,
+    assistant_commands: bool,
     browser_control_origins: BTreeSet<String>,
     browser_external_origins: BTreeSet<String>,
     browser_signin_origins: BTreeSet<String>,
@@ -638,6 +731,12 @@ impl PermissionGrants {
             node_output: declared.node_output,
             node_write: declared.node_write,
             storage: declared.storage,
+            assistant_prompt: declared.assistant_prompt,
+            assistant_prompt_replace: declared.assistant_prompt_replace,
+            assistant_input: declared.assistant_input,
+            assistant_observe: declared.assistant_observe,
+            assistant_tools: declared.assistant_tools,
+            assistant_commands: declared.assistant_commands,
             browser_control_origins: declared.browser_control_origins.clone(),
             browser_external_origins: declared.browser_external_origins.clone(),
             browser_signin_origins: declared.browser_signin_origins.clone(),
@@ -659,6 +758,12 @@ impl PermissionGrants {
             node_output: self.node_output && declared.node_output,
             node_write: self.node_write && declared.node_write,
             storage: self.storage && declared.storage,
+            assistant_prompt: self.assistant_prompt && declared.assistant_prompt,
+            assistant_prompt_replace: self.assistant_prompt_replace && declared.assistant_prompt_replace,
+            assistant_input: self.assistant_input && declared.assistant_input,
+            assistant_observe: self.assistant_observe && declared.assistant_observe,
+            assistant_tools: self.assistant_tools && declared.assistant_tools,
+            assistant_commands: self.assistant_commands && declared.assistant_commands,
             browser_control_origins: self
                 .browser_control_origins
                 .intersection(&declared.browser_control_origins)
@@ -707,6 +812,36 @@ impl PermissionGrants {
 
     pub fn with_storage(mut self, enabled: bool) -> Self {
         self.storage = enabled;
+        self
+    }
+
+    pub fn with_assistant_prompt(mut self, enabled: bool) -> Self {
+        self.assistant_prompt = enabled;
+        self
+    }
+
+    pub fn with_assistant_prompt_replace(mut self, enabled: bool) -> Self {
+        self.assistant_prompt_replace = enabled;
+        self
+    }
+
+    pub fn with_assistant_input(mut self, enabled: bool) -> Self {
+        self.assistant_input = enabled;
+        self
+    }
+
+    pub fn with_assistant_observe(mut self, enabled: bool) -> Self {
+        self.assistant_observe = enabled;
+        self
+    }
+
+    pub fn with_assistant_tools(mut self, enabled: bool) -> Self {
+        self.assistant_tools = enabled;
+        self
+    }
+
+    pub fn with_assistant_commands(mut self, enabled: bool) -> Self {
+        self.assistant_commands = enabled;
         self
     }
 
@@ -805,6 +940,30 @@ impl PermissionGrants {
         self.storage
     }
 
+    pub fn assistant_prompt(&self) -> bool {
+        self.assistant_prompt
+    }
+
+    pub fn assistant_prompt_replace(&self) -> bool {
+        self.assistant_prompt_replace
+    }
+
+    pub fn assistant_input(&self) -> bool {
+        self.assistant_input
+    }
+
+    pub fn assistant_observe(&self) -> bool {
+        self.assistant_observe
+    }
+
+    pub fn assistant_tools(&self) -> bool {
+        self.assistant_tools
+    }
+
+    pub fn assistant_commands(&self) -> bool {
+        self.assistant_commands
+    }
+
     pub fn browser_attach(&self) -> bool {
         self.browser_attach
     }
@@ -834,6 +993,24 @@ impl PermissionGrants {
         }
         if self.storage {
             lines.push(PermissionLine::Storage);
+        }
+        if self.assistant_prompt {
+            lines.push(PermissionLine::AssistantPrompt);
+        }
+        if self.assistant_prompt_replace {
+            lines.push(PermissionLine::AssistantPromptReplace);
+        }
+        if self.assistant_input {
+            lines.push(PermissionLine::AssistantInput);
+        }
+        if self.assistant_observe {
+            lines.push(PermissionLine::AssistantObserve);
+        }
+        if self.assistant_tools {
+            lines.push(PermissionLine::AssistantTools);
+        }
+        if self.assistant_commands {
+            lines.push(PermissionLine::AssistantCommands);
         }
         lines.extend(
             self.browser_control_origins
@@ -872,6 +1049,12 @@ impl PermissionGrants {
             && !self.node_output
             && !self.node_write
             && !self.storage
+            && !self.assistant_prompt
+            && !self.assistant_prompt_replace
+            && !self.assistant_input
+            && !self.assistant_observe
+            && !self.assistant_tools
+            && !self.assistant_commands
             && self.browser_control_origins.is_empty()
             && self.browser_external_origins.is_empty()
             && self.browser_signin_origins.is_empty()
@@ -890,6 +1073,12 @@ impl PermissionGrants {
                 PermissionLine::NodeOutput => "node_output".to_owned(),
                 PermissionLine::NodeWrite => "node_write".to_owned(),
                 PermissionLine::Storage => "storage".to_owned(),
+                PermissionLine::AssistantPrompt => "assistant_prompt".to_owned(),
+                PermissionLine::AssistantPromptReplace => "assistant_prompt_replace".to_owned(),
+                PermissionLine::AssistantInput => "assistant_input".to_owned(),
+                PermissionLine::AssistantObserve => "assistant_observe".to_owned(),
+                PermissionLine::AssistantTools => "assistant_tools".to_owned(),
+                PermissionLine::AssistantCommands => "assistant_commands".to_owned(),
                 PermissionLine::BrowserControlOrigin(origin) => {
                     format!("browser_control_origin:{origin}")
                 }
@@ -915,6 +1104,12 @@ pub enum PermissionLine {
     NodeOutput,
     NodeWrite,
     Storage,
+    AssistantPrompt,
+    AssistantPromptReplace,
+    AssistantInput,
+    AssistantObserve,
+    AssistantTools,
+    AssistantCommands,
     BrowserControlOrigin(String),
     BrowserExternalOrigin(String),
     BrowserSigninOrigin(String),
@@ -923,11 +1118,811 @@ pub enum PermissionLine {
     Loopback,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum RunScope {
+    Main,
+    Child,
+    Scheduled,
+    PromptHelp,
+}
+
+impl RunScope {
+    pub fn parse(value: &str) -> Result<Self, PluginError> {
+        match value {
+            "main" => Ok(Self::Main),
+            "child" => Ok(Self::Child),
+            "scheduled" => Ok(Self::Scheduled),
+            "prompt-help" => Ok(Self::PromptHelp),
+            _ => Err(invalid_package()),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Child => "child",
+            Self::Scheduled => "scheduled",
+            Self::PromptHelp => "prompt-help",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum RunSource {
+    User,
+    SubAgent,
+    Automation,
+}
+
+impl RunSource {
+    pub fn parse(value: &str) -> Result<Self, PluginError> {
+        match value {
+            "user" => Ok(Self::User),
+            "sub-agent" => Ok(Self::SubAgent),
+            "automation" => Ok(Self::Automation),
+            _ => Err(invalid_package()),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::SubAgent => "sub-agent",
+            Self::Automation => "automation",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum AssistantContribution {
+    Skills,
+    Teams,
+    Sections,
+    ReplaceAll,
+    Tools,
+    Commands,
+    BeforeTurn,
+    AfterAssistant,
+}
+
+impl AssistantContribution {
+    pub fn parse(value: &str) -> Result<Self, PluginError> {
+        match value {
+            "skills" => Ok(Self::Skills),
+            "teams" => Ok(Self::Teams),
+            "sections" => Ok(Self::Sections),
+            "replace-all" => Ok(Self::ReplaceAll),
+            "tools" => Ok(Self::Tools),
+            "commands" => Ok(Self::Commands),
+            "before-turn" => Ok(Self::BeforeTurn),
+            "after-assistant" => Ok(Self::AfterAssistant),
+            _ => Err(invalid_package()),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Skills => "skills",
+            Self::Teams => "teams",
+            Self::Sections => "sections",
+            Self::ReplaceAll => "replace-all",
+            Self::Tools => "tools",
+            Self::Commands => "commands",
+            Self::BeforeTurn => "before-turn",
+            Self::AfterAssistant => "after-assistant",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContributionState {
+    kind: AssistantContribution,
+    authorized: bool,
+    enabled: bool,
+}
+
+impl ContributionState {
+    pub fn new(kind: AssistantContribution, authorized: bool, enabled: bool) -> Self {
+        Self {
+            kind,
+            authorized,
+            enabled,
+        }
+    }
+
+    pub fn kind(&self) -> AssistantContribution {
+        self.kind
+    }
+
+    pub fn authorized(&self) -> bool {
+        self.authorized
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SectionPlacement {
+    Prefix,
+    Suffix,
+    ReplaceAll,
+}
+
+impl SectionPlacement {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Prefix => "prefix",
+            Self::Suffix => "suffix",
+            Self::ReplaceAll => "replace-all",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PromptSection {
+    name: String,
+    placement: SectionPlacement,
+    order: i32,
+    text: String,
+    interpolate: bool,
+    dynamic: bool,
+}
+
+impl PromptSection {
+    pub fn new(
+        name: impl Into<String>,
+        placement: SectionPlacement,
+        order: i32,
+        text: impl Into<String>,
+        interpolate: bool,
+        dynamic: bool,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            placement,
+            order,
+            text: text.into(),
+            interpolate,
+            dynamic,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn placement(&self) -> SectionPlacement {
+        self.placement
+    }
+
+    pub fn order(&self) -> i32 {
+        self.order
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn interpolate(&self) -> bool {
+        self.interpolate
+    }
+
+    pub fn dynamic(&self) -> bool {
+        self.dynamic
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PromptRequest {
+    session_id: String,
+    scope: RunScope,
+    source: RunSource,
+    model_id: String,
+    sections_revision: u64,
+    locale: String,
+    section_budget: u32,
+    replace_budget: u32,
+}
+
+impl PromptRequest {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the WIT prompt-request record"
+    )]
+    pub fn new(
+        session_id: impl Into<String>,
+        scope: RunScope,
+        source: RunSource,
+        model_id: impl Into<String>,
+        sections_revision: u64,
+        locale: impl Into<String>,
+        section_budget: u32,
+        replace_budget: u32,
+    ) -> Self {
+        Self {
+            session_id: session_id.into(),
+            scope,
+            source,
+            model_id: model_id.into(),
+            sections_revision,
+            locale: locale.into(),
+            section_budget,
+            replace_budget,
+        }
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub fn scope(&self) -> RunScope {
+        self.scope
+    }
+
+    pub fn source(&self) -> RunSource {
+        self.source
+    }
+
+    pub fn model_id(&self) -> &str {
+        &self.model_id
+    }
+
+    pub fn sections_revision(&self) -> u64 {
+        self.sections_revision
+    }
+
+    pub fn locale(&self) -> &str {
+        &self.locale
+    }
+
+    pub fn section_budget(&self) -> u32 {
+        self.section_budget
+    }
+
+    pub fn replace_budget(&self) -> u32 {
+        self.replace_budget
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeliveryKind {
+    Immediate,
+    Steer,
+    FollowUp,
+}
+
+impl DeliveryKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Immediate => "immediate",
+            Self::Steer => "steer",
+            Self::FollowUp => "follow-up",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnInput {
+    session_id: String,
+    scope: RunScope,
+    source: RunSource,
+    delivery: DeliveryKind,
+    text: String,
+    attachment_count: u32,
+    locale: String,
+}
+
+impl TurnInput {
+    pub fn new(
+        session_id: impl Into<String>,
+        scope: RunScope,
+        source: RunSource,
+        delivery: DeliveryKind,
+        text: impl Into<String>,
+        attachment_count: u32,
+        locale: impl Into<String>,
+    ) -> Self {
+        Self {
+            session_id: session_id.into(),
+            scope,
+            source,
+            delivery,
+            text: text.into(),
+            attachment_count,
+            locale: locale.into(),
+        }
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub fn scope(&self) -> RunScope {
+        self.scope
+    }
+
+    pub fn source(&self) -> RunSource {
+        self.source
+    }
+
+    pub fn delivery(&self) -> DeliveryKind {
+        self.delivery
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn attachment_count(&self) -> u32 {
+        self.attachment_count
+    }
+
+    pub fn locale(&self) -> &str {
+        &self.locale
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TurnDecision {
+    Continue,
+    Rewrite(String),
+    Reject(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplyOutcome {
+    Completed,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantReply {
+    session_id: String,
+    scope: RunScope,
+    source: RunSource,
+    outcome: ReplyOutcome,
+    text: String,
+    tool_names: Vec<String>,
+    locale: String,
+}
+
+impl AssistantReply {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the WIT assistant-reply record"
+    )]
+    pub fn new(
+        session_id: impl Into<String>,
+        scope: RunScope,
+        source: RunSource,
+        outcome: ReplyOutcome,
+        text: impl Into<String>,
+        tool_names: Vec<String>,
+        locale: impl Into<String>,
+    ) -> Self {
+        Self {
+            session_id: session_id.into(),
+            scope,
+            source,
+            outcome,
+            text: text.into(),
+            tool_names,
+            locale: locale.into(),
+        }
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub fn scope(&self) -> RunScope {
+        self.scope
+    }
+
+    pub fn source(&self) -> RunSource {
+        self.source
+    }
+
+    pub fn outcome(&self) -> ReplyOutcome {
+        self.outcome
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn tool_names(&self) -> &[String] {
+        &self.tool_names
+    }
+
+    pub fn locale(&self) -> &str {
+        &self.locale
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReplyDecision {
+    Continue,
+    AddContext(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolOutput {
+    text: String,
+    is_error: bool,
+}
+
+impl ToolOutput {
+    pub fn new(text: impl Into<String>, is_error: bool) -> Self {
+        Self {
+            text: text.into(),
+            is_error,
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn is_error(&self) -> bool {
+        self.is_error
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandResult {
+    None,
+    InsertText(String),
+    Toast(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssistantFailurePolicy {
+    Skip,
+    Block,
+}
+
+impl AssistantFailurePolicy {
+    pub fn parse(value: &str) -> Result<Self, PluginError> {
+        match value {
+            "skip" => Ok(Self::Skip),
+            "block" => Ok(Self::Block),
+            _ => Err(invalid_package()),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Skip => "skip",
+            Self::Block => "block",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssistantToolAccess {
+    Read,
+    Write,
+}
+
+impl AssistantToolAccess {
+    pub fn parse(value: &str) -> Result<Self, PluginError> {
+        match value {
+            "read" => Ok(Self::Read),
+            "write" => Ok(Self::Write),
+            _ => Err(invalid_package()),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantSectionsContribution {
+    scopes: BTreeSet<RunScope>,
+    on_failure: AssistantFailurePolicy,
+    timeout_secs: u32,
+    replace_all: bool,
+}
+
+impl AssistantSectionsContribution {
+    pub fn new(
+        scopes: BTreeSet<RunScope>,
+        on_failure: AssistantFailurePolicy,
+        timeout_secs: u32,
+        replace_all: bool,
+    ) -> Self {
+        Self {
+            scopes,
+            on_failure,
+            timeout_secs,
+            replace_all,
+        }
+    }
+
+    pub fn scopes(&self) -> &BTreeSet<RunScope> {
+        &self.scopes
+    }
+
+    pub fn on_failure(&self) -> AssistantFailurePolicy {
+        self.on_failure
+    }
+
+    pub fn timeout_secs(&self) -> u32 {
+        self.timeout_secs
+    }
+
+    pub fn replace_all(&self) -> bool {
+        self.replace_all
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantBeforeTurnContribution {
+    scopes: BTreeSet<RunScope>,
+    on_failure: AssistantFailurePolicy,
+    timeout_secs: u32,
+}
+
+impl AssistantBeforeTurnContribution {
+    pub fn new(
+        scopes: BTreeSet<RunScope>,
+        on_failure: AssistantFailurePolicy,
+        timeout_secs: u32,
+    ) -> Self {
+        Self {
+            scopes,
+            on_failure,
+            timeout_secs,
+        }
+    }
+
+    pub fn scopes(&self) -> &BTreeSet<RunScope> {
+        &self.scopes
+    }
+
+    pub fn on_failure(&self) -> AssistantFailurePolicy {
+        self.on_failure
+    }
+
+    pub fn timeout_secs(&self) -> u32 {
+        self.timeout_secs
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantAfterAssistantContribution {
+    scopes: BTreeSet<RunScope>,
+    on_failure: AssistantFailurePolicy,
+    timeout_secs: u32,
+}
+
+impl AssistantAfterAssistantContribution {
+    pub fn new(
+        scopes: BTreeSet<RunScope>,
+        on_failure: AssistantFailurePolicy,
+        timeout_secs: u32,
+    ) -> Self {
+        Self {
+            scopes,
+            on_failure,
+            timeout_secs,
+        }
+    }
+
+    pub fn scopes(&self) -> &BTreeSet<RunScope> {
+        &self.scopes
+    }
+
+    pub fn on_failure(&self) -> AssistantFailurePolicy {
+        self.on_failure
+    }
+
+    pub fn timeout_secs(&self) -> u32 {
+        self.timeout_secs
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantToolContribution {
+    name: String,
+    description_key: String,
+    parameters_schema: String,
+    access: AssistantToolAccess,
+    scopes: BTreeSet<RunScope>,
+    timeout_secs: u32,
+}
+
+impl AssistantToolContribution {
+    pub fn new(
+        name: impl Into<String>,
+        description_key: impl Into<String>,
+        parameters_schema: impl Into<String>,
+        access: AssistantToolAccess,
+        scopes: BTreeSet<RunScope>,
+        timeout_secs: u32,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            description_key: description_key.into(),
+            parameters_schema: parameters_schema.into(),
+            access,
+            scopes,
+            timeout_secs,
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn description_key(&self) -> &str {
+        &self.description_key
+    }
+
+    pub fn parameters_schema(&self) -> &str {
+        &self.parameters_schema
+    }
+
+    pub fn access(&self) -> AssistantToolAccess {
+        self.access
+    }
+
+    pub fn scopes(&self) -> &BTreeSet<RunScope> {
+        &self.scopes
+    }
+
+    pub fn timeout_secs(&self) -> u32 {
+        self.timeout_secs
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantCommandContribution {
+    name: String,
+    label_key: String,
+    description_key: String,
+}
+
+impl AssistantCommandContribution {
+    pub fn new(
+        name: impl Into<String>,
+        label_key: impl Into<String>,
+        description_key: impl Into<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            label_key: label_key.into(),
+            description_key: description_key.into(),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn label_key(&self) -> &str {
+        &self.label_key
+    }
+
+    pub fn description_key(&self) -> &str {
+        &self.description_key
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AssistantContributions {
+    short_name: Option<String>,
+    skills: bool,
+    teams: bool,
+    sections: Option<AssistantSectionsContribution>,
+    before_turn: Option<AssistantBeforeTurnContribution>,
+    after_assistant: Option<AssistantAfterAssistantContribution>,
+    tools: Vec<AssistantToolContribution>,
+    commands: Vec<AssistantCommandContribution>,
+}
+
+impl AssistantContributions {
+    pub fn with_short_name(mut self, short_name: impl Into<String>) -> Self {
+        self.short_name = Some(short_name.into());
+        self
+    }
+
+    pub fn with_skills(mut self, enabled: bool) -> Self {
+        self.skills = enabled;
+        self
+    }
+
+    pub fn with_teams(mut self, enabled: bool) -> Self {
+        self.teams = enabled;
+        self
+    }
+
+    pub fn with_sections(mut self, sections: AssistantSectionsContribution) -> Self {
+        self.sections = Some(sections);
+        self
+    }
+
+    pub fn with_before_turn(mut self, before_turn: AssistantBeforeTurnContribution) -> Self {
+        self.before_turn = Some(before_turn);
+        self
+    }
+
+    pub fn with_after_assistant(
+        mut self,
+        after_assistant: AssistantAfterAssistantContribution,
+    ) -> Self {
+        self.after_assistant = Some(after_assistant);
+        self
+    }
+
+    pub fn with_tools(mut self, tools: Vec<AssistantToolContribution>) -> Self {
+        self.tools = tools;
+        self
+    }
+
+    pub fn with_commands(mut self, commands: Vec<AssistantCommandContribution>) -> Self {
+        self.commands = commands;
+        self
+    }
+
+    pub fn short_name(&self) -> Option<&str> {
+        self.short_name.as_deref()
+    }
+
+    pub fn skills(&self) -> bool {
+        self.skills
+    }
+
+    pub fn teams(&self) -> bool {
+        self.teams
+    }
+
+    pub fn sections(&self) -> Option<&AssistantSectionsContribution> {
+        self.sections.as_ref()
+    }
+
+    pub fn before_turn(&self) -> Option<&AssistantBeforeTurnContribution> {
+        self.before_turn.as_ref()
+    }
+
+    pub fn after_assistant(&self) -> Option<&AssistantAfterAssistantContribution> {
+        self.after_assistant.as_ref()
+    }
+
+    pub fn tools(&self) -> &[AssistantToolContribution] {
+        &self.tools
+    }
+
+    pub fn commands(&self) -> &[AssistantCommandContribution] {
+        &self.commands
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.short_name.is_none()
+            && !self.skills
+            && !self.teams
+            && self.sections.is_none()
+            && self.before_turn.is_none()
+            && self.after_assistant.is_none()
+            && self.tools.is_empty()
+            && self.commands.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Contributions {
     settings_page: bool,
     node_actions: Vec<NodeActionContribution>,
     media_providers: Vec<MediaProviderContribution>,
+    assistant: AssistantContributions,
 }
 
 impl Contributions {
@@ -946,6 +1941,11 @@ impl Contributions {
         self
     }
 
+    pub fn with_assistant(mut self, assistant: AssistantContributions) -> Self {
+        self.assistant = assistant;
+        self
+    }
+
     pub fn settings_page(&self) -> bool {
         self.settings_page
     }
@@ -956,6 +1956,10 @@ impl Contributions {
 
     pub fn media_providers(&self) -> &[MediaProviderContribution] {
         &self.media_providers
+    }
+
+    pub fn assistant(&self) -> &AssistantContributions {
+        &self.assistant
     }
 }
 
@@ -1847,6 +2851,12 @@ impl PluginHttpResponse {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginInstanceRole {
+    Main,
+    Hook,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CallPurpose {
     Activate,
     Deactivate,
@@ -1860,6 +2870,40 @@ pub enum CallPurpose {
     ProviderCancel,
     ProviderPrice,
     ProviderBalance,
+    AssistantPrompt,
+    AssistantBeforeTurn,
+    AssistantAfterReply,
+    AssistantTool,
+    AssistantCommand,
+}
+
+impl CallPurpose {
+    pub fn assistant_timeout_bounds(self) -> Option<(Duration, Duration)> {
+        match self {
+            Self::AssistantPrompt | Self::AssistantBeforeTurn | Self::AssistantAfterReply => {
+                Some((Duration::from_secs(1), Duration::from_secs(15)))
+            }
+            Self::AssistantTool => Some((Duration::from_secs(10), Duration::from_secs(120))),
+            Self::Activate
+            | Self::Deactivate
+            | Self::RenderSettings
+            | Self::SettingsEvent
+            | Self::NodeAction
+            | Self::HostEvent
+            | Self::ProviderBind
+            | Self::ProviderGenerate
+            | Self::ProviderResume
+            | Self::ProviderCancel
+            | Self::ProviderPrice
+            | Self::ProviderBalance
+            | Self::AssistantCommand => None,
+        }
+    }
+
+    pub fn clamp_timeout_override(self, timeout: Duration) -> Option<Duration> {
+        let (minimum, maximum) = self.assistant_timeout_bounds()?;
+        Some(timeout.clamp(minimum, maximum))
+    }
 }
 
 #[derive(Debug)]
@@ -2374,6 +3418,26 @@ pub trait HostServices: Send + Sync {
         _capture: &CaptureBinding,
         _download: &DownloadBinding,
     ) -> HostFuture<'_, ()> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn assistant_sections_changed(&self, _call: &CallContext) -> HostFuture<'_, ()> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn assistant_contribution_states(
+        &self,
+        _call: &CallContext,
+    ) -> HostFuture<'_, Vec<ContributionState>> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn assistant_set_contributions(
+        &self,
+        _call: &CallContext,
+        _kinds: Vec<AssistantContribution>,
+        _enabled: bool,
+    ) -> HostFuture<'_, Vec<ContributionState>> {
         Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
     }
 }

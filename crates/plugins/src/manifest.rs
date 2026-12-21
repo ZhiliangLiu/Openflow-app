@@ -7,10 +7,14 @@ use serde_json::Value as JsonValue;
 use url::{Host, Url};
 
 use crate::contracts::{
-    ConfigField, ConfigFieldType, ConfigValue, Contributions, Localization,
-    MediaProviderContribution, NodeActionContribution, PermissionSet, PluginError, PluginErrorCode,
-    PluginId, PluginManifest, PluginMediaType, PluginWorld,
+    AssistantAfterAssistantContribution, AssistantBeforeTurnContribution,
+    AssistantCommandContribution, AssistantContributions, AssistantFailurePolicy,
+    AssistantSectionsContribution, AssistantToolAccess, AssistantToolContribution, ConfigField,
+    ConfigFieldType, ConfigValue, Contributions, Localization, MediaProviderContribution,
+    NodeActionContribution, PermissionSet, PluginError, PluginErrorCode, PluginId, PluginManifest,
+    PluginMediaType, PluginWorld, RunScope,
 };
+use crate::package::PackagePath;
 
 pub const MANIFEST_SCHEMA_VERSION: u32 = 1;
 pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
@@ -39,10 +43,26 @@ pub fn parse_manifest(toml: &str) -> Result<PluginManifest, PluginError> {
     let version = Version::parse(&document.version).map_err(|_| invalid_package())?;
     let wit_version = Version::parse(&document.wit_version).map_err(|_| incompatible_version())?;
     let world = PluginWorld::parse(&document.world)?;
+    let assistant_version = world == PluginWorld::Interactive && wit_version == Version::new(1, 4, 0);
+    let raw_assistant_permissions = document.permissions.assistant_prompt
+        || document.permissions.assistant_prompt_replace
+        || document.permissions.assistant_input
+        || document.permissions.assistant_observe
+        || document.permissions.assistant_tools
+        || document.permissions.assistant_commands;
+    if (raw_assistant_permissions || document.contributions.assistant.is_some()) && !assistant_version {
+        return Err(invalid_package());
+    }
     if !supports_wit_version(world, &wit_version) {
         return Err(incompatible_version());
     }
     let permissions = document.permissions.build()?;
+    if has_assistant_permissions(&permissions) && !assistant_version {
+        return Err(invalid_package());
+    }
+    if document.contributions.assistant.is_some() && !assistant_version {
+        return Err(invalid_package());
+    }
     if permissions.loopback()
         && (world != PluginWorld::MediaProvider || wit_version < Version::new(1, 2, 0))
     {
@@ -53,7 +73,7 @@ pub fn parse_manifest(toml: &str) -> Result<PluginManifest, PluginError> {
     {
         return Err(incompatible_version());
     }
-    let contributions = document.contributions.build(world)?;
+    let contributions = document.contributions.build(world, &permissions)?;
     let config_fields = build_config_fields(document.config.fields)?;
     Ok(PluginManifest::builder(
         document.schema_version,
@@ -72,7 +92,9 @@ pub fn parse_manifest(toml: &str) -> Result<PluginManifest, PluginError> {
 pub fn supports_wit_version(world: PluginWorld, version: &Version) -> bool {
     match world {
         PluginWorld::Interactive => {
-            *version == Version::new(1, 0, 0) || *version == Version::new(1, 3, 0)
+            *version == Version::new(1, 0, 0)
+                || *version == Version::new(1, 3, 0)
+                || *version == Version::new(1, 4, 0)
         }
         PluginWorld::Browser => *version == Version::new(1, 0, 0),
         PluginWorld::MediaProvider => {
@@ -166,6 +188,18 @@ pub fn validate_localization(
 ) -> Result<(), PluginError> {
     for action in manifest.contributions().node_actions() {
         if !localization.contains_key("en", action.label_key()) {
+            return Err(invalid_package());
+        }
+    }
+    for tool in manifest.contributions().assistant().tools() {
+        if !localization.contains_key("en", tool.description_key()) {
+            return Err(invalid_package());
+        }
+    }
+    for command in manifest.contributions().assistant().commands() {
+        if !localization.contains_key("en", command.label_key())
+            || !localization.contains_key("en", command.description_key())
+        {
             return Err(invalid_package());
         }
     }
@@ -269,7 +303,7 @@ fn serialize_config_object(output: BTreeMap<String, JsonValue>) -> Result<String
     Ok(text)
 }
 
-fn parse_json_object(text: &str) -> Result<BTreeMap<String, JsonValue>, PluginError> {
+pub(crate) fn parse_json_object(text: &str) -> Result<BTreeMap<String, JsonValue>, PluginError> {
     let mut deserializer = serde_json::Deserializer::from_str(text);
     let object = Deserializer::deserialize_map(&mut deserializer, JsonObjectVisitor)
         .map_err(|_| invalid_package())?;
@@ -477,6 +511,18 @@ struct PermissionsDocument {
     #[serde(default)]
     storage: bool,
     #[serde(default)]
+    assistant_prompt: bool,
+    #[serde(default)]
+    assistant_prompt_replace: bool,
+    #[serde(default)]
+    assistant_input: bool,
+    #[serde(default)]
+    assistant_observe: bool,
+    #[serde(default)]
+    assistant_tools: bool,
+    #[serde(default)]
+    assistant_commands: bool,
+    #[serde(default)]
     browser_control_origins: Vec<String>,
     #[serde(default)]
     browser_external_origins: Vec<String>,
@@ -499,6 +545,12 @@ impl PermissionsDocument {
             .with_node_output(self.node_output)
             .with_node_write(self.node_write)
             .with_storage(self.storage)
+            .with_assistant_prompt(self.assistant_prompt)
+            .with_assistant_prompt_replace(self.assistant_prompt_replace)
+            .with_assistant_input(self.assistant_input)
+            .with_assistant_observe(self.assistant_observe)
+            .with_assistant_tools(self.assistant_tools)
+            .with_assistant_commands(self.assistant_commands)
             .with_browser_control_origins(build_origin_set(self.browser_control_origins)?)
             .with_browser_external_origins(build_origin_set(self.browser_external_origins)?)
             .with_browser_signin_origins(build_origin_set(self.browser_signin_origins)?)
@@ -506,6 +558,15 @@ impl PermissionsDocument {
             .with_browser_capture(self.browser_capture)
             .with_loopback(self.loopback))
     }
+}
+
+fn has_assistant_permissions(permissions: &PermissionSet) -> bool {
+    permissions.assistant_prompt()
+        || permissions.assistant_prompt_replace()
+        || permissions.assistant_input()
+        || permissions.assistant_observe()
+        || permissions.assistant_tools()
+        || permissions.assistant_commands()
 }
 
 #[derive(Default, Deserialize)]
@@ -517,10 +578,12 @@ struct ContributionsDocument {
     node_actions: Vec<NodeActionDocument>,
     #[serde(default)]
     media_providers: Vec<MediaProviderDocument>,
+    #[serde(default)]
+    assistant: Option<AssistantDocument>,
 }
 
 impl ContributionsDocument {
-    fn build(self, world: PluginWorld) -> Result<Contributions, PluginError> {
+    fn build(self, world: PluginWorld, permissions: &PermissionSet) -> Result<Contributions, PluginError> {
         let mut action_ids = BTreeSet::new();
         let mut node_actions = Vec::with_capacity(self.node_actions.len());
         for document in self.node_actions {
@@ -566,11 +629,306 @@ impl ContributionsDocument {
                 }
             }
         }
+        let assistant = match self.assistant {
+            Some(document) => build_assistant(document, permissions)?,
+            None => AssistantContributions::default(),
+        };
         Ok(Contributions::default()
             .with_settings_page(self.settings_page)
             .with_node_actions(node_actions)
-            .with_media_providers(media_providers))
+            .with_media_providers(media_providers)
+            .with_assistant(assistant))
     }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssistantDocument {
+    #[serde(default)]
+    short_name: Option<String>,
+    #[serde(default)]
+    skills: bool,
+    #[serde(default)]
+    teams: bool,
+    #[serde(default)]
+    sections: Option<AssistantSectionsDocument>,
+    #[serde(default)]
+    before_turn: Option<AssistantBeforeTurnDocument>,
+    #[serde(default)]
+    after_assistant: Option<AssistantAfterAssistantDocument>,
+    #[serde(default)]
+    tools: Vec<AssistantToolDocument>,
+    #[serde(default)]
+    commands: Vec<AssistantCommandDocument>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssistantSectionsDocument {
+    #[serde(default)]
+    scopes: Option<Vec<String>>,
+    #[serde(default)]
+    on_failure: Option<String>,
+    #[serde(default)]
+    timeout_secs: Option<u32>,
+    #[serde(default)]
+    replace_all: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssistantBeforeTurnDocument {
+    #[serde(default)]
+    scopes: Option<Vec<String>>,
+    #[serde(default)]
+    on_failure: Option<String>,
+    #[serde(default)]
+    timeout_secs: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssistantAfterAssistantDocument {
+    #[serde(default)]
+    scopes: Option<Vec<String>>,
+    #[serde(default)]
+    on_failure: Option<String>,
+    #[serde(default)]
+    timeout_secs: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssistantToolDocument {
+    name: String,
+    description_key: String,
+    parameters_schema: String,
+    access: String,
+    #[serde(default)]
+    scopes: Option<Vec<String>>,
+    #[serde(default)]
+    timeout_secs: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssistantCommandDocument {
+    name: String,
+    label_key: String,
+    description_key: String,
+}
+
+fn build_assistant(
+    document: AssistantDocument,
+    permissions: &PermissionSet,
+) -> Result<AssistantContributions, PluginError> {
+    let short_name = match document.short_name {
+        Some(name) => {
+            if !valid_assistant_short_name(&name) {
+                return Err(invalid_package());
+            }
+            Some(name)
+        }
+        None => None,
+    };
+    let sections = match document.sections {
+        Some(sections) => {
+            if !permissions.assistant_prompt() {
+                return Err(invalid_package());
+            }
+            if sections.replace_all && !permissions.assistant_prompt_replace() {
+                return Err(invalid_package());
+            }
+            let scopes = build_scopes(sections.scopes, true)?;
+            let on_failure = build_on_failure(sections.on_failure.as_deref())?;
+            let timeout_secs = build_timeout_secs(sections.timeout_secs, 1, 15, 5)?;
+            Some(AssistantSectionsContribution::new(
+                scopes,
+                on_failure,
+                timeout_secs,
+                sections.replace_all,
+            ))
+        }
+        None => None,
+    };
+    let before_turn = match document.before_turn {
+        Some(before_turn) => {
+            if !permissions.assistant_input() {
+                return Err(invalid_package());
+            }
+            let scopes = build_scopes(before_turn.scopes, false)?;
+            let on_failure = build_on_failure(before_turn.on_failure.as_deref())?;
+            let timeout_secs = build_timeout_secs(before_turn.timeout_secs, 1, 15, 5)?;
+            Some(AssistantBeforeTurnContribution::new(
+                scopes,
+                on_failure,
+                timeout_secs,
+            ))
+        }
+        None => None,
+    };
+    let after_assistant = match document.after_assistant {
+        Some(after_assistant) => {
+            if !permissions.assistant_observe() {
+                return Err(invalid_package());
+            }
+            let scopes = build_scopes(after_assistant.scopes, false)?;
+            build_on_failure(after_assistant.on_failure.as_deref())?;
+            let timeout_secs = build_timeout_secs(after_assistant.timeout_secs, 1, 15, 5)?;
+            Some(AssistantAfterAssistantContribution::new(
+                scopes,
+                AssistantFailurePolicy::Skip,
+                timeout_secs,
+            ))
+        }
+        None => None,
+    };
+    let tools = if document.tools.is_empty() {
+        Vec::new()
+    } else {
+        if !permissions.assistant_tools() {
+            return Err(invalid_package());
+        }
+        let mut names = BTreeSet::new();
+        let mut tools = Vec::with_capacity(document.tools.len());
+        for tool in document.tools {
+            if !valid_tool_name(&tool.name) || !names.insert(tool.name.clone()) {
+                return Err(invalid_package());
+            }
+            if !valid_label_key(&tool.description_key) {
+                return Err(invalid_package());
+            }
+            let schema_path = PackagePath::parse(&tool.parameters_schema)?;
+            if !schema_path.as_str().starts_with("tools/") {
+                return Err(invalid_package());
+            }
+            let access = AssistantToolAccess::parse(&tool.access)?;
+            let scopes = build_scopes(tool.scopes, false)?;
+            let timeout_secs = build_timeout_secs(tool.timeout_secs, 10, 120, 60)?;
+            tools.push(AssistantToolContribution::new(
+                tool.name,
+                tool.description_key,
+                schema_path.as_str(),
+                access,
+                scopes,
+                timeout_secs,
+            ));
+        }
+        tools
+    };
+    let commands = if document.commands.is_empty() {
+        Vec::new()
+    } else {
+        if !permissions.assistant_commands() {
+            return Err(invalid_package());
+        }
+        if short_name.is_none() {
+            return Err(invalid_package());
+        }
+        let mut names = BTreeSet::new();
+        let mut commands = Vec::with_capacity(document.commands.len());
+        for command in document.commands {
+            if !valid_command_name(&command.name) || !names.insert(command.name.clone()) {
+                return Err(invalid_package());
+            }
+            if !valid_label_key(&command.label_key)
+                || !valid_label_key(&command.description_key)
+            {
+                return Err(invalid_package());
+            }
+            commands.push(AssistantCommandContribution::new(
+                command.name,
+                command.label_key,
+                command.description_key,
+            ));
+        }
+        commands
+    };
+    let mut assistant = AssistantContributions::default()
+        .with_skills(document.skills)
+        .with_teams(document.teams)
+        .with_tools(tools)
+        .with_commands(commands);
+    if let Some(short_name) = short_name {
+        assistant = assistant.with_short_name(short_name);
+    }
+    if let Some(sections) = sections {
+        assistant = assistant.with_sections(sections);
+    }
+    if let Some(before_turn) = before_turn {
+        assistant = assistant.with_before_turn(before_turn);
+    }
+    if let Some(after_assistant) = after_assistant {
+        assistant = assistant.with_after_assistant(after_assistant);
+    }
+    Ok(assistant)
+}
+
+fn build_scopes(
+    scopes: Option<Vec<String>>,
+    allow_prompt_help: bool,
+) -> Result<BTreeSet<RunScope>, PluginError> {
+    let Some(scopes) = scopes else {
+        return Ok(BTreeSet::from([RunScope::Main]));
+    };
+    if scopes.is_empty() {
+        return Err(invalid_package());
+    }
+    let mut set = BTreeSet::new();
+    for scope in scopes {
+        let scope = RunScope::parse(&scope)?;
+        if !allow_prompt_help && scope == RunScope::PromptHelp {
+            return Err(invalid_package());
+        }
+        if !set.insert(scope) {
+            return Err(invalid_package());
+        }
+    }
+    Ok(set)
+}
+
+fn build_on_failure(value: Option<&str>) -> Result<AssistantFailurePolicy, PluginError> {
+    match value {
+        Some(value) => AssistantFailurePolicy::parse(value),
+        None => Ok(AssistantFailurePolicy::Skip),
+    }
+}
+
+fn build_timeout_secs(
+    value: Option<u32>,
+    minimum: u32,
+    maximum: u32,
+    default: u32,
+) -> Result<u32, PluginError> {
+    let value = value.unwrap_or(default);
+    if !(minimum..=maximum).contains(&value) {
+        return Err(invalid_package());
+    }
+    Ok(value)
+}
+
+fn valid_assistant_short_name(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    (1..=16).contains(&bytes.len())
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+}
+
+fn valid_tool_name(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    (1..=40).contains(&bytes.len())
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_')
+}
+
+fn valid_command_name(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    (1..=32).contains(&bytes.len())
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
 }
 
 #[derive(Deserialize)]

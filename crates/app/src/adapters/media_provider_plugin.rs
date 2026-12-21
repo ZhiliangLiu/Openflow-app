@@ -3633,7 +3633,8 @@ fn classify_plugin_error(error: PluginError) -> ProviderError {
         | PluginErrorCode::PluginBusy
         | PluginErrorCode::LeaseExpired
         | PluginErrorCode::InvalidInput
-        | PluginErrorCode::KvLimitExceeded => {
+        | PluginErrorCode::KvLimitExceeded
+        | PluginErrorCode::ReadOnly => {
             ProviderError::invalid_config("media plugin returned an invalid catalog")
         }
     };

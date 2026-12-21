@@ -107,6 +107,62 @@ node_types = ["image"]
 
 pub const INTERACTIVE_V1_3_LOCALE_EN: &str =
     r#"{"actions.enhance":"Enhance image","example.running":"Running"}"#;
+
+pub const INTERACTIVE_V1_4_MANIFEST: &str = r#"schema_version = 1
+id = "example.assistant"
+name = "Example Assistant"
+version = "1.4.0"
+world = "interactive-plugin"
+wit_version = "1.4.0"
+
+[permissions]
+storage = true
+assistant_prompt = true
+assistant_prompt_replace = true
+assistant_input = true
+assistant_observe = true
+assistant_tools = true
+assistant_commands = true
+
+[contributions]
+settings_page = true
+
+[contributions.assistant]
+short_name = "helper"
+skills = false
+teams = false
+
+[contributions.assistant.sections]
+scopes = ["main", "child", "scheduled", "prompt-help"]
+on_failure = "skip"
+timeout_secs = 5
+replace_all = true
+
+[contributions.assistant.before_turn]
+scopes = ["main"]
+on_failure = "skip"
+timeout_secs = 5
+
+[contributions.assistant.after_assistant]
+scopes = ["main"]
+on_failure = "block"
+timeout_secs = 5
+
+[[contributions.assistant.tools]]
+name = "lookup"
+description_key = "tools.lookup.description"
+parameters_schema = "tools/lookup.schema.json"
+access = "read"
+scopes = ["main"]
+timeout_secs = 30
+
+[[contributions.assistant.commands]]
+name = "mode"
+label_key = "commands.mode.label"
+description_key = "commands.mode.description"
+"#;
+pub const INTERACTIVE_V1_4_LOCALE_EN: &str = r#"{"actions.enhance":"Enhance image","example.running":"Running","tools.lookup.description":"Lookup","commands.mode.label":"Mode","commands.mode.description":"Switch mode"}"#;
+pub const INTERACTIVE_V1_4_TOOL_SCHEMA: &str = r#"{"type":"object","properties":{"query":{"type":"string"}}}"#;
 pub const SETTINGS_LOCALE_EN: &str =
     r#"{"actions.caption":"Caption image","example.running":"Running"}"#;
 pub const NODE_ACTION_LOCALE_EN: &str =
@@ -235,6 +291,48 @@ pub fn interactive_v1_3_missing_lease() -> Vec<u8> {
     )
 }
 
+pub fn interactive_v1_4_minimal() -> Vec<u8> {
+    build_component(
+        "interactive-plugin",
+        "wit/v1_4",
+        &interactive_v1_4_minimal_wat(),
+    )
+}
+
+pub fn interactive_v1_4_caps() -> Vec<u8> {
+    build_component(
+        "interactive-plugin",
+        "wit/v1_4",
+        &interactive_v1_4_caps_wat(InteractiveV1_4Caps::First),
+    )
+}
+
+pub fn interactive_v1_4_caps_second() -> Vec<u8> {
+    build_component(
+        "interactive-plugin",
+        "wit/v1_4",
+        &interactive_v1_4_caps_wat(InteractiveV1_4Caps::Second),
+    )
+}
+
+pub fn interactive_v1_4_host_assistant_probe() -> Vec<u8> {
+    build_component(
+        "interactive-plugin",
+        "wit/v1_4",
+        &interactive_v1_4_host_assistant_probe_wat(),
+    )
+}
+
+pub fn interactive_v1_4_package(component: &[u8]) -> Vec<u8> {
+    match try_package_v1_4(component) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            logging::error!(error = %error, "failed to build plugin package fixture");
+            Vec::new()
+        }
+    }
+}
+
 pub fn media_minimal() -> Vec<u8> {
     build_component("media-provider-plugin", "wit", &media_minimal_wat())
 }
@@ -335,6 +433,31 @@ fn try_package(
         writer
             .write_all(json.as_bytes())
             .map_err(|error| error.to_string())?;
+    }
+    let cursor = writer.finish().map_err(|error| error.to_string())?;
+    Ok(cursor.into_inner())
+}
+
+fn try_package_v1_4(component: &[u8]) -> Result<Vec<u8>, String> {
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Stored)
+        .last_modified_time(DateTime::default())
+        .unix_permissions(0o644);
+    let files: [(&str, &[u8]); 4] = [
+        ("plugin.toml", INTERACTIVE_V1_4_MANIFEST.as_bytes()),
+        ("plugin.wasm", component),
+        ("i18n/en.json", INTERACTIVE_V1_4_LOCALE_EN.as_bytes()),
+        (
+            "tools/lookup.schema.json",
+            INTERACTIVE_V1_4_TOOL_SCHEMA.as_bytes(),
+        ),
+    ];
+    for (name, bytes) in files {
+        writer
+            .start_file(name, options)
+            .map_err(|error| error.to_string())?;
+        writer.write_all(bytes).map_err(|error| error.to_string())?;
     }
     let cursor = writer.finish().map_err(|error| error.to_string())?;
     Ok(cursor.into_inner())
@@ -739,6 +862,482 @@ fn interactive_v1_3_missing_lease_wat() -> String {
         missing_length = missing.length,
     );
     let exports = interactive_v1_3_exports(event, &activate, &render, &invoke);
+    assemble(imports, layout, &exports)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "fixture builder composes one body per exported function"
+)]
+fn interactive_v1_4_exports(
+    activate: &str,
+    render: &str,
+    on_settings: &str,
+    invoke: &str,
+    prompt_sections: &str,
+    before_turn: &str,
+    after_assistant: &str,
+    invoke_tool: &str,
+    run_command: &str,
+) -> String {
+    format!(
+        r#"  (func (export "openflow:plugin/guest-lifecycle@1.4.0#activate") (result i32)
+{activate})
+  (func (export "openflow:plugin/guest-lifecycle@1.4.0#deactivate"))
+  (func (export "openflow:plugin/guest-lifecycle@1.4.0#on-host-event") (param i32 i32 i32 i32 i32 i32 i64) (result i32)
+    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.const {result}))
+  (func (export "openflow:plugin/guest-ui@1.4.0#render-settings") (result i32)
+{render})
+  (func (export "openflow:plugin/guest-ui@1.4.0#on-settings-event") (param i32 i32) (result i32)
+{on_settings})
+  (func (export "openflow:plugin/guest-node-actions@1.4.0#invoke")
+    (param $action_pointer i32) (param $action_length i32)
+    (param $node_pointer i32) (param $node_length i32)
+    (param $media_type i32) (result i32)
+{invoke})
+  (func (export "openflow:plugin/guest-assistant@1.4.0#prompt-sections")
+    (param i32 i32 i32 i32 i32 i32 i64 i32 i32 i32 i32) (result i32)
+{prompt_sections})
+  (func (export "openflow:plugin/guest-assistant@1.4.0#before-turn")
+    (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32) (result i32)
+{before_turn})
+  (func (export "openflow:plugin/guest-assistant@1.4.0#after-assistant")
+    (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32 i32) (result i32)
+{after_assistant})
+  (func (export "openflow:plugin/guest-assistant@1.4.0#invoke-tool")
+    (param i32 i32 i32 i32) (result i32)
+{invoke_tool})
+  (func (export "openflow:plugin/guest-assistant@1.4.0#run-command")
+    (param i32 i32 i32 i32 i32 i32) (result i32)
+{run_command})
+"#,
+        result = RESULT,
+    )
+}
+
+fn interactive_v1_4_layout() -> (DataLayout, StringReference, StringReference) {
+    let mut layout = DataLayout::new();
+    let settings = layout.add(INTERACTIVE_SETTINGS_TREE);
+    let event = layout.add(INTERACTIVE_EVENT_TREE);
+    (layout, settings, event)
+}
+
+fn interactive_v1_4_result_function(
+    decision_tag: u32,
+    text: &StringReference,
+    result: u32,
+) -> String {
+    format!(
+        r#"    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store8 (i32.const {r1}) (i32.const {decision_tag}))
+    (i32.store (i32.const {r2}) (i32.const {text_pointer}))
+    (i32.store (i32.const {r3}) (i32.const {text_length}))
+    (i32.const {result})"#,
+        result = result,
+        r1 = result + 4,
+        r2 = result + 8,
+        r3 = result + 12,
+        text_pointer = text.pointer,
+        text_length = text.length,
+    )
+}
+
+fn interactive_v1_4_minimal_wat() -> String {
+    let (mut layout, settings, event) = interactive_v1_4_layout();
+    let activated_key = layout.add("activated");
+    let activated_value = layout.add("1");
+    let section_name = layout.add("greeting");
+    let section_text = layout.add("helper prompt");
+    let rewrite_text = layout.add("rewritten text");
+    let context_text = layout.add("extra context");
+    let tool_text = layout.add("tool result");
+    let toast_text = layout.add("done");
+    let imports = r#"  (import "openflow:plugin/host-kv@1.4.0" "set" (func $kv-set (param i32 i32 i32 i32 i32)))
+"#;
+    let activate = format!(
+        r#"    (call $kv-set
+      (i32.const {key_pointer}) (i32.const {key_length})
+      (i32.const {value_pointer}) (i32.const {value_length})
+      (i32.const {scratch}))
+    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.const {result})"#,
+        key_pointer = activated_key.pointer,
+        key_length = activated_key.length,
+        value_pointer = activated_value.pointer,
+        value_length = activated_value.length,
+        scratch = SCRATCH,
+        result = RESULT,
+    );
+    let render = format!(
+        r#"    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store (i32.const {string_pointer}) (i32.const {settings_pointer}))
+    (i32.store (i32.const {string_length}) (i32.const {settings_length}))
+    (i32.const {result})"#,
+        result = RESULT,
+        string_pointer = RESULT + 4,
+        string_length = RESULT + 8,
+        settings_pointer = settings.pointer,
+        settings_length = settings.length,
+    );
+    let on_settings = format!(
+        r#"    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store (i32.const {string_pointer}) (i32.const {event_pointer}))
+    (i32.store (i32.const {string_length}) (i32.const {event_length}))
+    (i32.const {result})"#,
+        result = RESULT,
+        string_pointer = RESULT + 4,
+        string_length = RESULT + 8,
+        event_pointer = event.pointer,
+        event_length = event.length,
+    );
+    let invoke = format!(
+        r#"    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.const {result})"#,
+        result = RESULT,
+    );
+    let prompt_sections = format!(
+        r#"    (i32.store (i32.const {entry}) (i32.const {name_pointer}))
+    (i32.store (i32.const {entry1}) (i32.const {name_length}))
+    (i32.store8 (i32.const {entry2}) (i32.const 1))
+    (i32.store (i32.const {entry3}) (i32.const 7))
+    (i32.store (i32.const {entry4}) (i32.const {text_pointer}))
+    (i32.store (i32.const {entry5}) (i32.const {text_length}))
+    (i32.store8 (i32.const {entry6}) (i32.const 1))
+    (i32.store8 (i32.const {entry7}) (i32.const 0))
+    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store (i32.const {r1}) (i32.const {entry}))
+    (i32.store (i32.const {r2}) (i32.const 1))
+    (i32.const {result})"#,
+        entry = ARTIFACT,
+        entry1 = ARTIFACT + 4,
+        entry2 = ARTIFACT + 8,
+        entry3 = ARTIFACT + 12,
+        entry4 = ARTIFACT + 16,
+        entry5 = ARTIFACT + 20,
+        entry6 = ARTIFACT + 24,
+        entry7 = ARTIFACT + 25,
+        result = RESULT,
+        r1 = RESULT + 4,
+        r2 = RESULT + 8,
+        name_pointer = section_name.pointer,
+        name_length = section_name.length,
+        text_pointer = section_text.pointer,
+        text_length = section_text.length,
+    );
+    let before_turn = interactive_v1_4_result_function(1, &rewrite_text, RESULT);
+    let after_assistant = interactive_v1_4_result_function(1, &context_text, RESULT);
+    let invoke_tool = format!(
+        r#"    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store (i32.const {r1}) (i32.const {text_pointer}))
+    (i32.store (i32.const {r2}) (i32.const {text_length}))
+    (i32.store8 (i32.const {r3}) (i32.const 0))
+    (i32.const {result})"#,
+        result = RESULT,
+        r1 = RESULT + 4,
+        r2 = RESULT + 8,
+        r3 = RESULT + 12,
+        text_pointer = tool_text.pointer,
+        text_length = tool_text.length,
+    );
+    let run_command = interactive_v1_4_result_function(2, &toast_text, RESULT);
+    let exports = interactive_v1_4_exports(
+        &activate,
+        &render,
+        &on_settings,
+        &invoke,
+        &prompt_sections,
+        &before_turn,
+        &after_assistant,
+        &invoke_tool,
+        &run_command,
+    );
+    assemble(imports, layout, &exports)
+}
+
+#[derive(Clone, Copy)]
+enum InteractiveV1_4Caps {
+    First,
+    Second,
+}
+
+fn interactive_v1_4_caps_wat(caps: InteractiveV1_4Caps) -> String {
+    let (mut layout, settings, event) = interactive_v1_4_layout();
+    let section_name = match caps {
+        InteractiveV1_4Caps::First => layout.add(&"n".repeat(65)),
+        InteractiveV1_4Caps::Second => layout.add("ok"),
+    };
+    let section_text = layout.add("section");
+    let section_entry = ARTIFACT;
+    let imports = "";
+    let activate = format!(
+        r#"    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.const {result})"#,
+        result = RESULT,
+    );
+    let render = format!(
+        r#"    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store (i32.const {string_pointer}) (i32.const {settings_pointer}))
+    (i32.store (i32.const {string_length}) (i32.const {settings_length}))
+    (i32.const {result})"#,
+        result = RESULT,
+        string_pointer = RESULT + 4,
+        string_length = RESULT + 8,
+        settings_pointer = settings.pointer,
+        settings_length = settings.length,
+    );
+    let on_settings = format!(
+        r#"    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store (i32.const {string_pointer}) (i32.const {event_pointer}))
+    (i32.store (i32.const {string_length}) (i32.const {event_length}))
+    (i32.const {result})"#,
+        result = RESULT,
+        string_pointer = RESULT + 4,
+        string_length = RESULT + 8,
+        event_pointer = event.pointer,
+        event_length = event.length,
+    );
+    let invoke = format!(
+        r#"    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.const {result})"#,
+        result = RESULT,
+    );
+    let prompt_sections = format!(
+        r#"    (i32.store (i32.const {entry}) (i32.const {name_pointer}))
+    (i32.store (i32.const {entry1}) (i32.const {name_length}))
+    (i32.store8 (i32.const {entry2}) (i32.const 0))
+    (i32.store (i32.const {entry3}) (i32.const 0))
+    (i32.store (i32.const {entry4}) (i32.const {text_pointer}))
+    (i32.store (i32.const {entry5}) (i32.const {text_length}))
+    (i32.store8 (i32.const {entry6}) (i32.const 0))
+    (i32.store8 (i32.const {entry7}) (i32.const 0))
+    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store (i32.const {r1}) (i32.const {entry}))
+    (i32.store (i32.const {r2}) (i32.const 1))
+    (i32.const {result})"#,
+        entry = section_entry,
+        entry1 = section_entry + 4,
+        entry2 = section_entry + 8,
+        entry3 = section_entry + 12,
+        entry4 = section_entry + 16,
+        entry5 = section_entry + 20,
+        entry6 = section_entry + 24,
+        entry7 = section_entry + 25,
+        result = RESULT,
+        r1 = RESULT + 4,
+        r2 = RESULT + 8,
+        name_pointer = section_name.pointer,
+        name_length = section_name.length,
+        text_pointer = section_text.pointer,
+        text_length = section_text.length,
+    );
+    let (before_turn, after_assistant, invoke_tool, run_command) = match caps {
+        InteractiveV1_4Caps::First => {
+            let long_rewrite = layout.add(&"w".repeat(100_001));
+            let long_context = layout.add(&"c".repeat(8193));
+            let long_tool = layout.add(&"t".repeat(70_000));
+            let long_insert = layout.add(&"i".repeat(100_001));
+            let before_turn = interactive_v1_4_result_function(1, &long_rewrite, RESULT);
+            let after_assistant = interactive_v1_4_result_function(1, &long_context, RESULT);
+            let invoke_tool = format!(
+                r#"    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store (i32.const {r1}) (i32.const {text_pointer}))
+    (i32.store (i32.const {r2}) (i32.const {text_length}))
+    (i32.store8 (i32.const {r3}) (i32.const 0))
+    (i32.const {result})"#,
+                result = RESULT,
+                r1 = RESULT + 4,
+                r2 = RESULT + 8,
+                r3 = RESULT + 12,
+                text_pointer = long_tool.pointer,
+                text_length = long_tool.length,
+            );
+            let run_command = interactive_v1_4_result_function(1, &long_insert, RESULT);
+            (before_turn, after_assistant, invoke_tool, run_command)
+        }
+        InteractiveV1_4Caps::Second => {
+            let long_reject = layout.add(&"r".repeat(501));
+            let long_toast = layout.add(&"o".repeat(201));
+            let before_turn = interactive_v1_4_result_function(2, &long_reject, RESULT);
+            let after_assistant = format!(
+                r#"    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store8 (i32.const {r1}) (i32.const 0))
+    (i32.const {result})"#,
+                result = RESULT,
+                r1 = RESULT + 4,
+            );
+            let invoke_tool = format!(
+                r#"    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store (i32.const {r1}) (i32.const {text_pointer}))
+    (i32.store (i32.const {r2}) (i32.const {text_length}))
+    (i32.store8 (i32.const {r3}) (i32.const 0))
+    (i32.const {result})"#,
+                result = RESULT,
+                r1 = RESULT + 4,
+                r2 = RESULT + 8,
+                r3 = RESULT + 12,
+                text_pointer = section_text.pointer,
+                text_length = section_text.length,
+            );
+            let run_command = interactive_v1_4_result_function(2, &long_toast, RESULT);
+            (before_turn, after_assistant, invoke_tool, run_command)
+        }
+    };
+    let exports = interactive_v1_4_exports(
+        &activate,
+        &render,
+        &on_settings,
+        &invoke,
+        &prompt_sections,
+        &before_turn,
+        &after_assistant,
+        &invoke_tool,
+        &run_command,
+    );
+    assemble(imports, layout, &exports)
+}
+
+fn interactive_v1_4_host_assistant_probe_wat() -> String {
+    let (mut layout, settings, event) = interactive_v1_4_layout();
+    let revision = layout.add("rev-1");
+    let config = layout.add("{}");
+    let node = layout.add("node-token");
+    let tool_text = layout.add("ok");
+    let imports = r#"  (import "openflow:plugin/host-assistant@1.4.0" "sections-changed" (func $sections-changed (param i32)))
+  (import "openflow:plugin/host-assistant@1.4.0" "contribution-states" (func $contribution-states (param i32)))
+  (import "openflow:plugin/host-assistant@1.4.0" "set-contributions" (func $set-contributions (param i32 i32 i32 i32)))
+  (import "openflow:plugin/host-core@1.4.0" "set-config" (func $set-config (param i32 i32 i32 i32 i32)))
+  (import "openflow:plugin/host-node@1.4.0" "read-input" (func $read-input (param i32 i32 i32)))
+"#;
+    let check = interactive_v1_3_failure_check();
+    let activate = format!(
+        r#"    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.const {result})"#,
+        result = RESULT,
+    );
+    let render = format!(
+        r#"    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store (i32.const {string_pointer}) (i32.const {settings_pointer}))
+    (i32.store (i32.const {string_length}) (i32.const {settings_length}))
+    (i32.const {result})"#,
+        result = RESULT,
+        string_pointer = RESULT + 4,
+        string_length = RESULT + 8,
+        settings_pointer = settings.pointer,
+        settings_length = settings.length,
+    );
+    let on_settings = format!(
+        r#"    (i32.store8 (i32.const 1500) (i32.const 0))
+    (call $set-contributions
+      (i32.const 1500) (i32.const 1)
+      (i32.const 1)
+      (i32.const {scratch}))
+{check}    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store (i32.const {r1}) (i32.const {event_pointer}))
+    (i32.store (i32.const {r2}) (i32.const {event_length}))
+    (i32.const {result})"#,
+        check = check.as_str(),
+        scratch = SCRATCH,
+        result = RESULT,
+        r1 = RESULT + 4,
+        r2 = RESULT + 8,
+        event_pointer = event.pointer,
+        event_length = event.length,
+    );
+    let invoke = format!(
+        r#"    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.const {result})"#,
+        result = RESULT,
+    );
+    let prompt_sections = format!(
+        r#"    (call $sections-changed (i32.const {scratch}))
+{check}    (call $contribution-states (i32.const {scratch}))
+{check}    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store (i32.const {r1}) (i32.const 0))
+    (i32.store (i32.const {r2}) (i32.const 0))
+    (i32.const {result})"#,
+        check = check.as_str(),
+        scratch = SCRATCH,
+        result = RESULT,
+        r1 = RESULT + 4,
+        r2 = RESULT + 8,
+    );
+    let before_turn = format!(
+        r#"    (call $set-config
+      (i32.const {revision_pointer}) (i32.const {revision_length})
+      (i32.const {config_pointer}) (i32.const {config_length})
+      (i32.const {scratch}))
+{check}    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store8 (i32.const {r1}) (i32.const 0))
+    (i32.const {result})"#,
+        check = check.as_str(),
+        scratch = SCRATCH,
+        result = RESULT,
+        r1 = RESULT + 4,
+        revision_pointer = revision.pointer,
+        revision_length = revision.length,
+        config_pointer = config.pointer,
+        config_length = config.length,
+    );
+    let after_assistant = format!(
+        r#"    (call $read-input
+      (i32.const {node_pointer}) (i32.const {node_length})
+      (i32.const {scratch}))
+{check}    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store8 (i32.const {r1}) (i32.const 0))
+    (i32.const {result})"#,
+        check = check.as_str(),
+        scratch = SCRATCH,
+        result = RESULT,
+        r1 = RESULT + 4,
+        node_pointer = node.pointer,
+        node_length = node.length,
+    );
+    let invoke_tool = format!(
+        r#"    (i32.store8 (i32.const 1500) (i32.const 0))
+    (call $set-contributions
+      (i32.const 1500) (i32.const 1)
+      (i32.const 1)
+      (i32.const {scratch}))
+{check}    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store (i32.const {r1}) (i32.const {text_pointer}))
+    (i32.store (i32.const {r2}) (i32.const {text_length}))
+    (i32.store8 (i32.const {r3}) (i32.const 0))
+    (i32.const {result})"#,
+        check = check.as_str(),
+        scratch = SCRATCH,
+        result = RESULT,
+        r1 = RESULT + 4,
+        r2 = RESULT + 8,
+        r3 = RESULT + 12,
+        text_pointer = tool_text.pointer,
+        text_length = tool_text.length,
+    );
+    let run_command = format!(
+        r#"    (i32.store8 (i32.const 1500) (i32.const 0))
+    (call $set-contributions
+      (i32.const 1500) (i32.const 1)
+      (i32.const 1)
+      (i32.const {scratch}))
+{check}    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store8 (i32.const {r1}) (i32.const 0))
+    (i32.const {result})"#,
+        check = check.as_str(),
+        scratch = SCRATCH,
+        result = RESULT,
+        r1 = RESULT + 4,
+    );
+    let exports = interactive_v1_4_exports(
+        &activate,
+        &render,
+        &on_settings,
+        &invoke,
+        &prompt_sections,
+        &before_turn,
+        &after_assistant,
+        &invoke_tool,
+        &run_command,
+    );
     assemble(imports, layout, &exports)
 }
 

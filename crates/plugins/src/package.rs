@@ -9,7 +9,8 @@ use crate::contracts::{
     InspectedPackage, Localization, PackageDigest, PluginError, PluginErrorCode, PluginManifest,
 };
 use crate::manifest::{
-    MAX_LOCALE_BYTES, MAX_MANIFEST_BYTES, parse_localization, parse_manifest, validate_localization,
+    MAX_LOCALE_BYTES, MAX_MANIFEST_BYTES, parse_json_object, parse_localization, parse_manifest,
+    validate_localization,
 };
 
 pub const MAX_PACKAGE_BYTES: u64 = 20 * 1024 * 1024;
@@ -17,6 +18,14 @@ pub const MAX_UNPACKED_BYTES: u64 = 20 * 1024 * 1024;
 pub const MAX_PACKAGE_ENTRIES: usize = 2_000;
 pub const MAX_PATH_BYTES: usize = 1024;
 pub const MAX_PATH_DEPTH: usize = 32;
+pub const MAX_SKILLS_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_SKILLS_FILES: usize = 256;
+pub const MAX_SKILLS_DEPTH: usize = 4;
+pub const MAX_TEAMS_BYTES: u64 = 4 * 1024 * 1024;
+pub const MAX_TEAMS_FILES: usize = 512;
+pub const MAX_TEAMS_DEPTH: usize = 8;
+pub const MAX_TOOL_SCHEMA_BYTES: usize = 64 * 1024;
+pub const MAX_TOOL_SCHEMA_FILES: usize = 32;
 
 const MAX_PATH_SEGMENT_BYTES: usize = 255;
 const EOCD_SIGNATURE: u32 = 0x0605_4b50;
@@ -80,6 +89,9 @@ pub struct VerifiedPackage {
     wasm: Vec<u8>,
     locales: BTreeMap<String, String>,
     assets: BTreeMap<PackagePath, Vec<u8>>,
+    skills: BTreeMap<PackagePath, Vec<u8>>,
+    teams: BTreeMap<PackagePath, Vec<u8>>,
+    tools: BTreeMap<PackagePath, Vec<u8>>,
 }
 
 impl VerifiedPackage {
@@ -106,6 +118,24 @@ impl VerifiedPackage {
 
     pub fn asset(&self, path: &PackagePath) -> Option<&[u8]> {
         self.assets.get(path).map(Vec::as_slice)
+    }
+
+    pub fn skills(&self) -> impl Iterator<Item = (&PackagePath, &[u8])> + '_ {
+        self.skills
+            .iter()
+            .map(|(path, bytes)| (path, bytes.as_slice()))
+    }
+
+    pub fn teams(&self) -> impl Iterator<Item = (&PackagePath, &[u8])> + '_ {
+        self.teams
+            .iter()
+            .map(|(path, bytes)| (path, bytes.as_slice()))
+    }
+
+    pub fn tools(&self) -> impl Iterator<Item = (&PackagePath, &[u8])> + '_ {
+        self.tools
+            .iter()
+            .map(|(path, bytes)| (path, bytes.as_slice()))
     }
 
     pub fn localization(&self) -> Result<Localization, PluginError> {
@@ -217,6 +247,16 @@ fn parse_verified(bytes: &[u8]) -> Result<(VerifiedPackage, u64, usize), PluginE
     let mut wasm: Option<Vec<u8>> = None;
     let mut locales: BTreeMap<String, String> = BTreeMap::new();
     let mut assets: BTreeMap<PackagePath, Vec<u8>> = BTreeMap::new();
+    let mut skills: BTreeMap<PackagePath, Vec<u8>> = BTreeMap::new();
+    let mut teams: BTreeMap<PackagePath, Vec<u8>> = BTreeMap::new();
+    let mut tools: BTreeMap<PackagePath, Vec<u8>> = BTreeMap::new();
+    let mut skills_present = false;
+    let mut teams_present = false;
+    let mut skills_files = 0_usize;
+    let mut teams_files = 0_usize;
+    let mut tools_files = 0_usize;
+    let mut skills_bytes = 0_u64;
+    let mut teams_bytes = 0_u64;
     let mut actual_total = 0_u64;
     for (index, parsed) in entries.iter().enumerate() {
         let mut file = archive
@@ -245,8 +285,17 @@ fn parse_verified(bytes: &[u8]) -> Result<(VerifiedPackage, u64, usize), PluginE
                 return Err(invalid_package());
             }
             let path = parsed.path.as_str();
-            if path != "i18n" && path != "assets" && !path.starts_with("assets/") {
+            if !allowed_directory_path(path) {
                 return Err(invalid_package());
+            }
+            if path == "skills" || path.starts_with("skills/") {
+                validate_assistant_depth(path, "skills", MAX_SKILLS_DEPTH)?;
+                skills_present = true;
+            } else if path == "teams" || path.starts_with("teams/") {
+                validate_assistant_depth(path, "teams", MAX_TEAMS_DEPTH)?;
+                teams_present = true;
+            } else if path == "tools" || path.starts_with("tools/") {
+                validate_assistant_depth(path, "tools", MAX_PATH_DEPTH)?;
             }
             continue;
         }
@@ -274,6 +323,46 @@ fn parse_verified(bytes: &[u8]) -> Result<(VerifiedPackage, u64, usize), PluginE
             }
         } else if path.starts_with("assets/") {
             assets.insert(parsed.path.clone(), data);
+        } else if path.starts_with("skills/") {
+            validate_assistant_depth(path, "skills", MAX_SKILLS_DEPTH)?;
+            skills_present = true;
+            skills_files += 1;
+            if skills_files > MAX_SKILLS_FILES {
+                return Err(invalid_package());
+            }
+            skills_bytes = skills_bytes
+                .checked_add(data.len() as u64)
+                .ok_or_else(invalid_package)?;
+            if skills_bytes > MAX_SKILLS_BYTES {
+                return Err(invalid_package());
+            }
+            skills.insert(parsed.path.clone(), data);
+        } else if path.starts_with("teams/") {
+            validate_assistant_depth(path, "teams", MAX_TEAMS_DEPTH)?;
+            teams_present = true;
+            teams_files += 1;
+            if teams_files > MAX_TEAMS_FILES {
+                return Err(invalid_package());
+            }
+            teams_bytes = teams_bytes
+                .checked_add(data.len() as u64)
+                .ok_or_else(invalid_package)?;
+            if teams_bytes > MAX_TEAMS_BYTES {
+                return Err(invalid_package());
+            }
+            teams.insert(parsed.path.clone(), data);
+        } else if path.starts_with("tools/") {
+            validate_assistant_depth(path, "tools", MAX_PATH_DEPTH)?;
+            if data.len() > MAX_TOOL_SCHEMA_BYTES {
+                return Err(invalid_package());
+            }
+            tools_files += 1;
+            if tools_files > MAX_TOOL_SCHEMA_FILES {
+                return Err(invalid_package());
+            }
+            let text = std::str::from_utf8(&data).map_err(|_| invalid_package())?;
+            parse_json_object(text)?;
+            tools.insert(parsed.path.clone(), data);
         } else {
             return Err(invalid_package());
         }
@@ -293,6 +382,27 @@ fn parse_verified(bytes: &[u8]) -> Result<(VerifiedPackage, u64, usize), PluginE
         localization.insert(locale.clone(), entries);
     }
     validate_localization(&manifest, &localization)?;
+    let assistant = manifest.contributions().assistant();
+    if assistant.skills() {
+        if skills_files == 0 {
+            return Err(invalid_package());
+        }
+    } else if skills_present {
+        return Err(invalid_package());
+    }
+    if assistant.teams() {
+        if teams_files == 0 {
+            return Err(invalid_package());
+        }
+    } else if teams_present {
+        return Err(invalid_package());
+    }
+    for tool in assistant.tools() {
+        let path = PackagePath::parse(tool.parameters_schema())?;
+        if !tools.contains_key(&path) {
+            return Err(invalid_package());
+        }
+    }
     Ok((
         VerifiedPackage {
             manifest,
@@ -300,6 +410,9 @@ fn parse_verified(bytes: &[u8]) -> Result<(VerifiedPackage, u64, usize), PluginE
             wasm,
             locales,
             assets,
+            skills,
+            teams,
+            tools,
         },
         actual_total,
         entry_count,
@@ -370,6 +483,30 @@ fn check_prefix_conflicts(
 
 fn fold_path(path: &str) -> String {
     path.nfc().collect::<String>().to_lowercase()
+}
+
+fn allowed_directory_path(path: &str) -> bool {
+    path == "i18n"
+        || path == "assets"
+        || path.starts_with("assets/")
+        || path == "skills"
+        || path.starts_with("skills/")
+        || path == "teams"
+        || path.starts_with("teams/")
+        || path == "tools"
+        || path.starts_with("tools/")
+}
+
+fn validate_assistant_depth(path: &str, root: &str, maximum: usize) -> Result<(), PluginError> {
+    let depth = if path == root {
+        0
+    } else {
+        path.split('/').count().saturating_sub(1)
+    };
+    if depth > maximum {
+        return Err(invalid_package());
+    }
+    Ok(())
 }
 
 fn locale_from_path(path: &str) -> Option<&str> {

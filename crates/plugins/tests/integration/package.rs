@@ -392,3 +392,294 @@ fn fixture_components_build_and_package() {
     assert_eq!(inspected.manifest().id().as_str(), "example.media");
     assert_eq!(inspected.manifest().world(), PluginWorld::MediaProvider);
 }
+
+fn assistant_package_manifest(permissions: &str, assistant: &str) -> String {
+    format!(
+        r#"schema_version = 1
+id = "example.assistant"
+name = "Example Assistant"
+version = "1.0.0"
+world = "interactive-plugin"
+wit_version = "1.4.0"
+
+[permissions]
+{permissions}
+
+[contributions]
+
+{assistant}
+"#
+    )
+}
+
+fn assistant_package_bytes(
+    manifest: &str,
+    locale: &str,
+    extra: impl IntoIterator<Item = Entry>,
+) -> Vec<u8> {
+    let mut entries = vec![
+        Entry::stored("plugin.toml", manifest),
+        Entry::stored("plugin.wasm", COMPONENT),
+        Entry::stored("i18n/en.json", locale),
+    ];
+    entries.extend(extra);
+    package_with(entries)
+}
+
+fn assistant_skills_manifest(permissions: &str, assistant: &str) -> Vec<u8> {
+    assistant_package_bytes(
+        &assistant_package_manifest(permissions, assistant),
+        "{}",
+        Vec::<Entry>::new(),
+    )
+}
+
+#[test]
+fn package_accepts_assistant_skills_teams_tools_and_exposes_entries() {
+    let manifest = assistant_package_manifest(
+        "assistant_tools = true\n",
+        r#"[contributions.assistant]
+skills = true
+teams = true
+
+[[contributions.assistant.tools]]
+name = "lookup"
+description_key = "tools.lookup"
+parameters_schema = "tools/lookup.schema.json"
+access = "read"
+"#,
+    );
+    let bytes = assistant_package_bytes(
+        &manifest,
+        r#"{"tools.lookup":"Lookup"}"#,
+        vec![
+            Entry::stored("skills/helper/SKILL.md", b"skill body"),
+            Entry::stored("skills/nested/a/b/c.txt", b"nested"),
+            Entry::stored("teams/example/team.json", b"{}"),
+            Entry::stored(
+                "tools/lookup.schema.json",
+                br#"{"type":"object","properties":{}}"#.as_slice(),
+            ),
+        ],
+    );
+    let package = VerifiedPackage::parse(&bytes).unwrap();
+    let skills: Vec<_> = package
+        .skills()
+        .map(|(path, bytes)| (path.as_str().to_owned(), bytes.to_vec()))
+        .collect();
+    assert_eq!(skills.len(), 2);
+    assert!(skills.contains(&(
+        "skills/helper/SKILL.md".to_owned(),
+        b"skill body".to_vec()
+    )));
+    assert!(skills.contains(&(
+        "skills/nested/a/b/c.txt".to_owned(),
+        b"nested".to_vec()
+    )));
+    let teams: Vec<_> = package
+        .teams()
+        .map(|(path, bytes)| (path.as_str().to_owned(), bytes.to_vec()))
+        .collect();
+    assert_eq!(
+        teams,
+        vec![("teams/example/team.json".to_owned(), b"{}".to_vec())]
+    );
+    let tools: Vec<_> = package
+        .tools()
+        .map(|(path, bytes)| (path.as_str().to_owned(), bytes.to_vec()))
+        .collect();
+    assert_eq!(
+        tools,
+        vec![(
+            "tools/lookup.schema.json".to_owned(),
+            br#"{"type":"object","properties":{}}"#.to_vec()
+        )]
+    );
+}
+
+#[test]
+fn package_rejects_skills_and_teams_declared_or_present_mismatches() {
+    assert_invalid(&assistant_skills_manifest(
+        "",
+        "[contributions.assistant]\nskills = true\n",
+    ));
+    assert_invalid(&assistant_skills_manifest(
+        "",
+        "[contributions.assistant]\nteams = true\n",
+    ));
+    assert_invalid(&assistant_package_bytes(
+        &assistant_package_manifest("", "[contributions.assistant]\n"),
+        "{}",
+        vec![Entry::stored("skills/helper/SKILL.md", b"body")],
+    ));
+    assert_invalid(&assistant_package_bytes(
+        &assistant_package_manifest("", "[contributions.assistant]\n"),
+        "{}",
+        vec![Entry::stored("teams/example/team.json", b"{}")],
+    ));
+    assert_invalid(&assistant_package_bytes(
+        &assistant_package_manifest("", "[contributions.assistant]\nskills = true\n"),
+        "{}",
+        vec![Entry::stored("skills/", b"").with_unix_mode(0o040755)],
+    ));
+}
+
+#[test]
+fn package_enforces_assistant_skills_and_teams_limits() {
+    let manifest = assistant_package_manifest(
+        "",
+        "[contributions.assistant]\nskills = true\nteams = true\n",
+    );
+    let mut too_many_skills = Vec::new();
+    for index in 0..257 {
+        too_many_skills.push(Entry::stored(
+            format!("skills/skill-{index}/SKILL.md"),
+            b"body",
+        ));
+    }
+    assert_invalid(&assistant_package_bytes(&manifest, "{}", too_many_skills));
+
+    let oversized_skill = vec![b'a'; 4 * 1024 * 1024 + 1];
+    assert_invalid(&assistant_package_bytes(
+        &manifest,
+        "{}",
+        vec![Entry::stored("skills/helper/SKILL.md", oversized_skill)],
+    ));
+
+    assert_invalid(&assistant_package_bytes(
+        &manifest,
+        "{}",
+        vec![
+            Entry::stored("skills/a/b/c/d/e/SKILL.md", b"body"),
+            Entry::stored("teams/example/team.json", b"{}"),
+        ],
+    ));
+
+    let mut too_many_teams = vec![Entry::stored("skills/helper/SKILL.md", b"body")];
+    for index in 0..513 {
+        too_many_teams.push(Entry::stored(
+            format!("teams/file-{index}.json"),
+            b"{}",
+        ));
+    }
+    assert_invalid(&assistant_package_bytes(&manifest, "{}", too_many_teams));
+
+    let oversized_team = vec![b'a'; 4 * 1024 * 1024 + 1];
+    assert_invalid(&assistant_package_bytes(
+        &manifest,
+        "{}",
+        vec![
+            Entry::stored("skills/helper/SKILL.md", b"body"),
+            Entry::stored("teams/example/team.json", oversized_team),
+        ],
+    ));
+    assert_invalid(&assistant_package_bytes(
+        &manifest,
+        "{}",
+        vec![
+            Entry::stored("skills/helper/SKILL.md", b"body"),
+            Entry::stored("teams/a/b/c/d/e/f/g/h/i/team.json", b"{}"),
+        ],
+    ));
+}
+
+#[test]
+fn package_enforces_assistant_tool_schema_limits_and_exists() {
+    let manifest = assistant_package_manifest(
+        "assistant_tools = true\n",
+        r#"[[contributions.assistant.tools]]
+name = "lookup"
+description_key = "tools.lookup"
+parameters_schema = "tools/lookup.schema.json"
+access = "read"
+"#,
+    );
+    let locale = r#"{"tools.lookup":"Lookup"}"#;
+    assert_invalid(&assistant_package_bytes(&manifest, locale, Vec::<Entry>::new()));
+    assert_invalid(&assistant_package_bytes(
+        &manifest,
+        locale,
+        vec![Entry::stored("tools/other.schema.json", b"{}")],
+    ));
+    let oversized_schema = format!(r#"{{"pad":"{}"}}"#, "a".repeat(64 * 1024));
+    assert_invalid(&assistant_package_bytes(
+        &manifest,
+        locale,
+        vec![Entry::stored("tools/lookup.schema.json", oversized_schema)],
+    ));
+    assert_invalid(&assistant_package_bytes(
+        &manifest,
+        locale,
+        vec![Entry::stored("tools/lookup.schema.json", b"[]")],
+    ));
+    assert_invalid(&assistant_package_bytes(
+        &manifest,
+        locale,
+        vec![Entry::stored("tools/lookup.schema.json", b"{")],
+    ));
+    assert_invalid(&assistant_package_bytes(&manifest, "{}", vec![Entry::stored(
+        "tools/lookup.schema.json",
+        b"{}",
+    )]));
+
+    let mut too_many_schemas = vec![Entry::stored("tools/lookup.schema.json", b"{}")];
+    for index in 0..32 {
+        too_many_schemas.push(Entry::stored(
+            format!("tools/extra-{index}.schema.json"),
+            b"{}",
+        ));
+    }
+    assert_invalid(&assistant_package_bytes(&manifest, locale, too_many_schemas));
+}
+
+#[test]
+fn package_validates_assistant_tool_and_command_translation_keys() {
+    let tool_manifest = assistant_package_manifest(
+        "assistant_tools = true\n",
+        r#"[[contributions.assistant.tools]]
+name = "lookup"
+description_key = "tools.lookup"
+parameters_schema = "tools/lookup.schema.json"
+access = "read"
+"#,
+    );
+    VerifiedPackage::parse(&assistant_package_bytes(
+        &tool_manifest,
+        r#"{"tools.lookup":"Lookup"}"#,
+        vec![Entry::stored("tools/lookup.schema.json", b"{}")],
+    ))
+    .unwrap();
+    assert_invalid(&assistant_package_bytes(
+        &tool_manifest,
+        "{}",
+        vec![Entry::stored("tools/lookup.schema.json", b"{}")],
+    ));
+
+    let command_manifest = assistant_package_manifest(
+        "assistant_commands = true\n",
+        r#"[contributions.assistant]
+short_name = "helper"
+
+[[contributions.assistant.commands]]
+name = "mode"
+label_key = "commands.mode.label"
+description_key = "commands.mode.description"
+"#,
+    );
+    for locale in [
+        r#"{"commands.mode.label":"Mode"}"#,
+        r#"{"commands.mode.description":"Switch mode"}"#,
+    ] {
+        assert_invalid(&assistant_package_bytes(
+            &command_manifest,
+            locale,
+            Vec::<Entry>::new(),
+        ));
+    }
+    VerifiedPackage::parse(&assistant_package_bytes(
+        &command_manifest,
+        r#"{"commands.mode.label":"Mode","commands.mode.description":"Switch mode"}"#,
+        Vec::<Entry>::new(),
+    ))
+    .unwrap();
+}

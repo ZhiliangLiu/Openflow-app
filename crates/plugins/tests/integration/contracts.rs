@@ -183,6 +183,7 @@ fn error_codes_map_to_stable_plugin_codes() {
             PluginErrorCode::KvLimitExceeded,
             "plugins.kv_limit_exceeded",
         ),
+        (PluginErrorCode::ReadOnly, "plugins.read_only"),
     ];
 
     for (code, stable) in cases {
@@ -331,6 +332,61 @@ fn node_write_and_storage_permissions_follow_the_permission_pipeline() {
 
     assert_eq!(PromptSource::new("text", "revision").text(), "text");
     assert_eq!(PromptSource::new("text", "revision").revision(), "revision");
+}
+
+#[test]
+fn assistant_permissions_follow_the_permission_pipeline() {
+    let declared = PermissionSet::default()
+        .with_assistant_prompt(true)
+        .with_assistant_prompt_replace(true)
+        .with_assistant_input(true)
+        .with_assistant_observe(true)
+        .with_assistant_tools(true)
+        .with_assistant_commands(true);
+    assert!(declared.assistant_prompt());
+    assert!(declared.assistant_prompt_replace());
+    assert!(declared.assistant_input());
+    assert!(declared.assistant_observe());
+    assert!(declared.assistant_tools());
+    assert!(declared.assistant_commands());
+    assert_eq!(
+        declared.lines(),
+        vec![
+            PermissionLine::AssistantPrompt,
+            PermissionLine::AssistantPromptReplace,
+            PermissionLine::AssistantInput,
+            PermissionLine::AssistantObserve,
+            PermissionLine::AssistantTools,
+            PermissionLine::AssistantCommands,
+        ]
+    );
+
+    let approved = PermissionGrants::approve_all(&declared);
+    assert!(approved.assistant_prompt());
+    assert!(approved.assistant_prompt_replace());
+    assert!(approved.assistant_input());
+    assert!(approved.assistant_observe());
+    assert!(approved.assistant_tools());
+    assert!(approved.assistant_commands());
+    assert_eq!(
+        approved.canonical_permissions(),
+        vec![
+            "assistant_prompt",
+            "assistant_prompt_replace",
+            "assistant_input",
+            "assistant_observe",
+            "assistant_tools",
+            "assistant_commands",
+        ]
+    );
+
+    let narrowed = PermissionSet::default().with_assistant_input(true);
+    let intersected = approved.intersect(&narrowed);
+    assert!(!intersected.assistant_prompt());
+    assert!(intersected.assistant_input());
+    assert!(!intersected.assistant_observe());
+    assert!(!intersected.is_empty());
+    assert!(PermissionGrants::default().is_empty());
 }
 
 #[test]
