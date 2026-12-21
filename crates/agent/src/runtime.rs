@@ -2736,13 +2736,20 @@ impl RuntimeInner {
             &prepared.internal.source,
             RunSource::SubAgent { .. } | RunSource::Automation { .. }
         ) && !matches!(&prepared.kind, RunKind::Compact { .. })
-            && let Err(error) = self.apply_internal_before_turn(&mut prepared).await
         {
-            let mut turn = TurnState::default();
-            turn.finish(&self, &prepared.state, &prepared.internal.run_id)
-                .await;
-            prepared.control.finish(run_failure(error));
-            return;
+            let cancel = prepared.control.cancel.clone();
+            let outcome = tokio::select! {
+                biased;
+                () = cancel.cancelled() => Err(AgentError::Cancelled),
+                result = self.apply_internal_before_turn(&mut prepared) => result,
+            };
+            if let Err(error) = outcome {
+                let mut turn = TurnState::default();
+                turn.finish(&self, &prepared.state, &prepared.internal.run_id)
+                    .await;
+                prepared.control.finish(run_failure(error));
+                return;
+            }
         }
         if matches!(prepared.admission, RunAdmissionMode::External) {
             let control = prepared.control.clone();
@@ -2954,16 +2961,7 @@ impl RuntimeInner {
         }
         match outcome {
             TurnOutcome::Continue => Ok((original, Vec::new())),
-            TurnOutcome::Rewritten { text, rewrites } => {
-                let rewrites = rewrites
-                    .into_iter()
-                    .map(|mut rewrite| {
-                        rewrite.original = original.clone();
-                        rewrite
-                    })
-                    .collect();
-                Ok((text, rewrites))
-            }
+            TurnOutcome::Rewritten { text, rewrites } => Ok((text, rewrites)),
         }
     }
 

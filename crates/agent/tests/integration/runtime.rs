@@ -1615,6 +1615,121 @@ async fn subagent_delegates_and_records_result() {
 }
 
 #[tokio::test]
+async fn before_turn_rewrites_subagent_prompt_with_child_scope() {
+    let extensions = Arc::new(TestExtensions::default());
+    extensions.push_before_turn(BeforeTurnBehavior::Continue);
+    extensions.push_before_turn(BeforeTurnBehavior::Rewrite {
+        text: "rewritten child task".to_owned(),
+        plugin: plugin("p1", "Plugin One"),
+    });
+    let model = Arc::new(RecordingModel::new(vec![
+        vec![
+            providers::TextEvent::ToolCallStarted {
+                block_id: "block-sub".to_owned(),
+                call_id: "sub-1".to_owned(),
+                name: "spawn_agent".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "block-sub".to_owned(),
+                call_id: "sub-1".to_owned(),
+                arguments: json!({"name": "child", "task": "child task"}),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::ToolCalls,
+            },
+        ],
+        reply_events("child", "child result"),
+        reply_events("parent", "parent done"),
+    ]));
+    let runtime = AgentRuntime::new(test_dependencies(
+        model.clone(),
+        Vec::new(),
+        Arc::new(MemorySessions::new()),
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = start_send(&runtime, &session, "delegate").await;
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let inputs = extensions
+        .before_turn_inputs
+        .lock()
+        .expect("before_turn inputs");
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[0].scope, ToolScope::Main);
+    assert_eq!(inputs[0].source, RunSource::User);
+    assert_eq!(inputs[0].text, "delegate");
+    assert_eq!(inputs[1].scope, ToolScope::Child);
+    assert!(matches!(inputs[1].source, RunSource::SubAgent { .. }));
+    assert_eq!(inputs[1].delivery, DeliveryKind::Immediate);
+    assert_eq!(inputs[1].text, "child task");
+    drop(inputs);
+    let requests = model.requests();
+    assert!(requests.iter().any(|request| {
+        text_blocks(request)
+            .iter()
+            .any(|text| text == "rewritten child task")
+    }));
+    assert!(requests.iter().all(|request| {
+        !text_blocks(request)
+            .iter()
+            .any(|text| text == "child task")
+    }));
+    let snapshot = runtime.subscribe(&session).await.unwrap().0;
+    assert_eq!(snapshot.sub_agents.len(), 1);
+    assert_eq!(snapshot.sub_agents[0].status, SubAgentStatus::Completed);
+}
+
+#[tokio::test]
+async fn before_turn_rejection_fails_subagent_run() {
+    let extensions = Arc::new(TestExtensions::default());
+    extensions.push_before_turn(BeforeTurnBehavior::Continue);
+    extensions.push_before_turn(BeforeTurnBehavior::Reject(AgentError::PluginRejected {
+        plugin_id: "p1".to_owned(),
+        plugin_name: "Plugin One".to_owned(),
+        reason: "blocked child".to_owned(),
+    }));
+    let model = Arc::new(ScriptedModel::new(vec![
+        vec![
+            providers::TextEvent::ToolCallStarted {
+                block_id: "block-sub".to_owned(),
+                call_id: "sub-2".to_owned(),
+                name: "spawn_agent".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "block-sub".to_owned(),
+                call_id: "sub-2".to_owned(),
+                arguments: json!({"name": "child", "task": "child task"}),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::ToolCalls,
+            },
+        ],
+        reply_events("parent", "parent done"),
+    ]));
+    let runtime = AgentRuntime::new(test_dependencies(
+        model,
+        Vec::new(),
+        Arc::new(MemorySessions::new()),
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = start_send(&runtime, &session, "delegate").await;
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let snapshot = runtime.subscribe(&session).await.unwrap().0;
+    assert_eq!(snapshot.sub_agents.len(), 1);
+    assert_eq!(snapshot.sub_agents[0].status, SubAgentStatus::Error);
+    assert!(
+        snapshot.sub_agents[0]
+            .result
+            .as_deref()
+            .unwrap_or_default()
+            .contains("agent.plugin_rejected")
+    );
+}
+
+#[tokio::test]
 async fn parallel_tool_batch_starts_together() {
     let started = Arc::new(AtomicU64::new(0));
     let release = Arc::new(tokio::sync::Notify::new());
@@ -3581,6 +3696,7 @@ impl AgentExtensions for TestExtensions {
         input: TurnInput,
         cancel: types::CancellationToken,
     ) -> BoxFuture<'a, Result<TurnOutcome, AgentError>> {
+        let received = input.text.clone();
         self.before_turn_inputs
             .lock()
             .expect("before_turn inputs")
@@ -3599,7 +3715,7 @@ impl AgentExtensions for TestExtensions {
                         text,
                         rewrites: vec![PluginRewrite {
                             plugin,
-                            original: "stale original".to_owned(),
+                            original: received,
                         }],
                     })
                 }

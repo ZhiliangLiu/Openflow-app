@@ -102,12 +102,14 @@ struct CachedPromptSections {
     sections: Vec<plugins::PromptSection>,
     dynamic: bool,
     run_id: Option<RunId>,
+    last_used: u64,
 }
 
 #[derive(Default)]
 struct PromptCache {
     entries: HashMap<PromptCacheKey, CachedPromptSections>,
     sessions: HashMap<String, u64>,
+    inflight: HashMap<PromptCacheKey, Weak<tokio::sync::Mutex<()>>>,
     clock: u64,
 }
 
@@ -115,6 +117,16 @@ impl PromptCache {
     fn clear(&mut self) {
         self.entries.clear();
         self.sessions.clear();
+    }
+
+    fn lock_for(&mut self, key: &PromptCacheKey) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+        self.inflight.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = self.inflight.get(key).and_then(|weak| weak.upgrade()) {
+            return existing;
+        }
+        let lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+        self.inflight.insert(key.clone(), std::sync::Arc::downgrade(&lock));
+        lock
     }
 
     fn invalidate_plugin(&mut self, plugin_id: &str) {
@@ -167,14 +179,13 @@ impl PromptCache {
     }
 
     fn get(&mut self, key: &PromptCacheKey, run_id: &RunId) -> Option<Vec<plugins::PromptSection>> {
-        let sections = {
-            let entry = self.entries.get(key)?;
-            if entry.dynamic && entry.run_id.as_ref() != Some(run_id) {
-                return None;
-            }
-            entry.sections.clone()
-        };
         let tick = self.next_tick();
+        let entry = self.entries.get_mut(key)?;
+        if entry.dynamic && entry.run_id.as_ref() != Some(run_id) {
+            return None;
+        }
+        entry.last_used = tick;
+        let sections = entry.sections.clone();
         self.sessions.insert(key.session_id.clone(), tick);
         Some(sections)
     }
@@ -188,6 +199,7 @@ impl PromptCache {
     ) {
         let tick = self.next_tick();
         let session_id = key.session_id.clone();
+        let inserted_key = key.clone();
         self.sessions.insert(session_id.clone(), tick);
         self.entries.insert(
             key,
@@ -195,33 +207,45 @@ impl PromptCache {
                 sections,
                 dynamic,
                 run_id,
+                last_used: tick,
             },
         );
         while self.entries.len() > PROMPT_CACHE_MAX_ENTRIES
             || self.sessions.len() > PROMPT_CACHE_MAX_SESSIONS
         {
-            let victim = self
-                .sessions
-                .iter()
-                .filter(|(session, _)| session.as_str() != session_id.as_str())
-                .min_by_key(|(_, used)| **used)
-                .map(|(session, _)| session.clone())
-                .or_else(|| {
-                    if self.entries.len() > PROMPT_CACHE_MAX_ENTRIES {
-                        self.entries
-                            .keys()
-                            .next()
-                            .map(|key| key.session_id.clone())
-                    } else {
-                        None
-                    }
-                });
-            let Some(victim) = victim else {
-                break;
+            let victim_session = if self.sessions.len() > PROMPT_CACHE_MAX_SESSIONS {
+                self.sessions
+                    .iter()
+                    .filter(|(session, _)| session.as_str() != session_id.as_str())
+                    .min_by_key(|(_, used)| **used)
+                    .map(|(session, _)| session.clone())
+            } else {
+                None
             };
-            self.entries.retain(|key, _| key.session_id != victim);
-            self.sessions.remove(&victim);
+            if let Some(victim) = victim_session {
+                self.entries.retain(|key, _| key.session_id != victim);
+                self.sessions.remove(&victim);
+                continue;
+            }
+            if self.entries.len() > PROMPT_CACHE_MAX_ENTRIES {
+                let victim = self
+                    .entries
+                    .iter()
+                    .filter_map(|(key, entry)| {
+                        (key != &inserted_key).then_some((entry.last_used, key.clone()))
+                    })
+                    .min_by_key(|(used, _)| *used)
+                    .map(|(_, key)| key);
+                if let Some(victim) = victim {
+                    self.entries.remove(&victim);
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
         }
+        self.retain_live_sessions();
     }
 }
 
@@ -539,46 +563,70 @@ async fn prompt_sections_with_runtime(
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             cache.get(&cache_key, &request.run_id)
         };
-        let sections = match cached {
-            Some(sections) => sections,
-            None => {
-                let plugin_request = plugins::PromptRequest::new(
-                    request.session_id.clone(),
-                    scope,
-                    source,
-                    request.model_id.clone(),
-                    snapshot.sections_revision,
-                    locale,
-                    section_budget,
-                    replace_budget,
-                );
-                let call_cancel = cancel.child_token();
-                let mut call =
-                    runtime.prompt_sections(&snapshot.plugin_id, plugin_request, call_cancel.clone());
-                let outcome = tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => {
-                        call_cancel.cancel();
+        let sections = if let Some(sections) = cached {
+            sections
+        } else {
+            let key_lock = {
+                let mut cache = cache
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                cache.lock_for(&cache_key)
+            };
+            let _key_guard = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(AgentError::Cancelled),
+                guard = key_lock.lock() => guard,
+            };
+            let cached = {
+                let mut cache = cache
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                cache.get(&cache_key, &request.run_id)
+            };
+            match cached {
+                Some(sections) => sections,
+                None => {
+                    let plugin_request = plugins::PromptRequest::new(
+                        request.session_id.clone(),
+                        scope,
+                        source,
+                        request.model_id.clone(),
+                        snapshot.sections_revision,
+                        locale,
+                        section_budget,
+                        replace_budget,
+                    );
+                    let call_cancel = cancel.child_token();
+                    let mut call = runtime.prompt_sections(
+                        &snapshot.plugin_id,
+                        plugin_request,
+                        call_cancel.clone(),
+                    );
+                    let outcome = tokio::select! {
+                        biased;
+                        () = cancel.cancelled() => {
+                            call_cancel.cancel();
+                            return Err(AgentError::Cancelled);
+                        }
+                        outcome = &mut call => outcome,
+                    };
+                    if cancel.is_cancelled() {
                         return Err(AgentError::Cancelled);
                     }
-                    outcome = &mut call => outcome,
-                };
-                if cancel.is_cancelled() {
-                    return Err(AgentError::Cancelled);
-                }
-                match outcome {
-                    Ok(sections) => {
-                        let dynamic = sections.iter().any(plugins::PromptSection::dynamic);
-                        let run_id = dynamic.then(|| request.run_id.clone());
-                        let mut cache = cache
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        cache.insert(cache_key, sections.clone(), dynamic, run_id);
-                        sections
-                    }
-                    Err(_) => {
-                        apply_prompt_failure(snapshot, policy, &mut result.dropped)?;
-                        continue;
+                    match outcome {
+                        Ok(sections) => {
+                            let dynamic = sections.iter().any(plugins::PromptSection::dynamic);
+                            let run_id = dynamic.then(|| request.run_id.clone());
+                            let mut cache = cache
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            cache.insert(cache_key, sections.clone(), dynamic, run_id);
+                            sections
+                        }
+                        Err(_) => {
+                            apply_prompt_failure(snapshot, policy, &mut result.dropped)?;
+                            continue;
+                        }
                     }
                 }
             }
@@ -603,6 +651,7 @@ async fn prompt_sections_with_runtime(
                     && request
                         .fixed_required
                         .saturating_add(replace_length)
+                        .saturating_add(placed)
                         <= MAX_SYSTEM_PROMPT_CHARS;
                 if fits {
                     result.replace_all = Some(ReplacePart {
@@ -881,11 +930,15 @@ async fn after_assistant_with_runtime(
             reply.tool_names.clone(),
             locale,
         );
+        let call_cancel = cancel.child_token();
         let mut call =
-            runtime.after_assistant(&snapshot.plugin_id, plugin_reply, cancel.clone());
+            runtime.after_assistant(&snapshot.plugin_id, plugin_reply, call_cancel.clone());
         let decision = tokio::select! {
             biased;
-            () = cancel.cancelled() => break,
+            () = cancel.cancelled() => {
+                call_cancel.cancel();
+                break;
+            }
             result = &mut call => result,
         };
         match decision {
@@ -961,6 +1014,7 @@ mod tests {
 
     enum PromptResponse {
         Sections(Vec<plugins::PromptSection>),
+        Delayed(Duration, Vec<plugins::PromptSection>),
         Error(PluginErrorCode),
     }
 
@@ -1051,6 +1105,10 @@ mod tests {
             Box::pin(async move {
                 match response {
                     Some(PromptResponse::Sections(sections)) => Ok(sections),
+                    Some(PromptResponse::Delayed(duration, sections)) => {
+                        tokio::time::sleep(duration).await;
+                        Ok(sections)
+                    }
                     Some(PromptResponse::Error(code)) => Err(PluginError::new(code)),
                     None => Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)),
                 }
@@ -1430,6 +1488,187 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].1.section_budget(), 19_000);
         assert_eq!(calls[0].1.replace_budget(), 0);
+    }
+
+    #[tokio::test]
+    async fn prompt_sections_section_budget_tracks_remaining_chars_after_earlier_plugins() {
+        let first_manifest =
+            assistant_manifest("example.first-budget", ALL_PERMISSIONS, SECTIONS_MANIFEST);
+        let second_manifest = assistant_manifest(
+            "example.second-budget",
+            ALL_PERMISSIONS,
+            SECTIONS_MANIFEST,
+        );
+        let first = active_snapshot(
+            "example.first-budget",
+            "First Budget",
+            &first_manifest,
+            (true, false, false, false),
+        );
+        let second = active_snapshot(
+            "example.second-budget",
+            "Second Budget",
+            &second_manifest,
+            (true, false, false, false),
+        );
+        let runtime = FakeRuntime::default();
+        runtime.push_prompt_sections(
+            "example.first-budget",
+            PromptResponse::Sections(vec![prefix_section(
+                "pre",
+                0,
+                &"P".repeat(10_000),
+                false,
+                false,
+            )]),
+        );
+        runtime.push_prompt_sections(
+            "example.second-budget",
+            PromptResponse::Sections(vec![suffix_section(
+                "suf",
+                0,
+                &"S".repeat(10_000),
+                false,
+                false,
+            )]),
+        );
+        let request = PromptSectionRequest {
+            fixed_required: 20_000,
+            replaceable: 10_000,
+            ..prompt_request("session-1", RunId::new(), ToolScope::Main)
+        };
+        let cache = StateMutex::new(PromptCache::default());
+        let result = prompt_sections_with_runtime(
+            &request,
+            &[first, second],
+            &runtime,
+            &cache,
+            "en",
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("prompt");
+        assert_eq!(result.prefix.len(), 1);
+        assert_eq!(result.prefix[0].text.len(), 10_000);
+        assert!(result.suffix.is_empty());
+        assert_eq!(result.dropped.len(), 1);
+        assert_eq!(result.dropped[0].plugin.id, "example.second-budget");
+        assert_eq!(result.dropped[0].reason, PromptDropReason::Budget);
+        let calls = runtime.prompt_calls();
+        assert_eq!(calls[0].1.section_budget(), 19_000);
+        assert_eq!(calls[1].1.section_budget(), 9_000);
+        assert_eq!(calls[1].1.replace_budget(), 0);
+    }
+
+    #[tokio::test]
+    async fn prompt_sections_rejects_replace_that_does_not_fit_with_earlier_sections() {
+        let first_manifest =
+            assistant_manifest("example.earlier", ALL_PERMISSIONS, SECTIONS_MANIFEST);
+        let second_manifest = assistant_manifest(
+            "example.replace-late",
+            ALL_PERMISSIONS,
+            SECTIONS_REPLACE_MANIFEST,
+        );
+        let first = active_snapshot(
+            "example.earlier",
+            "Earlier",
+            &first_manifest,
+            (true, false, false, false),
+        );
+        let second = active_snapshot(
+            "example.replace-late",
+            "Replace Late",
+            &second_manifest,
+            (true, true, false, false),
+        );
+        let runtime = FakeRuntime::default();
+        runtime.push_prompt_sections(
+            "example.earlier",
+            PromptResponse::Sections(vec![prefix_section(
+                "pre",
+                0,
+                &"P".repeat(30_000),
+                false,
+                false,
+            )]),
+        );
+        runtime.push_prompt_sections(
+            "example.replace-late",
+            PromptResponse::Sections(vec![
+                replace_section("main", 0, &"R".repeat(15_000), false, false),
+                prefix_section("pre", 1, "ok", false, false),
+            ]),
+        );
+        let request = PromptSectionRequest {
+            fixed_required: 10_000,
+            replaceable: 5_000,
+            ..prompt_request("session-1", RunId::new(), ToolScope::Main)
+        };
+        let cache = StateMutex::new(PromptCache::default());
+        let result = prompt_sections_with_runtime(
+            &request,
+            &[first, second],
+            &runtime,
+            &cache,
+            "en",
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("prompt");
+        assert!(result.replace_all.is_none());
+        assert_eq!(result.prefix.len(), 2);
+        assert_eq!(result.prefix[1].text, "ok");
+        assert_eq!(result.dropped.len(), 1);
+        assert_eq!(result.dropped[0].plugin.id, "example.replace-late");
+        assert_eq!(result.dropped[0].reason, PromptDropReason::Budget);
+        let calls = runtime.prompt_calls();
+        assert_eq!(calls[0].1.section_budget(), 32_000);
+        assert_eq!(calls[1].1.section_budget(), 4_000);
+        assert_eq!(calls[1].1.replace_budget(), 40_000);
+    }
+
+    #[tokio::test]
+    async fn prompt_sections_concurrent_same_key_calls_plugin_once() {
+        let manifest =
+            assistant_manifest("example.singleflight", ALL_PERMISSIONS, SECTIONS_MANIFEST);
+        let snapshot = active_snapshot(
+            "example.singleflight",
+            "Single Flight",
+            &manifest,
+            (true, false, false, false),
+        );
+        let runtime = FakeRuntime::default();
+        runtime.push_prompt_sections(
+            "example.singleflight",
+            PromptResponse::Delayed(
+                Duration::from_millis(20),
+                vec![suffix_section("s", 0, "shared", false, false)],
+            ),
+        );
+        let cache = StateMutex::new(PromptCache::default());
+        let cancel = CancellationToken::new();
+        let request = prompt_request("session-1", RunId::new(), ToolScope::Main);
+        let snapshots = [snapshot];
+        let first = prompt_sections_with_runtime(
+            &request,
+            &snapshots,
+            &runtime,
+            &cache,
+            "en",
+            &cancel,
+        );
+        let second = prompt_sections_with_runtime(
+            &request,
+            &snapshots,
+            &runtime,
+            &cache,
+            "en",
+            &cancel,
+        );
+        let (first, second) = tokio::join!(first, second);
+        assert_eq!(first.expect("first").suffix[0].text, "shared");
+        assert_eq!(second.expect("second").suffix[0].text, "shared");
+        assert_eq!(runtime.prompt_call_count("example.singleflight"), 1);
     }
 
     #[tokio::test]
@@ -2166,6 +2405,20 @@ mod tests {
         assert!(cache.sessions.len() <= PROMPT_CACHE_MAX_SESSIONS);
         assert!(!cache.entries.contains_key(&cache_key("session-0")));
         assert!(cache.entries.contains_key(&cache_key("session-999")));
+
+        let mut cache = PromptCache::default();
+        for index in 0..PROMPT_CACHE_MAX_ENTRIES + 10 {
+            let mut key = cache_key("single-session");
+            key.model_id = format!("model-{index}");
+            cache.insert(key, Vec::new(), false, None);
+        }
+        assert_eq!(cache.entries.len(), PROMPT_CACHE_MAX_ENTRIES);
+        let mut newest = cache_key("single-session");
+        newest.model_id = format!("model-{}", PROMPT_CACHE_MAX_ENTRIES + 9);
+        let mut oldest = cache_key("single-session");
+        oldest.model_id = "model-0".to_owned();
+        assert!(cache.entries.contains_key(&newest));
+        assert!(!cache.entries.contains_key(&oldest));
     }
 
     #[tokio::test]
@@ -2230,13 +2483,11 @@ mod tests {
             (true, false, false, false),
         );
         let runtime = FakeRuntime::default();
-        for _ in 0..4 {
+        for expected_code in [PluginErrorCode::Timeout, PluginErrorCode::Trap] {
             runtime.push_prompt_sections(
                 "example.block",
-                PromptResponse::Error(PluginErrorCode::Timeout),
+                PromptResponse::Error(expected_code),
             );
-        }
-        for expected_code in [PluginErrorCode::Timeout, PluginErrorCode::Trap] {
             let error = prompt_sections_with_runtime(
                 &request,
                 &[block.clone()],
