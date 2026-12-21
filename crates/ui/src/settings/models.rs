@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::{Scrollbar, ScrollbarMode, h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::select::{SelectEvent, SelectState};
@@ -520,6 +520,15 @@ fn add_provider_body(loading: bool, has_error: bool, choice_count: usize) -> Add
     } else {
         AddProviderBody::Choices
     }
+}
+
+fn add_provider_choice_status(configured: bool) -> Option<(StatusTone, String)> {
+    configured.then(|| {
+        (
+            StatusTone::Neutral,
+            t!("models.media.add_provider_added").into_owned(),
+        )
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1541,6 +1550,7 @@ impl Render for ProviderEditor {
             )
         };
         v_flex()
+            .relative()
             .w_full()
             .min_w_0()
             .gap(theme.style.space.field_gap)
@@ -1611,6 +1621,11 @@ impl Render for ProviderEditor {
             .when(self.submitting, |view| {
                 view.child(caption(t!("settings.editor.saving"), cx))
             })
+            .child(
+                Scrollbar::vertical(&self.body_scroll)
+                    .id("text-provider-editor-scrollbar")
+                    .mode(ScrollbarMode::Always),
+            )
     }
 }
 
@@ -2044,6 +2059,7 @@ impl Render for ModelEditor {
                 .aria_label(label)
         };
         v_flex()
+            .relative()
             .w_full()
             .min_w_0()
             .gap(theme.style.space.field_gap)
@@ -2105,6 +2121,11 @@ impl Render for ModelEditor {
             .when(self.submitting, |view| {
                 view.child(caption(t!("settings.editor.saving"), cx))
             })
+            .child(
+                Scrollbar::vertical(&self.body_scroll)
+                    .id("text-model-editor-scrollbar")
+                    .mode(ScrollbarMode::Always),
+            )
     }
 }
 
@@ -3422,6 +3443,7 @@ impl Render for ConfigureEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
         let mut view = v_flex()
+            .relative()
             .w_full()
             .min_w_0()
             .gap(theme.style.space.field_gap);
@@ -3484,7 +3506,11 @@ impl Render for ConfigureEditor {
         if self.submitting {
             view = view.child(caption(t!("settings.editor.saving"), cx));
         }
-        view
+        view.child(
+            Scrollbar::vertical(&self.body_scroll)
+                .id("media-provider-configure-scrollbar")
+                .mode(ScrollbarMode::Always),
+        )
     }
 }
 
@@ -3715,6 +3741,7 @@ impl Render for AddProviderDialog {
         let count = self.choices.as_ref().map(Vec::len).unwrap_or(0);
         let body = add_provider_body(self.loading, self.load_error.is_some(), count);
         let mut view = v_flex()
+            .relative()
             .w_full()
             .min_w_0()
             .gap(theme.style.space.section_gap);
@@ -3777,7 +3804,7 @@ impl Render for AddProviderDialog {
                     for (index, choice) in choices.iter().enumerate() {
                         let label = choice.label().to_owned();
                         let plugin = format!("{} · {}", choice.plugin_name(), choice.version());
-                        let configured = choice.configured();
+                        let choice_status = add_provider_choice_status(choice.configured());
                         let models = crate::i18n::localize_count(
                             "models.media.add_provider_models",
                             choice.models().len(),
@@ -3863,11 +3890,8 @@ impl Render for AddProviderDialog {
                                 h_flex()
                                     .items_center()
                                     .gap(theme.style.space.control_gap)
-                                    .when(configured, |row| {
-                                        row.child(StatusBadge::new(
-                                            StatusTone::Success,
-                                            t!("models.media.add_provider_configured"),
-                                        ))
+                                    .when_some(choice_status, |row, (tone, label)| {
+                                        row.child(StatusBadge::new(tone, label))
                                     })
                                     .child(caption(models, cx)),
                             )
@@ -3888,7 +3912,11 @@ impl Render for AddProviderDialog {
         if self.submitting {
             view = view.child(caption(t!("settings.editor.saving"), cx));
         }
-        view
+        view.child(
+            Scrollbar::vertical(&self.body_scroll)
+                .id("media-add-provider-scrollbar")
+                .mode(ScrollbarMode::Always),
+        )
     }
 }
 
@@ -5737,21 +5765,26 @@ mod tests {
 
     use app::test_support::TestAppHarness;
     use app::{ModelConfig, Protocol, ProviderConfig, TextProviderChange};
+    use gpui_kit::base::test_support::texts;
     use gpui_kit::component::{Root, WindowExt as _};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext};
+    use gpui_kit::{
+        AppContext as _, ScrollDelta, TestAppContext, VisualTestContext, point, px, size,
+    };
     use theme::{ThemePreference, ThemeRegistry};
 
     use serde_json::json;
 
     use super::{
         AddProviderBody, DiscoveredModels, HeaderProblem, MediaAvailability, MediaModelsPage,
-        RuleNumberError, TextModelsPage, add_provider_body, default_text_model,
-        format_legacy_config_keys, media_availability, media_status_tooltip, model_availability,
-        parse_cost_reminder_amount, parse_request_headers, parse_rule_number, reserved_rule_field,
-        rule_number_bounds_hint, selected_discovered_count, selected_discovered_toggle,
-        short_digest, source_disabled, truncate_sha256, valid_api_key_header,
+        RuleNumberError, TextModelsPage, add_provider_body, add_provider_choice_status,
+        default_text_model, format_legacy_config_keys, media_availability, media_status_tooltip,
+        model_availability, parse_cost_reminder_amount, parse_request_headers, parse_rule_number,
+        reserved_rule_field, rule_number_bounds_hint, selected_discovered_count,
+        selected_discovered_toggle, short_digest, source_disabled, truncate_sha256,
+        valid_api_key_header,
     };
+    use crate::design::StatusTone;
     use crate::state::AppState;
 
     fn pump(runtime: &tokio::runtime::Runtime, window: &mut VisualTestContext, rounds: usize) {
@@ -5848,6 +5881,106 @@ mod tests {
                 "page still lists the deleted provider"
             );
         });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn text_provider_editor_scrolls_overflowing_form_under_pinned_actions(cx: &mut TestAppContext) {
+        let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        runtime.block_on(async {
+            let settings = handle
+                .text_provider_settings()
+                .await
+                .expect("text providers");
+            handle
+                .apply_text_provider_settings(
+                    settings.revision().clone(),
+                    TextProviderChange::Upsert {
+                        config: test_provider("snapshot-provider"),
+                        api_key: Some("snapshot-key".to_owned()),
+                    },
+                )
+                .await
+                .expect("seed provider");
+        });
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let mut page_slot = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let page = cx.new(|cx| TextModelsPage::new(app_state, window, cx));
+            page_slot = Some(page.clone());
+            Root::new(page, window, cx)
+        });
+        let page = page_slot.expect("text models page");
+        window.simulate_resize(size(px(960.), px(700.)));
+        pump(&runtime, window, 10);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            page.update(cx, |page, cx| {
+                page.snapshot_open_provider_editor(window, cx)
+            })
+            .expect("provider editor");
+        });
+        pump(&runtime, window, 5);
+        let (footer_before, fetch_before) = window.update(|window, cx| {
+            window.render_frame(cx);
+            let footer = [
+                window.find("text-provider-delete").bounds().origin,
+                window.find("text-provider-editor-cancel").bounds().origin,
+                window.find("text-provider-editor-primary").bounds().origin,
+            ];
+            let fetch = texts(window)
+                .into_iter()
+                .find(|text| text.text() == "Fetch models")
+                .expect("the fetch models label is laid out")
+                .bounds();
+            (footer, fetch)
+        });
+        window.update(|window, cx| {
+            window.scroll(
+                (gpui_kit::ElementId::from("text-provider-editor"), "body"),
+                ScrollDelta::Pixels(point(px(0.), px(-10000.))),
+                cx,
+            );
+        });
+        pump(&runtime, window, 3);
+        let (footer_after, fetch_after, body_bounds) = window.update(|window, cx| {
+            window.render_frame(cx);
+            let footer = [
+                window.find("text-provider-delete").bounds().origin,
+                window.find("text-provider-editor-cancel").bounds().origin,
+                window.find("text-provider-editor-primary").bounds().origin,
+            ];
+            let fetch = texts(window)
+                .into_iter()
+                .find(|text| text.text() == "Fetch models")
+                .expect("the fetch models label stays laid out after scrolling")
+                .bounds();
+            let body = window
+                .find((gpui_kit::ElementId::from("text-provider-editor"), "body"))
+                .bounds();
+            (footer, fetch, body)
+        });
+        assert!(
+            fetch_after.top() < fetch_before.top(),
+            "the overflowing provider editor body scrolls to its lower fields"
+        );
+        assert!(fetch_after.top() >= body_bounds.top());
+        assert!(fetch_after.bottom() <= body_bounds.bottom() + px(1.));
+        assert_eq!(footer_after, footer_before);
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
@@ -6418,6 +6551,23 @@ mod tests {
         assert_eq!(add_provider_body(false, true, 3), AddProviderBody::Error);
         assert_eq!(add_provider_body(false, false, 0), AddProviderBody::Empty);
         assert_eq!(add_provider_body(false, false, 1), AddProviderBody::Choices);
+    }
+
+    #[test]
+    fn add_provider_choice_status_reports_added_not_ready() {
+        let english = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        assert_eq!(add_provider_choice_status(false), None);
+        assert_eq!(
+            add_provider_choice_status(true),
+            Some((StatusTone::Neutral, "Added".to_owned()))
+        );
+        drop(english);
+        let chinese = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        assert_eq!(
+            add_provider_choice_status(true),
+            Some((StatusTone::Neutral, "已添加".to_owned()))
+        );
+        drop(chinese);
     }
 
     #[test]
