@@ -2007,6 +2007,9 @@ impl TranscriptModel {
         };
         self.reset_streaming_state();
         self.rows.truncate(index);
+        if self.rows.is_empty() {
+            self.rows.push(TranscriptRow::Welcome);
+        }
         self.image_generation = self.image_generation.wrapping_add(1);
         self.rebuild_indices();
         self.rebuild_inline_references();

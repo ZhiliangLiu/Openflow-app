@@ -806,6 +806,12 @@ pub(crate) enum RunKind {
     GoalStart { id: String, revision: u64 },
 }
 
+struct RewindCommit {
+    parent: Option<String>,
+    selection: ModelSelection,
+    timestamp: String,
+}
+
 pub struct RunHandle {
     id: types::RunId,
     control: Arc<RunControl>,
@@ -2856,7 +2862,30 @@ impl RuntimeInner {
             file: state.handle.file().clone(),
             run_id: run_id.clone(),
         });
-        if let RunKind::Resend { original_id } | RunKind::Rewind { original_id } = &kind {
+        let rewind_parent = match &kind {
+            RunKind::Rewind { original_id } => {
+                let parent = {
+                    let document = state
+                        .document
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let entry = document
+                        .document
+                        .entry(original_id)
+                        .ok_or(AgentError::InvalidCommand("message".to_owned()));
+                    match entry {
+                        Ok(entry) if entry.role() == Some("user") => Ok(entry.parent_id.clone()),
+                        _ => Err(AgentError::InvalidCommand("message".to_owned())),
+                    }
+                };
+                match parent {
+                    Ok(parent) => Some(parent),
+                    Err(error) => return run_failure(error),
+                }
+            }
+            _ => None,
+        };
+        if let RunKind::Resend { original_id } = &kind {
             let parent = {
                 let document = state
                     .document
@@ -2892,12 +2921,7 @@ impl RuntimeInner {
                 return run_failure(error);
             }
             state.store_context_tokens(0);
-            if matches!(&kind, RunKind::Rewind { .. }) {
-                state.publish(AgentEvent::Rewound {
-                    entry_id: original_id.clone(),
-                });
-            }
-        } else {
+        } else if rewind_parent.is_none() {
             let committed = self
                 .commit(&state, |document| {
                     document.append_model_change(
@@ -2914,21 +2938,23 @@ impl RuntimeInner {
                 return run_failure(error);
             }
         }
-        state.publish(AgentEvent::Plan(modes::read_plan(
-            &state
-                .document
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .document,
-        )));
-        state.publish(AgentEvent::Goal(modes::read_goal(
-            &state
-                .document
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .document,
-            false,
-        )));
+        if rewind_parent.is_none() {
+            state.publish(AgentEvent::Plan(modes::read_plan(
+                &state
+                    .document
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .document,
+            )));
+            state.publish(AgentEvent::Goal(modes::read_goal(
+                &state
+                    .document
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .document,
+                false,
+            )));
+        }
         let mut pending_context = None;
         let mut auto_title_input = None;
         let view = if message.content.trim().is_empty()
@@ -2939,6 +2965,11 @@ impl RuntimeInner {
             None
         } else {
             let has_context = frozen.is_some();
+            let rewind = rewind_parent.clone().map(|parent| RewindCommit {
+                parent,
+                selection: selection.clone(),
+                timestamp: timestamp.clone(),
+            });
             match self
                 .append_user(
                     &state,
@@ -2948,6 +2979,7 @@ impl RuntimeInner {
                     message.automation.clone(),
                     frozen,
                     None,
+                    rewind,
                     &cancel,
                 )
                 .await
@@ -2983,6 +3015,32 @@ impl RuntimeInner {
                 Err(error) => return run_failure(error),
             }
         };
+        if rewind_parent.is_some() {
+            if view.is_none() {
+                return run_failure(AgentError::InvalidCommand("empty_message".to_owned()));
+            }
+            state.store_context_tokens(0);
+            if let RunKind::Rewind { original_id } = &kind {
+                state.publish(AgentEvent::Rewound {
+                    entry_id: original_id.clone(),
+                });
+            }
+            state.publish(AgentEvent::Plan(modes::read_plan(
+                &state
+                    .document
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .document,
+            )));
+            state.publish(AgentEvent::Goal(modes::read_goal(
+                &state
+                    .document
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .document,
+                false,
+            )));
+        }
         if let Some(view) = view {
             state.publish(AgentEvent::UserMessage(view));
         }
@@ -3399,6 +3457,7 @@ impl RuntimeInner {
         automation: Option<crate::contracts::AutomationSource>,
         frozen: Option<FrozenProjectContext>,
         queue_id: Option<String>,
+        rewind: Option<RewindCommit>,
         cancel: &types::CancellationToken,
     ) -> Result<(String, UserMessageView), AgentError> {
         let timestamp = now_iso(self.dependencies.clock.as_ref());
@@ -3447,6 +3506,22 @@ impl RuntimeInner {
         };
         let (entry_id, _) = self
             .commit(state, |document| {
+                if let Some(rewind) = &rewind {
+                    document.set_leaf(rewind.parent.clone())?;
+                    document.append_model_change(
+                        &rewind.selection.provider_id,
+                        &rewind.selection.model_id,
+                        &rewind.timestamp,
+                    )?;
+                    document.append_thinking_level_change(
+                        rewind.selection.thinking_level,
+                        &rewind.timestamp,
+                    )?;
+                    document.append_reasoning(
+                        rewind.selection.thinking_level,
+                        &rewind.timestamp,
+                    )?;
+                }
                 let first_user_message = !document
                     .branch()
                     .iter()
@@ -4239,6 +4314,7 @@ impl RuntimeInner {
                     None,
                     item.frozen.clone(),
                     Some(item.id.clone()),
+                    None,
                     &cancel,
                 )
                 .await
