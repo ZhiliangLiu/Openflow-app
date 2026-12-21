@@ -5,6 +5,15 @@ settings.title:
 settings.back:
   en: 'Back'
   zh-CN: '返回'
+settings.navigation.application:
+  en: 'Application'
+  zh-CN: '应用'
+settings.navigation.models:
+  en: 'Models & extensions'
+  zh-CN: '模型与扩展'
+settings.navigation.system:
+  en: 'System'
+  zh-CN: '系统'
 settings.section.general:
   en: 'General'
   zh-CN: '通用'
@@ -219,8 +228,11 @@ settings.personalization.memory_title:
   en: 'Local memory'
   zh-CN: '本地记忆'
 settings.personalization.memory_description:
-  en: 'Preferences Openflow remembers across chats. Turning memory off keeps the saved text.'
-  zh-CN: '记住你的偏好，在后续对话中使用。关闭后仍保留已保存的内容。'
+  en: 'Preferences Openflow remembers across chats.'
+  zh-CN: 'Openflow 在各次对话中记住的偏好。'
+settings.personalization.memory_placeholder:
+  en: 'Describe preferences Openflow should remember…'
+  zh-CN: '描述你希望 Openflow 记住的偏好…'
 settings.personalization.character_count:
   en: '%{count} / %{max}'
   zh-CN: '%{count} / %{max}'
@@ -306,8 +318,8 @@ settings.appearance.motion:
   en: 'Reduce motion'
   zh-CN: '减弱动态效果'
 settings.appearance.motion_description:
-  en: 'Adjust motion across the app.'
-  zh-CN: '调整整个应用的动态效果。'
+  en: 'Reduce animations and transitions across the app.'
+  zh-CN: '减少整个应用中的动画与过渡效果。'
 settings.appearance.motion_system:
   en: 'Follow system'
   zh-CN: '跟随系统'
@@ -321,8 +333,8 @@ settings.personalization.edit_memory:
   en: 'Edit memory'
   zh-CN: '编辑记忆'
 settings.personalization.memory_enabled_description:
-  en: 'Let the Assistant use local memory across workspaces.'
-  zh-CN: '允许 AI 助手在不同工作区使用本地记忆。'
+  en: 'Use local memory across workspaces. Turning memory off keeps the saved text.'
+  zh-CN: '在不同工作区使用本地记忆。关闭后仍保留已保存的内容。'
 settings.personalization.danger_zone:
   en: 'Danger zone'
   zh-CN: '危险区'

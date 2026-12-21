@@ -29,7 +29,7 @@ use crate::format;
 use crate::i18n::{LocalePreference, LocalizedError, localize_error};
 use crate::layout::WindowClass;
 use crate::shell::root::{
-    Navigate, NavigateBack, SettingsSection, reduce_motion_value, stored_reduce_motion,
+    Navigate, NavigateBack, Route, SettingsSection, reduce_motion_value, stored_reduce_motion,
 };
 use crate::snapshot::SnapshotOverlay;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
@@ -122,6 +122,43 @@ const GENERAL_CARDS: [(&str, &[(&str, &str)]); 2] = [
     ("settings.general.canvas", &GENERAL_CANVAS_ROWS),
 ];
 
+struct SettingsNavigationGroup {
+    id: &'static str,
+    title: &'static str,
+    sections: &'static [SettingsSection],
+}
+
+const SETTINGS_NAVIGATION_GROUPS: [SettingsNavigationGroup; 3] = [
+    SettingsNavigationGroup {
+        id: "settings-nav-application",
+        title: "settings.navigation.application",
+        sections: &[
+            SettingsSection::General,
+            SettingsSection::Appearance,
+            SettingsSection::Personalization,
+        ],
+    },
+    SettingsNavigationGroup {
+        id: "settings-nav-models",
+        title: "settings.navigation.models",
+        sections: &[
+            SettingsSection::TextModels,
+            SettingsSection::MediaModels,
+            SettingsSection::Connectors,
+            SettingsSection::Plugins,
+        ],
+    },
+    SettingsNavigationGroup {
+        id: "settings-nav-system",
+        title: "settings.navigation.system",
+        sections: &[
+            SettingsSection::Developer,
+            SettingsSection::Logs,
+            SettingsSection::About,
+        ],
+    },
+];
+
 fn row_divider(index: usize, count: usize) -> bool {
     index + 1 < count
 }
@@ -138,14 +175,7 @@ fn general_card<const N: usize>(
     controls: [GeneralCardControl; N],
     cx: &mut Context<SettingsShell>,
 ) -> Surface {
-    let theme = cx.global::<AppTheme>();
-    let mut list = v_flex()
-        .id(id)
-        .test_support()
-        .w_full()
-        .min_w_0()
-        .border_t(theme.style.border.divider_width)
-        .border_color(theme.border_hairline());
+    let mut list = v_flex().id(id).test_support().w_full().min_w_0();
     for (index, ((title, description), control)) in rows.into_iter().zip(controls).enumerate() {
         let divider = row_divider(index, N);
         let row = match control {
@@ -267,7 +297,6 @@ fn style_candidate(current: &ThemePreference, style: StyleTheme) -> ThemePrefere
 fn palette_candidate(current: &ThemePreference, palette: &str) -> ThemePreference {
     let mut candidate = current.clone();
     candidate.palette = PaletteId(palette.to_owned());
-    candidate.accent_override = None;
     candidate
 }
 
@@ -426,6 +455,13 @@ fn update_summary(status: &UpdateStatus) -> String {
         }
         UpdateStatus::Failed { error, .. } => localize_error(error).message,
         _ => String::new(),
+    }
+}
+
+fn update_row_description(status: &UpdateStatus) -> Option<String> {
+    match status {
+        UpdateStatus::Failed { .. } => None,
+        _ => Some(update_summary(status)),
     }
 }
 
@@ -632,7 +668,7 @@ impl SettingsShell {
         });
         let memory = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder(t!("settings.personalization.memory_empty").into_owned())
+                .placeholder(t!("settings.personalization.memory_placeholder").into_owned())
         });
         let developer_prompt = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -748,7 +784,7 @@ impl SettingsShell {
                     set_textarea_placeholder(
                         this.window_handle,
                         &memory_input,
-                        t!("settings.personalization.memory_empty").into_owned(),
+                        t!("settings.personalization.memory_placeholder").into_owned(),
                         cx,
                     );
                     set_textarea_placeholder(
@@ -910,6 +946,7 @@ impl SettingsShell {
             |this, _, event: &crate::settings::models::MediaModelsEvent, cx| match event {
                 crate::settings::models::MediaModelsEvent::OpenPluginSettings => {
                     this.select_section(SettingsSection::Plugins, cx);
+                    cx.emit(Navigate(Route::Settings(SettingsSection::Plugins)));
                 }
             },
         );
@@ -967,6 +1004,9 @@ impl SettingsShell {
     }
 
     pub fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        if self.current_section == section {
+            return;
+        }
         if self.current_section == SettingsSection::Plugins && section != SettingsSection::Plugins {
             self.plugins_page.update(cx, |page, cx| page.clear(cx));
         }
@@ -2000,10 +2040,12 @@ impl SettingsShell {
                 .flex_shrink_0()
                 .bg(theme.border_hairline()),
         );
+        let custom_label = t!("settings.appearance.accent_custom").into_owned();
+        let custom_tooltip_label = custom_label.clone();
         let custom_swatch = ColorSwatch::new(
             "appearance-custom-swatch",
             effective_accent,
-            t!("settings.appearance.accent_custom"),
+            custom_label.clone(),
         )
         .selected(custom_accent_selected(normalized_accent.as_deref()))
         .preview_only(true);
@@ -2011,11 +2053,18 @@ impl SettingsShell {
             h_flex()
                 .items_center()
                 .gap(theme.style.space.control_gap)
-                .child(custom_swatch)
+                .child(
+                    div()
+                        .id("appearance-custom-swatch-wrap")
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(custom_tooltip_label.clone()).build(window, cx)
+                        })
+                        .child(custom_swatch),
+                )
                 .child(
                     InputField::new(&self.accent_hex)
                         .invalid(self.accent_invalid)
-                        .aria_label(t!("settings.appearance.accent_custom").into_owned())
+                        .aria_label(custom_label)
                         .w(theme.style.layout.accent_input_width),
                 ),
         );
@@ -2060,7 +2109,9 @@ impl SettingsShell {
         let startup_enabled = self.prefs.read(cx).startup_animation();
         let startup = on_switch_change(
             SwitchField::new("appearance-startup", startup_enabled)
-                .label(t!("settings.appearance.startup_anim")),
+                .pt(theme.style.space.row_padding_y)
+                .label(t!("settings.appearance.startup_anim"))
+                .divider(false),
             cx,
             |this, enabled, cx| {
                 this.prefs.update(cx, |prefs, cx| {
@@ -2190,11 +2241,10 @@ impl SettingsShell {
         }
         instructions_card = instructions_card
             .child(
-                Field::new(t!("settings.editor.content")).child(
-                    TextareaField::new(&self.personalization)
-                        .disabled(!instructions_ready)
-                        .h(theme.style.layout.instructions_textarea_height),
-                ),
+                TextareaField::new(&self.personalization)
+                    .aria_label(t!("settings.personalization.agents_title").into_owned())
+                    .disabled(!instructions_ready)
+                    .h(theme.style.layout.instructions_textarea_height),
             )
             .child(
                 FormActions::new()
@@ -2274,11 +2324,10 @@ impl SettingsShell {
             );
         } else {
             memory_card = memory_card.child(
-                Field::new(t!("settings.editor.content")).child(
-                    TextareaField::new(&self.memory)
-                        .disabled(!memory_ready)
-                        .h(theme.style.layout.memory_textarea_height),
-                ),
+                TextareaField::new(&self.memory)
+                    .aria_label(t!("settings.personalization.memory_title").into_owned())
+                    .disabled(!memory_ready)
+                    .h(theme.style.layout.memory_textarea_height),
             );
         }
         if !memory_empty {
@@ -2470,9 +2519,8 @@ impl SettingsShell {
         let handle = self.app_state.read(cx).handle().clone();
         let paths = handle.storage_paths();
         let status = self.app_state.read(cx).update_status().clone();
-        let summary = update_summary(&status);
+        let summary = update_row_description(&status);
         let control = update_control(&status, self.update_busy);
-        let reason = summary.clone();
         let update_action = match control {
             UpdateControl::Check => action_button("about-check-update", true, cx)
                 .label(t!("update.check"))
@@ -2495,6 +2543,7 @@ impl SettingsShell {
                 }))
                 .into_any_element(),
             UpdateControl::Disabled | UpdateControl::Inert => {
+                let reason = summary.clone().unwrap_or_else(|| update_summary(&status));
                 let button =
                     action_button("about-check-update", false, cx).label(t!("update.check"));
                 div()
@@ -2506,7 +2555,7 @@ impl SettingsShell {
         };
         let mut update_rows = v_flex().w_full().min_w_0().child(
             SettingRow::new(t!("settings.about.updates"))
-                .description(summary)
+                .when_some(summary, |row, description| row.description(description))
                 .control(update_action),
         );
         if let UpdateStatus::Available { notes, .. } = &status
@@ -2742,23 +2791,29 @@ impl SettingsShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AppSidebar {
-        let mut navigation =
-            NavSection::new("settings-nav").title(t!("settings.title").into_owned());
-        for section in SettingsSection::ALL {
-            let item = NavItem::new(
-                SharedString::from(format!("settings-nav-{}", section.title())),
-                section.icon(),
-                t!(section.title()).into_owned(),
-            )
-            .selected(section == self.current_section)
-            .on_click(cx.listener(move |this, _, _, cx| this.select_section(section, cx)));
-            navigation = navigation.item(item);
-        }
-        AppSidebar::new("settings-sidebar")
+        let mut sidebar = AppSidebar::new("settings-sidebar")
             .collapsed(compact)
             .header(self.sidebar_header(compact, window, cx))
-            .section(navigation)
-            .region_focused(self.sidebar_focus.contains_focused(window, cx))
+            .continuous_navigation(true)
+            .region_focused(self.sidebar_focus.contains_focused(window, cx));
+        for group in &SETTINGS_NAVIGATION_GROUPS {
+            let mut navigation = NavSection::new(group.id).title(t!(group.title).into_owned());
+            for &section in group.sections {
+                let item = NavItem::new(
+                    SharedString::from(format!("settings-nav-{}", section.title())),
+                    section.icon(),
+                    t!(section.title()).into_owned(),
+                )
+                .selected(section == self.current_section)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.select_section(section, cx);
+                    cx.emit(Navigate(Route::Settings(section)));
+                }));
+                navigation = navigation.item(item);
+            }
+            sidebar = sidebar.section(navigation);
+        }
+        sidebar
     }
 }
 
@@ -2810,6 +2865,8 @@ impl Render for SettingsShell {
 mod tests {
     extern crate gpui_kit as gpui;
 
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::time::Duration;
 
     use app::test_support::TestAppHarness;
@@ -2826,14 +2883,16 @@ mod tests {
     };
 
     use super::{
-        DocumentState, EditorTarget, GENERAL_CARDS, REPOSITORY_URL, SettingsShell, UpdateControl,
-        UpdateStatus, can_delete_memory, can_save_developer, can_save_document,
-        custom_accent_selected, downloading_summary_in, mode_preview, normalize_hex_color,
-        palette_candidate, row_divider, scale_from_slider, style_candidate, system_prompt_valid,
-        update_control,
+        DocumentState, EditorTarget, GENERAL_CARDS, REPOSITORY_URL, SETTINGS_NAVIGATION_GROUPS,
+        SettingsShell, UpdateControl, UpdateStatus, can_delete_memory, can_save_developer,
+        can_save_document, custom_accent_selected, downloading_summary_in, mode_preview,
+        normalize_hex_color, palette_candidate, row_divider, scale_from_slider, style_candidate,
+        system_prompt_valid, update_control, update_row_description,
     };
     use crate::i18n::LocalePreference;
-    use crate::shell::root::{SettingsSection, reduce_motion_value, stored_reduce_motion};
+    use crate::shell::root::{
+        Navigate, Route, SettingsSection, reduce_motion_value, stored_reduce_motion,
+    };
     use crate::state::{AppState, UiPreferences};
 
     fn install_theme(cx: &mut App) {
@@ -2903,6 +2962,20 @@ mod tests {
                 window.render_frame(cx);
                 if window.try_find(id).and_then(|snapshot| snapshot.focused()) == Some(true) {
                     window.press("space", cx);
+                    return;
+                }
+            }
+            panic!("could not focus {id}");
+        });
+    }
+
+    fn focus_id(window: &mut VisualTestContext, id: &'static str) {
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            for _ in 0..400 {
+                window.focus_next(cx);
+                window.render_frame(cx);
+                if window.try_find(id).and_then(|snapshot| snapshot.focused()) == Some(true) {
                     return;
                 }
             }
@@ -3122,11 +3195,15 @@ mod tests {
         }
         for palette in ["graphite", "paper", "tide"] {
             let candidate = palette_candidate(&current, palette);
-            assert!(candidate.accent_override.is_none());
+            assert_eq!(candidate.accent_override, current.accent_override);
             let resolved = registry.resolve(&candidate, system);
             assert_eq!(resolved.palette, PaletteId(palette.to_owned()));
             assert_eq!(resolved.style_theme, current.style);
             assert_eq!(resolved.mode, ResolvedMode::Light);
+            assert_eq!(
+                resolved.colors.accent.default,
+                registry.resolve(&current, system).colors.accent.default
+            );
         }
         let dark = registry.resolve(
             &super::mode_candidate(&current, AppearanceMode::Dark),
@@ -3275,6 +3352,42 @@ mod tests {
             downloading_summary_in("1.1.0", "1.0 KB", Some("3.0 KB"), "en"),
             "Downloading 1.1.0 · 1.0 KB / 3.0 KB"
         );
+    }
+
+    #[test]
+    fn failed_update_copy_is_reserved_for_the_inline_alert() {
+        let failed = UpdateStatus::Failed {
+            channel: "stable".to_owned(),
+            error: app::AppError::new(app::ErrorCode::from_static("app.unavailable")),
+        };
+        assert!(update_row_description(&failed).is_none());
+        assert!(update_row_description(&UpdateStatus::Idle {
+            channel: "stable".to_owned(),
+            checked_at_ms: None,
+        })
+        .is_some());
+        assert!(update_row_description(&UpdateStatus::Unavailable {
+            channel: "stable".to_owned(),
+            reason: "update.unavailable".to_owned(),
+        })
+        .is_some());
+    }
+
+    #[test]
+    fn settings_navigation_groups_cover_every_section_once() {
+        let mut seen = std::collections::HashSet::new();
+        for group in &SETTINGS_NAVIGATION_GROUPS {
+            assert!(!group.id.is_empty());
+            assert!(group.title.starts_with("settings.navigation."));
+            assert!(!group.sections.is_empty());
+            for section in group.sections {
+                assert!(seen.insert(*section), "{section:?}");
+            }
+        }
+        for section in SettingsSection::ALL {
+            assert!(seen.contains(&section), "{section:?}");
+        }
+        assert_eq!(seen.len(), SettingsSection::ALL.len());
     }
 
     #[test]
@@ -3559,6 +3672,151 @@ mod tests {
             ""
         );
         assert!(!window.update(|_, cx| shell.read(cx).accent_invalid));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn sidebar_selection_emits_navigation_for_the_chosen_section(cx: &mut TestAppContext) {
+        let _locale_guard = crate::i18n::scope_locale(LocalePreference::En, None);
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        cx.update(install_theme);
+        let (shell, _prefs, window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::General);
+        let navigated = Rc::new(RefCell::new(Vec::new()));
+        let captured = navigated.clone();
+        let _subscription = window.update(|_, cx| {
+            cx.subscribe(&shell, move |_, event: &Navigate, _| {
+                captured.borrow_mut().push(event.0);
+            })
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("settings-nav-settings.section.appearance", cx);
+        });
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).current_section()),
+            SettingsSection::Appearance
+        );
+        assert_eq!(
+            *navigated.borrow(),
+            vec![Route::Settings(SettingsSection::Appearance)]
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn media_plugin_settings_action_selects_plugins_and_emits_navigation(cx: &mut TestAppContext) {
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        cx.update(install_theme);
+        let (shell, _prefs, window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::MediaModels);
+        let navigated = Rc::new(RefCell::new(Vec::new()));
+        let captured = navigated.clone();
+        let _subscription = window.update(|_, cx| {
+            cx.subscribe(&shell, move |_, event: &Navigate, _| {
+                captured.borrow_mut().push(event.0);
+            })
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            let media = shell.read(cx).media_models.clone();
+            media.update(cx, |_, cx| {
+                cx.emit(crate::settings::models::MediaModelsEvent::OpenPluginSettings);
+            });
+        });
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).current_section()),
+            SettingsSection::Plugins
+        );
+        assert_eq!(
+            *navigated.borrow(),
+            vec![Route::Settings(SettingsSection::Plugins)]
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn settings_sidebar_arrow_navigation_crosses_groups_and_wraps_endpoints(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale_guard = crate::i18n::scope_locale(LocalePreference::En, None);
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        cx.update(install_theme);
+        let (_shell, _prefs, mut window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::General);
+        focus_id(&mut window, "settings-nav-settings.section.personalization");
+        window.update(|window, cx| {
+            window.press("down", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .find("settings-nav-settings.section.text_models")
+                    .focused(),
+                Some(true)
+            );
+        });
+        window.update(|window, cx| {
+            window.press("up", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .find("settings-nav-settings.section.personalization")
+                    .focused(),
+                Some(true)
+            );
+        });
+        focus_id(&mut window, "settings-nav-settings.section.about");
+        window.update(|window, cx| {
+            window.press("down", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .find("settings-nav-settings.section.general")
+                    .focused(),
+                Some(true)
+            );
+        });
+        window.update(|window, cx| {
+            window.press("up", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .find("settings-nav-settings.section.about")
+                    .focused(),
+                Some(true)
+            );
+        });
+        window.simulate_resize(size(px(960.), px(700.)));
+        focus_id(&mut window, "settings-nav-settings.section.personalization");
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.press("down", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .find("settings-nav-settings.section.text_models")
+                    .focused(),
+                Some(true)
+            );
+        });
+        focus_id(&mut window, "settings-nav-settings.section.about");
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.press("down", cx);
+            window.render_frame(cx);
+            assert_eq!(
+                window
+                    .find("settings-nav-settings.section.general")
+                    .focused(),
+                Some(true)
+            );
+        });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
