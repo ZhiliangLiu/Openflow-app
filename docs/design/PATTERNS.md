@@ -121,7 +121,7 @@ Rules:
 | Item | Rule |
 | --- | --- |
 | Task entry | Open Background tasks from Tasks in the workspace status bar or the sidebar task entry. |
-| Task Popover | The fixed header shows the active count, Clear completed and close. Esc dismisses the panel. Group Active above Recent. Hide elapsed time for queued tasks and show `<1 s` / `<1 秒` below one second (`design/task_center.rs`, `locales/format.yml`). |
+| Task Popover | The fixed header shows the active count, Clear completed and close. Esc dismisses the panel. Active tasks stay above recent tasks without visible group headings. Hide elapsed time for queued tasks and show `<1 s` / `<1 秒` below one second (`design/task_center.rs`, `locales/format.yml`). |
 | Progress | Use determinate progress when a ratio can be computed; otherwise show only the stage name and elapsed time, never a fake percentage; show remaining time only when reliable |
 | Queue | Shows "排队中 · 第 N 位" (Queued · position N); queue order can be reordered by dragging in the Popover (within the same provider) |
 | Cancel | Immediately change the state to "正在取消…" (Cancelling…) and disable the cancel button; becomes "已取消" (Cancelled) once the provider confirms; cancelling does not ask for confirmation |

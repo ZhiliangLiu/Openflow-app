@@ -91,16 +91,15 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 │ ┌ main column ≤ 1080 ─────────────────────────────────────┐ gap 32 ┌ activity column 300 ────┐    │
 │ │ Greeting area (Display)                                 │        │ Get started checklist    │    │
 │ │ Composer input (≥ 120 high)                             │        │ Task queue               │    │
-│ │ Quick start: 4 equal cards (2 when narrow)              │        │ Assistant activity panel │    │
-│ │ Continue creating: recent project large cover + small   │        │                          │    │
-│ │ small cards                                             │        │                          │    │
+│ │ Continue creating: equal-width responsive project cards │        │ Assistant activity panel │    │
+│ │ Quick start: 4 equal cards (2 when narrow)              │        │                          │    │
 │ └─────────────────────────────────────────────────────────┘        └─────────────────────────┘    │
 ```
 
 - Section spacing `layout.section_gap` 28; 16 between the greeting area and the input.
 - A populated Home paints its page with `AppTheme::home_background()`; the shell and the workspace canvas keep their surfaces. The greeting does not use `hero_wash()`; the command palette button sits in the greeting row, centered on the title line.
 - Quick start uses four equal icon cards when the measured main column width is at least `layout.reading_width`, otherwise two equal columns; under Compact it always uses two. No card spans two columns.
-- Continue creating sits below Quick start in the main column and uses a different composition: a cover-led feature row ([Preventing Sameness](DESIGN_LANGUAGE.md#preventing-sameness) rule 3).
+- Continue creating sits directly below the Composer and above Quick start when recent projects exist, using an equal-width responsive card grid sized from the measured main column width (no fixed column count).
 - Assistant activity is one bordered, padded panel that hugs its content, like the checklist. Under Compact the activity column moves after the main column, and Continue creating becomes a horizontal scroller whose fade color is `home_background()`.
 
 ### B Browse
@@ -292,7 +291,7 @@ Browse pages, home, and generation results may break the regular grid, and only 
 
 | Composition | When | Rule |
 | --- | --- | --- |
-| Feature row | Home, Continue creating | At Regular width a feature with up to four small projects renders the 2 × 2 feature plus small cards; five or more projects return to the regular 4-column grid. Under Compact use a horizontal scroller. There is no measured-width threshold. |
+| Equal-width recent grid | Home, Continue creating | Recent project cards share equal-width responsive columns sized from the measured main column width, with no fixed column count. Under Compact use a horizontal scroller. |
 | Cross-column card | Recommended templates | `col_span(2)`; at most one per row |
 | Asymmetric split | Home main column + activity column, detail page 8 + 4, generation result 8 + 4 (large image + variant column) | Primary/secondary ratio is fixed; never 6 + 6 |
 | Horizontally scrolling row | Home "Continue creating" under Compact, template collections | Row height fixed, left and right fade masks hint that it scrolls; the mask color is set with `HorizontalScroller::fade_color(Hsla)` and matches the containing surface, such as `home_background()`; keyboard ←/→ moves within the row |

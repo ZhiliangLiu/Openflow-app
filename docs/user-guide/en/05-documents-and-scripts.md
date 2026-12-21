@@ -9,8 +9,10 @@ Open any Markdown file from the `Files` or `Library` tab to edit it in `Document
 | Mode | Purpose |
 | :--- | :--- |
 | `Rich text` | WYSIWYG editing with formatted headings, inline marks, lists, interactive `@` reference pills, and visual table editing. |
-| `Source` | Editable raw Markdown and YAML front matter with monospace Markdown highlighting; edits are written back to the rich-text buffer when you switch to `Rich text`, and the `@` picker and drag-and-drop still work here. If a file contains structures unsupported by the rich-text editor, Openflow displays `Rich text editing is unavailable for this document; use the source view.`. |
-| `Preview` | Read the rendered document with media and resolved reference names. Names refresh when the project index changes; unresolved references are marked `Invalid reference <address>` instead of plain text. Use `Source` to see the original references. |
+| `Source` | Editable raw Markdown and YAML front matter in a monospace editor with a line-number gutter and a visible focus ring; edits are written back to the rich-text buffer when you switch to `Rich text`, and the `@` picker and drag-and-drop still work here. If a file contains structures unsupported by the rich-text editor, Openflow displays `Rich text editing is unavailable for this document; use the source view.`. |
+| `Preview` | Read the rendered document in a centered reading column with media and resolved reference names. Names refresh when the project index changes; unresolved references are marked `Invalid reference <address>` instead of plain text. Use `Source` to see the original references. |
+
+In narrow split panes, the toolbar keeps the active mode in a selector. Open `More actions` to reach the mode list and any applicable `Insert asset…`, `Save`, `Save copy…`, or `Overwrite…` actions that do not fit; choosing `Overwrite…` from the menu opens the same overwrite confirmation first.
 
 ![Openflow Document Editor in Rich Text Mode](../assets/screenshots/en/document-editor.png)
 
@@ -60,7 +62,7 @@ Type `@` to open `Insert reference` at the caret.
 
 ### Picker Navigation
 
-The keyboard hint bar changes with the highlighted row and shows keycaps for each available shortcut; at the root it shows `↑↓` preview, `/` or `→` expand, `#` selector, `Enter` insert, and `Esc` close. Each hint is its own item, so narrow popovers wrap between shortcuts without leaving stray separators.
+The keyboard hint bar changes with the highlighted row and shows keycaps for each available shortcut; at the root it shows `↑↓` preview, `/` or `→` expand, `#` selector, `Enter` insert, and `Esc` close. Each hint is its own item, so narrow popovers wrap between shortcuts without leaving stray separators. The picker header shows the count of currently loaded results only (`N results`, with `1 result` for one); the preview area below the list shows the selected reference's name, category tag, canonical address, and description when available.
 
 - Type a name, ID, alias, or Pinyin query to filter across `Entity`, `Variant`, `Document`, `Section`, `Media`, and `Selector` entries. A bare `@` or `@{` lists root symbols; starting a query also searches nested variants, media, and sections, ranking root matches first and showing the parent path on nested results. Documents are global scope, so the document editor never offers generation nodes.
 - Press `/` or `→`, or click the trailing chevron button on a row with children, to browse its variants, media entries, or document sections.
@@ -80,11 +82,11 @@ Resolved references render as interactive pills in `Rich text` and as resolved n
 
 ## Inserting Assets
 
-Click `Insert asset…` in the document toolbar — or in the `More actions` menu when the toolbar is narrow — to open the asset picker and insert a project image, video, or audio asset at the cursor as a canonical media reference such as `@{media:imports/ref.png}`. Filter the list by name or path, select an asset, and click `Insert`. Inserting is available in `Rich text` and `Source`; in `Preview` the action is disabled with a tooltip.
+Click `Insert asset…` in the document toolbar — or in the `More actions` menu when the compact toolbar has no room for it — to open the asset picker and insert a project image, video, or audio asset at the cursor as a canonical media reference such as `@{media:imports/ref.png}`. Filter the list by name or path, select an asset, and click `Insert`. Inserting is available in `Rich text` and `Source`; in `Preview` the action is disabled with a tooltip.
 
 ## Saving and Disk Conflict Resolution
 
-The tab shows the filename. The compact toolbar shows `Save` only when the document is loaded, has unsaved edits and has no disk conflict.
+The tab shows the filename. `Save` is shown inline when the document is loaded, has unsaved edits and has no disk conflict, or inside `More actions` when the compact toolbar does not fit it. During a disk conflict, `Save copy…` and `Overwrite…` stay available inline or in `More actions`; `Overwrite…` always opens the overwrite confirmation first.
 
 If the AI Assistant or an external tool modifies the file on disk while you have unsaved edits in the editor, Openflow displays a conflict banner (`This file changed on disk. Saving is paused until you reload or overwrite it.`) with three safe recovery actions:
 

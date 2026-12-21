@@ -62,7 +62,7 @@ cargo run -p ui --example ui_snapshot -- \
 
 Run the same command without `--style` to check the default path; `document.png` must then use the seeded Precision style.
 
-`--routes home-activity` captures Home with the seeded task fixtures, so the activity column shows the finished and failed task entries. The run seeds the tasks and resyncs app state before the capture, then clears the tasks and resyncs again, so no other route or overlay sees the fixture tasks. Capture `home-activity,home` in one invocation and compare the second `home.png` with the `home.png` from a run without `home-activity`; the images match when the fixture state is cleared.
+`--routes home-activity` captures Home with the seeded task fixtures, so the activity column shows the active Task queue rows (two running provider setup rows with progress and one queued row) and the completed, failed, and result-review activity entries. The run seeds the tasks and resyncs app state before the capture, then clears the tasks and resyncs again, so no other route or overlay sees the fixture tasks. Capture `home-activity,home` in one invocation and compare the second `home.png` with the `home.png` from a run without `home-activity`; the images match when the fixture state is cleared.
 
 ### Output Layout
 
@@ -125,7 +125,7 @@ Overlay captures open the same dialogs, popovers and menus the app opens for a u
 | `settings-media-cost-reminder` | Media cost reminder dialog | Media models section |
 | `settings-logs-export` | Export diagnostics dialog | Logs section |
 | `projects-rename` | Rename project dialog | Projects page |
-| `projects-delete` | Delete project dialog with the folder path and the unchecked-by-default move-to-trash checkbox | Projects page |
+| `projects-delete` | Remove project dialog with the folder path and the unchecked-by-default move-to-trash checkbox | Projects page |
 | `media-viewer` | Full-screen media viewer with a 24 frame filmstrip, file name, position and info column | `MediaViewer::open` with generated PNG fixtures |
 | `media-viewer-compare` | The same viewer in slider comparison mode | `MediaViewer::open_compare` with two generated PNG fixtures |
 | `task-center` | Task center popover with both result-review states (accepted with a remote id, and not accepted) plus one finished task | `TaskCenterPopover` in a dedicated window with seeded fixture tasks |

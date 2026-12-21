@@ -553,7 +553,7 @@ Use for short state labels such as the workspace save indicator and the RunBar p
 | --- | --- |
 | Purpose | Background task entry and task list; no notification center ([Decided #18](DESIGN_LANGUAGE.md#decided)) |
 | API | `TaskCenterButton::new(id)` (status bar and sidebar bottom), with `icon_only(true)` for the collapsed sidebar rail; `TaskCenterPopover` (width 360) reads the task list from `AppState` |
-| Rows | Bound the scroll area below the fixed header and apply `floating_shadow(Elevation::Popover)` to the panel. Show progress and task-specific actions within Active and Recent. |
+| Rows | Bound the scroll area below the fixed header and apply `floating_shadow(Elevation::Popover)` to the panel. Show progress and task-specific actions in active and recent rows without visible group headings. |
 | Rules | [Common Patterns · Long Tasks and Queues](PATTERNS.md#long-tasks-and-queues) |
 | Replaces | The "N 个任务运行中" (N tasks running) text in `workspace/workspace.rs:1328` |
 

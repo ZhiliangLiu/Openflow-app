@@ -263,7 +263,7 @@ Click `Tasks` in the bottom status bar to open the **Background tasks** center (
 
 ![Background Tasks Center](../assets/screenshots/en/task-center.png)
 
-Scroll through `Active` and `Recent` while the header keeps the active count and `Clear completed` in view. Queued tasks omit elapsed time. Durations under a second appear as `<1 s`. Click the close button or press `Esc` to dismiss the panel.
+Active tasks stay above recent ones while the header keeps the active count and `Clear completed` in view. Each row leads with the task identity—the specific name or safe project, node, or asset context—followed by its state, queue position, deduplicated source context, and elapsed time when available; active rows also show their current phase, and queued tasks omit elapsed time. A progress bar and percentage appear only while an active task reports a fraction. Action buttons (`Cancel`, `Retry`, `Check again`, `Dismiss`, `Open result`) sit in a right-aligned footer row and wrap when space is tight. Elapsed time is shown in `Background tasks`, not in the Home `Task queue`. Durations under a second appear as `<1 s`. Click the close button or press `Esc` to dismiss the panel.
 
 `Background tasks` tracks every asynchronous job across Openflow: `Image generation`, `Video generation`, `Audio generation`, `Canvas run`, `Assistant run`, `Asset import`, `Project export`, `Project clone`, `Project search`, `Project replace`, `Price estimate`, `Provider setup`, and `App update`.
 

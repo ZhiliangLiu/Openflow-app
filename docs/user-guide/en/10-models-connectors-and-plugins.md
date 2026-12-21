@@ -2,7 +2,7 @@
 
 This chapter explains how to configure **Text models** and **Media models**, connect external tools and services through **Connectors** (MCP servers, `.mcpb` bundles, A2A teams, browser automation, web search, and web fetch), and understand the current status of **Plugins** and **Local models**.
 
-Open **Settings** with `Cmd+,` (macOS) or `Ctrl+,` (Windows/Linux), or select **Settings** in the sidebar.
+Open **Settings** with `Cmd+,` (macOS) or `Ctrl+,` (Windows/Linux), or select **Settings** in the sidebar. **Text models**, **Media models**, **Connectors**, and **Plugins** sit under the **Models & extensions** group in the Settings sidebar.
 
 ---
 
@@ -20,12 +20,12 @@ Open **Settings > Text models** to manage the language model providers that powe
    - **OpenAI Responses** — OpenAI Responses API protocol.
    - **Anthropic Messages** — Anthropic Messages API protocol.
 3. Fill in the provider fields:
-   - **Provider ID** — Unique identifier for the provider (`Provider ID and display name are required.`).
-   - **Display name** — Human-readable label shown across model pickers.
+   - **Provider ID** — Unique identifier for the provider; it is editable when adding a provider and read-only when editing an existing one. Required fields show `This field is required.` beneath the field when missing; submitting moves focus to the first invalid field.
+   - **Display name** — Required human-readable label shown across model pickers.
    - **Base URL** — Custom endpoint URL (for proxies, gateways, or self-hosted compatible servers).
-   - **API key** — Stored in the local Openflow credentials file. When editing an existing provider, leave this field empty to keep the stored key (`Leave empty to keep the stored key.`).
+   - **API key** — Stored in the local Openflow credentials file. When editing an existing provider that already has a stored key, leave this field empty to keep it (`Leave empty to keep the stored key.`); otherwise the field shows how keys are stored (`The app stores this key in the local credentials file, not in project files or logs.`).
    - **Custom request headers** — Optional extra HTTP headers entered one per line as `Name: value`. Every header requires a unique, valid name. Use `{{session_id}}` in a value to send the conversation session ID.
-4. Save the provider (`Model settings saved`).
+4. Save the provider (`Model settings saved`). Backend errors appear at the top of the dialog. While saving, the primary Save and Delete provider buttons are disabled and `Saving…` appears.
 
 When the base URL host is `opencode.ai` or a subdomain such as `api.opencode.ai`, Openflow automatically sends the conversation session ID in the `x-opencode-session` header. A custom `x-opencode-session` header takes precedence.
 
@@ -33,11 +33,15 @@ When the base URL host is `opencode.ai` or a subdomain such as `api.opencode.ai`
 
 ### Discovering and Configuring Models
 
-- **Fetch models**: Click **Fetch models** on a provider to query its endpoint and list available models (`Found {count} available models`). Click **Stop** to cancel an in-progress fetch, or **Retry fetch** if the request fails. Select the models you want and click **Add selected models ({count})**.
+- **Fetch models**: In the provider editor, click **Fetch models** next to **Models** to query the endpoint and list available models (`Found {count} available models`). The button shows **Fetch models** when idle, **Stop** while running, and **Retry fetch** after a failure. Each discovered model row shows the model label above its muted ID with truncation and full-text tooltips; clicking the checkbox toggles selection once, and clicking the row outside the checkbox toggles it once. Select the models you want and click **Add selected models ({count})**.
 - **Add model manually**: After saving the provider, click **Add model** next to the provider chips (or **Edit model…** in the model details) to configure:
-  - **Model ID** and **Model name** (Model ID must be non-empty and unique per provider).
+  - **Model ID** and **Model name**: `Model name` is required in both modes; `Model ID` is required and editable when adding a model, read-only when editing, and must be non-empty and unique per provider.
   - **Context** and **Max output** token limits (positive integers; leave a field empty to **Inherit** the model catalog value).
   - **Reasoning**: Choose **From model catalog**, **Disabled**, or **Custom levels** (where every enabled reasoning level other than `off` specifies its **Wire value**).
+
+Missing, invalid, or duplicate Model ID, Model name, Context, and Max output values appear beneath their fields, and submitting moves focus to the first invalid control. A custom reasoning error or a rejected save appears at the top of the dialog.
+
+The model resolved by **Default model** is marked **Default model** in its details: it is your saved model choice when still configured, otherwise the first model of the first configured provider that has models. Selecting another row only changes the model you inspect and edit.
 
 ![Text model editor dialog with token limits and reasoning levels](../assets/screenshots/en/settings-text-model-editor.png)
 
@@ -49,7 +53,7 @@ Openflow never writes API keys in plain text to project files or logs. Provider 
 - **Windows**: `%LOCALAPPDATA%\Openflow\data\credentials.json`
 - **Linux**: `${XDG_DATA_HOME:-~/.local/share}/openflow/data/credentials.json`
 
-The file is created with mode `0600` on macOS and Linux, so only your user account can read it, and every save replaces it atomically. It is stored in plain text: other processes running as the same user, and backups of your home or application-data directory, can read the keys. Protect the file like a password. Openflow migrates entries from the previous OS keychain automatically the first time they are read and removes each old entry after the copy succeeds. Editing an existing provider with an empty API key field keeps the saved key.
+The file is created with mode `0600` on macOS and Linux, so only your user account can read it, and every save replaces it atomically. It is stored in plain text: other processes running as the same user, and backups of your home or application-data directory, can read the keys. Protect the file like a password. Openflow migrates entries from the previous OS keychain automatically the first time they are read and removes each old entry after the copy succeeds. Editing an existing provider with an empty API key field keeps the saved key; the field shows `Leave empty to keep the stored key.` only when a key is already stored.
 
 ---
 
@@ -69,10 +73,10 @@ Open **Settings > Media models** to configure image, video, and audio generation
 
 Plugin packages can contribute media providers. Install and enable the package on the **Settings > Plugins** page first; installation and enabling stay on that page.
 
-1. Click **Add provider…**. The dialog lists every media provider from installed and enabled plugins. Each row shows the provider label, the plugin name and version, the model count, and **Configured** when the provider already has a source. **Add** is the only primary action.
+1. Click **Add provider…**. The dialog lists every media provider from installed and enabled plugins. Each row shows the provider label, the plugin name and version, the model count, and a neutral **Added** badge when the plugin is already recorded as the provider's source. **Added** only means the source has been added; the provider may still require configuration, such as an API key. Its actual readiness is shown separately as **Ready** or **Needs configuration** on the **Media models** page. **Add** is the only primary action.
 2. Select a provider (the selected row shows a radio check next to its name) and click **Add**. Openflow records the plugin as the provider's source and opens the configure dialog for it.
 3. If no plugin provides a media provider, the empty state explains why and offers **Open plugin settings**, which closes the dialog and opens **Settings > Plugins**.
-4. If loading the list fails, the dialog shows the localized error with **Retry**; a load failure does not change any setting.
+4. If loading the list fails, the dialog shows the localized error with **Retry**; a load failure does not change any setting. Long provider and plugin labels truncate with full-text tooltips, submit errors appear at the top of the dialog and scroll into view, and **Add** disables while submitting (`Saving…`).
 
 The provider's **Source** badge in the details pane is read-only: **Built-in**, **Template · {digest}**, **Plugin · {name} {version}**, **Source disabled**, or **Unavailable** when the provider cannot be used for another reason. For plugin sources, the details pane also shows the configured **Plugin ID**.
 
@@ -96,18 +100,18 @@ Every configured plugin media provider, including one whose source is disabled, 
 2. Review the destructive confirmation. It names the provider and explains that its saved settings and API key are removed and that canvases and nodes referencing it show it as unavailable.
 3. Confirm with **Delete provider**. The provider entry disappears and its stored API key is deleted. Canvases and nodes that reference the provider id remain intact and show the normal provider-unavailable state.
 
-Uninstalling a plugin does not delete its media provider configurations; use **Delete provider** to remove them permanently.
+Uninstalling a plugin does not delete its media provider configurations; use **Delete provider** to remove them permanently. Normal provider actions (including **Configure provider…**, **Refresh balance**, and **Cost reminder…**) appear in one row; **Clear credential** and **Delete provider** appear on a separate row below them.
 
 ### Configuring a Provider
 
 Click **Configure provider…** in the details pane and fill the fields declared by the provider:
 
 - **Text fields** accept the provider value, for example an endpoint URL.
-- **Number fields** accept a number inside the shown range.
+- **Number fields** accept a number inside the range or limit shown below the field.
 - **Switch fields** toggle a boolean option.
 - **Select fields** choose one of the declared values.
 
-Required fields carry a marker. Submitting validates every field, marks each invalid field, and keeps the dialog open; a rejected save shows the localized error without echoing field values. Clearing an optional field and saving removes its stored value.
+Required fields carry a marker, including required selects. Numeric fields with bounds show the allowed range or one-sided limit below the field; submitting validates every field, marks each invalid field, keeps the dialog open, and moves focus to the first invalid field. A rejected save shows the localized error at the top of the dialog without echoing field values. Backend errors and the loopback confirmation callout scroll into view; while submitting, Save is disabled and `Saving…` appears. Clearing an optional field and saving removes its stored value.
 
 The **API key** field appears only when the provider needs a host-injected secret. The key is stored in the local Openflow credentials file described above, never in project files or settings JSON. When a key is already saved, the field is empty and shows **Leave empty to keep the stored key.** Saving the form without a key keeps the stored one.
 
@@ -122,7 +126,7 @@ The status column and the details pane use the same states:
 | Status | Meaning |
 | :--- | :--- |
 | **Ready** | The source is available, the configuration is complete, and the provider can run its models. |
-| **Needs configuration** | A required field or the host key is missing. Hover over the status or open the details pane to see missing fields, then open the configure dialog to fill them. |
+| **Needs configuration** | A required field or the host key is missing. Hover over the status badge or open the details pane to see missing fields and any source error, then open the configure dialog to fill them. |
 | **Source disabled** | The selected plugin is disabled, revoked, uninstalled, or its contribution is gone. The details pane shows the reason, keeps the configured values, and offers **Use {plugin name}** for each installed plugin that contributes the same provider id, plus **Delete provider**. |
 | **Schema unavailable** | The model schema could not be loaded, so the model cannot be called. |
 | **Unavailable** | The provider is known but not callable for another reason. |
@@ -131,8 +135,8 @@ Disabling, revoking, or uninstalling a plugin removes its providers from new tas
 
 ### Balance, Cost Reminders, and Duplicate-Charge Protection
 
-- **Balance**: Click **Refresh balance** to fetch your current provider credit balance (`{amount} {unit}`). When the provider declares no balance API, the button is disabled and the details pane says **This provider has no balance API.** A failed refresh keeps the last confirmed value and marks it **Showing the last confirmed balance**.
-- **Cost reminder**: Click **Cost reminder…** to toggle **Show a reminder above this amount** and set a threshold **Amount**. When a generation request exceeds that amount, Openflow prompts you to approve the cost (`Approve this generation cost.`) before submitting. When a provider cannot quote a price, the dialog says **Price unknown** and the threshold comparison is unavailable for that run.
+- **Balance**: Click **Refresh balance** to fetch your current provider credit balance (`{amount} {unit}`). When the provider declares no balance API, the button is disabled and provider and model details show **This provider has no balance API.** Refreshed balances appear in both provider and model details, and a failed refresh keeps the last confirmed value there and marks it **Showing the last confirmed balance**.
+- **Cost reminder**: Click **Cost reminder…** to toggle **Show a reminder above this amount** and set a threshold **Amount** (the field shows a currency prefix). When a generation request exceeds that amount, Openflow prompts you to approve the cost (`Approve this generation cost.`) before submitting. When a provider cannot quote a price, the dialog says **Price unknown** and the threshold comparison is unavailable for that run. An invalid amount shows `The cost reminder amount must be a non-negative number.` below **Amount** and keeps the dialog open.
 
 ![Media provider cost reminder threshold dialog](../assets/screenshots/en/settings-media-cost-reminder.png)
 

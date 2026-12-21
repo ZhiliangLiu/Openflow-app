@@ -14,7 +14,7 @@ Openflow runs natively as a desktop application on:
 | :--- | :--- |
 | macOS | Full desktop experience including native media playback and macOS Seatbelt command sandboxing |
 | Linux | Full desktop experience including native media playback |
-| Windows | Full desktop authoring and generation; native video playback support is currently limited compared with macOS and Linux |
+| Windows | Full desktop authoring and generation; native in-app video and audio playback is unavailable on Windows (see [Chapter 9](09-assets-and-media-viewer.md)) |
 
 The application enforces a minimum window size of **960 × 700** pixels and defaults to **1280 × 800** pixels. Window position and size are restored across launches and clamped to connected displays.
 
@@ -24,7 +24,7 @@ Openflow opens on `Home` after launch instead of reopening your last project; re
 
 1. **Choose interface language**: Use the language dropdown at the top right; it shows the current language. Choose `System` (follows your OS locale), `English`, or `简体中文`. You can change this later in `Settings`.
 2. **Connect a text model**: Click `Connect a text model…` to configure an AI provider so the Assistant can help write scripts, break down storyboards, and edit nodes. You can click the `Skip` button at the top right to configure models later, or `Continue` once the status shows `A text model is connected.`.
-3. **Start your first project**: On the first or third step, choose `New project…` to create a fresh project folder or `Open folder…` to open an existing Openflow project directory. When a recent project is available, `Continue last project` on the first step reopens the most recently registered project.
+3. **Start your first project**: On the first step, `New project…` comes first, `Continue last project` comes next when a recent project exists, and `Open folder…` follows; `Continue last project` reopens the most recently registered project. On the third step, choose `New project…` to create a fresh project folder or `Open folder…` to open an existing Openflow project directory.
 
 ![Openflow First-Run Welcome Wizard](../assets/screenshots/en/welcome-wizard.png)
 
@@ -35,9 +35,9 @@ The Global Sidebar sits on the left edge of the window and provides top-level na
 | Sidebar Item | Description |
 | :--- | :--- |
 | `Search projects, assets, commands` | Opens the Command Palette (`Cmd/Ctrl+K`) to search projects and commands. `Cmd/Ctrl+P` opens Quick Open in Files mode for the current project's files; a read-only mode badge (for example `@ Files`) appears above the search field. Type `@` for files or `>` for commands. |
-| `Home` | Opens the launchpad with the prompt composer, `Quick start` templates, `Continue creating` recent projects, `Get started` checklist, `Task queue`, and `Assistant activity`. |
+| `Home` | Opens the launchpad with the prompt composer, `Continue creating` recent projects when available, `Quick start` templates, `Get started` checklist, `Task queue`, and `Assistant activity`. |
 | `Projects` | Opens the full Projects directory to create, open, filter, sort, rename, export, relocate, or remove recent projects. |
-| `Assets` | Opens the global Asset Library shared across projects. |
+| `Assets` | Opens the Asset library to browse and manage media belonging to the active project. |
 | `Plugins` | Opens the Plugins directory to install, enable, inspect permissions for, or uninstall extensions (including plugin-provided media providers and canvas node actions). |
 | `Previz` | Displays the standalone `Previz` view with `Aspect ratio` and `Duration` controls; standalone previz generation is not yet enabled. |
 | `Recent` | Lists recently opened projects for one-click switching. |
@@ -63,18 +63,18 @@ At the top of `Home`, the composer (`Describe what you want to create and let th
 
 ### Quick Start Cards
 
-Below the composer, `Quick start` offers four one-click entry workflows. The cards are equal size: four across when there is room, otherwise a 2×2 grid; a narrow window always shows two columns.
+`Quick start` offers four one-click entry workflows. When recent projects exist, it sits below `Continue creating`; otherwise it follows the composer directly. Each card shows a title, a short description, and an action caption: `Blank canvas` shows `New project`, while the other three show `Fill prompt` and place their prompt in the composer. The cards are equal size: four across when there is room, otherwise a 2×2 grid; a narrow window always shows two columns.
 
 | Card | Purpose |
 | :--- | :--- |
-| `Blank canvas` | Start from an empty canvas (`Start from an empty canvas`) and place entities or generation nodes manually. |
+| `Blank canvas` | Shows the `New project` action label and opens the `New project` dialog to create a project that starts from an empty canvas (`Start from an empty canvas`). |
 | `Novel to storyboard` | Pre-fills a storyboard breakdown prompt (`Import chapters and let the Assistant split shots`) to turn a novel excerpt into per-shot framing, action, and dialogue. |
 | `Character sheet` | Pre-fills a character design prompt (`Keep looks and anchor images consistent`) to define appearance, outfit, personality, and front/side/back turnarounds. |
 | `Image to video` | Pre-fills a video motion prompt (`Turn first frames into video in batches`) to animate attached images with camera movement and scene motion. |
 
 ### Continue Creating
 
-`Continue creating` appears directly below `Quick start` and shows your most recent projects so you can jump back into a workspace immediately. In a narrow window it becomes a row you can scroll sideways. Click `All projects` to open the full `Projects` directory.
+`Continue creating` appears directly below the composer and above `Quick start` when you have recent projects, showing your most recent projects so you can jump back into a workspace immediately. In a narrow window it becomes a row you can scroll sideways. Click `All projects` to open the full `Projects` directory.
 
 ### Get Started Checklist
 
@@ -90,8 +90,8 @@ Completed items are marked automatically, and the checklist hides itself once al
 
 Two live feeds on `Home` keep long-running work visible across projects:
 
-- **`Task queue`**: Displays active and queued background jobs (image, video, and audio generation, canvas runs, exports) and reflects cancellation requests (`Cancellation requested`).
-- **`Assistant activity`**: This bordered panel groups recent Assistant actions under an `All` / `Needs attention` filter. Each row shows the task type, project or node name, and the specific status or error. With no activity yet, it offers actions to create or open a project; with nothing to review, it shows a short message. In a narrow window it appears below the rest of the Home content. `Waiting for approval` rows include the concrete request and open the project when clicked, where its approval card is ready; `Result needs review` rows show the generation type and node label (for example `Image generation · Hero shot`) and explain whether the provider accepted the request and whether it may be billed; clicking a row opens the project, selects and reveals the node on its canvas, and opens it in the `Inspector`, with `Check again` offered when a remote task id was saved and `Dismiss` always available. Failed and interrupted rows show the localized error and offer `Retry` when the backend allows it, or `Open task` otherwise.
+- **`Task queue`**: Displays active and queued background jobs (such as image, video, and audio generation, canvas runs, assistant runs, asset imports, and project exports) with each task's identity, queue position or current phase, determinate progress when reported, and the cancel action; cancellation requests show a disabled cancel control (`Cancellation requested`). The Home queue shows active and queued tasks only and omits elapsed time.
+- **`Assistant activity`**: This bordered panel shows at most five recent Assistant actions under the active `All` / `Needs attention` filter. Each row shows the task type, project or node name, and the specific status or error. With no activity yet, it offers actions to create or open a project; with nothing to review, it shows a short message. In a narrow window it appears below the rest of the Home content. `Waiting for approval` rows include the concrete request and open the project when clicked, where its approval card is ready; `Result needs review` rows show the generation type and node label (for example `Image generation · Hero shot`) and explain whether the provider accepted the request and whether it may be billed; clicking a row opens the project, selects and reveals the node on its canvas, and opens it in the `Inspector`, with `Check again` offered when a remote task id was saved and `Dismiss` always available. Failed and interrupted rows show the localized error and offer `Retry` when the backend allows it, or `Open task` otherwise.
 
 ![Home Screen Active Task Queue and Assistant Activity](../assets/screenshots/en/home-activity.png)
 

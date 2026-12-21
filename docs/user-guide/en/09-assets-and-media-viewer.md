@@ -6,6 +6,8 @@ This chapter explains how to organize and filter project media in the **Asset li
 
 Open **Assets** from the main sidebar to browse, search, import, and manage media belonging to the active project. Because assets belong to a project, open or create a project from **Home** before browsing.
 
+The workspace left panel's `Assets` tab embeds the same browser for the active project, with search, folder and type dropdowns, import, select and details controls, drag-and-drop import, and an `Open Asset Library` button to open this full page. Assets load when the tab is first opened and refresh each time it becomes active. Selected cards keep a check badge; non-image single details show a media-type placeholder and folders do not offer Delete.
+
 ![Asset library view with sidebar, filters, and media grid](../assets/screenshots/en/assets-library.png)
 
 Choose a type in the count strip and check the result count on the right. Drop files anywhere in the grid, which fills the space below the controls. The same thumbnails help you recognize items across views.
@@ -39,6 +41,7 @@ Use the toolbar across the top of the library to narrow and arrange large asset 
 - **Multi-select and Bulk Delete**: Toggle **Select assets** (or select multiple cards) to act on several items at once:
   - Select two items under **Images** and click **Compare images** to launch **Compare** mode directly.
   - Click **Delete** to permanently remove selected items. For bulk deletion, Openflow opens a confirmation dialog (`Permanently delete {count} assets?`) with a **Hold to delete {count} assets** safety button—press and hold the button until the progress ring completes. Assets still referenced by active canvas nodes are automatically retained (`{count} assets are still referenced and were kept`).
+  - The details panel for a multi-selection also offers `Compare images`, `Add to canvas`, and `Delete`, while the left-panel selection row shows the selected count with `Deselect`.
 
 ---
 
@@ -49,6 +52,8 @@ Double-click any asset thumbnail or click **Preview…** to open the full-window
 ![Video playback controls and the Details panel](../assets/screenshots/en/media-viewer.png)
 
 On supported platforms, play or seek in the bar over the video. Open `File info` to see `Details` on the right. For image comparisons, use the viewer’s comparison controls.
+
+Zoom and pan work on both single images and comparisons. In **Compare** mode the two images share one zoom and pan transform, and the top bar shows the shared zoom percentage with the `Zoom & pan linked` status.
 
 ### Viewer Keyboard Controls
 
@@ -63,7 +68,7 @@ On supported platforms, play or seek in the bar over the video. Open `File info`
 | `I` | Toggle the **File info** metadata drawer |
 | `C` | Toggle **Compare images** mode |
 
-Drag inside a zoomed image to pan. Viewer chrome auto-hides during uninterrupted viewing and reappears on pointer movement or key press.
+Drag inside a zoomed image to pan; the pointer shows a grab cursor when panning is available. Viewer chrome auto-hides during uninterrupted viewing and reappears on pointer movement or key press; the previous and next navigation arrows stay visible while focused, and at the first or last item they are disabled with the `This is the first item` / `This is the last item` labels. In comparison mode, `+` / `=`, `-`, `0`, `1`, double-click, `Cmd`/`Ctrl` + scroll, and drag also act on both images together.
 
 ### Backdrop Switcher
 
@@ -93,8 +98,15 @@ Press `I` or click **File info** to inspect technical and provenance metadata fo
 
 Enter comparison mode by selecting two images in the **Asset library** and clicking **Compare images**, or by pressing `C` inside the **Media viewer** when at least two images are available:
 
-- **Side by side**: Places **Original** and **Result** adjacent to each other with linked zoom and pan so both frames track identically as you inspect fine detail.
+The top bar identifies each side as `Original · {file}` and `Result · {file}`, shows the shared zoom percentage and `Zoom & pan linked`, and keeps queue navigation and `Exit comparison` visible. When the two images have different native dimensions, the shared zoom percentage uses the Original image as its geometry reference while both sides remain synchronized. Focus returns to the viewer when you enter or exit comparison so `Esc` and the zoom shortcuts keep working.
+
+- **Side by side**: Places **Original** and **Result** adjacent to each other with linked zoom and pan so both frames track identically as you inspect fine detail. Scroll with `Cmd`/`Ctrl` or use the zoom keys to zoom, double-click to toggle Fit and 100%, and drag or scroll while zoomed to pan; the pointer shows a grab cursor when panning is available.
 - **Slider**: Overlays **Original** and **Result** in the same frame with a draggable **Comparison divider** wipe handle. Drag the divider horizontally to reveal differences pixel for pixel.
+  - `Left` / `Right`: Nudge the comparison divider left or right.
+  - `Home` / `End`: Move the divider to the far left (0%) or far right (100%).
+  - Zoom shortcuts, double-click, `Cmd`/`Ctrl` + scroll, and dragging or scrolling away from the divider when zoomed transform both overlaid images together.
+
+If either image cannot load, the slider replaces the loading hint with a side-labeled message such as `Original · Can’t preview`, while the side labels remain available in the top bar and to assistive technology.
 
 Click **Exit comparison** or press `Esc` to return to single-item viewing.
 
