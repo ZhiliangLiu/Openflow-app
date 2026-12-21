@@ -256,6 +256,7 @@ pub fn render_ui_tree(
         tree.root(),
         inputs,
         enabled,
+        false,
         window,
         cx,
         resolve,
@@ -272,6 +273,7 @@ fn render_node(
     node: &app::UiNode,
     inputs: &HashMap<String, Entity<InputState>>,
     enabled: bool,
+    in_row: bool,
     window: &mut Window,
     cx: &mut App,
     resolve: PluginTextResolver<'_>,
@@ -293,7 +295,7 @@ fn render_node(
             };
             for child in children {
                 column = column.child(render_node(
-                    plugin, child, inputs, enabled, window, cx, resolve, on_event,
+                    plugin, child, inputs, enabled, false, window, cx, resolve, on_event,
                 ));
             }
             column.into_any_element()
@@ -316,7 +318,7 @@ fn render_node(
             };
             for child in children {
                 row = row.child(render_node(
-                    plugin, child, inputs, enabled, window, cx, resolve, on_event,
+                    plugin, child, inputs, enabled, true, window, cx, resolve, on_event,
                 ));
             }
             row.into_any_element()
@@ -327,7 +329,10 @@ fn render_node(
             .child(SectionHeader::new(resolve_node_text(node, resolve)))
             .into_any_element(),
         app::UiContent::Text => typography(
-            div().min_w_0().whitespace_normal(),
+            div()
+                .min_w_0()
+                .when(in_row, |text| text.flex_1())
+                .whitespace_normal(),
             TypographyRole::Body,
             size,
             cx,
@@ -385,6 +390,7 @@ fn render_node(
                 .accessibility_label(a11y)
                 .divider(false)
                 .disabled(!(enabled && !disabled))
+                .when(in_row, |switch| switch.w_auto().flex_shrink_0())
                 .on_change(move |checked, window, cx| {
                     sink(drafter(app::UiEventValue::Bool(*checked)), window, cx);
                 })
@@ -414,6 +420,7 @@ fn render_node(
                     *disabled,
                     rows.unwrap_or(DEFAULT_MULTILINE_ROWS),
                     enabled,
+                    in_row,
                     window,
                     cx,
                     on_event,
@@ -422,13 +429,16 @@ fn render_node(
                 let Some(input) = inputs.get(node.id().as_str()) else {
                     return div().into_any_element();
                 };
-                Field::new(label)
-                    .child(
-                        InputField::new(input)
-                            .disabled(!(enabled && !disabled))
-                            .aria_label(a11y),
-                    )
-                    .into_any_element()
+                let field = Field::new(label).child(
+                    InputField::new(input)
+                        .disabled(!(enabled && !disabled))
+                        .aria_label(a11y),
+                );
+                if in_row {
+                    div().flex_1().min_w_0().child(field).into_any_element()
+                } else {
+                    field.into_any_element()
+                }
             }
         }
         app::UiContent::Select {
@@ -464,6 +474,7 @@ fn render_node(
                 selected_index,
                 *disabled,
                 enabled,
+                in_row,
                 window,
                 cx,
                 on_event,
@@ -483,12 +494,19 @@ fn render_node(
                     .id(node_element_id(plugin, node.id()))
                     .test_support()
                     .w_full()
-                    .min_w_0()
-                    .gap(theme.style.space.control_gap);
-                for child in children {
+                    .min_w_0();
+                for (index, child) in children.iter().enumerate() {
                     list = list.child(render_node(
-                        plugin, child, inputs, enabled, window, cx, resolve, on_event,
+                        plugin, child, inputs, enabled, false, window, cx, resolve, on_event,
                     ));
+                    if index + 1 < children.len() {
+                        list = list.child(
+                            div()
+                                .w_full()
+                                .border_b(theme.style.border.divider_width)
+                                .border_color(theme.border_hairline()),
+                        );
+                    }
                 }
                 list.into_any_element()
             }
@@ -547,6 +565,7 @@ fn render_multiline_text_input(
     disabled: bool,
     rows: usize,
     enabled: bool,
+    in_row: bool,
     window: &mut Window,
     cx: &mut App,
     on_event: &PluginUiEventSink,
@@ -608,7 +627,10 @@ fn render_multiline_text_input(
     let next_value = (tree_value.as_str() != value).then(|| value.to_owned());
     let next_rows = (current_rows != rows).then_some(rows);
     let next_placeholder = (current_placeholder != placeholder).then(|| placeholder.clone());
-    let mut container = div().w_full().min_w_0();
+    let mut container = div()
+        .min_w_0()
+        .when(in_row, |container| container.flex_1())
+        .when(!in_row, |container| container.w_full());
     if next_value.is_some() || next_rows.is_some() || next_placeholder.is_some() {
         let sync_holder = holder.clone();
         let sync_state = state.clone();
@@ -630,6 +652,13 @@ fn render_multiline_text_input(
             });
         });
     }
+    let theme = cx.global::<AppTheme>().clone();
+    let style = &theme.style;
+    let line = style
+        .typography(TypographyRole::Multiline, style.default_size)
+        .line_height
+        * crate::design::text_scale(cx);
+    let height = line * rows as f32 + crate::design::scaled(style.space.control_gap, cx) * 2.;
     container
         .id(node_element_id(plugin, node.id()))
         .test_support()
@@ -637,7 +666,8 @@ fn render_multiline_text_input(
             Field::new(label).child(
                 TextareaField::new(&state)
                     .disabled(!(enabled && !disabled))
-                    .aria_label(a11y),
+                    .aria_label(a11y)
+                    .h(height),
             ),
         )
         .into_any_element()
@@ -732,6 +762,7 @@ fn render_select_input(
     selected_index: Option<usize>,
     disabled: bool,
     enabled: bool,
+    in_row: bool,
     window: &mut Window,
     cx: &mut App,
     on_event: &PluginUiEventSink,
@@ -783,7 +814,10 @@ fn render_select_input(
     };
     let next_options = (current_options != choices).then_some(choices);
     let next_value = (current_tree_value.as_str() != value).then(|| value.to_owned());
-    let mut container = div().w_full().min_w_0();
+    let mut container = div()
+        .min_w_0()
+        .when(in_row, |container| container.flex_1())
+        .when(!in_row, |container| container.w_full());
     if next_options.is_some() || next_value.is_some() {
         let sync_holder = holder.clone();
         let sync_state = state.clone();
