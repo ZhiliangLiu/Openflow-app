@@ -733,10 +733,12 @@ fn build_assistant(
     };
     let sections = match document.sections {
         Some(sections) => {
-            if !permissions.assistant_prompt() {
+            if sections.replace_all && !permissions.assistant_prompt_replace() {
                 return Err(invalid_package());
             }
-            if sections.replace_all && !permissions.assistant_prompt_replace() {
+            if !permissions.assistant_prompt()
+                && !(sections.replace_all && permissions.assistant_prompt_replace())
+            {
                 return Err(invalid_package());
             }
             let scopes = build_scopes(sections.scopes, true)?;

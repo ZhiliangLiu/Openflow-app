@@ -742,6 +742,7 @@ pub struct PluginHost {
     live_stores: Arc<Semaphore>,
     compiled: Mutex<HashMap<PackageDigest, Arc<Component>>>,
     state: Mutex<HostState>,
+    hooks: Arc<Mutex<BTreeMap<(PluginId, PluginGeneration), PluginHandle>>>,
     _ticker: EpochTicker,
 }
 
@@ -749,7 +750,6 @@ struct HostState {
     next_generation: u64,
     active: BTreeMap<PluginId, PluginGeneration>,
     generations: BTreeMap<(PluginId, PluginGeneration), PluginHandle>,
-    hooks: BTreeMap<(PluginId, PluginGeneration), PluginHandle>,
 }
 
 impl PluginHost {
@@ -829,8 +829,8 @@ impl PluginHost {
                 next_generation: 0,
                 active: BTreeMap::new(),
                 generations: BTreeMap::new(),
-                hooks: BTreeMap::new(),
             }),
+            hooks: Arc::new(Mutex::new(BTreeMap::new())),
             _ticker: ticker,
         })
     }
@@ -1014,6 +1014,7 @@ impl PluginHost {
             assistant_command_timeout: self.config.assistant_command_timeout,
             deactivation_timeout: self.config.deactivation_timeout,
             max_call_fuel: call_fuel(&self.config, world),
+            hooks: Some(self.hooks.clone()),
         });
         let handle = PluginHandle {
             shared: shared.clone(),
@@ -1065,20 +1066,14 @@ impl PluginHost {
         generation: PluginGeneration,
     ) -> Result<(), PluginError> {
         let generation = {
-            let state = self.lock_state();
-            state
-                .hooks
+            let hooks = self.lock_hooks();
+            hooks
                 .iter()
-                .find(|((plugin, _), hook)| {
-                    plugin == id && hook.generation() == generation
-                })
+                .find(|((plugin, _), hook)| plugin == id && hook.generation() == generation)
                 .map(|((_, main_generation), _)| *main_generation)
                 .unwrap_or(generation)
         };
-        let hook = {
-            let mut state = self.lock_state();
-            state.hooks.remove(&(id.clone(), generation))
-        };
+        let hook = self.lock_hooks().remove(&(id.clone(), generation));
         if let Some(hook) = hook {
             self.stop_instance(hook).await;
         }
@@ -1101,21 +1096,13 @@ impl PluginHost {
     }
 
     async fn stop_instance(&self, handle: PluginHandle) {
-        handle.begin_shutdown();
-        let mut task = handle.take_task();
-        if let Some(join) = task.as_mut() {
-            let timed_out = tokio::time::timeout(self.config.deactivation_timeout, &mut *join)
-                .await
-                .is_err();
-            if timed_out {
-                join.abort();
-                if join.await.is_err() {
-                    logging::warn!("plugins.actor_abort_timeout");
-                }
-            }
-        }
-        handle.finish_shutdown();
-        handle.scope().revoke_all();
+        stop_handle(handle, self.config.deactivation_timeout).await;
+    }
+
+    fn lock_hooks(
+        &self,
+    ) -> MutexGuard<'_, BTreeMap<(PluginId, PluginGeneration), PluginHandle>> {
+        lock_hooks_map(&self.hooks)
     }
 
     pub async fn create_hook_instance(
@@ -1137,18 +1124,12 @@ impl PluginHost {
         if !main.supports_assistant_exports() {
             return Err(capability_unavailable());
         }
-        let existing = {
-            let state = self.lock_state();
-            state.hooks.get(&(id.clone(), generation)).cloned()
-        };
+        let existing = self.lock_hooks().get(&(id.clone(), generation)).cloned();
         if let Some(existing) = existing {
             if existing.state() == PluginState::Active {
                 return Ok(existing);
             }
-            let stale = {
-                let mut state = self.lock_state();
-                state.hooks.remove(&(id.clone(), generation))
-            };
+            let stale = self.lock_hooks().remove(&(id.clone(), generation));
             if let Some(stale) = stale {
                 self.stop_instance(stale).await;
             }
@@ -1224,13 +1205,20 @@ impl PluginHost {
             assistant_command_timeout: self.config.assistant_command_timeout,
             deactivation_timeout: self.config.deactivation_timeout,
             max_call_fuel: call_fuel(&self.config, meta.world),
+            hooks: None,
         });
         let handle = PluginHandle {
             shared: shared.clone(),
             task: Arc::new(Mutex::new(None)),
         };
-        let mut state = self.lock_state();
-        if let Some(existing) = state.hooks.get(&(id.clone(), generation)).cloned() {
+        let state = self.lock_state();
+        if main.state() != PluginState::Active {
+            drop(state);
+            drop(world_store);
+            drop(store_permit);
+            return Err(stale_handle());
+        }
+        if let Some(existing) = self.lock_hooks().get(&(id.clone(), generation)).cloned() {
             drop(state);
             drop(world_store);
             drop(store_permit);
@@ -1244,7 +1232,8 @@ impl PluginHost {
             receiver,
         ));
         *handle.lock_task() = Some(task);
-        state.hooks.insert((id.clone(), generation), handle.clone());
+        self.lock_hooks().insert((id.clone(), generation), handle.clone());
+        drop(state);
         Ok(handle)
     }
 
@@ -1254,20 +1243,14 @@ impl PluginHost {
         generation: PluginGeneration,
     ) -> Result<(), PluginError> {
         let main_generation = {
-            let state = self.lock_state();
-            state
-                .hooks
+            let hooks = self.lock_hooks();
+            hooks
                 .iter()
-                .find(|((plugin, _), hook)| {
-                    plugin == id && hook.generation() == generation
-                })
+                .find(|((plugin, _), hook)| plugin == id && hook.generation() == generation)
                 .map(|((_, main_generation), _)| *main_generation)
                 .unwrap_or(generation)
         };
-        let hook = {
-            let mut state = self.lock_state();
-            state.hooks.remove(&(id.clone(), main_generation))
-        };
+        let hook = self.lock_hooks().remove(&(id.clone(), main_generation));
         if let Some(hook) = hook {
             self.stop_instance(hook).await;
         }
@@ -1865,6 +1848,7 @@ struct HandleShared {
     cancel: CancellationToken,
     draining: AtomicBool,
     faults: Mutex<Vec<Instant>>,
+    hooks: Option<Arc<Mutex<BTreeMap<(PluginId, PluginGeneration), PluginHandle>>>>,
     sender: mpsc::Sender<Command>,
     inflight: Arc<Semaphore>,
     long_inflight: Arc<Semaphore>,
@@ -2258,6 +2242,7 @@ async fn instantiate_hook_world(
         CancellationToken::new(),
     );
     store.data_mut().begin_call(call.clone());
+    store.set_epoch_deadline(1);
     let pre = interactive_linker_v1_4
         .instantiate_pre(component)
         .map_err(|_| incompatible_version())?;
@@ -2780,6 +2765,18 @@ impl HandleShared {
         };
         if latched && !self.draining.load(Ordering::Relaxed) {
             self.mark_faulted();
+            if let Some(hook_map) = self.hooks.as_ref() {
+                let hooks = lock_hooks_map(hook_map);
+                for ((plugin, main_generation), hook) in hooks.iter() {
+                    if plugin == self.meta.manifest.id()
+                        && *main_generation == self.meta.generation
+                    {
+                        hook.begin_shutdown();
+                        hook.finish_shutdown();
+                        hook.scope().revoke_all();
+                    }
+                }
+            }
         }
         latched
     }
@@ -3682,6 +3679,56 @@ enum CallOutcome<T> {
 struct GuestFailure {
     code: String,
     detail_key: Option<String>,
+}
+
+fn lock_hooks_map(
+    hooks: &Arc<Mutex<BTreeMap<(PluginId, PluginGeneration), PluginHandle>>>,
+) -> MutexGuard<'_, BTreeMap<(PluginId, PluginGeneration), PluginHandle>> {
+    match hooks.lock() {
+        Ok(hooks) => hooks,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+async fn stop_handle(handle: PluginHandle, deactivation_timeout: Duration) {
+    handle.begin_shutdown();
+    let mut task = handle.take_task();
+    if let Some(join) = task.as_mut() {
+        let timed_out = tokio::time::timeout(deactivation_timeout, &mut *join)
+            .await
+            .is_err();
+        if timed_out {
+            join.abort();
+            if join.await.is_err() {
+                logging::warn!("plugins.actor_abort_timeout");
+            }
+        }
+    }
+    handle.finish_shutdown();
+    handle.scope().revoke_all();
+}
+
+async fn release_hooks(shared: &HandleShared) {
+    let Some(hook_map) = shared.hooks.as_ref() else {
+        return;
+    };
+    let keys = {
+        let hooks = lock_hooks_map(hook_map);
+        hooks
+            .keys()
+            .filter(|(plugin, main_generation)| {
+                plugin == shared.meta.manifest.id()
+                    && *main_generation == shared.meta.generation
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    for key in keys {
+        let hook = lock_hooks_map(hook_map).remove(&key);
+        if let Some(hook) = hook {
+            stop_handle(hook, shared.deactivation_timeout).await;
+        }
+    }
 }
 
 async fn run_actor(
@@ -4731,6 +4778,9 @@ async fn run_actor(
         if stop {
             break 'actor;
         }
+    }
+    if shared.meta.role == PluginInstanceRole::Main {
+        release_hooks(shared.as_ref()).await;
     }
     drop(store_permit);
 }
