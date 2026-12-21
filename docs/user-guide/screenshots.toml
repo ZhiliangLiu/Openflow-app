@@ -244,6 +244,30 @@ chapter = "06-ai-assistant-skills-and-templates.md"
 shows = "AI Assistant 审批与交互确认视图：单行顶部栏；运行中的交互确认提示卡（方案说明、Look/Details 分段、选项、推荐徽标、细分隔线下方固定的 Skip/Next 操作，溢出时静止显示的细垂直滚动条与预留间距）；运行中 Stop 输入框、提及托盘、模型与思考选择器。"
 
 [[screenshot]]
+id = "assistant-plugin-commands"
+route = "assistant-plugin-commands"
+chapter = "06-ai-assistant-skills-and-templates.md"
+shows = "AI 助手输入框的 `/` 补全：插件斜杠命令以 `/<短名>:<命令名>` 形式与技能候选并列显示，包含命令标签、说明与所属插件名，选中后回填命令文本。"
+
+[[screenshot]]
+id = "assistant-plugin-processing"
+route = "assistant-plugin-processing"
+chapter = "06-ai-assistant-skills-and-templates.md"
+shows = "发送消息时的插件处理中状态：输入框或发送按钮显示“插件处理中…”及取消按钮，等待插件处理结束或取消后消息退回输入框。"
+
+[[screenshot]]
+id = "assistant-plugin-transcript"
+route = "assistant-plugin-transcript"
+chapter = "06-ai-assistant-skills-and-templates.md"
+shows = "包含插件贡献的会话：顶部参与本会话的插件行、整段替换提示条（系统提示由指定插件提供及“关闭”按钮）、被插件改写的用户消息及“已由 <插件> 改写”与查看原文入口、独立的插件上下文条目，以及插件系统提示内容因超限未生效的警告。"
+
+[[screenshot]]
+id = "assistant-plugin-tool-approval"
+overlay = "assistant-plugin-tool-approval"
+chapter = "06-ai-assistant-skills-and-templates.md"
+shows = "插件工具审批卡片：显示插件名称、工具名称、参数预览与来源，提供批准/拒绝/中止操作，并保留普通审批卡片的固定操作区。"
+
+[[screenshot]]
 id = "assistant-history"
 route = "assistant-history"
 chapter = "06-ai-assistant-skills-and-templates.md"
@@ -374,6 +398,30 @@ id = "plugin-delete-data"
 overlay = "plugin-delete-data"
 chapter = "10-models-connectors-and-plugins.md"
 shows = "插件删除本地数据确认对话框：显示插件 `id · version`，说明将删除已安装的安装包副本、配置、凭据和插件数据，保留项目内容与已发布的媒体且无法撤销，提供取消与 Delete data。"
+
+[[screenshot]]
+id = "plugin-install-assistant"
+overlay = "plugin-install-assistant"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "助手扩展插件的安装权限审查对话框：显示插件名称与版本、包与摘要信息，列出助手权限（添加系统提示内容、替换整个系统提示、读取并修改发送给助手的消息、读取回复并添加上下文、提供工具、添加斜杠命令）、插件携带的技能与 Team，以及插件可读取对话内容并访问指定网络地址时的额外提醒。"
+
+[[screenshot]]
+id = "settings-plugin-assistant"
+route = "settings-plugin-assistant"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "设置 > 插件的宿主插件页面“助手扩展”区块：列出声明的助手贡献（技能、Team、系统提示段落、整段替换、工具、斜杠命令、发送前处理、回复后处理）及各自开关，整段替换单独确认与冲突提示，底部显示钩子实例状态（未启用、正常、已熔断或资源不足）及“重新启用助手扩展”按钮。"
+
+[[screenshot]]
+id = "plugin-contribution-confirm"
+overlay = "plugin-contribution-confirm"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "插件发起的助手贡献开启确认对话框：显示插件名称和本次请求开启的贡献列表，说明开启后的影响（与安装确认文案一致），提供取消与确认操作。"
+
+[[screenshot]]
+id = "settings-plugins-assistant-order"
+route = "settings-plugins-assistant-order"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "设置中的“助手扩展顺序”列表：按执行顺序列出已安装的助手扩展插件（名称与 `id · version`），支持拖动排序并保存顺序，说明该顺序决定同名技能与 Team 的优先级以及系统提示、整段替换、发送前处理与回复后处理的执行顺序。"
 
 [[screenshot]]
 id = "settings-general"

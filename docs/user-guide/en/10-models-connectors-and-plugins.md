@@ -232,11 +232,18 @@ The same installed plugin list is also accessible under **Settings > Plugins**, 
 #### Installing a Plugin
 
 1. Click **Install plugin…** and choose a `.ofplugin` package.
-2. Review the permission dialog. It shows **Package**, **Plugin ID**, **Version**, and the first 16 characters of the **SHA-256** digest (use **Copy SHA-256** to copy the full value), then every requested permission with the exact origins it may contact; when any permission lists an origin, the dialog notes `Data is sent to these addresses only when you run an action that needs them.` A provider that connects to an app running on this computer also lists **Connect to services running on this computer**. Plugins that can edit node prompts list **Can modify node prompts (undoable)**; plugins that keep their own local data list **Store plugin data on this computer (up to 16 MiB)**.
+2. Review the permission dialog. It shows **Package**, **Plugin ID**, **Version**, and the first 16 characters of the **SHA-256** digest (use **Copy SHA-256** to copy the full value), then every requested permission with the exact origins it may contact; when any permission lists an origin, the dialog notes `Data is sent to these addresses only when you run an action that needs them.` A provider that connects to an app running on this computer also lists **Connect to services running on this computer**. Plugins that can edit node prompts list **Can modify node prompts (undoable)**; plugins that keep their own local data list **Store plugin data on this computer (up to 16 MiB)**. A plugin that extends the assistant can request **Can add content to the assistant's system prompt**, **Can replace the assistant's entire system prompt (you must approve it or turn it on in settings)**, **Can read and modify the messages you send to the assistant**, **Can read the assistant's replies and add context to the next turn**, **Can provide tools to the assistant**, and **Can add slash commands**. A plugin that bundles assistant skills and teams lists those skills and teams in the same dialog; they need no separate permission. If a plugin that can read conversation content (message processing or reply observation) also requests network origins, the dialog warns that it can read conversation content and lists the addresses it may contact.
 3. Click **Install** to approve. Cancelling the dialog installs nothing; the inspected package must be selected again.
 4. When a newer package replaces an installed version, the dialog warns that the new package must be approved again. If the package bytes differ from the installed version, review every permission again.
 
 ![Plugin installation permission review dialog](../assets/screenshots/en/plugin-permission.png)
+
+> **[Screenshot Placeholder: `plugin-install-assistant`]**
+>
+> - **Target path:** `docs/user-guide/assets/screenshots/en/plugin-install-assistant.png`
+> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only plugin-install-assistant`
+> - **What to show:** The plugin installation permission dialog for an assistant extension plugin: plugin name, version, package and digest details; the assistant permissions Can add content to the assistant's system prompt, Can replace the assistant's entire system prompt (you must approve it or turn it on in settings), Can read and modify the messages you send to the assistant, Can read the assistant's replies and add context to the next turn, Can provide tools to the assistant, and Can add slash commands; the bundled skills and teams it brings; and the extra warning naming the network addresses when it can read conversation content and reach the network.
+> - **Replace this block with:** `![Plugin installation permission dialog for an assistant extension](../assets/screenshots/en/plugin-install-assistant.png)`
 
 #### Enabling, Configuring and Removing
 
@@ -248,6 +255,54 @@ The same installed plugin list is also accessible under **Settings > Plugins**, 
 
 ![Plugin delete local data confirmation dialog](../assets/screenshots/en/plugin-delete-data.png)
 
+#### Assistant Extensions
+
+Plugins can extend the assistant with packaged skills and teams, prompt content, whole-prompt replacement, tools, slash commands, message processing before a send, and context added after a reply. Open the plugin's host page under **Settings > Plugins** to manage its **Assistant extensions** section. Each contribution the plugin declares has its own switch:
+
+| Contribution | Effect when on |
+| --- | --- |
+| Skills | The plugin's skills appear in the Skills tab and are available to the assistant |
+| Teams | The plugin's teams appear in team lists and are available to the assistant |
+| System prompt sections | The plugin can add text before or after the assistant's standard instructions |
+| Replace system prompt | The plugin provides the assistant's whole system prompt in place of the built-in one |
+| Tools | The plugin's tools appear to the assistant when allowed by the current run |
+| Slash commands | The plugin's commands appear in the composer `/` completion as `/<short-name>:<command>` |
+| Before send | The plugin can allow, rewrite, or reject each message you send, and shows processing and cancel while it runs |
+| After reply | The plugin can add a context item for the next turn after a reply finishes |
+
+All listed switches start on at install except **Replace system prompt**, which starts off; turning it on asks for confirmation and warns when another earlier plugin already has replacement on, because only the first plugin in the assistant extension order that has it on replaces the prompt. Every switch is live and is the same state the plugin's own settings page sees: turning a contribution off immediately hides its skills, teams, tools, and commands or stops its prompt and hook effects without uninstalling the plugin or changing its selected mode. The plugin's own settings page may show a contribution as turned off by the host when you switch it off here, and can ask to turn it back on through a confirmation dialog; enabling never grants a permission you did not approve at install.
+
+Below the switches the page shows the assistant hook status: **Active** when the hook instance that runs prompt and message hooks is working, **Not active** when it has not been started or has no enabled hook contributions, **Faulted** when it stopped after repeated errors or timeouts, and **Resource limited** when no plugin runtime slot is free. A faulted hook can be recovered with **Re-enable assistant extensions**; only the assistant extension hooks are restarted, so the plugin's node actions, settings page, tools, and commands keep working in the meantime. Hook faults are kept in memory and clear on restart.
+
+When a plugin asks to enable contributions from its own settings page or a slash command, Openflow shows one confirmation for that request using the same wording as the install permission dialog. Approving turns on every contribution in the request; rejecting leaves them off. The confirmation does not add permissions; turning on a contribution whose permission was not approved fails.
+
+> **[Screenshot Placeholder: `settings-plugin-assistant`]**
+>
+> - **Target path:** `docs/user-guide/assets/screenshots/en/settings-plugin-assistant.png`
+> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only settings-plugin-assistant`
+> - **What to show:** The host plugin page under Settings > Plugins with its Assistant extensions section: each declared assistant contribution (skills, teams, prompt sections, replace system prompt, tools, slash commands, before send, after reply) with its own switch; the replace-system-prompt confirmation/conflict state; and the hook status row with Not active/Active/Faulted/Resource limited status and the Re-enable assistant extensions button.
+> - **Replace this block with:** `![Assistant extensions section on a plugin settings page](../assets/screenshots/en/settings-plugin-assistant.png)`
+
+> **[Screenshot Placeholder: `plugin-contribution-confirm`]**
+>
+> - **Target path:** `docs/user-guide/assets/screenshots/en/plugin-contribution-confirm.png`
+> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only plugin-contribution-confirm`
+> - **What to show:** The plugin-initiated confirmation dialog for enabling assistant contributions: the plugin name, the list of contributions requested in this call, the consequence copy matching the install confirmation wording, and Cancel and confirm actions.
+> - **Replace this block with:** `![Plugin-initiated confirmation to enable assistant contributions](../assets/screenshots/en/plugin-contribution-confirm.png)`
+
+Disabling a plugin stops its hook, hides its skills, teams, tools, and commands, and keeps its assistant switches and extension order; enabling it again restores them without another approval. An upgrade asks for permissions again, keeps switches for contributions that still exist and the plugin's extension order, gives newly declared contributions their defaults, and removes contributions that no longer exist. Uninstalling removes the plugin's assistant contributions and unpacked resources; reinstalling starts from defaults, while retained configuration and plugin KV data remain until **Delete local data…**. Configuration saved by the plugin, including a selected mode, survives upgrades.
+
+#### Assistant Extension Order
+
+Open **Assistant extension order** from **Settings > Plugins** to arrange installed assistant plugins. Drag a row to move it; the order is saved and survives upgrades, and newly installed plugins are added at the end. The order controls two things: which plugin wins when two plugins provide a skill or team with the same name, and the sequence in which plugins add system prompt sections, replace the system prompt, process messages before sending, and observe replies. For whole-prompt replacement, only the first plugin in this order with **Replace system prompt** on takes effect; if a later plugin also has it on, Openflow marks the conflict on that plugin instead of applying both.
+
+> **[Screenshot Placeholder: `settings-plugins-assistant-order`]**
+>
+> - **Target path:** `docs/user-guide/assets/screenshots/en/settings-plugins-assistant-order.png`
+> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only settings-plugins-assistant-order`
+> - **What to show:** The Assistant extension order list showing installed assistant extension plugins in their execution order, each with its name and id · version and a drag handle, with a short explanation that the order decides same-name skill/team precedence and the order of prompt sections, whole-prompt replacement, before-send processing, and after-reply handling.
+> - **Replace this block with:** `![Assistant extension order list](../assets/screenshots/en/settings-plugins-assistant-order.png)`
+
 #### Plugin Actions and Status
 
 Plugins that declare node actions add a **Plugin actions** submenu to the semantic node context menu for the single selected node whose media type they support. If an action can contact network origins, Openflow first opens a confirmation showing the action title and labeled **Plugin**, **Node**, and **Destinations** fields; **Destinations** lists the exact origins, followed by `Data is sent to these addresses only when you run an action that needs them.` Actions without destinations run directly. A plugin can run only one node action at a time, and a node accepts only one plugin action at a time across plugins. While the node is generating, has a running action, or the plugin is already running an action on another node, the unavailable **Plugin actions** entries are greyed out. While an action runs, the node card shows a read-only status row with the plugin label and a cancel button when the plugin allows cancellation. A node action can run for up to 120 seconds.
@@ -256,7 +311,7 @@ Plugins that declare node actions add a **Plugin actions** submenu to the semant
 
 #### Browser Bridge Plugins and Download Capture
 
-Plugins that declare browser capabilities request explicit per-origin permissions during installation: controlling browser tabs on specific origins, opening external pages, using a signed-in session, attaching project files, and capturing downloads.
+Plugins that declare browser capabilities request explicit per-origin permissions during installation: controlling browser tabs on specific origins, opening external pages, using a signed-in session, attaching project files, and capturing downloads. Assistant extension plugins can also bring skills and teams that show their plugin as the source and stay read-only; see [AI Assistant, Skills, and Templates](06-ai-assistant-skills-and-templates.md).
 
 - **Isolated browser profile**: Each browser plugin uses its own dedicated profile directory inside Openflow's data directory rather than your everyday system browser profile. Browser network access is confined to the exact HTTPS origins approved at installation.
 - **Download capture confirmation**: When a plugin captures a downloaded file for a canvas node and either the node already has an output or the active capture target changed while the download was in flight, Openflow pauses adoption and shows a confirmation bar at the top of the canvas so you can choose **Adopt output** or **Discard**.
