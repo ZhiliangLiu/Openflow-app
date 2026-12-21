@@ -1377,6 +1377,56 @@ impl plugins::HostServices for AppPluginHost {
                 .await
         })
     }
+
+    fn assistant_sections_changed(
+        &self,
+        call: &plugins::CallContext,
+    ) -> plugins::HostFuture<'_, ()> {
+        let handle = self.handle();
+        let call = call.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .assistant_sections_changed_for_call(&handle, &call)
+                .await
+        })
+    }
+
+    fn assistant_contribution_states(
+        &self,
+        call: &plugins::CallContext,
+    ) -> plugins::HostFuture<'_, Vec<plugins::ContributionState>> {
+        let handle = self.handle();
+        let call = call.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .assistant_contribution_states_for_call(&handle, &call)
+                .await
+        })
+    }
+
+    fn assistant_set_contributions(
+        &self,
+        call: &plugins::CallContext,
+        kinds: Vec<plugins::AssistantContribution>,
+        enabled: bool,
+    ) -> plugins::HostFuture<'_, Vec<plugins::ContributionState>> {
+        let handle = self.handle();
+        let call = call.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .assistant_set_contributions_for_call(&handle, &call, kinds, enabled)
+                .await
+        })
+    }
 }
 
 fn permission_denied_error() -> plugins::PluginError {

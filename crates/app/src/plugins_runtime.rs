@@ -23,6 +23,11 @@ use crate::semantic_recipe::{apply_descending_edits, checked_diagnostics, prompt
 use crate::adapters::plugin_host::{
     AppPluginHost, DataPluginStorage, cancelled_error, stale_error, unavailable_error,
 };
+use crate::plugin_assistant::{
+    RegistryAssistant, cleanup_unpacked_digests, emit_plugin_assistant_changed,
+    ensure_unpacked_resources, is_assistant_manifest, remove_unpacked_digest,
+    remove_unpacked_plugin, unpacked_digest_root,
+};
 use crate::*;
 
 const REGISTRY_SCHEMA_VERSION: u32 = 1;
@@ -37,18 +42,18 @@ const MAX_ATTACH_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_PENDING_CAPTURES: usize = 32;
 
 const BINDING_PENDING: u8 = 0;
-const BINDING_PUBLISHED: u8 = 1;
+pub(crate) const BINDING_PUBLISHED: u8 = 1;
 const BINDING_REVOKED: u8 = 2;
 
 pub(crate) struct PluginCoordinator {
     shared: OnceLock<Weak<Shared>>,
     storage: StateMutex<Option<Arc<DataPluginStorage>>>,
-    host: OnceLock<Arc<plugins::PluginHost>>,
-    services: OnceLock<Arc<dyn plugins::HostServices>>,
+    pub(crate) host: OnceLock<Arc<plugins::PluginHost>>,
+    pub(crate) services: OnceLock<Arc<dyn plugins::HostServices>>,
     runtime: OnceLock<tokio::runtime::Handle>,
     startup_error: StateMutex<Option<AppError>>,
     state: StateRwLock<PluginState>,
-    registry_lock: AsyncMutex<()>,
+    pub(crate) registry_lock: AsyncMutex<()>,
     next_generation: AtomicU64,
     shutting_down: AtomicBool,
     pending_cancelled: StateMutex<Vec<(plugins::PluginHandle, plugins::NodeLease)>>,
@@ -56,6 +61,9 @@ pub(crate) struct PluginCoordinator {
         HashMap<(plugins::PluginId, plugins::PluginGeneration), Arc<PluginBrowserSessionState>>,
     >,
     pending_captures: StateMutex<HashMap<String, PendingCaptureAdoption>>,
+    pub(crate) assistant_revision: AtomicU64,
+    pub(crate) pending_assistant_confirmations:
+        StateMutex<HashMap<String, crate::plugin_assistant::PendingAssistantConfirmation>>,
 }
 
 struct PluginBrowserSessionState {
@@ -144,9 +152,9 @@ pub(crate) struct MediaProviderInstance {
     pub(crate) grants: plugins::PermissionGrants,
 }
 
-struct PluginState {
+pub(crate) struct PluginState {
     generation: PluginGeneration,
-    plugins: BTreeMap<plugins::PluginId, InstalledRecord>,
+    pub(crate) plugins: BTreeMap<plugins::PluginId, InstalledRecord>,
     bindings: HashMap<(plugins::PluginId, plugins::PackageDigest), Arc<ActivationBinding>>,
     actions: HashMap<PluginNodeLease, NodeActionEntry>,
     running_actions: HashMap<ActionReservation, RunningAction>,
@@ -182,23 +190,31 @@ impl Drop for RunningActionGuard<'_> {
     }
 }
 
-struct InstalledRecord {
-    plugin: plugins::PluginId,
-    name: String,
-    version: semver::Version,
+pub(crate) struct InstalledRecord {
+    pub(crate) plugin: plugins::PluginId,
+    pub(crate) name: String,
+    pub(crate) version: semver::Version,
     world: String,
-    digest: plugins::PackageDigest,
-    enabled: bool,
+    pub(crate) digest: plugins::PackageDigest,
+    pub(crate) enabled: bool,
     generation: PluginGeneration,
     installed_at_ms: u64,
-    permissions: Vec<String>,
+    pub(crate) permissions: Vec<String>,
     settings_page: bool,
     node_action_count: usize,
-    status: PluginRuntimeStatus,
-    handle: Option<plugins::PluginHandle>,
-    binding: Option<Arc<ActivationBinding>>,
+    pub(crate) status: PluginRuntimeStatus,
+    pub(crate) handle: Option<plugins::PluginHandle>,
+    pub(crate) hook_handle: Option<plugins::PluginHandle>,
+    pub(crate) hook_status: PluginAssistantHookStatus,
+    pub(crate) binding: Option<Arc<ActivationBinding>>,
     settings: Option<Arc<AsyncMutex<SettingsPageState>>>,
     localization: Option<Arc<plugins::Localization>>,
+    pub(crate) assistant: Option<RegistryAssistant>,
+    pub(crate) assistant_contributions: Option<plugins::AssistantContributions>,
+    pub(crate) assistant_revision: u64,
+    pub(crate) sections_revision: u64,
+    pub(crate) unpacked_dir: Option<PathBuf>,
+    pub(crate) assistant_grants: plugins::PermissionGrants,
 }
 
 impl InstalledRecord {
@@ -227,17 +243,19 @@ struct PluginMetadata {
     permissions: Vec<String>,
     settings_page: bool,
     node_action_count: usize,
+    assistant_contributions: Option<plugins::AssistantContributions>,
 }
 
-struct ActivationBinding {
-    plugin: plugins::PluginId,
-    digest: plugins::PackageDigest,
-    generation: PluginGeneration,
-    runtime_generation: OnceLock<plugins::PluginGeneration>,
-    manifest: Arc<plugins::PluginManifest>,
-    grants: plugins::PermissionGrants,
+pub(crate) struct ActivationBinding {
+    pub(crate) plugin: plugins::PluginId,
+    pub(crate) digest: plugins::PackageDigest,
+    pub(crate) generation: PluginGeneration,
+    pub(crate) main_generation: OnceLock<plugins::PluginGeneration>,
+    pub(crate) hook_generation: std::sync::Mutex<Option<plugins::PluginGeneration>>,
+    pub(crate) manifest: Arc<plugins::PluginManifest>,
+    pub(crate) grants: plugins::PermissionGrants,
     config: AsyncMutex<PluginConfigState>,
-    status: AtomicU8,
+    pub(crate) status: AtomicU8,
 }
 
 struct PluginConfigState {
@@ -247,7 +265,7 @@ struct PluginConfigState {
 }
 
 impl ActivationBinding {
-    fn effective_grants(&self) -> plugins::PermissionGrants {
+    pub(crate) fn effective_grants(&self) -> plugins::PermissionGrants {
         self.grants.intersect(self.manifest.permissions())
     }
 }
@@ -284,6 +302,7 @@ impl Drop for SettingsInFlightGuard {
 struct PendingInstall {
     bytes: Arc<[u8]>,
     verified: Arc<plugins::VerifiedPackage>,
+    locale: String,
     created_at: Instant,
     expires_at: Instant,
 }
@@ -340,16 +359,16 @@ struct SettingsTarget {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct RegistryDocument {
+pub(crate) struct RegistryDocument {
     schema_version: u32,
     #[serde(default)]
-    plugins: Vec<RegistryEntry>,
+    pub(crate) plugins: Vec<RegistryEntry>,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
 
 impl RegistryDocument {
-    fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         Self {
             schema_version: REGISTRY_SCHEMA_VERSION,
             plugins: Vec::new(),
@@ -357,19 +376,19 @@ impl RegistryDocument {
         }
     }
 
-    fn find(&self, plugin: &plugins::PluginId) -> Option<&RegistryEntry> {
+    pub(crate) fn find(&self, plugin: &plugins::PluginId) -> Option<&RegistryEntry> {
         self.plugins
             .iter()
             .find(|entry| entry.id == plugin.as_str())
     }
 
-    fn find_mut(&mut self, plugin: &plugins::PluginId) -> Option<&mut RegistryEntry> {
+    pub(crate) fn find_mut(&mut self, plugin: &plugins::PluginId) -> Option<&mut RegistryEntry> {
         self.plugins
             .iter_mut()
             .find(|entry| entry.id == plugin.as_str())
     }
 
-    fn upsert(&mut self, entry: RegistryEntry) {
+    pub(crate) fn upsert(&mut self, entry: RegistryEntry) {
         match self
             .plugins
             .iter_mut()
@@ -381,7 +400,7 @@ impl RegistryDocument {
         self.plugins.sort_by(|left, right| left.id.cmp(&right.id));
     }
 
-    fn remove(&mut self, plugin: &plugins::PluginId) -> Option<RegistryEntry> {
+    pub(crate) fn remove(&mut self, plugin: &plugins::PluginId) -> Option<RegistryEntry> {
         let index = self
             .plugins
             .iter()
@@ -389,7 +408,7 @@ impl RegistryDocument {
         Some(self.plugins.remove(index))
     }
 
-    fn to_bytes(&self) -> Result<Vec<u8>, plugins::PluginError> {
+    pub(crate) fn to_bytes(&self) -> Result<Vec<u8>, plugins::PluginError> {
         let mut bytes = serde_json::to_vec_pretty(self).map_err(|_| {
             plugins::PluginError::new(plugins::PluginErrorCode::CapabilityUnavailable)
         })?;
@@ -399,17 +418,19 @@ impl RegistryDocument {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct RegistryEntry {
-    id: String,
+pub(crate) struct RegistryEntry {
+    pub(crate) id: String,
     active_digest: String,
     version: String,
-    enabled: bool,
+    pub(crate) enabled: bool,
     #[serde(default)]
     approved_permissions: RegistryPermissions,
     #[serde(default)]
     installed_at_ms: u64,
     #[serde(default = "default_config_bound")]
     config_bound: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) assistant: Option<RegistryAssistant>,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
@@ -427,6 +448,7 @@ impl RegistryEntry {
         grants: &plugins::PermissionGrants,
         installed_at_ms: u64,
         config_bound: bool,
+        assistant: Option<RegistryAssistant>,
         extra: Map<String, Value>,
     ) -> Self {
         Self {
@@ -437,6 +459,7 @@ impl RegistryEntry {
             approved_permissions: RegistryPermissions::from_grants(grants),
             installed_at_ms,
             config_bound,
+            assistant,
             extra,
         }
     }
@@ -546,9 +569,9 @@ impl RegistryPermissions {
     }
 }
 
-struct RegistryRead {
-    document: RegistryDocument,
-    revision: Option<String>,
+pub(crate) struct RegistryRead {
+    pub(crate) document: RegistryDocument,
+    pub(crate) revision: Option<String>,
 }
 
 impl PluginCoordinator {
@@ -575,6 +598,8 @@ impl PluginCoordinator {
             pending_cancelled: StateMutex::new(Vec::new()),
             browser_sessions: AsyncMutex::new(HashMap::new()),
             pending_captures: StateMutex::new(HashMap::new()),
+            assistant_revision: AtomicU64::new(0),
+            pending_assistant_confirmations: StateMutex::new(HashMap::new()),
         }
     }
 
@@ -741,6 +766,10 @@ impl PluginCoordinator {
             state.bindings.clear();
             state.pending_installs.clear();
         }
+        self.pending_assistant_confirmations
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
         self.pending_cancelled
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -842,7 +871,7 @@ impl PluginCoordinator {
         error
     }
 
-    fn mark_runtime_fault(
+    pub(crate) fn mark_runtime_fault(
         &self,
         handle: &AppHandle,
         plugin_handle: &plugins::PluginHandle,
@@ -851,27 +880,108 @@ impl PluginCoordinator {
         if plugin_handle.state() != plugins::PluginState::Faulted {
             return;
         }
-        let changed = {
+        self.apply_runtime_fault(handle, plugin_handle, error);
+    }
+
+    pub(crate) fn apply_runtime_fault(
+        &self,
+        handle: &AppHandle,
+        plugin_handle: &plugins::PluginHandle,
+        error: &AppError,
+    ) {
+        let hook_instance = plugin_handle.role() == plugins::PluginInstanceRole::Hook;
+        let mut plugin_faulted = false;
+        let mut assistant_changed = false;
+        let mut release_generation = None;
+        {
             let mut state = self.state_mut();
             let Some(record) = state.plugins.get_mut(plugin_handle.id()) else {
                 return;
             };
-            if record.handle.as_ref().map(|handle| handle.generation())
-                != Some(plugin_handle.generation())
-            {
-                return;
+            if hook_instance {
+                let matches_hook = record
+                    .hook_handle
+                    .as_ref()
+                    .is_some_and(|hook| hook.generation() == plugin_handle.generation())
+                    || record.binding.as_ref().is_some_and(|binding| {
+                        *binding
+                            .hook_generation
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            == Some(plugin_handle.generation())
+                    });
+                if !matches_hook {
+                    return;
+                }
+                if matches!(&record.hook_status, PluginAssistantHookStatus::Faulted { .. }) {
+                    return;
+                }
+                record.hook_status = PluginAssistantHookStatus::Faulted {
+                    at_ms: now_ms(),
+                    reason: error.clone(),
+                };
+                assistant_changed = true;
+            } else {
+                if record.handle.as_ref().map(|current| current.generation())
+                    != Some(plugin_handle.generation())
+                {
+                    return;
+                }
+                if matches!(&record.status, PluginRuntimeStatus::Faulted { .. }) {
+                    return;
+                }
+                record.status = PluginRuntimeStatus::Faulted {
+                    error: error.clone(),
+                };
+                plugin_faulted = true;
+                let had_hook = record.hook_handle.take().is_some();
+                let had_hook_generation = record
+                    .binding
+                    .as_ref()
+                    .and_then(|binding| {
+                        let mut generation = binding
+                            .hook_generation
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        generation.take()
+                    })
+                    .is_some();
+                if had_hook || had_hook_generation {
+                    record.hook_status = PluginAssistantHookStatus::Inactive;
+                    assistant_changed = true;
+                }
+                release_generation = Some(plugin_handle.generation());
             }
-            if matches!(record.status, PluginRuntimeStatus::Faulted { .. }) {
-                return;
-            }
-            record.status = PluginRuntimeStatus::Faulted {
-                error: error.clone(),
-            };
-            true
-        };
-        if changed {
+        }
+        if plugin_faulted {
             let generation = self.bump_inventory();
             emit_plugins_changed(handle, generation);
+        }
+        if assistant_changed {
+            self.bump_assistant_revision();
+            emit_plugin_assistant_changed(handle, plugin_handle.id().clone());
+        }
+        if let Some(release_generation) = release_generation
+            && assistant_changed
+            && let Some(host) = self.host.get()
+            && let Some(runtime) = self.runtime.get()
+        {
+            let host = Arc::clone(host);
+            let plugin = plugin_handle.id().clone();
+            runtime.spawn(async move {
+                match host
+                    .release_hook_instance(&plugin, release_generation)
+                    .await
+                {
+                    Ok(()) => {}
+                    Err(error) => {
+                        logging::warn!(
+                            error.code = %error.code().as_str(),
+                            "app.plugin_generation_unload_failed"
+                        );
+                    }
+                }
+            });
         }
     }
 
@@ -888,7 +998,7 @@ impl PluginCoordinator {
         }
     }
 
-    fn plugin_action_running(
+    pub(crate) fn plugin_action_running(
         &self,
         plugin: &plugins::PluginId,
         runtime_generation: plugins::PluginGeneration,
@@ -1071,7 +1181,7 @@ impl PluginCoordinator {
         statuses
     }
 
-    fn binding_for_call(
+    pub(crate) fn binding_for_call(
         &self,
         call: &plugins::CallContext,
     ) -> Result<Arc<ActivationBinding>, plugins::PluginError> {
@@ -1089,7 +1199,21 @@ impl PluginCoordinator {
             if status != BINDING_PUBLISHED {
                 return Err(stale_error());
             }
-            if binding.runtime_generation.get().copied() != Some(call.generation()) {
+            let hook_purpose = matches!(
+                call.purpose(),
+                plugins::CallPurpose::AssistantPrompt
+                    | plugins::CallPurpose::AssistantBeforeTurn
+                    | plugins::CallPurpose::AssistantAfterReply
+            );
+            let expected = if hook_purpose {
+                *binding
+                    .hook_generation
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+            } else {
+                binding.main_generation.get().copied()
+            };
+            if expected != Some(call.generation()) {
                 return Err(stale_error());
             }
         }
@@ -2704,6 +2828,12 @@ impl PluginCoordinator {
         let mut document = read.document;
         let mut records: BTreeMap<plugins::PluginId, InstalledRecord> = BTreeMap::new();
         let mut published = false;
+        let mut next_assistant_order = document
+            .plugins
+            .iter()
+            .filter_map(|entry| entry.assistant.as_ref().map(|assistant| assistant.order))
+            .max()
+            .map_or(0, |order| order.saturating_add(1));
         for entry in document.plugins.clone() {
             let plugin = plugins::PluginId::parse(&entry.id).map_err(AppError::from)?;
             let digest = entry.digest().map_err(AppError::from)?;
@@ -2722,9 +2852,11 @@ impl PluginCoordinator {
                     return Err(error.into());
                 }
             };
-            let metadata = bytes
+            let parsed_package = bytes
                 .as_ref()
-                .and_then(|bytes| plugins::VerifiedPackage::parse(bytes).ok())
+                .and_then(|bytes| plugins::VerifiedPackage::parse(bytes).ok());
+            let metadata = parsed_package
+                .as_ref()
                 .map(|verified| metadata_from_manifest(verified.manifest()))
                 .unwrap_or_else(|| PluginMetadata {
                     name: plugin.as_str().to_owned(),
@@ -2733,7 +2865,35 @@ impl PluginCoordinator {
                     permissions: grants.canonical_permissions(),
                     settings_page: false,
                     node_action_count: 0,
+                    assistant_contributions: None,
                 });
+            let record_grants = parsed_package
+                .as_ref()
+                .map(|verified| grants.intersect(verified.manifest().permissions()))
+                .unwrap_or_else(|| grants.clone());
+            let assistant = if let Some(verified) = parsed_package.as_ref() {
+                let manifest = verified.manifest();
+                if is_assistant_manifest(manifest) {
+                    let mut assistant = match entry.assistant.clone() {
+                        Some(existing) => existing,
+                        None => {
+                            let order = next_assistant_order;
+                            next_assistant_order = next_assistant_order.saturating_add(1);
+                            RegistryAssistant::install(
+                                manifest.contributions().assistant(),
+                                &record_grants,
+                                order,
+                            )
+                        }
+                    };
+                    assistant.sanitize(manifest.contributions().assistant(), &record_grants);
+                    Some(assistant)
+                } else {
+                    None
+                }
+            } else {
+                entry.assistant.clone()
+            };
             let mut record = InstalledRecord {
                 plugin: plugin.clone(),
                 name: metadata.name.clone(),
@@ -2748,9 +2908,17 @@ impl PluginCoordinator {
                 node_action_count: metadata.node_action_count,
                 status: PluginRuntimeStatus::Inactive,
                 handle: None,
+                hook_handle: None,
+                hook_status: PluginAssistantHookStatus::Inactive,
                 binding: None,
                 settings: None,
                 localization: None,
+                assistant,
+                assistant_contributions: metadata.assistant_contributions,
+                assistant_revision: 0,
+                sections_revision: 0,
+                unpacked_dir: None,
+                assistant_grants: record_grants,
             };
             if entry.enabled {
                 let Some(bytes) = bytes else {
@@ -2760,8 +2928,8 @@ impl PluginCoordinator {
                     records.insert(plugin, record);
                     continue;
                 };
-                let manifest = match plugins::VerifiedPackage::parse(&bytes) {
-                    Ok(verified) => Arc::new(verified.manifest().clone()),
+                let verified = match plugins::VerifiedPackage::parse(&bytes) {
+                    Ok(verified) => verified,
                     Err(error) => {
                         record.status = PluginRuntimeStatus::Faulted {
                             error: error.into(),
@@ -2770,6 +2938,7 @@ impl PluginCoordinator {
                         continue;
                     }
                 };
+                let manifest = Arc::new(verified.manifest().clone());
                 let config = match self
                     .startup_config(storage, &plugin, &digest, &manifest, &entry, &cancel)
                     .await
@@ -2779,6 +2948,14 @@ impl PluginCoordinator {
                         record.status = PluginRuntimeStatus::Faulted {
                             error: error.into(),
                         };
+                        records.insert(plugin, record);
+                        continue;
+                    }
+                };
+                let unpacked_dir = match ensure_unpacked_resources(handle, &verified) {
+                    Ok(unpacked_dir) => unpacked_dir,
+                    Err(error) => {
+                        record.status = PluginRuntimeStatus::Faulted { error };
                         records.insert(plugin, record);
                         continue;
                     }
@@ -2807,6 +2984,7 @@ impl PluginCoordinator {
                         record.binding = Some(outcome.binding);
                         record.settings = Some(outcome.settings);
                         record.localization = Some(outcome.localization);
+                        record.unpacked_dir = unpacked_dir;
                         published = true;
                     }
                     Err(error) => {
@@ -2841,9 +3019,47 @@ impl PluginCoordinator {
             .collect::<HashSet<plugins::PackageDigest>>();
         self.sweep_compiled_cache_digests(active_digests).await;
         self.state_mut().plugins = records;
+        let active_plugins: Vec<plugins::PluginId> = {
+            let state = self.state();
+            state
+                .plugins
+                .values()
+                .filter(|record| {
+                    record.enabled && matches!(&record.status, PluginRuntimeStatus::Active)
+                })
+                .map(|record| record.plugin.clone())
+                .collect()
+        };
+        for plugin in &active_plugins {
+            let keep = {
+                let state = self.state();
+                state.plugins.get(plugin).and_then(|record| {
+                    record
+                        .unpacked_dir
+                        .as_ref()
+                        .map(|_| record.digest.clone())
+                })
+            };
+            cleanup_unpacked_digests(handle, plugin, keep.as_ref());
+        }
         if published {
             let generation = self.bump_inventory();
             emit_plugins_changed(handle, generation);
+        }
+        let active_assistant_plugins: Vec<plugins::PluginId> = {
+            let state = self.state();
+            active_plugins
+                .into_iter()
+                .filter(|plugin| {
+                    state
+                        .plugins
+                        .get(plugin)
+                        .is_some_and(|record| record.assistant.is_some())
+                })
+                .collect()
+        };
+        for plugin in &active_assistant_plugins {
+            self.reconcile_assistant_hook(handle, plugin).await;
         }
         Ok(())
     }
@@ -2905,14 +3121,15 @@ impl PluginCoordinator {
             grants: grants.clone(),
             config: AsyncMutex::new(config),
             status: AtomicU8::new(BINDING_PENDING),
-            runtime_generation: OnceLock::new(),
+            main_generation: OnceLock::new(),
+            hook_generation: std::sync::Mutex::new(None),
         });
         self.state_mut()
             .bindings
             .insert((plugin.clone(), digest.clone()), Arc::clone(&binding));
         match host.load(bytes, grants, services).await {
             Ok(handle) => {
-                if binding.runtime_generation.set(handle.generation()).is_err() {
+                if binding.main_generation.set(handle.generation()).is_err() {
                     logging::warn!("app.plugin_binding_runtime_generation_already_initialized");
                 }
                 Ok(LoadOutcome {
@@ -2962,6 +3179,7 @@ impl PluginCoordinator {
         if verified.digest().to_hex() != computed || inspected.digest() != verified.digest() {
             return Err(plugins::PluginError::new(plugins::PluginErrorCode::InvalidPackage).into());
         }
+        self.check_install_collisions(verified.manifest(), &locale)?;
         let storage = self.storage()?;
         let retained = storage
             .retained_data(verified.manifest().id(), &cancel)
@@ -3045,6 +3263,7 @@ impl PluginCoordinator {
                 PendingInstall {
                     bytes: Arc::from(bytes),
                     verified: Arc::new(verified),
+                    locale,
                     created_at: now,
                     expires_at: now + INSTALL_TICKET_TTL,
                 },
@@ -3071,10 +3290,21 @@ impl PluginCoordinator {
         let plugin = manifest.id().clone();
         let digest = pending.verified.digest().clone();
         let version = manifest.version().clone();
+        self.check_install_collisions(&manifest, &pending.locale)?;
         let _guard = self.registry_lock.lock().await;
         let read = self.read_registry(&storage, &cancel).await?;
         let mut registry = read.document;
         let existing = registry.find(&plugin).cloned();
+        let old_active_digest = existing
+            .as_ref()
+            .map(|entry| entry.digest())
+            .transpose()?;
+        let old_manifest = if let Some(digest) = old_active_digest.as_ref() {
+            self.previous_manifest_for_install(&storage, &plugin, digest, &cancel)
+                .await?
+        } else {
+            None
+        };
         let mut enabled = true;
         let installed_at_ms = now_ms();
         let mut config_bound = false;
@@ -3142,6 +3372,25 @@ impl PluginCoordinator {
             .await?
             .is_some();
         let grants = plugins::PermissionGrants::approve_all(manifest.permissions());
+        let assistant = if is_assistant_manifest(&manifest) {
+            let old_assistant = existing
+                .as_ref()
+                .and_then(|entry| entry.assistant.as_ref());
+            let order = old_assistant
+                .map(|current| current.order)
+                .unwrap_or_else(|| next_assistant_order(&registry, &plugin));
+            Some(RegistryAssistant::upgrade(
+                old_assistant,
+                old_manifest
+                    .as_ref()
+                    .map(|manifest| manifest.contributions().assistant()),
+                manifest.contributions().assistant(),
+                &grants,
+                order,
+            ))
+        } else {
+            None
+        };
         let generation = self.allocate_generation();
         let previous_binding = self
             .state()
@@ -3174,6 +3423,27 @@ impl PluginCoordinator {
         } else {
             None
         };
+        let unpacked_digest_present = unpacked_digest_root(handle, &plugin, &digest).is_dir();
+        let unpacked_dir = if activation.is_some() {
+            match ensure_unpacked_resources(handle, &pending.verified) {
+                Ok(unpacked_dir) => unpacked_dir,
+                Err(error) => {
+                    if let Some(activation) = &activation {
+                        if let Some(host) = self.host.get() {
+                            unload_bounded(host, &plugin, activation.handle.generation()).await;
+                        }
+                        self.restore_binding(&plugin, &digest, &previous_binding);
+                    }
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
+        let created_unpacked = activation.is_some()
+            && unpacked_dir.is_some()
+            && !unpacked_digest_present
+            && old_active_digest.as_ref() != Some(&digest);
         let persisted = self
             .persist_install(
                 &storage,
@@ -3211,6 +3481,9 @@ impl PluginCoordinator {
                         "app.plugin_install_rollback_cleanup_failed"
                     );
                 }
+                if created_unpacked {
+                    remove_unpacked_digest(handle, &plugin, &digest);
+                }
                 self.sweep_compiled_cache().await;
                 return Err(error);
             }
@@ -3227,6 +3500,7 @@ impl PluginCoordinator {
             &grants,
             installed_at_ms,
             config_bound,
+            assistant.clone(),
             extra,
         );
         registry.upsert(entry);
@@ -3256,6 +3530,9 @@ impl PluginCoordinator {
                     error.id = %cleanup_error.id(),
                     "app.plugin_install_rollback_cleanup_failed"
                 );
+            }
+            if created_unpacked {
+                remove_unpacked_digest(handle, &plugin, &digest);
             }
             self.sweep_compiled_cache().await;
             return Err(if error.code() == plugins::PluginErrorCode::StaleHandle {
@@ -3300,6 +3577,8 @@ impl PluginCoordinator {
                 PluginRuntimeStatus::Inactive
             },
             handle: activation.as_ref().map(|outcome| outcome.handle.clone()),
+            hook_handle: None,
+            hook_status: PluginAssistantHookStatus::Inactive,
             binding: activation
                 .as_ref()
                 .map(|outcome| Arc::clone(&outcome.binding)),
@@ -3309,6 +3588,12 @@ impl PluginCoordinator {
             localization: activation
                 .as_ref()
                 .map(|outcome| Arc::clone(&outcome.localization)),
+            assistant,
+            assistant_contributions: metadata.assistant_contributions,
+            assistant_revision: 0,
+            sections_revision: 0,
+            unpacked_dir,
+            assistant_grants: grants.clone(),
         };
         let summary = record.summary();
         self.finish_publish(handle, record).await;
@@ -3359,6 +3644,30 @@ impl PluginCoordinator {
             revision = document.revision().to_owned();
         }
         Ok((revision, config_bound))
+    }
+
+    async fn previous_manifest_for_install(
+        &self,
+        storage: &Arc<DataPluginStorage>,
+        plugin: &plugins::PluginId,
+        digest: &plugins::PackageDigest,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Arc<plugins::PluginManifest>>, AppError> {
+        let active = self
+            .state()
+            .plugins
+            .get(plugin)
+            .and_then(|record| record.binding.clone());
+        if let Some(binding) = active
+            && &binding.digest == digest
+        {
+            return Ok(Some(Arc::clone(&binding.manifest)));
+        }
+        let Some(bytes) = storage.read_package(plugin, digest, cancel).await? else {
+            return Ok(None);
+        };
+        let verified = plugins::VerifiedPackage::parse(&bytes)?;
+        Ok(Some(Arc::new(verified.manifest().clone())))
     }
 
     async fn previous_config_json(
@@ -3450,6 +3759,18 @@ impl PluginCoordinator {
             );
         }
         let manifest = Arc::new(verified.manifest().clone());
+        let effective_grants = entry.grants().intersect(manifest.permissions());
+        let assistant = if is_assistant_manifest(&manifest) {
+            let contributions = manifest.contributions().assistant();
+            let mut assistant = entry
+                .assistant
+                .clone()
+                .unwrap_or_else(|| RegistryAssistant::install(contributions, &effective_grants, 0));
+            assistant.sanitize(contributions, &effective_grants);
+            Some(assistant)
+        } else {
+            None
+        };
         let config = self
             .startup_config(
                 &storage,
@@ -3472,6 +3793,20 @@ impl PluginCoordinator {
                 generation,
             )
             .await?;
+        let unpacked_present = unpacked_digest_root(handle, request.plugin(), &digest).is_dir();
+        let unpacked_dir = match ensure_unpacked_resources(handle, &verified) {
+            Ok(unpacked_dir) => unpacked_dir,
+            Err(error) => {
+                if let Some(host) = self.host.get() {
+                    unload_bounded(host, request.plugin(), outcome.handle.generation()).await;
+                }
+                self.state_mut()
+                    .bindings
+                    .remove(&(request.plugin().clone(), digest));
+                return Err(error);
+            }
+        };
+        let created_unpacked = unpacked_dir.is_some() && !unpacked_present;
         if let Err(error) = self
             .persist_enabled(
                 &storage,
@@ -3489,7 +3824,10 @@ impl PluginCoordinator {
             }
             self.state_mut()
                 .bindings
-                .remove(&(request.plugin().clone(), digest));
+                .remove(&(request.plugin().clone(), digest.clone()));
+            if created_unpacked {
+                remove_unpacked_digest(handle, request.plugin(), &digest);
+            }
             return Err(error);
         }
         let metadata = metadata_from_manifest(&manifest);
@@ -3511,9 +3849,17 @@ impl PluginCoordinator {
             node_action_count: metadata.node_action_count,
             status: PluginRuntimeStatus::Active,
             handle: Some(outcome.handle.clone()),
+            hook_handle: None,
+            hook_status: PluginAssistantHookStatus::Inactive,
             binding: Some(Arc::clone(&outcome.binding)),
             settings: Some(Arc::clone(&outcome.settings)),
             localization: Some(Arc::clone(&outcome.localization)),
+            assistant,
+            assistant_contributions: metadata.assistant_contributions,
+            assistant_revision: 0,
+            sections_revision: 0,
+            unpacked_dir,
+            assistant_grants: effective_grants,
         };
         let summary = record.summary();
         self.finish_publish(handle, record).await;
@@ -3540,6 +3886,9 @@ impl PluginCoordinator {
         entry.enabled = enabled;
         if clear_grants {
             entry.approved_permissions = RegistryPermissions::default();
+            if let Some(assistant) = entry.assistant.as_mut() {
+                assistant.revoke_permissions();
+            }
         }
         self.write_registry(storage, registry, revision, cancel)
             .await?;
@@ -3598,6 +3947,7 @@ impl PluginCoordinator {
             .await?;
         self.deactivate_record(handle, request.plugin(), false, false)
             .await?;
+        remove_unpacked_plugin(handle, request.plugin())?;
         let retained = storage.retained_data(request.plugin(), &cancel).await?;
         let generation = self.bump_inventory();
         emit_plugins_changed(handle, generation);
@@ -3670,6 +4020,7 @@ impl PluginCoordinator {
                 .await?;
         }
         storage.delete_kv(&approval.plugin, &cancel).await?;
+        remove_unpacked_plugin(handle, &approval.plugin)?;
         self.sweep_compiled_cache().await;
         let generation = self.bump_inventory();
         emit_plugins_changed(handle, generation);
@@ -3683,11 +4034,20 @@ impl PluginCoordinator {
         revoked: bool,
         keep_record: bool,
     ) -> Result<InstalledPlugin, AppError> {
+        self.cancel_pending_contributions_for_plugin(plugin);
         let old = self.state_mut().plugins.remove(plugin);
         let mut record = match old {
             Some(record) => record,
             None => return Err(app_error("app.not_found")),
         };
+        let hook_handle = record.hook_handle.take();
+        if let Some(binding) = record.binding.as_ref() {
+            *binding
+                .hook_generation
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        }
+        record.hook_status = PluginAssistantHookStatus::Inactive;
         if let Some(old_handle) = record.handle.take() {
             let events = self.invalidate_generation(plugin, record.generation, Some(&old_handle));
             emit_status_events(handle, events);
@@ -3696,6 +4056,21 @@ impl PluginCoordinator {
             if let Some(host) = self.host.get() {
                 unload_bounded(host, plugin, old_handle.generation()).await;
             }
+        } else if let Some(hook_handle) = hook_handle
+            && let Some(host) = self.host.get()
+        {
+            match host
+                .release_hook_instance(plugin, hook_handle.generation())
+                .await
+            {
+                Ok(()) => {}
+                Err(error) => {
+                    logging::warn!(
+                        error.code = %error.code().as_str(),
+                        "app.plugin_generation_unload_failed"
+                    );
+                }
+            }
         }
         record.enabled = false;
         record.status = PluginRuntimeStatus::Inactive;
@@ -3703,12 +4078,23 @@ impl PluginCoordinator {
         record.binding = None;
         record.settings = None;
         record.localization = None;
+        record.unpacked_dir = None;
         if revoked {
             record.permissions.clear();
+            record.assistant_grants = plugins::PermissionGrants::default();
+            if let Some(assistant) = record.assistant.as_mut() {
+                assistant.revoke_permissions();
+            }
         }
+        record.assistant_revision = record.assistant_revision.saturating_add(1);
+        let assistant_plugin = record.assistant.is_some();
         let summary = record.summary();
         if keep_record {
             self.state_mut().plugins.insert(plugin.clone(), record);
+        }
+        if assistant_plugin {
+            self.bump_assistant_revision();
+            emit_plugin_assistant_changed(handle, plugin.clone());
         }
         Ok(summary)
     }
@@ -3726,6 +4112,17 @@ impl PluginCoordinator {
             }
             return;
         }
+        self.cancel_pending_contributions_for_plugin(&plugin);
+        let assistant_plugin = record.assistant.is_some();
+        let active_plugin = record.enabled
+            && matches!(&record.status, PluginRuntimeStatus::Active);
+        let active_assistant = active_plugin && assistant_plugin;
+        let active_digest = active_plugin.then(|| {
+            record
+                .unpacked_dir
+                .as_ref()
+                .map(|_| record.digest.clone())
+        });
         let old = self.state_mut().plugins.remove(&plugin);
         if let Some(old) = old
             && let Some(old_handle) = old.handle
@@ -3738,9 +4135,18 @@ impl PluginCoordinator {
                 unload_bounded(host, &plugin, old_handle.generation()).await;
             }
         }
-        self.state_mut().plugins.insert(plugin, record);
+        self.state_mut().plugins.insert(plugin.clone(), record);
+        if let Some(keep) = active_digest {
+            cleanup_unpacked_digests(handle, &plugin, keep.as_ref());
+        }
         let generation = self.bump_inventory();
         emit_plugins_changed(handle, generation);
+        if assistant_plugin {
+            emit_plugin_assistant_changed(handle, plugin.clone());
+        }
+        if active_assistant {
+            self.reconcile_assistant_hook(handle, &plugin).await;
+        }
     }
 
     fn invalidate_generation(
@@ -3756,6 +4162,10 @@ impl PluginCoordinator {
         for binding in state.bindings.values() {
             if &binding.plugin == plugin && binding.generation == generation {
                 binding.status.store(BINDING_REVOKED, Ordering::SeqCst);
+                *binding
+                    .hook_generation
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
             }
         }
         state.bindings.retain(|(binding_plugin, _), binding| {
@@ -4343,7 +4753,7 @@ impl PluginCoordinator {
         Ok(pending)
     }
 
-    async fn read_registry(
+    pub(crate) async fn read_registry(
         &self,
         storage: &Arc<DataPluginStorage>,
         cancel: &CancellationToken,
@@ -4380,7 +4790,7 @@ impl PluginCoordinator {
         })
     }
 
-    async fn write_registry(
+    pub(crate) async fn write_registry(
         &self,
         storage: &Arc<DataPluginStorage>,
         document: &RegistryDocument,
@@ -4416,14 +4826,15 @@ impl PluginCoordinator {
     fn bump_inventory(&self) -> PluginGeneration {
         let generation = self.allocate_generation();
         self.state_mut().generation = generation;
+        self.bump_assistant_revision();
         generation
     }
 
-    fn state(&self) -> std::sync::RwLockReadGuard<'_, PluginState> {
+    pub(crate) fn state(&self) -> std::sync::RwLockReadGuard<'_, PluginState> {
         self.state.read().unwrap_or_else(|error| error.into_inner())
     }
 
-    fn state_mut(&self) -> std::sync::RwLockWriteGuard<'_, PluginState> {
+    pub(crate) fn state_mut(&self) -> std::sync::RwLockWriteGuard<'_, PluginState> {
         self.state
             .write()
             .unwrap_or_else(|error| error.into_inner())
@@ -4461,21 +4872,21 @@ impl PluginCoordinator {
         self.sweep_compiled_cache_digests(active_digests).await;
     }
 
-    fn host(&self) -> Result<Arc<plugins::PluginHost>, AppError> {
+    pub(crate) fn host(&self) -> Result<Arc<plugins::PluginHost>, AppError> {
         self.host
             .get()
             .cloned()
             .ok_or_else(|| self.capability_error())
     }
 
-    fn services(&self) -> Result<Arc<dyn plugins::HostServices>, AppError> {
+    pub(crate) fn services(&self) -> Result<Arc<dyn plugins::HostServices>, AppError> {
         self.services
             .get()
             .cloned()
             .ok_or_else(|| self.capability_error())
     }
 
-    fn handle(&self) -> Result<AppHandle, AppError> {
+    pub(crate) fn handle(&self) -> Result<AppHandle, AppError> {
         self.shared
             .get()
             .and_then(Weak::upgrade)
@@ -4577,9 +4988,17 @@ fn clone_record(record: &InstalledRecord) -> InstalledRecord {
         node_action_count: record.node_action_count,
         status: record.status.clone(),
         handle: record.handle.clone(),
+        hook_handle: record.hook_handle.clone(),
+        hook_status: record.hook_status.clone(),
         binding: record.binding.clone(),
         settings: record.settings.clone(),
         localization: record.localization.clone(),
+        assistant: record.assistant.clone(),
+        assistant_contributions: record.assistant_contributions.clone(),
+        assistant_revision: record.assistant_revision,
+        sections_revision: record.sections_revision,
+        unpacked_dir: record.unpacked_dir.clone(),
+        assistant_grants: record.assistant_grants.clone(),
     }
 }
 
@@ -4601,7 +5020,7 @@ fn plugin_call_dropped_store(error: plugins::PluginErrorCode) -> bool {
     )
 }
 
-fn plugin_error_to_app_error(
+pub(crate) fn plugin_error_to_app_error(
     plugin_handle: &plugins::PluginHandle,
     error: plugins::PluginError,
 ) -> AppError {
@@ -4949,7 +5368,19 @@ fn metadata_from_manifest(manifest: &plugins::PluginManifest) -> PluginMetadata 
             .canonical_permissions(),
         settings_page: manifest.contributions().settings_page(),
         node_action_count: manifest.contributions().node_actions().len(),
+        assistant_contributions: is_assistant_manifest(manifest)
+            .then(|| manifest.contributions().assistant().clone()),
     }
+}
+
+fn next_assistant_order(registry: &RegistryDocument, plugin: &plugins::PluginId) -> u32 {
+    registry
+        .plugins
+        .iter()
+        .filter(|entry| entry.id != plugin.as_str())
+        .filter_map(|entry| entry.assistant.as_ref().map(|assistant| assistant.order))
+        .max()
+        .map_or(0, |order| order.saturating_add(1))
 }
 
 fn strip_removed_fields(
