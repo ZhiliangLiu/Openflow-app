@@ -456,12 +456,10 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
             this.child(
                 div()
                     .absolute()
-                    .left_0()
-                    .top_0()
-                    .bottom_0()
-                    .w(theme.style.focus_ring_width())
-                    .rounded_l(radius)
-                    .bg(if row.region_focused {
+                    .inset_0()
+                    .rounded(radius)
+                    .border_l(theme.style.focus_ring_width())
+                    .border_color(if row.region_focused {
                         theme.colors.accent.default
                     } else {
                         theme.colors.text.muted
