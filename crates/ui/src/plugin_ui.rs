@@ -244,6 +244,7 @@ pub type PluginNodeActionHandler = Rc<dyn Fn(&app::PluginNodeAction, &mut Window
 pub fn render_ui_tree(
     plugin: &app::PluginId,
     tree: &app::UiTree,
+    snapshot_sequence: u64,
     inputs: &HashMap<String, Entity<InputState>>,
     enabled: bool,
     window: &mut Window,
@@ -254,6 +255,7 @@ pub fn render_ui_tree(
     render_node(
         plugin,
         tree.root(),
+        snapshot_sequence,
         inputs,
         enabled,
         false,
@@ -271,6 +273,7 @@ pub fn render_ui_tree(
 fn render_node(
     plugin: &app::PluginId,
     node: &app::UiNode,
+    snapshot_sequence: u64,
     inputs: &HashMap<String, Entity<InputState>>,
     enabled: bool,
     in_row: bool,
@@ -295,7 +298,7 @@ fn render_node(
             };
             for child in children {
                 column = column.child(render_node(
-                    plugin, child, inputs, enabled, false, window, cx, resolve, on_event,
+                    plugin, child, snapshot_sequence, inputs, enabled, false, window, cx, resolve, on_event,
                 ));
             }
             column.into_any_element()
@@ -318,7 +321,7 @@ fn render_node(
             };
             for child in children {
                 row = row.child(render_node(
-                    plugin, child, inputs, enabled, true, window, cx, resolve, on_event,
+                    plugin, child, snapshot_sequence, inputs, enabled, true, window, cx, resolve, on_event,
                 ));
             }
             row.into_any_element()
@@ -421,6 +424,7 @@ fn render_node(
                     rows.unwrap_or(DEFAULT_MULTILINE_ROWS),
                     enabled,
                     in_row,
+                    snapshot_sequence,
                     window,
                     cx,
                     on_event,
@@ -475,6 +479,7 @@ fn render_node(
                 *disabled,
                 enabled,
                 in_row,
+                snapshot_sequence,
                 window,
                 cx,
                 on_event,
@@ -497,7 +502,7 @@ fn render_node(
                     .min_w_0();
                 for (index, child) in children.iter().enumerate() {
                     list = list.child(render_node(
-                        plugin, child, inputs, enabled, false, window, cx, resolve, on_event,
+                        plugin, child, snapshot_sequence, inputs, enabled, false, window, cx, resolve, on_event,
                     ));
                     if index + 1 < children.len() {
                         list = list.child(
@@ -536,6 +541,7 @@ struct PluginTextareaState {
     rows: usize,
     tree_value: String,
     last_emitted: Option<String>,
+    snapshot_sequence: u64,
     component: app::UiId,
     sink: PluginUiEventSink,
     _subscription: Subscription,
@@ -545,6 +551,8 @@ struct PluginSelectState {
     state: Entity<SelectState<Vec<SettingsChoice<String>>>>,
     options: Vec<SettingsChoice<String>>,
     tree_value: String,
+    last_emitted: Option<String>,
+    snapshot_sequence: u64,
     component: app::UiId,
     sink: PluginUiEventSink,
     _subscription: Subscription,
@@ -566,6 +574,7 @@ fn render_multiline_text_input(
     rows: usize,
     enabled: bool,
     in_row: bool,
+    snapshot_sequence: u64,
     window: &mut Window,
     cx: &mut App,
     on_event: &PluginUiEventSink,
@@ -610,28 +619,31 @@ fn render_multiline_text_input(
             rows,
             tree_value: initial_tree_value,
             last_emitted: None,
+            snapshot_sequence,
             component,
             sink,
             _subscription: subscription,
         }
     });
     let state = holder.read(cx).state.clone();
-    let (tree_value, current_rows, current_placeholder) = {
+    let (tree_value, current_rows, current_placeholder, snapshot_changed) = {
         let holder = holder.read(cx);
         (
             holder.tree_value.clone(),
             holder.rows,
             holder.placeholder.clone(),
+            holder.snapshot_sequence != snapshot_sequence,
         )
     };
-    let next_value = (tree_value.as_str() != value).then(|| value.to_owned());
+    let next_value = (snapshot_changed || tree_value.as_str() != value).then(|| value.to_owned());
     let next_rows = (current_rows != rows).then_some(rows);
     let next_placeholder = (current_placeholder != placeholder).then(|| placeholder.clone());
     let mut container = div()
         .min_w_0()
         .when(in_row, |container| container.flex_1())
         .when(!in_row, |container| container.w_full());
-    if next_value.is_some() || next_rows.is_some() || next_placeholder.is_some() {
+    if snapshot_changed || next_value.is_some() || next_rows.is_some() || next_placeholder.is_some()
+    {
         let sync_holder = holder.clone();
         let sync_state = state.clone();
         container = container.on_children_prepainted(move |_, window, cx| {
@@ -646,6 +658,7 @@ fn render_multiline_text_input(
                     next_value,
                     next_rows,
                     next_placeholder,
+                    snapshot_sequence,
                     window,
                     cx,
                 );
@@ -673,16 +686,24 @@ fn render_multiline_text_input(
         .into_any_element()
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "deferred form synchronization needs the holder, control state and snapshot context"
+)]
 fn apply_textarea_sync(
     holder: Entity<PluginTextareaState>,
     state: Entity<TextareaState>,
     next_value: Option<String>,
     next_rows: Option<usize>,
     next_placeholder: Option<SharedString>,
+    snapshot_sequence: u64,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let (value_changed, rows_changed, placeholder_changed) = {
+    let snapshot_changed = holder.read(cx).snapshot_sequence != snapshot_sequence;
+    let current_value = state.read(cx).value().to_string();
+    let focused = state.read(cx).focus_handle(cx).is_focused(window);
+    let (value_changed, rows_changed, placeholder_changed, committed) = {
         let holder = holder.read(cx);
         (
             next_value
@@ -692,14 +713,19 @@ fn apply_textarea_sync(
             next_placeholder
                 .as_ref()
                 .is_some_and(|placeholder| &holder.placeholder != placeholder),
+            snapshot_changed
+                && holder.last_emitted.as_deref() == Some(current_value.as_str()),
         )
     };
-    if !value_changed && !rows_changed && !placeholder_changed {
+    if !snapshot_changed && !value_changed && !rows_changed && !placeholder_changed {
         return;
     }
     holder.update(cx, |holder, _| {
+        holder.snapshot_sequence = snapshot_sequence;
         if value_changed && let Some(value) = next_value.clone() {
             holder.tree_value = value;
+            holder.last_emitted = None;
+        } else if committed {
             holder.last_emitted = None;
         }
         if rows_changed && let Some(rows) = next_rows {
@@ -715,11 +741,11 @@ fn apply_textarea_sync(
     if placeholder_changed && let Some(placeholder) = next_placeholder.clone() {
         state.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
     }
-    if value_changed && let Some(value) = next_value {
-        let focused = state.read(cx).focus_handle(cx).is_focused(window);
-        if !focused && state.read(cx).value().as_ref() != value.as_str() {
-            state.update(cx, |state, cx| state.set_value(value, window, cx));
-        }
+    if let Some(value) = next_value
+        && current_value != value
+        && (committed || (value_changed && !focused))
+    {
+        state.update(cx, |state, cx| state.set_value(value, window, cx));
     }
     holder.update(cx, |_, cx| cx.notify());
 }
@@ -763,6 +789,7 @@ fn render_select_input(
     disabled: bool,
     enabled: bool,
     in_row: bool,
+    snapshot_sequence: u64,
     window: &mut Window,
     cx: &mut App,
     on_event: &PluginUiEventSink,
@@ -786,6 +813,7 @@ fn render_select_input(
                   window: &mut Window,
                   cx: &mut Context<PluginSelectState>| {
                 if let SelectEvent::Confirm(Some(value)) = event {
+                    holder.last_emitted = Some(value.clone());
                     let draft = PluginUiEventDraft {
                         component: holder.component.clone(),
                         kind: app::UiEventKind::Commit,
@@ -801,6 +829,8 @@ fn render_select_input(
             state,
             options: initial_choices,
             tree_value: initial_tree_value,
+            last_emitted: None,
+            snapshot_sequence,
             component,
             sink,
             _subscription: subscription,
@@ -808,17 +838,22 @@ fn render_select_input(
         }
     });
     let state = holder.read(cx).state.clone();
-    let (current_options, current_tree_value) = {
+    let (current_options, current_tree_value, snapshot_changed) = {
         let holder = holder.read(cx);
-        (holder.options.clone(), holder.tree_value.clone())
+        (
+            holder.options.clone(),
+            holder.tree_value.clone(),
+            holder.snapshot_sequence != snapshot_sequence,
+        )
     };
     let next_options = (current_options != choices).then_some(choices);
-    let next_value = (current_tree_value.as_str() != value).then(|| value.to_owned());
+    let next_value =
+        (snapshot_changed || current_tree_value.as_str() != value).then(|| value.to_owned());
     let mut container = div()
         .min_w_0()
         .when(in_row, |container| container.flex_1())
         .when(!in_row, |container| container.w_full());
-    if next_options.is_some() || next_value.is_some() {
+    if snapshot_changed || next_options.is_some() || next_value.is_some() {
         let sync_holder = holder.clone();
         let sync_state = state.clone();
         container = container.on_children_prepainted(move |_, window, cx| {
@@ -827,7 +862,15 @@ fn render_select_input(
             let next_options = next_options.clone();
             let next_value = next_value.clone();
             window.defer(cx, move |window, cx| {
-                apply_select_sync(holder, state, next_options, next_value, window, cx);
+                apply_select_sync(
+                    holder,
+                    state,
+                    next_options,
+                    next_value,
+                    snapshot_sequence,
+                    window,
+                    cx,
+                );
             });
         });
     }
@@ -850,10 +893,13 @@ fn apply_select_sync(
     state: Entity<SelectState<Vec<SettingsChoice<String>>>>,
     next_options: Option<Vec<SettingsChoice<String>>>,
     next_value: Option<String>,
+    snapshot_sequence: u64,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let (options_changed, value_changed) = {
+    let snapshot_changed = holder.read(cx).snapshot_sequence != snapshot_sequence;
+    let current_value = state.read(cx).selected_value().cloned();
+    let (options_changed, value_changed, committed) = {
         let holder = holder.read(cx);
         (
             next_options
@@ -862,23 +908,35 @@ fn apply_select_sync(
             next_value
                 .as_deref()
                 .is_some_and(|value| holder.tree_value.as_str() != value),
+            snapshot_changed
+                && holder
+                    .last_emitted
+                    .as_deref()
+                    .is_some_and(|emitted| current_value.as_deref() == Some(emitted)),
         )
     };
-    if !options_changed && !value_changed {
+    if !snapshot_changed && !options_changed && !value_changed {
         return;
     }
     holder.update(cx, |holder, _| {
+        holder.snapshot_sequence = snapshot_sequence;
         if options_changed && let Some(options) = next_options.clone() {
             holder.options = options;
         }
         if value_changed && let Some(value) = next_value.clone() {
             holder.tree_value = value;
+            holder.last_emitted = None;
+        } else if committed {
+            holder.last_emitted = None;
         }
     });
     if options_changed && let Some(options) = next_options {
         state.update(cx, |state, cx| state.set_items(options, window, cx));
     }
-    if value_changed && let Some(value) = next_value {
+    if let Some(value) = next_value
+        && (value_changed || committed)
+        && current_value.as_deref() != Some(value.as_str())
+    {
         state.update(cx, |state, cx| state.set_selected_value(&value, window, cx));
     }
     holder.update(cx, |_, cx| cx.notify());
@@ -1167,11 +1225,16 @@ pub fn plugin_node_actions_menu(
         } else {
             SharedString::from(action.label().to_owned())
         };
+        let disabled = action.disabled();
         let action = action.clone();
         let on_select = on_select.clone();
-        menu = menu.item(
-            AppMenuItem::new(label).on_select(move |_, window, cx| on_select(&action, window, cx)),
-        );
+        let item = AppMenuItem::new(label).disabled(disabled);
+        let item = if disabled {
+            item
+        } else {
+            item.on_select(move |_, window, cx| on_select(&action, window, cx))
+        };
+        menu = menu.item(item);
     }
     let hidden = actions.len().saturating_sub(MAX_PLUGIN_NODE_MENU_ACTIONS);
     if hidden > 0 {

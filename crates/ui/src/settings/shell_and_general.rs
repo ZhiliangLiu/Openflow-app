@@ -1062,6 +1062,12 @@ impl SettingsShell {
             .update(cx, |page, cx| page.snapshot_open_plugin(id, window, cx))
     }
 
+    pub fn snapshot_set_plugin_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        self.plugins_page
+            .update(cx, |page, cx| page.snapshot_set_plugin_busy(busy, cx));
+        cx.notify();
+    }
+
     pub(crate) fn snapshot_set_log_row_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
         self.logs.update(cx, |logs, cx| {
             logs.snapshot_set_first_row_expanded(expanded, cx)

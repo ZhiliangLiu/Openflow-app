@@ -278,6 +278,7 @@ impl HomeView {
                 | AppStateEvent::TrashChanged
                 | AppStateEvent::PluginsChanged
                 | AppStateEvent::PluginSettingsChanged { .. }
+                | AppStateEvent::PluginActivityChanged { .. }
                 | AppStateEvent::PluginNodeStatusChanged { .. }
                 | AppStateEvent::UpdateChanged
                 | AppStateEvent::OpenGenerationNode

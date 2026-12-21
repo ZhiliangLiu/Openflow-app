@@ -950,6 +950,13 @@ const OPT_IN_ROUTE_SPECS: &[RouteSpec] = &[
         fixture: FixtureState::AssembleFilm,
         window_height: None,
     },
+    RouteSpec {
+        route: Route::Settings(SettingsSection::Plugins),
+        slug: "settings-plugin-busy",
+        aliases: &[],
+        fixture: FixtureState::PluginsInstalled,
+        window_height: None,
+    },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4046,7 +4053,7 @@ fn capture_route_inner(
         }
         settle(cx, ROUTE_SETTLE_DELAY);
     }
-    if spec.slug == "settings-plugin-example" {
+    if spec.slug == "settings-plugin-example" || spec.slug == "settings-plugin-busy" {
         let opened = cx.update_window(window_handle, |_, window, cx| {
             shell.update(cx, |shell, cx| {
                 shell.snapshot_open_plugin_settings("example.preferences", window, cx)
@@ -4063,7 +4070,15 @@ fn capture_route_inner(
             settle(cx, Duration::from_millis(10));
             pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
         }
-        settle(cx, ROUTE_SETTLE_DELAY);
+        if spec.slug == "settings-plugin-busy" {
+            cx.update(|cx| {
+                shell.update(cx, |shell, cx| shell.snapshot_set_plugin_busy(true, cx));
+            });
+            settle(cx, ROUTE_SETTLE_DELAY);
+            pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+        } else {
+            settle(cx, ROUTE_SETTLE_DELAY);
+        }
     }
     if spec.route == Route::Settings(SettingsSection::Logs) {
         cx.update(|cx| {
@@ -5479,6 +5494,7 @@ fn usage() -> &'static str {
      The semantic-library and semantic-inspector routes are opt-in: pass one or both in --routes.\n\
      The home-activity route is opt-in and captures Home with seeded task activity.\n\
      The assemble-film-ready route is opt-in and captures Assemble Film with a paused Ready preview.\n\
+     The settings-plugin-busy route is opt-in and captures the example plugin settings page in its busy state.\n\
      Workspace routes and overlays use the semantic sample project; the document route uses a separate reference project."
 }
 

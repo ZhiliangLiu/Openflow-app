@@ -143,8 +143,37 @@ struct PluginState {
     plugins: BTreeMap<plugins::PluginId, InstalledRecord>,
     bindings: HashMap<(plugins::PluginId, plugins::PackageDigest), Arc<ActivationBinding>>,
     actions: HashMap<PluginNodeLease, NodeActionEntry>,
+    running_actions: HashMap<ActionReservation, RunningAction>,
     statuses: HashMap<PluginNodeLease, NodeStatusEntry>,
     pending_installs: HashMap<String, PendingInstall>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ActionReservation(String);
+
+impl ActionReservation {
+    fn new() -> Self {
+        Self(Uuid::new_v4().simple().to_string())
+    }
+}
+
+#[derive(Clone)]
+struct RunningAction {
+    plugin: plugins::PluginId,
+    runtime_generation: plugins::PluginGeneration,
+    canvas: WorkspacePath,
+    symbol: SymbolId,
+}
+
+struct RunningActionGuard<'a> {
+    coordinator: &'a PluginCoordinator,
+    reservation: ActionReservation,
+}
+
+impl Drop for RunningActionGuard<'_> {
+    fn drop(&mut self) {
+        self.coordinator.release_running_action(&self.reservation);
+    }
 }
 
 struct InstalledRecord {
@@ -506,6 +535,7 @@ impl PluginCoordinator {
                 plugins: BTreeMap::new(),
                 bindings: HashMap::new(),
                 actions: HashMap::new(),
+                running_actions: HashMap::new(),
                 statuses: HashMap::new(),
                 pending_installs: HashMap::new(),
             }),
@@ -828,6 +858,58 @@ impl PluginCoordinator {
         }
     }
 
+    fn plugin_action_running(
+        &self,
+        plugin: &plugins::PluginId,
+        runtime_generation: plugins::PluginGeneration,
+    ) -> bool {
+        self.state().running_actions.values().any(|action| {
+            &action.plugin == plugin && action.runtime_generation == runtime_generation
+        })
+    }
+
+    fn release_running_action(&self, reservation: &ActionReservation) {
+        let changed = {
+            let mut state = self.state_mut();
+            let Some(removed) = state.running_actions.remove(reservation) else {
+                return;
+            };
+            let still_running = state.running_actions.values().any(|action| {
+                &action.plugin == &removed.plugin
+                    && action.runtime_generation == removed.runtime_generation
+            });
+            if still_running {
+                None
+            } else {
+                Some(removed.plugin)
+            }
+        };
+        if let Some(plugin) = changed
+            && let Ok(handle) = self.handle()
+        {
+            emit_plugin_activity_changed(&handle, plugin);
+        }
+    }
+
+    fn reserve_running_action(
+        &self,
+        plugin: &plugins::PluginId,
+        runtime_generation: plugins::PluginGeneration,
+        canvas: &WorkspacePath,
+        symbol: &SymbolId,
+        node_generating: bool,
+    ) -> Result<(ActionReservation, bool), plugins::PluginError> {
+        let mut state = self.state_mut();
+        reserve_running_action(
+            &mut state,
+            plugin,
+            runtime_generation,
+            canvas,
+            symbol,
+            node_generating,
+        )
+    }
+
     pub(crate) fn node_actions(
         &self,
         handle: &AppHandle,
@@ -846,6 +928,13 @@ impl PluginCoordinator {
         let Some(media) = row_media_type(row).and_then(plugin_media_type) else {
             return Ok(Vec::new());
         };
+        let node_key = NodeKey::new(row.scope().clone(), node.clone());
+        let running: Vec<RunningAction> =
+            self.state().running_actions.values().cloned().collect();
+        let node_busy = handle.is_node_generating(&node_key)
+            || running
+                .iter()
+                .any(|action| node_key_for_canvas(&action.canvas, &action.symbol) == node_key);
         let mut actions = Vec::new();
         let records: Vec<InstalledRecord> = self
             .state()
@@ -855,10 +944,10 @@ impl PluginCoordinator {
             .map(clone_record)
             .collect();
         for record in records {
-            let Some(handle) = &record.handle else {
+            let Some(plugin_handle) = &record.handle else {
                 continue;
             };
-            if handle.state() != plugins::PluginState::Active {
+            if plugin_handle.state() != plugins::PluginState::Active {
                 continue;
             }
             let Some(binding) = &record.binding else {
@@ -873,11 +962,16 @@ impl PluginCoordinator {
             }
             let destinations: Vec<String> =
                 effective_grants.network_origins().iter().cloned().collect();
+            let plugin_busy = running.iter().any(|action| {
+                &action.plugin == &record.plugin
+                    && action.runtime_generation == plugin_handle.generation()
+            });
+            let disabled = node_busy || plugin_busy;
             for contribution in binding.manifest.contributions().node_actions() {
                 if !contribution.node_types().contains(&media) {
                     continue;
                 }
-                let label = handle
+                let label = plugin_handle
                     .translate(locale, contribution.label_key())
                     .unwrap_or_else(|| contribution.label_key().to_owned());
                 actions.push(PluginNodeAction::new(
@@ -887,6 +981,7 @@ impl PluginCoordinator {
                     label.clone(),
                     label,
                     destinations.clone(),
+                    disabled,
                 ));
             }
         }
@@ -3273,6 +3368,7 @@ impl PluginCoordinator {
                 .delete_config(&approval.plugin, digest, &cancel)
                 .await?;
         }
+        storage.delete_kv(&approval.plugin, &cancel).await?;
         self.sweep_compiled_cache().await;
         let generation = self.bump_inventory();
         emit_plugins_changed(handle, generation);
@@ -3444,6 +3540,24 @@ impl PluginCoordinator {
             settings,
             localization,
         } = self.settings_target(query.plugin(), query.generation())?;
+        if self.plugin_action_running(query.plugin(), plugin_handle.generation()) {
+            let state = settings.lock().await;
+            let revision = state.revision;
+            let locale = if state.locale.is_empty() {
+                query.locale().to_owned()
+            } else {
+                state.locale.clone()
+            };
+            return Ok(PluginSettingsView::new(
+                query.plugin().clone(),
+                generation,
+                revision,
+                locale,
+                Arc::clone(&localization),
+                None,
+                true,
+            ));
+        }
         let state = settings.lock().await;
         if state.in_flight.load(Ordering::Acquire) {
             return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
@@ -3458,7 +3572,8 @@ impl PluginCoordinator {
                 state.revision,
                 state.locale.clone(),
                 Arc::clone(&localization),
-                Arc::clone(tree),
+                Some(Arc::clone(tree)),
+                false,
             ));
         }
         let Some(_in_flight) = SettingsInFlightGuard::acquire(&state.in_flight) else {
@@ -3492,7 +3607,8 @@ impl PluginCoordinator {
             state.revision,
             state.locale.clone(),
             Arc::clone(&localization),
-            tree,
+            Some(tree),
+            false,
         ))
     }
 
@@ -3509,6 +3625,9 @@ impl PluginCoordinator {
             settings,
             localization,
         } = self.settings_target(event.plugin(), event.generation())?;
+        if self.plugin_action_running(event.plugin(), plugin_handle.generation()) {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::PluginBusy).into());
+        }
         let state = settings.lock().await;
         if state.in_flight.load(Ordering::Acquire) {
             return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
@@ -3548,7 +3667,8 @@ impl PluginCoordinator {
             state.revision,
             state.locale.clone(),
             Arc::clone(&localization),
-            tree,
+            Some(tree),
+            false,
         );
         drop(state);
         handle.state().emit(AppEvent::PluginSettingsChanged {
@@ -3667,8 +3787,8 @@ impl PluginCoordinator {
             .as_ref()
             .map(|project| project.id)
             .ok_or_else(|| app_error("app.no_project"))?;
-        let (plugin_handle, app_generation, runtime_generation, binding) = {
-            let state = self.state();
+        let (plugin_handle, app_generation, runtime_generation, binding, reservation, activity_changed) = {
+            let mut state = self.state_mut();
             let record = state
                 .plugins
                 .get(request.plugin())
@@ -3678,33 +3798,55 @@ impl PluginCoordinator {
                     plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into(),
                 );
             }
+            let app_generation = record.generation;
             let plugin_handle = record.handle.clone().ok_or_else(stale_error)?;
             let binding = record.binding.clone().ok_or_else(stale_error)?;
             let runtime_generation = plugin_handle.generation();
+            if binding.status.load(Ordering::SeqCst) != BINDING_PUBLISHED {
+                return Err(
+                    plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into(),
+                );
+            }
+            let contribution = binding
+                .manifest
+                .contributions()
+                .node_actions()
+                .iter()
+                .find(|contribution| contribution.id() == request.action())
+                .ok_or_else(stale_error)?;
+            if !contribution.node_types().contains(&media) {
+                return Err(
+                    plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into(),
+                );
+            }
+            if !binding.effective_grants().allows_node_read(media) {
+                return Err(
+                    plugins::PluginError::new(plugins::PluginErrorCode::PermissionDenied).into(),
+                );
+            }
+            let (reservation, activity_changed) = reserve_running_action(
+                &mut state,
+                request.plugin(),
+                runtime_generation,
+                request.canvas(),
+                request.node(),
+                handle.is_node_generating(&key),
+            )?;
             (
                 plugin_handle,
-                record.generation,
+                app_generation,
                 runtime_generation,
                 binding,
+                reservation,
+                activity_changed,
             )
         };
-        if binding.status.load(Ordering::SeqCst) != BINDING_PUBLISHED {
-            return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
-        }
-        let contribution = binding
-            .manifest
-            .contributions()
-            .node_actions()
-            .iter()
-            .find(|contribution| contribution.id() == request.action())
-            .ok_or_else(stale_error)?;
-        if !contribution.node_types().contains(&media) {
-            return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
-        }
-        if !binding.effective_grants().allows_node_read(media) {
-            return Err(
-                plugins::PluginError::new(plugins::PluginErrorCode::PermissionDenied).into(),
-            );
+        let _running_guard = RunningActionGuard {
+            coordinator: self,
+            reservation,
+        };
+        if activity_changed {
+            emit_plugin_activity_changed(handle, request.plugin().clone());
         }
         let project_scope = plugins::ProjectScope::new(
             runtime_id,
@@ -3727,7 +3869,7 @@ impl PluginCoordinator {
             Err(error) => return Err(error.into()),
         };
         let app_lease = PluginNodeLease::new(plugin_lease.token().to_owned());
-        let (previous_statuses, previous_captures) = {
+        {
             let mut state = self.state_mut();
             if state
                 .plugins
@@ -3738,30 +3880,6 @@ impl PluginCoordinator {
                 return Err(
                     plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into(),
                 );
-            }
-            let previous: Vec<PluginNodeLease> = state
-                .actions
-                .iter()
-                .filter(|(_, entry)| {
-                    &entry.plugin == request.plugin()
-                        && entry.runtime_generation == runtime_generation
-                        && &entry.canvas == request.canvas()
-                        && &entry.symbol == request.node()
-                })
-                .map(|(lease, _)| lease.clone())
-                .collect();
-            let mut previous_statuses = Vec::new();
-            let mut previous_captures = Vec::new();
-            for lease in previous {
-                if let Some(status) = state.statuses.remove(&lease) {
-                    previous_statuses.push(status_event(&status, false));
-                }
-                if let Some(entry) = state.actions.remove(&lease) {
-                    entry.cancel.cancel();
-                    previous_captures
-                        .extend(entry.handle.scope().take_captures_for_node(&entry.node));
-                    plugin_handle.scope().revoke_node(&entry.lease);
-                }
             }
             state.actions.insert(
                 app_lease.clone(),
@@ -3779,11 +3897,7 @@ impl PluginCoordinator {
                     handle: plugin_handle.clone(),
                 },
             );
-            (previous_statuses, previous_captures)
-        };
-        emit_status_events(handle, previous_statuses);
-        self.disarm_session_captures(request.plugin(), runtime_generation, &previous_captures)
-            .await;
+        }
         let still_current = handle
             .project_epoch()
             .map(|epoch| epoch == before)
@@ -4019,7 +4133,7 @@ impl PluginCoordinator {
             .unwrap_or_else(|error| error.into_inner())
     }
 
-    fn storage(&self) -> Result<Arc<DataPluginStorage>, plugins::PluginError> {
+    pub(crate) fn storage(&self) -> Result<Arc<DataPluginStorage>, plugins::PluginError> {
         self.storage
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -4108,6 +4222,48 @@ impl Default for PluginCoordinator {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn reserve_running_action(
+    state: &mut PluginState,
+    plugin: &plugins::PluginId,
+    runtime_generation: plugins::PluginGeneration,
+    canvas: &WorkspacePath,
+    symbol: &SymbolId,
+    node_generating: bool,
+) -> Result<(ActionReservation, bool), plugins::PluginError> {
+    if state
+        .running_actions
+        .values()
+        .any(|action| &action.canvas == canvas && &action.symbol == symbol)
+    {
+        return Err(plugins::PluginError::new(
+            plugins::PluginErrorCode::NodeBusy,
+        ));
+    }
+    if state.running_actions.values().any(|action| {
+        &action.plugin == plugin && action.runtime_generation == runtime_generation
+    }) {
+        return Err(plugins::PluginError::new(
+            plugins::PluginErrorCode::PluginBusy,
+        ));
+    }
+    if node_generating {
+        return Err(plugins::PluginError::new(
+            plugins::PluginErrorCode::NodeBusy,
+        ));
+    }
+    let reservation = ActionReservation::new();
+    state.running_actions.insert(
+        reservation.clone(),
+        RunningAction {
+            plugin: plugin.clone(),
+            runtime_generation,
+            canvas: canvas.clone(),
+            symbol: symbol.clone(),
+        },
+    );
+    Ok((reservation, true))
 }
 
 fn clone_record(record: &InstalledRecord) -> InstalledRecord {
@@ -4299,6 +4455,12 @@ fn emit_status_events(handle: &AppHandle, events: Vec<StatusEvent>) {
 
 fn emit_plugins_changed(handle: &AppHandle, generation: PluginGeneration) {
     handle.state().emit(AppEvent::PluginsChanged { generation });
+}
+
+fn emit_plugin_activity_changed(handle: &AppHandle, plugin: plugins::PluginId) {
+    handle
+        .state()
+        .emit(AppEvent::PluginActivityChanged { plugin });
 }
 
 async fn unload_bounded(
@@ -4731,6 +4893,62 @@ impl AppHandle {
         self.0.plugins.node_actions(self, node, locale)
     }
 
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn test_reserve_running_action(
+        &self,
+        plugin: &plugins::PluginId,
+        generation: PluginGeneration,
+        canvas: &WorkspacePath,
+        symbol: &SymbolId,
+    ) -> Result<(), AppError> {
+        let runtime_generation = {
+            let state = self.0.plugins.state();
+            let record = state.plugins.get(plugin).ok_or_else(stale_error)?;
+            if !record.enabled || record.generation != generation {
+                return Err(plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle).into());
+            }
+            record
+                .handle
+                .as_ref()
+                .ok_or_else(stale_error)
+                .map(plugins::PluginHandle::generation)?
+        };
+        let (_reservation, changed) = self
+            .0
+            .plugins
+            .reserve_running_action(plugin, runtime_generation, canvas, symbol, false)
+            .map_err(AppError::from)?;
+        if changed {
+            emit_plugin_activity_changed(self, plugin.clone());
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn test_release_running_action(
+        &self,
+        plugin: &plugins::PluginId,
+        canvas: &WorkspacePath,
+        symbol: &SymbolId,
+    ) -> Result<(), AppError> {
+        let reservation = {
+            let state = self.0.plugins.state();
+            state
+                .running_actions
+                .iter()
+                .find(|(_, action)| {
+                    &action.plugin == plugin && &action.canvas == canvas && &action.symbol == symbol
+                })
+                .map(|(reservation, _)| reservation.clone())
+        };
+        if let Some(reservation) = reservation {
+            self.0.plugins.release_running_action(&reservation);
+        }
+        Ok(())
+    }
+
     pub fn plugin_node_statuses(
         &self,
         canvas: &WorkspacePath,
@@ -5050,6 +5268,163 @@ mod tests {
         assert_eq!(
             again.plugins[0].extra.get("future_entry"),
             Some(&Value::String("kept".to_owned()))
+        );
+    }
+
+    #[test]
+    fn running_action_admission_enforces_node_and_plugin_mutual_exclusion() {
+        let coordinator = PluginCoordinator::new();
+        let canvas = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas");
+        let node_a = SymbolId::parse("node_a").expect("node");
+        let node_b = SymbolId::parse("node_b").expect("node");
+        let plugin_a = plugins::PluginId::parse("example.actions-a").expect("plugin");
+        let plugin_b = plugins::PluginId::parse("example.actions-b").expect("plugin");
+        let generation = plugins::PluginGeneration::new(1);
+        let (reservation, changed) = coordinator
+            .reserve_running_action(&plugin_a, generation, &canvas, &node_a, false)
+            .expect("first admission");
+        assert!(changed);
+        let same_node = coordinator
+            .reserve_running_action(&plugin_b, generation, &canvas, &node_a, false)
+            .expect_err("same node is busy across plugins");
+        assert_eq!(same_node.code(), plugins::PluginErrorCode::NodeBusy);
+        let same_plugin = coordinator
+            .reserve_running_action(&plugin_a, generation, &canvas, &node_b, false)
+            .expect_err("plugin runs one node action at a time");
+        assert_eq!(same_plugin.code(), plugins::PluginErrorCode::PluginBusy);
+        let generating = coordinator
+            .reserve_running_action(&plugin_b, generation, &canvas, &node_b, true)
+            .expect_err("generating node is busy");
+        assert_eq!(generating.code(), plugins::PluginErrorCode::NodeBusy);
+        drop(RunningActionGuard {
+            coordinator: &coordinator,
+            reservation,
+        });
+        let (other_node_reservation, _) = coordinator
+            .reserve_running_action(&plugin_b, generation, &canvas, &node_a, false)
+            .expect("node released after guard drop");
+        drop(RunningActionGuard {
+            coordinator: &coordinator,
+            reservation: other_node_reservation,
+        });
+    }
+
+    #[test]
+    fn running_action_guard_releases_on_unwind() {
+        let coordinator = std::sync::Arc::new(PluginCoordinator::new());
+        let canvas = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas");
+        let symbol = SymbolId::parse("node_a").expect("node");
+        let plugin = plugins::PluginId::parse("example.actions").expect("plugin");
+        let generation = plugins::PluginGeneration::new(1);
+        let (reservation, _) = coordinator
+            .reserve_running_action(&plugin, generation, &canvas, &symbol, false)
+            .expect("admission");
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = RunningActionGuard {
+                coordinator: coordinator.as_ref(),
+                reservation,
+            };
+            panic!("simulated failure");
+        }));
+        assert!(unwound.is_err());
+        assert!(
+            coordinator
+                .reserve_running_action(&plugin, generation, &canvas, &symbol, false)
+                .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn running_action_guard_releases_on_timeout() {
+        let coordinator = PluginCoordinator::new();
+        let canvas = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas");
+        let symbol = SymbolId::parse("node_a").expect("node");
+        let plugin = plugins::PluginId::parse("example.actions").expect("plugin");
+        let generation = plugins::PluginGeneration::new(1);
+        let (reservation, _) = coordinator
+            .reserve_running_action(&plugin, generation, &canvas, &symbol, false)
+            .expect("admission");
+        let timed_out = tokio::time::timeout(std::time::Duration::from_millis(5), async {
+            let _guard = RunningActionGuard {
+                coordinator: &coordinator,
+                reservation,
+            };
+            std::future::pending::<()>().await;
+        })
+        .await;
+        assert!(timed_out.is_err());
+        assert!(
+            coordinator
+                .reserve_running_action(&plugin, generation, &canvas, &symbol, false)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn concurrent_running_action_admission_accepts_exactly_one() {
+        let coordinator = std::sync::Arc::new(PluginCoordinator::new());
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let canvas = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas");
+        let symbol = SymbolId::parse("node_a").expect("node");
+        let generation = plugins::PluginGeneration::new(1);
+        let handles: Vec<_> = (0..8)
+            .map(|index| {
+                let coordinator = std::sync::Arc::clone(&coordinator);
+                let barrier = std::sync::Arc::clone(&barrier);
+                let canvas = canvas.clone();
+                let symbol = symbol.clone();
+                std::thread::spawn(move || {
+                    let plugin =
+                        plugins::PluginId::parse(&format!("example.actions-{index}")).expect("id");
+                    barrier.wait();
+                    coordinator
+                        .reserve_running_action(&plugin, generation, &canvas, &symbol, false)
+                        .map(|(reservation, _)| (plugin, reservation))
+                })
+            })
+            .collect();
+        let results: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("thread"))
+            .collect();
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        assert!(results.iter().filter_map(|result| result.as_ref().err()).all(
+            |error| error.code() == plugins::PluginErrorCode::NodeBusy
+        ));
+        for result in &results {
+            if let Ok((_, reservation)) = result {
+                coordinator.release_running_action(reservation);
+            }
+        }
+        let plugin = plugins::PluginId::parse("example.same-plugin").expect("id");
+        let node_a = SymbolId::parse("node_a").expect("node");
+        let node_b = SymbolId::parse("node_b").expect("node");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let handles: Vec<_> = [node_a, node_b]
+            .into_iter()
+            .map(|symbol| {
+                let coordinator = std::sync::Arc::clone(&coordinator);
+                let barrier = std::sync::Arc::clone(&barrier);
+                let canvas = canvas.clone();
+                let plugin = plugin.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    coordinator
+                        .reserve_running_action(&plugin, generation, &canvas, &symbol, false)
+                        .map(|(reservation, _)| (symbol, reservation))
+                })
+            })
+            .collect();
+        let results: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("thread"))
+            .collect();
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+        assert!(
+            results
+                .iter()
+                .filter_map(|result| result.as_ref().err())
+                .all(|error| error.code() == plugins::PluginErrorCode::PluginBusy)
         );
     }
 

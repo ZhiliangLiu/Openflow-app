@@ -62,6 +62,8 @@ pub struct PluginsSettingsPage {
     revision: u64,
     locale: String,
     load_sequence: u64,
+    snapshot_sequence: u64,
+    plugin_busy: bool,
     inputs: HashMap<String, Entity<InputState>>,
     input_values: HashMap<String, String>,
     input_subscriptions: HashMap<String, Subscription>,
@@ -87,6 +89,8 @@ impl PluginsSettingsPage {
             revision: 0,
             locale: String::new(),
             load_sequence: 0,
+            snapshot_sequence: 0,
+            plugin_busy: false,
             inputs: HashMap::new(),
             input_values: HashMap::new(),
             input_subscriptions: HashMap::new(),
@@ -126,6 +130,11 @@ impl PluginsSettingsPage {
                     }
                     AppStateEvent::PluginSettingsChanged { plugin } => {
                         if this.selected.as_ref() == Some(plugin) && this.pending.is_none() {
+                            this.reload(cx);
+                        }
+                    }
+                    AppStateEvent::PluginActivityChanged { plugin } => {
+                        if this.selected.as_ref() == Some(plugin) {
                             this.reload(cx);
                         }
                     }
@@ -206,6 +215,7 @@ impl PluginsSettingsPage {
         self.revision = 0;
         self.pending = None;
         self.error = None;
+        self.plugin_busy = false;
         self.load = PluginPageLoad::Loading;
         self.clear_inputs();
         if has_settings_page {
@@ -238,6 +248,7 @@ impl PluginsSettingsPage {
         self.pending = None;
         self.load = PluginPageLoad::Idle;
         self.error = None;
+        self.plugin_busy = false;
         self.clear_inputs();
         cx.notify();
     }
@@ -275,6 +286,19 @@ impl PluginsSettingsPage {
         let restore = self.page_focus.clone();
         self.open_plugin(plugin, restore, window, cx);
         Ok(())
+    }
+
+    pub fn snapshot_set_plugin_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        if self.selected.is_none() {
+            return;
+        }
+        self.plugin_busy = busy;
+        self.pending = None;
+        self.load = PluginPageLoad::Ready;
+        if busy {
+            self.clear_inputs();
+        }
+        cx.notify();
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -348,12 +372,27 @@ impl PluginsSettingsPage {
             cx.notify();
             return;
         }
+        if view.busy() {
+            self.generation = Some(view.generation());
+            self.locale = view.locale().to_owned();
+            self.snapshot_sequence = self.snapshot_sequence.wrapping_add(1);
+            self.plugin_busy = true;
+            self.snapshot = Some(view);
+            self.pending = None;
+            self.load = PluginPageLoad::Ready;
+            self.error = None;
+            self.clear_inputs();
+            cx.notify();
+            return;
+        }
         if generation == current_generation && view.revision() < self.revision {
             self.pending = None;
             cx.notify();
             return;
         }
-        if self.snapshot.is_some()
+        if !self.plugin_busy
+            && self.pending.is_none()
+            && self.snapshot.is_some()
             && generation == current_generation
             && view.revision() == self.revision
             && !self.locale.is_empty()
@@ -363,10 +402,24 @@ impl PluginsSettingsPage {
             cx.notify();
             return;
         }
-        let resolved = plugin_ui::ui_tree_text_is_resolved(view.tree().as_ref(), &|key| {
+        let Some(tree) = view.tree() else {
+            self.pending = None;
+            self.error = Some(PluginPageError {
+                message: t!("settings.plugins.invalid").into_owned().into(),
+                detail: None,
+            });
+            self.load = if self.snapshot.is_some() {
+                PluginPageLoad::Ready
+            } else {
+                PluginPageLoad::Failed
+            };
+            cx.notify();
+            return;
+        };
+        let resolved = plugin_ui::ui_tree_text_is_resolved(tree.as_ref(), &|key| {
             resolved_label(&view, key)
         });
-        if !resolved || plugin_ui::validate_ui_tree(view.tree().as_ref()).is_err() {
+        if !resolved || plugin_ui::validate_ui_tree(tree.as_ref()).is_err() {
             self.pending = None;
             self.error = Some(PluginPageError {
                 message: t!("settings.plugins.invalid").into_owned().into(),
@@ -383,7 +436,9 @@ impl PluginsSettingsPage {
         self.generation = Some(view.generation());
         self.revision = view.revision();
         self.locale = view.locale().to_owned();
-        self.sync_inputs(view.tree().as_ref(), window, cx);
+        self.snapshot_sequence = self.snapshot_sequence.wrapping_add(1);
+        self.plugin_busy = false;
+        self.sync_inputs(tree.as_ref(), window, cx);
         self.snapshot = Some(view);
         self.pending = None;
         self.load = PluginPageLoad::Ready;
@@ -408,6 +463,7 @@ impl PluginsSettingsPage {
             .iter()
             .map(|(id, _, _)| id.as_str().to_owned())
             .collect::<HashSet<_>>();
+        let pending = self.pending.as_ref().map(|id| id.as_str().to_owned());
         self.inputs.retain(|id, _| ids.contains(id));
         self.input_values.retain(|id, _| ids.contains(id));
         self.input_subscriptions.retain(|id, _| ids.contains(id));
@@ -432,7 +488,8 @@ impl PluginsSettingsPage {
                 self.input_subscriptions.insert(key.clone(), subscription);
             } else if let Some(input) = self.inputs.get(&key) {
                 let focused = input.read(cx).focus_handle(cx).is_focused(window);
-                if !focused && input.read(cx).value().as_ref() != value.as_str() {
+                let committed = pending.as_deref() == Some(key.as_str());
+                if (committed || !focused) && input.read(cx).value().as_ref() != value.as_str() {
                     input.update(cx, |state, cx| state.set_value(value.clone(), window, cx));
                 }
             }
@@ -474,12 +531,15 @@ impl PluginsSettingsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.plugin_busy {
             return;
         }
         let Some(view) = self.snapshot.as_ref() else {
             return;
         };
+        if view.busy() || view.tree().is_none() {
+            return;
+        }
         let Some(plugin) = self.selected.clone() else {
             return;
         };
@@ -923,31 +983,53 @@ impl PluginsSettingsPage {
                     body = body
                         .child(warning_inline_alert("settings-plugin-error", &error).action(retry));
                 }
-                if let Some(view) = self.snapshot.as_ref() {
-                    let page = cx.entity().downgrade();
-                    let sink: plugin_ui::PluginUiEventSink = Rc::new(move |draft, window, cx| {
-                        if let Some(page) = page.upgrade() {
-                            page.update(cx, |page, cx| {
-                                page.send_draft(draft.clone(), window, cx);
-                            });
-                        }
-                    });
-                    let resolver = |key: &str| resolved_label(view, key);
-                    let tree = plugin_ui::render_ui_tree(
-                        summary.plugin(),
-                        view.tree().as_ref(),
-                        &self.inputs,
-                        !matches!(summary.status(), app::PluginRuntimeStatus::Faulted { .. }),
-                        window,
-                        cx,
-                        &resolver,
-                        sink,
-                    );
+                if self.plugin_busy
+                    || self
+                        .snapshot
+                        .as_ref()
+                        .is_some_and(|view| view.busy())
+                {
                     body = body.child(
-                        Surface::new()
-                            .padding(theme.style.space.panel_padding)
-                            .child(tree),
+                        InlineAlert::new("settings-plugin-busy", t!("plugins.settings.busy"))
+                            .tone(StatusTone::Info),
                     );
+                } else if let Some(view) = self.snapshot.as_ref() {
+                    if let Some(tree) = view.tree() {
+                        let page = cx.entity().downgrade();
+                        let sink: plugin_ui::PluginUiEventSink =
+                            Rc::new(move |draft, window, cx| {
+                                if let Some(page) = page.upgrade() {
+                                    page.update(cx, |page, cx| {
+                                        page.send_draft(draft.clone(), window, cx);
+                                    });
+                                }
+                            });
+                        let resolver = |key: &str| resolved_label(view, key);
+                        let tree = plugin_ui::render_ui_tree(
+                            summary.plugin(),
+                            tree.as_ref(),
+                            self.snapshot_sequence,
+                            &self.inputs,
+                            !matches!(summary.status(), app::PluginRuntimeStatus::Faulted { .. }),
+                            window,
+                            cx,
+                            &resolver,
+                            sink,
+                        );
+                        body = body.child(
+                            Surface::new()
+                                .padding(theme.style.space.panel_padding)
+                                .child(tree),
+                        );
+                    } else if !summary.settings_page() {
+                        body = body.child(
+                            InlineAlert::new(
+                                "settings-plugin-no-page",
+                                t!("settings.plugins.no_page"),
+                            )
+                            .tone(StatusTone::Info),
+                        );
+                    }
                 } else if !summary.settings_page() {
                     body = body.child(
                         InlineAlert::new("settings-plugin-no-page", t!("settings.plugins.no_page"))

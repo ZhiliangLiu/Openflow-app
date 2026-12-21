@@ -1108,6 +1108,7 @@ impl SemanticInspector {
                 | crate::state::AppStateEvent::PendingInteractionsUpdated
                 | crate::state::AppStateEvent::RepositoryChanged
                 | crate::state::AppStateEvent::TrashChanged
+                | crate::state::AppStateEvent::PluginActivityChanged { .. }
                 | crate::state::AppStateEvent::PluginNodeStatusChanged { .. }
                 | crate::state::AppStateEvent::UpdateChanged
                 | crate::state::AppStateEvent::SessionOpenRequested

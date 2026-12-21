@@ -10,11 +10,11 @@ A package declares exactly one world. The world fixes the host interfaces the co
 
 | World | State in this release | Allowed imports | Mandatory exports | Allowed contributions |
 | --- | --- | --- | --- | --- |
-| `interactive-plugin` | Activatable | `host-core`, `host-node`, `host-http` | `guest-lifecycle`, `guest-ui`, `guest-node-actions` | `settings_page`, `node_actions` |
+| `interactive-plugin` | Activatable | `host-core`, `host-node`, `host-http` in 1.0.0; add `host-kv` in 1.3.0 | `guest-lifecycle`, `guest-ui`, `guest-node-actions` | `settings_page`, `node_actions` |
 | `media-provider-plugin` | Activatable | `host-core`, `host-http` in 1.0.0; `host-core`, `host-http`, `host-media` in 1.1.0 and 1.2.0 | `guest-lifecycle`, `guest-media-provider` | `media_providers` (at least one) |
-| `browser-plugin` | Inspect-only | All `interactive-plugin` allowed imports plus `host-browser` | `guest-lifecycle`, `guest-ui`, `guest-node-actions` | `settings_page`, `node_actions` |
+| `browser-plugin` | Inspect-only | All `interactive-plugin` 1.0.0 allowed imports plus `host-browser` | `guest-lifecycle`, `guest-ui`, `guest-node-actions` | `settings_page`, `node_actions` |
 
-Media provider packages may target `openflow:plugin@1.0.0` with the contract printed above, the additive `openflow:plugin@1.1.0` media-only contract in [WIT 1.1.0 media packages](#wit-110-media-packages), or the `openflow:plugin@1.2.0` contract in [WIT 1.2.0 media packages](#wit-120-media-packages). A package whose `wit_version` does not match the world is rejected with `plugins.incompatible_version`.
+Interactive packages may target `openflow:plugin@1.0.0` with the contract printed above or the additive `openflow:plugin@1.3.0` contract in [WIT 1.3.0 interactive packages](#wit-130-interactive-packages). Media provider packages may target `openflow:plugin@1.0.0` with the contract printed above, the additive `openflow:plugin@1.1.0` media-only contract in [WIT 1.1.0 media packages](#wit-110-media-packages), or the `openflow:plugin@1.2.0` contract in [WIT 1.2.0 media packages](#wit-120-media-packages). `browser-plugin` accepts `1.0.0` only. A package whose `wit_version` does not match the world is rejected with `plugins.incompatible_version`.
 
 `browser-plugin` packages pass package and manifest validation, but Openflow does not load them in this release: loading returns `plugins.capability_unavailable`. Do not target that world.
 
@@ -350,7 +350,7 @@ The world passed to `wit_bindgen::generate!` must equal the `world` value in `pl
 
 ### WIT 1.1.0 media packages
 
-`openflow:plugin@1.1.0` is an additive, media-only package. Copy `crates/plugins/wit/v1_1/plugin.wit` verbatim, set `wit_version = "1.1.0"`, use `world = "media-provider-plugin"`, and keep the 1.0.0 contract above available for packages that stay on 1.0.0. The 1.1.0 package changes the shared interface identity, so a component built for 1.1.0 does not load under a 1.0.0 manifest, and the reverse is also rejected with `plugins.incompatible_version`. The interactive and browser worlds exist only in 1.0.0.
+`openflow:plugin@1.1.0` is an additive, media-only package. Copy `crates/plugins/wit/v1_1/plugin.wit` verbatim, set `wit_version = "1.1.0"`, use `world = "media-provider-plugin"`, and keep the 1.0.0 contract above available for packages that stay on 1.0.0. The 1.1.0 package changes the shared interface identity, so a component built for 1.1.0 does not load under a 1.0.0 manifest, and the reverse is also rejected with `plugins.incompatible_version`. The browser world exists only in 1.0.0; the interactive world adds 1.3.0 below.
 
 The 1.1.0 world is:
 
@@ -524,6 +524,72 @@ The catalog may add these fields in 1.2.0. A 1.1.0 or 1.0.0 catalog that contain
 
 The 1.2.0 media contract is additive. A component built for 1.2.0 loads only under a 1.2.0 manifest, and 1.0.0 and 1.1.0 packages keep their existing behavior.
 
+### WIT 1.3.0 interactive packages
+
+`openflow:plugin@1.3.0` is an additive, interactive-only package. Copy `crates/plugins/wit/v1_3/plugin.wit` verbatim, set `wit_version = "1.3.0"`, and use `world = "interactive-plugin"`. The world is:
+
+```wit
+world interactive-plugin {
+  import host-core;
+  import host-node;
+  import host-http;
+  import host-kv;
+  export guest-lifecycle;
+  export guest-ui;
+  export guest-node-actions;
+}
+```
+
+The exports and `host-core` and `host-http` stay unchanged. `types` adds `prompt-source { text: string, revision: string }`. `host-node` adds:
+
+```wit
+read-prompt-source: func(node: node-lease) -> result<prompt-source, failure>;
+write-prompt: func(node: node-lease, expected-revision: string, prompt: string)
+  -> result<string, failure>;
+```
+
+`host-kv` is new:
+
+```wit
+interface host-kv {
+  use types.{failure};
+  get: func(key: string) -> result<option<string>, failure>;
+  set: func(key: string, value: string) -> result<_, failure>;
+  delete: func(key: string) -> result<_, failure>;
+  list: func(prefix: string) -> result<list<string>, failure>;
+}
+```
+
+A component built for 1.3.0 loads only under a 1.3.0 manifest; 1.0.0, 1.1.0 and 1.2.0 packages keep their existing behavior. The `node_write` and `storage` permissions are accepted only on `interactive-plugin` 1.3.0 manifests; declaring either on another world or version is rejected with `plugins.incompatible_version`.
+
+#### Source prompts and write-back
+
+| Host call | Permission | Contract |
+| --- | --- | --- |
+| `read-input(node)` | `node_read` and `allows-node-read(media-type)` | Returns the compiled prompt and rendered references. It is a read-only view of what will be sent. If the node does not compile, the call fails; do not write this text back |
+| `read-prompt-source(node)` | `node_read` and `allows-node-read(media-type)` | Returns the logical source prompt text (without XML escaping; `@{...}` reference syntax is kept verbatim) and the opaque source file `revision`. It works even when the node has compilation errors, as long as the recipe source and `<prompt>` element can be found |
+| `write-prompt(node, expected-revision, prompt)` | `node_read` and `node_write` and `allows-node-write(media-type)` | Replaces only the `<prompt>` source text and returns the new source file revision. One successful write is one undoable project edit |
+
+`write-prompt` writes the source prompt, not the compiled prompt. Preserve reference syntax in `prompt`; a prompt that breaks references or introduces any new compilation diagnostic after the host recompiles is rejected with `plugins.invalid_input` and the file is left unchanged. Prompts longer than 100,000 characters are also rejected with `plugins.invalid_input` and are never truncated. If `expected-revision` or the source slice no longer matches the file, the host returns `plugins.node_conflict` and keeps the user's edit. A node that is generating, or that already runs another plugin action, returns `plugins.node_busy`. A node action can run for up to 120 seconds; use `set-status` with `cancellable = true` while waiting on a model. After cancellation, expiry or revocation, 1.3.0 node calls return `plugins.lease_expired` (1.0.0 keeps `plugins.stale_handle`). A valid lease whose node was deleted, renamed, retyped, changed media type, or whose project epoch changed returns `plugins.stale_handle`.
+
+`read-prompt-source` and `write-prompt` are valid only during a node action. `read-input` remains the compiled prompt for display and generation requests; `read-prompt-source` is the source text to edit.
+
+#### Plugin storage (`host-kv`)
+
+`host-kv` requires `permissions.storage = true`. Data is stored per plugin id in the Openflow data directory under `plugins/kv/<plugin-id>/`, not inside projects. Keys are 1 to 256 Unicode characters; each value is at most 256 KiB (262,144 UTF-8 bytes); and one plugin may store at most 16 MiB of values in total. A key or value over a limit, or an operation that would exceed the 16 MiB total, returns `plugins.kv_limit_exceeded`.
+
+Each key is written atomically by replacing a temporary file, so a crash never leaves a half-written value; there are no multi-key transactions. Keys are encoded to safe filenames, so arbitrary key strings cannot escape the plugin directory. `delete` on a missing key succeeds. `list(prefix)` returns matching keys in lexicographic order and at most 1,000 keys.
+
+Upgrading a plugin keeps its KV data. Uninstalling a plugin keeps its local data, including KV. The separate **Delete local data…** confirmation removes the package copy, configuration, credentials and plugin KV data; an uninstalled plugin cannot write KV data. Users can see and remove it only through that host action.
+
+#### Node action concurrency and instance lifetime
+
+A plugin runs at most one node action at a time, even on different nodes; a second action returns `plugins.plugin_busy`. A node accepts at most one plugin action at a time across all plugins; a second action on the same node returns `plugins.node_busy`, and a node that is currently generating returns `plugins.node_busy`. Node action admission, including the node and plugin checks and the running reservation, is atomic. Running an action on a node does not cancel an earlier action. The host greys out disabled node-action menu entries while a node is generating, the node has a running action, or the plugin already has a running action.
+
+Cancelling or timing out a node action discards the plugin instance and clears its pending call queue; the next call instantiates a fresh store and runs `activate` again, so all in-memory state is lost. Store state that must survive between actions in `host-kv`, never in a `static` or instance memory. A timeout or guest fault counts toward the fault limit: three faults or timeouts within ten minutes disable the plugin; cancellation does not count as a fault. Long actions must bound their own work and set a cancellable status so the user can stop them.
+
+While a plugin has a running node action, its settings page does not call `render-settings` or `on-settings-event`. Opening or refreshing settings shows the host's busy state instead, and the page reloads automatically when the action finishes; settings events sent while busy return `plugins.plugin_busy`.
+
 ### Lifecycle
 
 | Export | Contract |
@@ -541,23 +607,25 @@ Exports of one plugin run one at a time on the same store. State kept in a `stat
 | `render-settings() -> result<string, failure>` | Returns a complete declarative UI tree as JSON. The host assigns revision 1 to the first accepted tree and increments the revision for every accepted response. |
 | `on-settings-event(event-json) -> result<string, failure>` | Receives one host-validated event as JSON and returns a complete replacement tree. |
 
-`render-settings` and `on-settings-event` are only called when `contributions.settings_page = true`. Calling them on a plugin without that contribution returns `plugins.capability_unavailable`.
+`render-settings` and `on-settings-event` are only called when `contributions.settings_page = true`. Calling them on a plugin without that contribution returns `plugins.capability_unavailable`. While the plugin is executing a node action, neither export is called; `render-settings` returns a host busy view, `on-settings-event` returns `plugins.plugin_busy`, and the settings page shows the busy copy until the plugin's activity ends.
 
-The event JSON has the form `{"revision":1,"id":"settings.save","kind":"click","value":null}`. `kind` is `click` for buttons and `commit` for switches and text inputs. `value` is `null` for a click, a boolean for a switch commit, and a string of at most 4096 Unicode characters for a text input commit. Events whose revision does not match the latest accepted tree, whose node does not accept that event kind, or whose value has the wrong type are rejected before the guest is called, with `plugins.stale_handle` or `plugins.invalid_ui`.
+The event JSON has the form `{"revision":1,"id":"settings.save","kind":"click","value":null}`. `kind` is `click` for buttons and `commit` for switches, text inputs and selects. `value` is `null` for a click, a boolean for a switch commit, a string of at most 4096 Unicode characters for a text input commit, and a selected option value for a select commit. Multiline text inputs commit on blur or Cmd/Ctrl+Enter, not on every keystroke. Events whose revision does not match the latest accepted tree, whose node does not accept that event kind, or whose value has the wrong type are rejected before the guest is called, with `plugins.stale_handle` or `plugins.invalid_ui`. If the guest returns an unchanged tree for a committed value, the host resets that control to the value in the returned tree.
 
 ### Node Actions
 
-`invoke(action-id, input)` runs one declared node action. `input.node` is a lease for the selected node and `input.media-type` is its media type. The lease is only valid for this invocation. The host calls `invoke` only when the action id is declared in the manifest, the plugin has the approved `node_read` permission, and the action lists that node's media type; only a single selected node is supported.
+`invoke(action-id, input)` runs one declared node action. `input.node` is a lease for the selected node and `input.media-type` is its media type. The lease is only valid for this invocation. The host calls `invoke` only when the action id is declared in the manifest, the plugin has the approved `node_read` permission, and the action lists that node's media type; only a single selected node is supported. One plugin can run only one node action at a time and one node accepts only one plugin action at a time across plugins; a node that is generating rejects actions too.
 
 | Host call | Requirement |
 | --- | --- |
 | `read-input(node)` | `permissions.node_read = true`; only during a node action |
+| `read-prompt-source(node)` | `permissions.node_read = true`; only during a node action; 1.3.0 packages |
+| `write-prompt(node, expected-revision, prompt)` | `permissions.node_read = true` and `permissions.node_write = true`; only during a node action; 1.3.0 packages |
 | `set-status(node, label-key, cancellable)` | `permissions.node_status = true`; only during a node action; `label-key` must be an exact key in `i18n/en.json` |
 | `clear-status(node)` | `permissions.node_status = true`; only during a node action |
 
 `set-status` resolves `label-key` with an exact, case-sensitive lookup in `en.json`; it has no literal fallback. A value that is not a key in `en.json` returns `plugins.permission_denied` and no status is stored. Locale keys are limited to 128 Unicode characters, so a status key cannot exceed that; the runtime has no separate byte limit for this argument. The `label_key` field in `[[contributions.node_actions]]` is a different value and is limited to 1–128 ASCII bytes. Status text is localized at display time with the interface locale, then the base language, then `en`, so use fixed dictionary keys. A status label is always a fixed `i18n/en.json` key in this release; configuration values and other dynamic text can never appear in it.
 
-A status with `cancellable = true` shows a cancel button on the node card. Cancelling revokes the host-side lease and interrupts the running call; the host then attempts to deliver `node-cancelled` for the same lease. Cancelling destroys the store and the action is not replayed, but the generation stays enabled: the next call creates a fresh store and runs `activate` again. Because the cancellation event arrives under a different call purpose, clear or change status only inside `invoke`, never inside `on-host-event`. Host calls attempted after cancellation return `plugins.cancelled` or `plugins.stale_handle`; treat both from `clear-status`, `read-input`, and `set-status` as a normal cancellation, return `Ok(())`, and do not issue another status call.
+A status with `cancellable = true` shows a cancel button on the node card. Cancelling revokes the host-side lease and interrupts the running call; the host then attempts to deliver `node-cancelled` for the same lease. Cancelling or timing out destroys the store, clears the pending call queue, and the action is not replayed, but the generation stays enabled: the next call creates a fresh store and runs `activate` again. Because the cancellation event arrives under a different call purpose, clear or change status only inside `invoke`, never inside `on-host-event`. Host calls attempted after cancellation return `plugins.cancelled` or, in 1.3.0 node calls, `plugins.lease_expired` (1.0.0 returns `plugins.cancelled` or `plugins.stale_handle`); treat these from `clear-status`, `read-input`, and `set-status` as a normal cancellation, return `Ok(())`, and do not issue another status call. A node action has a separate 120-second timeout; timeouts and traps count as faults, while cancellation does not.
 
 ### Media Provider
 
@@ -626,7 +694,7 @@ A required field without a default has no value to build the initial configurati
 | `name` | string | yes | 1–128 Unicode characters, no control characters | `plugins.invalid_package` |
 | `version` | string | yes | SemVer 2.0.0. An upgrade requires strictly greater precedence | `plugins.invalid_package` or `plugins.not_newer` |
 | `world` | string | yes | Exactly `interactive-plugin`, `media-provider-plugin`, or `browser-plugin` | `plugins.invalid_package` |
-| `wit_version` | string | yes | SemVer `1.0.0` for every world, or `1.1.0` or `1.2.0` for `media-provider-plugin` only | `plugins.incompatible_version` |
+| `wit_version` | string | yes | SemVer `1.0.0` for every world, `1.3.0` for `interactive-plugin` only, or `1.1.0` or `1.2.0` for `media-provider-plugin` only | `plugins.incompatible_version` |
 | `permissions` | table | no | See below | `plugins.invalid_package` |
 | `contributions` | table | no | See below | `plugins.invalid_package` |
 | `config` | table | no | Only the `fields` key is accepted | `plugins.invalid_package` |
@@ -640,9 +708,11 @@ All permissions default to empty or `false`. A plugin runs with the intersection
 | Field | Type | Default | What it allows |
 | --- | --- | --- | --- |
 | `network_origins` | array of strings | empty | `host-http.send` to exactly these origins |
-| `node_read` | boolean | `false` | `read-input` for the node of the running action |
+| `node_read` | boolean | `false` | `read-input`, `read-prompt-source` (1.3.0) and `write-prompt` (1.3.0, together with `node_write`) for the node of the running action |
 | `node_status` | boolean | `false` | `set-status` and `clear-status` for the node of the running action |
 | `node_output` | boolean | `false` | Reserved. No host function writes node output in this release |
+| `node_write` | boolean | `false` | `write-prompt` for the node of the running action; `interactive-plugin` 1.3.0 only |
+| `storage` | boolean | `false` | `host-kv.get`, `set`, `delete` and `list`; `interactive-plugin` 1.3.0 only |
 | `browser_control_origins` | array of strings | empty | Browser tab control for `browser-plugin` only |
 | `browser_external_origins` | array of strings | empty | Opening pages for `browser-plugin` only |
 | `browser_signin_origins` | array of strings | empty | Signed-in sessions for `browser-plugin` only |
@@ -653,6 +723,8 @@ All permissions default to empty or `false`. A plugin runs with the intersection
 Each origin entry is a complete origin URL, not a pattern. It must use `https`, contain no user name or password, no path other than `/`, no query, no fragment, and no port other than the default. The host must be a DNS name containing a dot; `localhost`, names ending in `.local`, IP addresses, and names with a leading or trailing dot are rejected. Entries are canonicalized to `https://host`. Duplicate entries collapse. Wildcards and subdomain matching do not exist: `https://api.example.com` does not allow `https://cdn.example.com` or `https://api.example.com:8443`.
 
 `loopback` is a capability flag, not an origin list. It is accepted only for `media-provider-plugin` 1.2.0 packages. Approving it allows the provider to connect to one `http://127.0.0.1:<port>` origin that the user confirms per provider in its settings; the origin is never taken from the guest or from `network_origins`. A package that declares `loopback` with any other world or version is rejected with `plugins.incompatible_version`.
+
+`node_write` and `storage` are capability flags accepted only for `interactive-plugin` 1.3.0 packages. A package that declares either with any other world or version is rejected with `plugins.incompatible_version`. The install confirmation shows **Can modify node prompts (undoable)** for `node_write` and **Store plugin data on this computer (up to 16 MiB)** for `storage`. Host calls without the approved permission return `plugins.permission_denied`.
 
 The browser permissions are declared and displayed but cannot be exercised in this release because `browser-plugin` does not activate.
 
@@ -700,16 +772,18 @@ A settings page is a JSON tree returned by `render-settings` and `on-settings-ev
 
 | `type` | Required keys | Optional keys | Behavior |
 | --- | --- | --- | --- |
-| `column` | `id`, `type` | `children`, `spacing`, `alignment`, `labelKey`, `a11yKey` | Vertical container |
-| `row` | `id`, `type` | `children`, `spacing`, `alignment`, `labelKey`, `a11yKey` | Horizontal container |
-| `heading` | `id`, `type`, `labelKey` | `a11yKey` | Section heading |
-| `text` | `id`, `type`, `labelKey` | `a11yKey` | Body text |
+| `column` | `id`, `type` | `children`, `spacing`, `alignment` | Vertical container |
+| `row` | `id`, `type` | `children`, `spacing`, `alignment` | Horizontal container |
+| `heading` | `id`, `type`, one of `labelKey` / `text` | `a11yKey` | Section heading |
+| `text` | `id`, `type`, one of `labelKey` / `text` | `a11yKey` | Body text |
 | `divider` | `id`, `type` | `labelKey`, `a11yKey` | Horizontal rule |
-| `badge` | `id`, `type`, `labelKey` | `tone`, `a11yKey` | Small status label |
-| `callout` | `id`, `type`, `labelKey` | `tone`, `a11yKey` | Highlighted message |
+| `badge` | `id`, `type`, one of `labelKey` / `text` | `tone`, `a11yKey` | Small status label |
+| `callout` | `id`, `type`, one of `labelKey` / `text` | `tone`, `a11yKey` | Highlighted message |
 | `button` | `id`, `type`, `labelKey`, `a11yKey` | `variant`, `disabled` | Click event, value `null` |
 | `switch` | `id`, `type`, `labelKey`, `a11yKey` | `value`, `disabled` | Commit event, boolean value |
-| `textInput` | `id`, `type`, `labelKey`, `a11yKey` | `value`, `placeholderKey`, `disabled` | Commit event, string value |
+| `textInput` | `id`, `type`, `labelKey`, `a11yKey` | `value`, `placeholderKey`, `disabled`, `multiline`, `rows` | Commit event, string value; multiline commits on blur or Cmd/Ctrl+Enter |
+| `select` | `id`, `type`, `labelKey`, `a11yKey`, `value`, `options` | `disabled` | Commit event, selected option value |
+| `list` | `id`, `type`, `emptyKey` | `children` | Grouped rows; shows `emptyKey` when `children` is empty |
 | `progress` | `id`, `type` | `labelKey`, `a11yKey` | Read-only progress |
 
 Field names are camelCase. A field that is not listed for a component in this table is rejected even when it is valid for another component. Every unknown key, unknown component name, and unknown enumeration value fails with `plugins.invalid_ui`.
@@ -725,9 +799,13 @@ Field names are camelCase. A field that is not listed for a component in this ta
 | `disabled` | boolean | `false` |
 | `switch.value` | boolean | `false` |
 | `textInput.value` | string, at most 4096 characters (a stored configuration string is separately capped at 4096 bytes) | empty string |
+| `textInput.multiline` | boolean | `false` |
+| `textInput.rows` | integer `1..=20`; allowed only when `multiline = true` | `3` when multiline |
+| `select.value` | string matching one option value | required |
+| `select.options` | non-empty array of at most 100 objects; each has `value` (1–256 characters, unique) and exactly one of `labelKey` / `text` | required |
 | `progress.value` | `null` or a finite number in `0.0..=1.0` | `null` |
 
-`labelKey`, `a11yKey`, and `placeholderKey` are non-empty strings of at most 4096 characters. `placeholderKey` is accepted but not displayed. The host resolves each key against the package localization for the interface locale, then the base language, then `en`. An unresolved key is displayed as literal text only when it contains a space or starts with an uppercase letter; any other unresolved `labelKey` or `a11yKey` prevents the settings page from displaying, and the host accepts `placeholderKey` but does not display a placeholder in this release. A literal fallback is not localized, as described in [Localization](#localization). Add every label and accessibility key to `i18n/en.json`. All text-bearing components (`heading`, `text`, `badge`, `callout`, `button`, `switch`, `textInput`) require `labelKey`. All interactive components (`button`, `switch`, `textInput`) require `a11yKey`. `column`, `row`, `divider`, and `progress` do not require either key.
+`labelKey`, `a11yKey`, `placeholderKey`, and dynamic `text` are non-empty strings of at most 4096 characters. `labelKey` and `text` are mutually exclusive; text-bearing nodes (`heading`, `text`, `badge`, `callout`, and `select` options) require exactly one of them. Dynamic `text` renders as plain text only, without HTML or Markdown. `placeholderKey` is displayed as the multiline placeholder; single-line placeholders are not shown in this release. The host resolves each key against the package localization for the interface locale, then the base language, then `en`. An unresolved key is displayed as literal text only when it contains a space or starts with an uppercase letter; any other unresolved `labelKey` or `a11yKey` prevents the settings page from displaying. A literal fallback is not localized, as described in [Localization](#localization). Add every label and accessibility key to `i18n/en.json`. `button`, `switch` and `textInput` labels still accept only `labelKey`. All interactive components (`button`, `switch`, `textInput`, `select`) require `a11yKey`. `column`, `row`, `divider`, `list` and `progress` do not require either key.
 
 ### Tree Limits
 
@@ -742,7 +820,7 @@ Field names are camelCase. A field that is not listed for a component in this ta
 
 An empty container is valid. A tree may use any node as its root; a root `column` is the usual choice.
 
-The UI schema counts `labelKey`, `a11yKey`, `placeholderKey`, and `textInput.value` in Unicode characters, with a limit of 4096 characters. `placeholderKey` is not rendered in this release.
+The UI schema counts `labelKey`, `a11yKey`, `placeholderKey`, dynamic `text`, `textInput.value`, and select option labels and values in Unicode characters, with a limit of 4096 characters; select option values are limited to 256 characters. `placeholderKey` renders for multiline text inputs in this release.
 
 Configuration strings have a separate byte limit. Each string field is at most 4096 UTF-8 bytes and the whole configuration object is at most 64 KiB; `set-config` rejects either violation with `plugins.invalid_package`. A `textInput` therefore accepts up to 4096 Unicode characters in the tree, but a string stored in configuration must also fit in 4096 bytes, so a non-ASCII value can reach the configuration cap first. The settingsPage example enforces this with `value.len() > 4096` before it stores the input and reports a `settings.error` callout instead of sending an oversized configuration.
 
@@ -787,18 +865,24 @@ All stable plugin codes start with `plugins.`. They are the only plugin error co
 | Code | When it happens |
 | --- | --- |
 | `plugins.invalid_package` | The archive, manifest, configuration JSON, or localization file violates a structural rule. Also returned for a manifest field with the wrong type or an unknown key, and for a config write with an undeclared key or wrong value type |
-| `plugins.incompatible_version` | `wit_version` is not `1.0.0`, or not `1.1.0` or `1.2.0` for a media provider, or the component's imports and exports do not match the declared world or version. Unknown imports, missing exports, missing `host-media`, and mismatched signatures all fail ABI validation with this code |
+| `plugins.incompatible_version` | `wit_version` is not `1.0.0`, not `1.3.0` on `interactive-plugin`, or not `1.1.0`/`1.2.0` on a media provider, or the component's imports and exports do not match the declared world or version. Unknown imports, missing exports, missing `host-media`, and mismatched signatures all fail ABI validation with this code. Also returned when `node_write` or `storage` is declared on a world or version other than `interactive-plugin` 1.3.0 |
 | `plugins.not_newer` | An install would replace an existing plugin id with a version whose precedence is not strictly greater, or with the same version and different package bytes |
-| `plugins.permission_denied` | A host call is outside the manifest declaration, the approved grants, or the current call purpose. Also returned for an undeclared provider id, a node action without the approved `node_read` grant, and a status label that is not an exact key in `en.json` |
+| `plugins.permission_denied` | A host call is outside the manifest declaration, the approved grants, or the current call purpose. Also returned for an undeclared provider id, a node action without the approved `node_read` grant, a `write-prompt` without the approved `node_write` grant, a `host-kv` call without the approved `storage` grant, and a status label that is not an exact key in `en.json` |
 | `plugins.capability_unavailable` | The capability does not exist for this plugin: a settings page that was not declared, provider calls on a non-provider world, a browser world load, multipart HTTP, a bound-auth HTTP request, or an absent host facility |
 | `plugins.resource_limit` | The guest exceeded 10,000,000 fuel units in one call, grew total linear memory beyond 64 MiB, exceeded the 10,000-element table limit or the 32-call queue, sent an HTTP request body larger than 2 MiB, or supplied a package file larger than 20 MiB |
 | `plugins.trap` | The guest trapped: a panic, an `unreachable`, an out-of-bounds access, or an integer division by zero. The store is destroyed and the fault counts toward the generation latch; the call is not replayed |
-| `plugins.timeout` | A call exceeded 10 seconds or activation exceeded 5 seconds |
+| `plugins.timeout` | A call exceeded its deadline: 10 seconds for general calls, 120 seconds for a node action, or 5 seconds for activation. A timed-out node action discards the instance and counts as a fault |
 | `plugins.cancelled` | The host cancelled the call, for example because the plugin was disabled, uninstalled, replaced, or the node action was cancelled. A cancelled call does not count as a fault |
 | `plugins.legacy_unsupported` | Openflow reports it for legacy JavaScript plugin inventory entries, which are listed read-only; it never loads or runs them |
-| `plugins.invalid_ui` | A UI tree exceeds a limit, contains an unknown component, key, or enumeration value, has duplicate ids or two primary buttons, or an event value does not match the node |
-| `plugins.stale_handle` | A call targets a generation that is no longer active, a UI event uses an old revision, a node or media lease is no longer valid, or a node action id is no longer declared |
+| `plugins.invalid_ui` | A UI tree exceeds a limit, contains an unknown component, key, or enumeration value, has duplicate ids or two primary buttons, has `labelKey` and `text` together or neither on a text-bearing node, has invalid `select` options or `rows`, or an event value does not match the node |
+| `plugins.stale_handle` | A call targets a generation that is no longer active, a UI event uses an old revision, a node or media lease is no longer valid, or a node action id is no longer declared. In 1.3.0 a missing node lease returns `plugins.lease_expired` instead |
 | `plugins.config_conflict` | `set-config` used an `expected-revision` that is not the current configuration revision |
+| `plugins.node_conflict` | `write-prompt` used a stale `expected-revision` or the source prompt slice changed. The user's edit is kept |
+| `plugins.node_busy` | The node is generating, or another plugin action is already running on the node |
+| `plugins.plugin_busy` | The same plugin already runs another node action, or a settings event arrived while the plugin is busy |
+| `plugins.lease_expired` | A 1.3.0 node action lease was cancelled, expired or revoked before the call |
+| `plugins.invalid_input` | `write-prompt` text exceeds 100,000 characters, or writing it would introduce a new compilation diagnostic or break reference syntax. The file is left unchanged |
+| `plugins.kv_limit_exceeded` | A KV key or value exceeds its limit, or the plugin's total KV data would exceed 16 MiB |
 
 A guest returns a failure from any export as `failure { code, detail-key }`. `code` may be the full stable string (`plugins.permission_denied`) or only the suffix (`permission_denied`); an unrecognized value becomes `plugins.trap`. `detail-key` is forwarded to the host only when the key exists in `en.json`; otherwise it is dropped. Returning a failure does not fault the plugin, even when the code maps to `plugins.trap`; only an actual Wasm trap counts as a fault.
 
@@ -893,15 +977,15 @@ The Python archive contains only the listed entries, has no directory entries, a
 4. Review the permission dialog. It names the package, the plugin ID, the version, the first 16 characters of the SHA-256 digest with a **Copy SHA-256** action, and every requested permission with its exact origins, or states that the plugin requests no permissions.
 5. Choose **Install**. The plugin is copied into the Openflow data directory, its grants are stored, and it is activated.
 
-The plugin card shows the name, id, version, status badge, enable switch, and a **Configure…** action when the package contributes a settings page. Disabling stops the plugin but keeps its approved permissions and configuration; enabling it again does not ask for approval. **Uninstall…** in the card menu stops the plugin and revokes its permissions while keeping configuration; a separate **Delete local data…** confirmation removes the package copy, configuration, and credentials.
+The plugin card shows the name, id, version, status badge, enable switch, and a **Configure…** action when the package contributes a settings page. Disabling stops the plugin but keeps its approved permissions and configuration; enabling it again does not ask for approval. **Uninstall…** in the card menu stops the plugin and revokes its permissions while keeping configuration, credentials and plugin KV data; a separate **Delete local data…** confirmation removes the package copy, configuration, credentials and plugin KV data.
 
 Packages are local files and are not signed in this release. The SHA-256 digest in the dialog identifies the exact bytes that were verified and installed.
 
 ### Where the Contributions Appear
 
-Settings pages open from **Configure…** on the plugin card, under **Settings > Plugins**. The page is rendered entirely from the plugin's declarative tree; it contains host-rendered headings, text, callouts, badges, buttons, switches, text inputs, and progress bars.
+Settings pages open from **Configure…** on the plugin card, under **Settings > Plugins**. The page is rendered entirely from the plugin's declarative tree; it contains host-rendered headings, text, callouts, badges, buttons, switches, text inputs (including multiline), selects, lists, and progress bars. While the plugin runs a node action, its page shows the busy copy and reloads when the action finishes.
 
-Node actions appear in the semantic node context menu under **Plugin actions** when exactly one node is selected, the plugin has the approved `node_read` permission, and the action lists that node's media type. If the action can contact network origins, Openflow first shows a confirmation that names the destinations; an action without destinations runs directly. While the action runs, the node card shows a read-only status row with the plugin label and, when the status is cancellable, a cancel button.
+Node actions appear in the semantic node context menu under **Plugin actions** when exactly one node is selected, the plugin has the approved `node_read` permission, and the action lists that node's media type. Entries are greyed out while the node is generating, the node already runs a plugin action, or that plugin already runs an action on another node. If the action can contact network origins, Openflow first shows a confirmation that names the destinations; an action without destinations runs directly. While the action runs, the node card shows a read-only status row with the plugin label and, when the status is cancellable, a cancel button.
 
 Media provider packages appear in the installed list and pass the same verification, but they contribute no settings page and no node actions. Their provider functions are reached through the host provider API; product screens do not call them in this release.
 
@@ -927,7 +1011,12 @@ During development, either bump the patch version for each package or uninstall 
 | `plugins.invalid_package` | A node action `label_key` is missing from `en.json` | Add the exact key to `i18n/en.json` |
 | `plugins.invalid_package` | A manifest key is misspelled or unknown, for example `wit-version` or `nodeActions` | Use the exact snake_case keys in this guide |
 | `plugins.invalid_package` | `world` is `interactive` instead of `interactive-plugin` | Use one of the three exact world names |
-| `plugins.incompatible_version` | `wit_version` is not `1.0.0`, or `1.1.0` or `1.2.0` on a media provider | Set `wit_version` to the contract the component was built against |
+| `plugins.incompatible_version` | `wit_version` is not `1.0.0`, not `1.3.0` on an interactive plugin, or not `1.1.0`/`1.2.0` on a media provider | Set `wit_version` to the contract the component was built against |
+| `plugins.incompatible_version` | `node_write` or `storage` is declared on a non-1.3.0 or non-interactive manifest | Use `interactive-plugin` 1.3.0 or remove the permission |
+| `plugins.node_busy` / `plugins.plugin_busy` | A second node action runs on the same node or the same plugin already runs an action | Wait for the running action to finish; the menu greys out busy entries |
+| `plugins.lease_expired` | A 1.3.0 node action kept using its lease after cancellation, expiry or revocation | Stop calling node host functions after cancellation and return promptly |
+| `plugins.node_conflict` / `plugins.invalid_input` | `write-prompt` used a stale revision or wrote text that is too long, breaks references or introduces a compile error | Re-read `read-prompt-source`, preserve `@{...}` references, and retry with the new revision |
+| `plugins.kv_limit_exceeded` | A KV key/value exceeds its limit or the plugin's total exceeds 16 MiB | Delete unused keys or keep values smaller |
 | `plugins.invalid_package` | A `media-provider-plugin` declares a settings page, node actions, or no media providers | Remove settings and actions; declare at least one `[[contributions.media_providers]]` |
 | `plugins.invalid_package` | An `interactive-plugin` or `browser-plugin` declares media providers | Move the provider to a `media-provider-plugin` package |
 | `plugins.invalid_package` | The plugin id has one segment, uppercase letters, or a trailing hyphen | Use at least two lowercase dotted segments such as `com.example.my-plugin` |
@@ -960,6 +1049,7 @@ During development, either bump the patch version for each package or uninstall 
 | Budget | Value |
 | --- | --- |
 | General call timeout | 10 seconds |
+| Node action timeout | 120 seconds |
 | Provider `bind` / `generate` / `resume` / `cancel` / `price` / `balance` | 15 / 60 / 60 / 30 / 8 / 20 seconds; a 1.2.0 catalog may raise `generate` to 20 minutes, the task budget to 2 hours, and a `resume` call that stages a download to its `downloadMs` (at most 5 minutes) |
 | Activation timeout | 5 seconds |
 | Deactivation timeout | 500 milliseconds |
@@ -976,8 +1066,10 @@ During development, either bump the patch version for each package or uninstall 
 | Reference lease | 100 MiB per lease, 512 MiB per plugin generation, 30 minute lifetime |
 | Host media read | 4 MiB per call |
 | Staged file | 100 MiB per file, 8 files and 256 MiB per call |
-| UI JSON, nodes, depth | 256 KiB, 512 nodes, 16 levels |
+| UI JSON, nodes, depth | 256 KiB, 512 nodes, 16 levels; `select` options up to 100; multiline `rows` 1–20 |
 | Configuration object and each string field | 64 KiB and 4096 UTF-8 bytes; a `textInput` may hold up to 4096 characters before the stricter configuration cap applies |
+| Plugin KV | Key 1–256 characters, value 256 KiB, total 16 MiB per plugin, `list` returns at most 1,000 keys |
+| Node actions | One running action per node across plugins and one per plugin; 120 seconds timeout; cancellation within 1 second |
 
 Any call that traps, times out, or is cancelled destroys the store. While the generation remains usable, the next call creates a fresh store and runs `activate` again. Cancellation does not count as a fault. A generation faults permanently after three counted faults within ten minutes; until then it remains usable. Disabling and enabling the plugin, or upgrading it, starts a new generation with a fresh fault count. Calls are never replayed automatically.
 

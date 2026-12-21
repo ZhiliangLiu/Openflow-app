@@ -95,6 +95,7 @@ impl PluginsView {
                         cx.notify();
                     }
                     AppStateEvent::PluginSettingsChanged { .. }
+                    | AppStateEvent::PluginActivityChanged { .. }
                     | AppStateEvent::PluginNodeStatusChanged { .. }
                     | AppStateEvent::ProjectChanged
                     | AppStateEvent::ProjectsListChanged

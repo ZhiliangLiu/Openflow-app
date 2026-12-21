@@ -640,6 +640,72 @@ fn cancelling_the_delete_data_dialog_keeps_the_local_data(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn plugin_settings_page_shows_busy_copy_and_reloads_when_action_ends(cx: &mut TestAppContext) {
+    install_theme(cx);
+    let (runtime, harness) = start_app();
+    let installed = install_fixture(&runtime, &harness, "example.preferences");
+    let handle = harness.handle();
+    let settings = runtime.block_on(handle.settings()).expect("settings");
+    let (shell, _state, mut window) = open_settings_with_state(cx, handle.clone(), settings);
+    window.update(|window, cx| {
+        shell
+            .update(cx, |shell, cx| {
+                shell.snapshot_open_plugin_settings("example.preferences", window, cx)
+            })
+            .expect("open plugin settings");
+    });
+    assert!(settings_ready(&runtime, &mut window, &shell));
+    let plugin = installed.plugin().clone();
+    let tree_id = ui::plugin_ui::node_element_id(
+        &plugin,
+        &app::UiId::parse("preferences.templates.list").expect("list id"),
+    );
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(tree_id.clone()).is_some());
+    });
+    let canvas = app::WorkspacePath::parse("canvases/main/canvas.json").expect("canvas");
+    let node = app::SymbolId::parse("plugin_action").expect("node");
+    handle
+        .test_reserve_running_action(installed.plugin(), installed.generation(), &canvas, &node)
+        .expect("reserve running action");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let busy = window.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find("settings-plugin-busy").is_some()
+        });
+        if busy {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "busy copy never appeared");
+        pump(&runtime, &mut window, 1);
+    }
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("settings-plugin-busy").is_some());
+        assert!(window.try_find(tree_id.clone()).is_none());
+    });
+    handle
+        .test_release_running_action(installed.plugin(), &canvas, &node)
+        .expect("release running action");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let reloaded = window.update(|window, cx| {
+            window.render_frame(cx);
+            window.try_find("settings-plugin-busy").is_none()
+                && window.try_find(tree_id.clone()).is_some()
+        });
+        if reloaded {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "settings page never reloaded");
+        pump(&runtime, &mut window, 1);
+    }
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
 fn locale_change_reloads_resolved_plugin_labels(cx: &mut TestAppContext) {
     install_theme(cx);
     let _locale = scope_locale(LocalePreference::En, None);

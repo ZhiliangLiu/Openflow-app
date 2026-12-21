@@ -7,8 +7,9 @@ use std::path::Path;
 
 use app::{
     AppHandle, CancellationToken, CredentialKey, InstalledPlugin, PluginEnableRequest,
-    PluginGeneration, PluginId, PluginInstallRequest, PluginInventory, PluginRevokeRequest,
-    PluginSettingsEvent, PluginSettingsQuery, PluginUninstallRequest, SymbolCategory, SymbolId,
+    PluginGeneration, PluginId, PluginInstallRequest, PluginInventory, PluginNodeActionRequest,
+    PluginRevokeRequest, PluginSettingsEvent, PluginSettingsQuery, PluginUninstallRequest,
+    SymbolCategory, SymbolId, WorkspacePath,
 };
 use plugins::test_support;
 
@@ -200,6 +201,61 @@ async fn write_generation_node(handle: &AppHandle) {
         .refresh_semantic_snapshot()
         .await
         .expect("refresh snapshot");
+}
+
+async fn write_second_generation_node(handle: &AppHandle) {
+    let path = WorkspacePath::parse("canvases/main/nodes/plugin_action_two.xml").expect("node path");
+    let epoch = handle.project_epoch().expect("epoch");
+    let body = r#"<image-gen id="plugin_action_two" name="Plugin Action Two">
+  <params provider="studio" model="image-preview" />
+  <prompt>paint a second plugin action node</prompt>
+</image-gen>
+"#;
+    handle
+        .commit_project_edit(
+            app::ProjectTransaction::new(epoch).with_patch(app::ProjectPatch::write(
+                path,
+                body.as_bytes().to_vec(),
+                None,
+            )),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("write second generation node");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+}
+
+async fn open_canvas(handle: &AppHandle, canvas: &WorkspacePath) -> app::FileRevision {
+    handle
+        .open_semantic_canvas(canvas)
+        .await
+        .expect("canvas")
+        .revision()
+        .clone()
+}
+
+async fn wait_for_plugin_activity(
+    events: &mut app::AppEvents,
+    plugin: &PluginId,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        match tokio::time::timeout(remaining, events.next()).await {
+            Ok(Some(app::AppEventDelivery::Event {
+                event: app::AppEvent::PluginActivityChanged { plugin: changed },
+                ..
+            })) if &changed == plugin => return true,
+            Ok(Some(_)) => continue,
+            _ => return false,
+        }
+    }
 }
 
 fn inventory(handle: &AppHandle) -> PluginInventory {
@@ -614,6 +670,10 @@ async fn uninstall_retains_data_and_permanent_delete_requires_stale_checked_appr
     std::fs::create_dir_all(&config_directory).expect("config directory");
     let config_path = config_directory.join(format!("{}.json", installed.digest().to_hex()));
     std::fs::write(&config_path, "{\"compact\":true}").expect("config");
+    let kv_directory = data.join("plugins/kv/example.preferences");
+    std::fs::create_dir_all(&kv_directory).expect("kv directory");
+    let kv_path = kv_directory.join(format!("{}.kv", "0".repeat(64)));
+    std::fs::write(&kv_path, b"plugin data").expect("kv data");
     handle
         .uninstall_plugin(PluginUninstallRequest::new(
             id.clone(),
@@ -623,10 +683,12 @@ async fn uninstall_retains_data_and_permanent_delete_requires_stale_checked_appr
         .expect("uninstall");
     assert!(config_path.exists());
     assert!(package_path.exists());
+    assert!(kv_path.exists());
     app.shutdown().await.expect("shutdown after uninstall");
     let (mut app, handle) = common::start_app_at_data_directory(&temp, data.clone()).await;
     assert!(config_path.exists());
     assert!(package_path.exists());
+    assert!(kv_path.exists());
     assert!(inventory(&handle).plugins().is_empty());
     let reinstall_source = temp.path().join("retain-again.ofplugin");
     std::fs::write(&reinstall_source, &bytes).expect("source");
@@ -673,6 +735,7 @@ async fn uninstall_retains_data_and_permanent_delete_requires_stale_checked_appr
     assert!(!config_path.exists());
     assert!(!package_path.exists());
     assert!(!extra_package.exists());
+    assert!(!kv_directory.exists());
     app.shutdown().await.expect("shutdown");
     let (mut restarted, restarted_handle) =
         common::start_app_at_data_directory(&temp, data.clone()).await;
@@ -711,7 +774,7 @@ async fn settings_page_rejects_stale_revisions_and_keeps_last_tree() {
     assert_eq!(view.revision(), 1);
     assert_eq!(view.locale(), "en");
     assert_eq!(view.text("title"), Some("Example"));
-    let (id, kind, value) = first_settings_event(view.tree());
+    let (id, kind, value) = first_settings_event(view.tree().expect("settings tree").as_ref());
     let stale = handle
         .plugin_settings_event(
             PluginSettingsEvent::new(
@@ -786,6 +849,274 @@ async fn latched_fault_is_surfaced_and_hides_node_actions() {
             .expect("node actions")
             .is_empty()
     );
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn node_action_admission_rejects_busy_node_and_plugin_and_releases_entries() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let _ = common::create_semantic_project(&handle, &temp, "admission").await;
+    write_generation_node(&handle).await;
+    write_second_generation_node(&handle).await;
+    let (_, media) = generation_node(&handle);
+    let node_one = SymbolId::parse("plugin_action").expect("first node");
+    let node_two = SymbolId::parse("plugin_action_two").expect("second node");
+    let canvas = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas");
+    let revision = open_canvas(&handle, &canvas).await;
+    let installed_a = install_bytes(
+        &handle,
+        &temp,
+        "actions-a.ofplugin",
+        &action_package("example.actions-a", "1.0.0", &[media_name(media)], true),
+    )
+    .await;
+    let installed_b = install_bytes(
+        &handle,
+        &temp,
+        "actions-b.ofplugin",
+        &action_package("example.actions-b", "1.0.0", &[media_name(media)], true),
+    )
+    .await;
+    let request = |installed: &InstalledPlugin, node: &SymbolId| {
+        PluginNodeActionRequest::new(
+            installed.plugin().clone(),
+            installed.generation(),
+            "run".to_owned(),
+            canvas.clone(),
+            revision.clone(),
+            node.clone(),
+        )
+    };
+    handle
+        .test_reserve_running_action(
+            installed_a.plugin(),
+            installed_a.generation(),
+            &canvas,
+            &node_one,
+        )
+        .expect("reserve running action");
+    let actions = handle.plugin_node_actions(&node_one, "en").expect("menu");
+    assert_eq!(actions.len(), 2);
+    assert!(actions.iter().all(app::PluginNodeAction::disabled));
+    let node_two_actions = handle.plugin_node_actions(&node_two, "en").expect("menu");
+    assert!(
+        node_two_actions
+            .iter()
+            .find(|action| action.plugin() == installed_a.plugin())
+            .is_some_and(app::PluginNodeAction::disabled)
+    );
+    assert!(
+        node_two_actions
+            .iter()
+            .find(|action| action.plugin() == installed_b.plugin())
+            .is_some_and(|action| !action.disabled())
+    );
+    let same_node = handle
+        .invoke_plugin_node_action(request(&installed_b, &node_one), CancellationToken::new())
+        .expect("invoke")
+        .result()
+        .await
+        .expect_err("another plugin cannot run on the same node");
+    assert_eq!(same_node.code().as_str(), "plugins.node_busy");
+    let same_plugin = handle
+        .invoke_plugin_node_action(request(&installed_a, &node_two), CancellationToken::new())
+        .expect("invoke")
+        .result()
+        .await
+        .expect_err("the same plugin cannot run a second action");
+    assert_eq!(same_plugin.code().as_str(), "plugins.plugin_busy");
+    handle
+        .test_release_running_action(installed_a.plugin(), &canvas, &node_one)
+        .expect("release running action");
+    let actions = handle.plugin_node_actions(&node_one, "en").expect("menu");
+    assert!(actions.iter().all(|action| !action.disabled()));
+    handle
+        .invoke_plugin_node_action(request(&installed_b, &node_one), CancellationToken::new())
+        .expect("invoke")
+        .result()
+        .await
+        .expect("released node accepts another plugin");
+    handle
+        .invoke_plugin_node_action(request(&installed_a, &node_two), CancellationToken::new())
+        .expect("invoke")
+        .result()
+        .await
+        .expect("released plugin accepts another action");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn failed_node_action_releases_running_reservation() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let _ = common::create_semantic_project(&handle, &temp, "failure-release").await;
+    write_generation_node(&handle).await;
+    let (node, media) = generation_node(&handle);
+    let canvas = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas");
+    let revision = open_canvas(&handle, &canvas).await;
+    let package = test_support::package(
+        test_support::INTERACTIVE_V1_3_MANIFEST,
+        &test_support::interactive_v1_3_missing_lease(),
+        &[("en", test_support::INTERACTIVE_V1_3_LOCALE_EN)],
+    );
+    let failing = install_bytes(&handle, &temp, "enhance.ofplugin", &package).await;
+    let task = handle
+        .invoke_plugin_node_action(
+            PluginNodeActionRequest::new(
+                failing.plugin().clone(),
+                failing.generation(),
+                "enhance-image".to_owned(),
+                canvas.clone(),
+                revision.clone(),
+                node.clone(),
+            ),
+            CancellationToken::new(),
+        )
+        .expect("invoke");
+    let error = task.result().await.expect_err("missing lease fails");
+    assert_eq!(error.code().as_str(), "plugins.lease_expired");
+    let installed = install_bytes(
+        &handle,
+        &temp,
+        "after-failure.ofplugin",
+        &action_package("example.actions", "1.0.0", &[media_name(media)], true),
+    )
+    .await;
+    handle
+        .invoke_plugin_node_action(
+            PluginNodeActionRequest::new(
+                installed.plugin().clone(),
+                installed.generation(),
+                "run".to_owned(),
+                canvas,
+                revision,
+                node,
+            ),
+            CancellationToken::new(),
+        )
+        .expect("invoke")
+        .result()
+        .await
+        .expect("failed action released its reservation");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn plugin_busy_settings_view_skips_guest_render_and_tracks_activity_events() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let _ = common::create_semantic_project(&handle, &temp, "busy-settings").await;
+    write_generation_node(&handle).await;
+    let (node, media) = generation_node(&handle);
+    let canvas = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas");
+    let _ = open_canvas(&handle, &canvas).await;
+    let installed = install_bytes(
+        &handle,
+        &temp,
+        "busy-settings.ofplugin",
+        &trapping_settings_action_package("example.faults", "1.0.0", &[media_name(media)]),
+    )
+    .await;
+    let query = PluginSettingsQuery::new(
+        installed.plugin().clone(),
+        installed.generation(),
+        "en".to_owned(),
+    );
+    let (_, mut events) = handle.subscribe();
+    handle
+        .test_reserve_running_action(
+            installed.plugin(),
+            installed.generation(),
+            &canvas,
+            &node,
+        )
+        .expect("reserve running action");
+    assert!(wait_for_plugin_activity(&mut events, installed.plugin()).await);
+    for _ in 0..3 {
+        let view = handle
+            .plugin_settings_view(query.clone(), CancellationToken::new())
+            .await
+            .expect("busy view");
+        assert!(view.busy());
+        assert!(view.tree().is_none());
+    }
+    assert!(matches!(
+        installed(&inventory(&handle), "example.faults").status(),
+        app::PluginRuntimeStatus::Active
+    ));
+    let event = plugins::UiEvent::new(
+        0,
+        plugins::UiId::parse("settings.button").expect("id"),
+        plugins::UiEventKind::Click,
+        plugins::UiEventValue::Null,
+    );
+    let rejected = handle
+        .plugin_settings_event(
+            PluginSettingsEvent::new(
+                installed.plugin().clone(),
+                installed.generation(),
+                0,
+                event,
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("busy settings event is rejected");
+    assert_eq!(rejected.code().as_str(), "plugins.plugin_busy");
+    handle
+        .test_release_running_action(installed.plugin(), &canvas, &node)
+        .expect("release running action");
+    assert!(wait_for_plugin_activity(&mut events, installed.plugin()).await);
+    let error = handle
+        .plugin_settings_view(query, CancellationToken::new())
+        .await
+        .expect_err("guest render traps once the plugin is idle");
+    assert_eq!(error.code().as_str(), "plugins.trap");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn plugin_settings_view_returns_tree_after_busy_ends() {
+    let temp = tempfile::tempdir().expect("temp");
+    let (mut app, handle) = common::start_app(&temp).await;
+    let installed = install_bytes(
+        &handle,
+        &temp,
+        "busy-settings-tree.ofplugin",
+        &settings_package("1.0.0"),
+    )
+    .await;
+    let query = PluginSettingsQuery::new(
+        installed.plugin().clone(),
+        installed.generation(),
+        "en".to_owned(),
+    );
+    let canvas = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas");
+    let node = SymbolId::parse("plugin_action").expect("node");
+    handle
+        .test_reserve_running_action(
+            installed.plugin(),
+            installed.generation(),
+            &canvas,
+            &node,
+        )
+        .expect("reserve running action");
+    let busy = handle
+        .plugin_settings_view(query.clone(), CancellationToken::new())
+        .await
+        .expect("busy view");
+    assert!(busy.busy());
+    assert!(busy.tree().is_none());
+    handle
+        .test_release_running_action(installed.plugin(), &canvas, &node)
+        .expect("release running action");
+    let view = handle
+        .plugin_settings_view(query, CancellationToken::new())
+        .await
+        .expect("idle view");
+    assert!(!view.busy());
+    assert!(view.tree().is_some());
     app.shutdown().await.expect("shutdown");
 }
 
