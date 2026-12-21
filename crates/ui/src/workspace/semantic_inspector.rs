@@ -756,6 +756,7 @@ pub struct SemanticInspector {
     generation_choices_loading: bool,
     generation_choices_pending: bool,
     media_generation_choices_loaded: bool,
+    text_generation_choices_loaded: bool,
     generation_kind: Option<GenerationKind>,
     generation_params_expanded: bool,
     generation_advanced_params_expanded: bool,
@@ -1164,6 +1165,7 @@ impl SemanticInspector {
             generation_choices_loading: false,
             generation_choices_pending: false,
             media_generation_choices_loaded: false,
+            text_generation_choices_loaded: false,
             generation_kind: None,
             generation_params_expanded: true,
             generation_advanced_params_expanded: false,
@@ -10580,18 +10582,24 @@ impl SemanticInspector {
             .as_ref()
             .is_some_and(|status| status.cancelling);
         let configured = self.generation_recipe_configured();
+        let selection_unavailable = self.saved_generation_selection_unavailable();
         let queued_count = self
             .generation_node_id()
             .map_or(0, |node| self.app_state.read(cx).queued_generation_count(&node));
         let direct_generation = active_generation.is_some()
             && self.generation_task_active(cx)
             && !self.run_bar_active(cx);
-        let can_generate = !self.saving && !self.generation_busy && !running && configured;
+        let can_generate = !self.saving
+            && !self.generation_busy
+            && !running
+            && configured
+            && !selection_unavailable;
         let can_queue_again = direct_generation
             && !self.saving
             && !self.generation_busy
             && !cancelling
             && configured
+            && !selection_unavailable
             && queued_count < MAX_QUEUED_GENERATIONS;
         let has_image_output = has_output && row.generation_kind() == Some(GenerationKind::Image);
         let preview = action_button(
@@ -10650,11 +10658,20 @@ impl SemanticInspector {
                 generate.tooltip(t!("workspace.inspector.missing_default_model_body").into_owned());
         } else if self.saving || self.generation_busy {
             generate = generate.tooltip(t!("workspace.inspector.generation.saving").into_owned());
+        } else if selection_unavailable {
+            generate = generate.tooltip(
+                t!("semantic_diagnostics.project_model.model_unavailable").into_owned(),
+            );
         }
+        let queue_again_tooltip = if selection_unavailable {
+            t!("semantic_diagnostics.project_model.model_unavailable").into_owned()
+        } else {
+            t!("workspace.inspector.generation.queue_again_tooltip").into_owned()
+        };
         let queue_again = action_button("generation-queue-again", can_queue_again, cx)
             .outline()
             .label(t!("workspace.inspector.generation.queue_again"))
-            .tooltip(t!("workspace.inspector.generation.queue_again_tooltip").into_owned())
+            .tooltip(queue_again_tooltip)
             .on_click(cx.listener(|inspector, _, window, cx| {
                 inspector.queue_again_selected(window, cx);
             }));
@@ -11680,7 +11697,7 @@ impl SemanticInspector {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let kind = self.generation_kind.unwrap_or(GenerationKind::Image);
+        let kind = self.generation_kind.unwrap_or(GenerationKind::Text);
         let provider_options =
             generation_provider_options(&self.generation_choices, kind, provider);
         let provider_index = provider_options
@@ -11766,6 +11783,7 @@ impl SemanticInspector {
             return;
         }
         let media_loaded = media.is_ok();
+        let text_loaded = text.is_ok();
         let mut choices = Vec::new();
         match media {
             Ok(media) => {
@@ -11857,6 +11875,7 @@ impl SemanticInspector {
         }
         self.generation_choices = choices;
         self.media_generation_choices_loaded = media_loaded;
+        self.text_generation_choices_loaded = text_loaded;
         if let Some(recipe) = self.generation_recipe.clone() {
             self.sync_generation_selects(&recipe.provider, &recipe.model, window, cx);
         }
@@ -11878,7 +11897,7 @@ impl SemanticInspector {
         if provider == recipe.provider {
             return;
         }
-        let kind = self.generation_kind.unwrap_or(GenerationKind::Image);
+        let kind = self.generation_kind.unwrap_or(GenerationKind::Text);
         let model = generation_model_options(&self.generation_choices, kind, &provider, "")
             .into_iter()
             .next()
@@ -12153,6 +12172,36 @@ impl SemanticInspector {
         })
     }
 
+    fn generation_choices_loaded_for(&self, kind: GenerationKind) -> bool {
+        match kind {
+            GenerationKind::Text => self.text_generation_choices_loaded,
+            GenerationKind::Image | GenerationKind::Video | GenerationKind::Audio => {
+                self.media_generation_choices_loaded
+            }
+            _ => false,
+        }
+    }
+
+    fn saved_generation_selection_unavailable(&self) -> bool {
+        let Some(recipe) = self.generation_recipe.as_ref() else {
+            return false;
+        };
+        let provider = recipe.provider();
+        let model = recipe.model();
+        if provider.trim().is_empty() || model.trim().is_empty() {
+            return false;
+        }
+        let kind = self.generation_kind.unwrap_or(GenerationKind::Text);
+        self.generation_choices_loaded_for(kind)
+            && !self.generation_choices_loading
+            && !self.generation_choices_pending
+            && !self.generation_choices.iter().any(|choice| {
+                choice.kind == kind
+                    && choice.provider.as_str() == provider
+                    && choice.model.as_str() == model
+            })
+    }
+
     fn begin_generation_token(&mut self, node: &app::SymbolId) -> u64 {
         self.next_generation_token = self.next_generation_token.wrapping_add(1);
         let token = self.next_generation_token;
@@ -12229,6 +12278,15 @@ impl SemanticInspector {
             cx.notify();
             return;
         }
+        if self.saved_generation_selection_unavailable() {
+            self.generation_error = Some(
+                t!("semantic_diagnostics.project_model.model_unavailable")
+                    .into_owned()
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
         let Some(save) = self.pending_generation_recipe_save(&node, cx) else {
             return;
         };
@@ -12284,6 +12342,15 @@ impl SemanticInspector {
         if !self.generation_recipe_configured() {
             self.generation_error = Some(
                 t!("workspace.inspector.missing_default_model_title")
+                    .into_owned()
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        if self.saved_generation_selection_unavailable() {
+            self.generation_error = Some(
+                t!("semantic_diagnostics.project_model.model_unavailable")
                     .into_owned()
                     .into(),
             );
@@ -25218,6 +25285,206 @@ summary: First episode
                 assert!(text.contains("resolution=1080p"), "{text}");
                 assert!(text.contains("custom-flag=keep"), "{text}");
             });
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn saved_generation_disables_generate_when_selection_is_unavailable(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let _locale_guard =
+            crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let project = start_inspector_project(cx);
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.simulate_resize(size(px(960.), px(1600.)));
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            !inspector.generation_choices_loading
+                && !inspector.generation_choices_pending
+                && inspector.media_generation_choices_loaded
+                && inspector.text_generation_choices_loaded
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("shot", window, cx));
+            window.draw(cx).clear(cx);
+            assert_eq!(window.find("generation-generate").disabled(), Some(true));
+            assert_eq!(
+                window.find("generation-apply-recipe").disabled(),
+                None
+            );
+            assert_eq!(window.find("generation-preview").disabled(), None);
+            let inspector = inspector.read(cx);
+            let recipe = inspector.generation_recipe().expect("saved recipe");
+            assert_eq!(recipe.provider(), "studio");
+            assert_eq!(recipe.model(), "image-preview");
+            assert_eq!(
+                inspector
+                    .provider_select
+                    .read(cx)
+                    .selected_value()
+                    .map(|value| value.as_str()),
+                Some("studio")
+            );
+            assert_eq!(
+                inspector
+                    .model_select
+                    .read(cx)
+                    .selected_value()
+                    .map(|value| value.as_str()),
+                Some("image-preview")
+            );
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.render_selected_generation(window, cx);
+            });
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(window.find("generation-generate").disabled(), Some(true));
+            let inspector = inspector.read(cx);
+            assert!(!inspector.is_saving());
+            assert!(!inspector.generation_busy);
+            assert_eq!(
+                inspector.generation_error.as_deref(),
+                Some("The selected model is unavailable")
+            );
+            assert_eq!(
+                inspector.generation_recipe().map(|recipe| recipe.model()),
+                Some("image-preview")
+            );
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.media_generation_choices_loaded = false;
+                inspector.generation_choices_loading = false;
+                inspector.generation_choices_pending = false;
+                inspector.generation_choices.clear();
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(window.find("generation-generate").disabled(), None);
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.media_generation_choices_loaded = true;
+                inspector.generation_choices_loading = true;
+                inspector.generation_choices.clear();
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(window.find("generation-generate").disabled(), None);
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.generation_choices_loading = false;
+                inspector.generation_choices_pending = true;
+                inspector.generation_choices.clear();
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(window.find("generation-generate").disabled(), None);
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.generation_choices_pending = false;
+                inspector.generation_choices = vec![
+                    model_choice(
+                        "other-media",
+                        "image-preview",
+                        project_model::GenerationKind::Image,
+                    ),
+                    model_choice(
+                        "studio",
+                        "other-image",
+                        project_model::GenerationKind::Image,
+                    ),
+                    model_choice(
+                        "studio",
+                        "image-preview",
+                        project_model::GenerationKind::Video,
+                    ),
+                ];
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(window.find("generation-generate").disabled(), Some(true));
+            inspector.update(cx, |inspector, cx| {
+                inspector.generation_choices.push(model_choice(
+                    "studio",
+                    "image-preview",
+                    project_model::GenerationKind::Image,
+                ));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(window.find("generation-generate").disabled(), None);
+            inspector.update(cx, |inspector, cx| {
+                inspector.generation_choices.clear();
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(window.find("generation-generate").disabled(), Some(true));
+        });
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn saved_text_generation_disables_generate_when_selection_is_unavailable(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        write_inspector_source(
+            &project,
+            "canvases/main/nodes/line.xml",
+            "<text-gen id=\"line\" name=\"Line\">\n  <params provider=\"local-test\" model=\"test-model\" />\n  <prompt>write a line</prompt>\n</text-gen>\n",
+            cx,
+        );
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.simulate_resize(size(px(960.), px(1600.)));
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            !inspector.generation_choices_loading
+                && !inspector.generation_choices_pending
+                && inspector.media_generation_choices_loaded
+                && inspector.text_generation_choices_loaded
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("line", window, cx));
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(window.find("generation-generate").disabled(), Some(true));
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.text_generation_choices_loaded = false;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(window.find("generation-generate").disabled(), None);
+        });
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| {
+                inspector.text_generation_choices_loaded = true;
+                inspector.generation_choices.push(model_choice(
+                    "local-test",
+                    "test-model",
+                    project_model::GenerationKind::Text,
+                ));
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(window.find("generation-generate").disabled(), None);
         });
         project
             .runtime
