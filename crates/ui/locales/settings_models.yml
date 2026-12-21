@@ -351,9 +351,9 @@ models.media.add_provider_empty:
 models.media.add_provider_select:
   en: 'Select a provider to add.'
   zh-CN: '请选择要添加的供应商。'
-models.media.add_provider_configured:
-  en: 'Configured'
-  zh-CN: '已配置'
+models.media.add_provider_added:
+  en: 'Added'
+  zh-CN: '已添加'
 models.media.add_provider_models:
   en: '%{count} models'
   zh-CN: '%{count} 个模型'
