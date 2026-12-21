@@ -558,7 +558,7 @@ impl SessionState {
         self.close_cancel.clone()
     }
 
-    fn take_plugin_context_first_build(&self) -> bool {
+    pub(crate) fn take_plugin_context_first_build(&self) -> bool {
         let active = self
             .active
             .lock()
