@@ -1171,7 +1171,7 @@ pub(crate) fn show_delete_data_confirmation(
         let cancel_restore = dialog_restore.clone();
         let confirm_fallback = dialog_fallback.clone();
         let cancel_fallback = dialog_fallback.clone();
-        let identity = plugin_identity_line(plugin, cx);
+        let identity = plugin_identity_line(&plugin, cx);
         let mut dialog = AppDialog::new("plugin-delete-data")
             .variant(DialogVariant::Destructive)
             .size(DialogSize::Medium)
