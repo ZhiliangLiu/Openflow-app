@@ -4,8 +4,9 @@ use serde_json::{Value, json};
 
 use plugins::{
     Localization, MAX_UI_DEPTH, MAX_UI_ID_CHARS, MAX_UI_JSON_BYTES, MAX_UI_NODES,
-    MAX_UI_STRING_CHARS, PluginErrorCode, UiAlignment, UiButtonVariant, UiContent, UiEvent,
-    UiEventKind, UiEventValue, UiId, UiSnapshot, UiSpacing, UiTone, UiTree,
+    MAX_UI_OPTIONS, MAX_UI_OPTION_VALUE_CHARS, MAX_UI_STRING_CHARS, MAX_UI_TEXTAREA_ROWS,
+    PluginErrorCode, UiAlignment, UiButtonVariant, UiContent, UiEvent, UiEventKind, UiEventValue,
+    UiId, UiSnapshot, UiSpacing, UiTone, UiTree,
 };
 
 fn parse(value: &Value) -> UiTree {
@@ -44,6 +45,14 @@ fn nested_column(depth: usize) -> Value {
     let mut node = json!({"id": "leaf", "type": "divider"});
     for level in (1..depth).rev() {
         node = json!({"id": format!("level-{level}"), "type": "column", "children": [node]});
+    }
+    node
+}
+
+fn nested_list(depth: usize) -> Value {
+    let mut node = json!({"id": "leaf", "type": "text", "text": "Leaf"});
+    for level in (1..depth).rev() {
+        node = json!({"id": format!("level-{level}"), "type": "list", "emptyKey": "empty", "children": [node]});
     }
     node
 }
@@ -169,7 +178,9 @@ fn ui_tree_parses_every_component_type() {
         &UiContent::TextInput {
             value: "hello".to_owned(),
             disabled: false,
-            placeholder_key: Some("settings.name.placeholder".to_owned())
+            placeholder_key: Some("settings.name.placeholder".to_owned()),
+            multiline: false,
+            rows: None
         }
     );
     assert_eq!(
@@ -245,7 +256,9 @@ fn ui_tree_applies_component_defaults() {
         &UiContent::TextInput {
             value: String::new(),
             disabled: false,
-            placeholder_key: None
+            placeholder_key: None,
+            multiline: false,
+            rows: None
         }
     );
     assert_eq!(
@@ -683,6 +696,434 @@ fn settings_event_requires_matching_value_for_interactive_nodes() {
             .code(),
         PluginErrorCode::InvalidUi
     );
+}
+
+#[test]
+fn ui_tree_parses_multiline_select_list_and_dynamic_text() {
+    let longest_text = "x".repeat(MAX_UI_STRING_CHARS);
+    let longest_option_value = "v".repeat(MAX_UI_OPTION_VALUE_CHARS);
+    let tree = parse(&column(
+        "root",
+        vec![
+            json!({"id": "heading", "type": "heading", "text": "Dynamic heading"}),
+            json!({"id": "body", "type": "text", "text": "Dynamic body"}),
+            json!({"id": "badge", "type": "badge", "text": "Dynamic badge", "tone": "success"}),
+            json!({"id": "callout", "type": "callout", "text": "Dynamic callout", "tone": "warning"}),
+            json!({
+                "id": "notes",
+                "type": "textInput",
+                "labelKey": "notes",
+                "a11yKey": "notes.a11y",
+                "value": "line one\nline two",
+                "placeholderKey": "notes.placeholder",
+                "multiline": true,
+                "rows": 6
+            }),
+            json!({
+                "id": "preset",
+                "type": "select",
+                "labelKey": "preset",
+                "a11yKey": "preset.a11y",
+                "value": "complete",
+                "options": [
+                    {"value": "complete", "labelKey": "preset.complete"},
+                    {"value": "engineering", "text": "Engineering"},
+                    {"value": longest_option_value, "text": "Longest"}
+                ]
+            }),
+            json!({
+                "id": "templates",
+                "type": "list",
+                "emptyKey": "templates.empty",
+                "children": [
+                    {"id": "item.name", "type": "text", "text": "Example"},
+                    {"id": "item.enabled", "type": "switch", "labelKey": "item.enabled", "a11yKey": "item.enabled.a11y", "value": true}
+                ]
+            }),
+            json!({"id": "archive", "type": "list", "emptyKey": "archive.empty", "children": []}),
+        ],
+    ));
+
+    assert_eq!(tree.node_count(), 11);
+    assert_eq!(tree.depth(), 3);
+    assert_eq!(
+        content(&tree, "heading"),
+        &UiContent::Heading
+    );
+    assert_eq!(tree.node(&ui_id("heading")).expect("heading").text(), Some("Dynamic heading"));
+    assert_eq!(tree.node(&ui_id("body")).expect("body").text(), Some("Dynamic body"));
+    assert_eq!(tree.node(&ui_id("badge")).expect("badge").text(), Some("Dynamic badge"));
+    assert_eq!(tree.node(&ui_id("callout")).expect("callout").text(), Some("Dynamic callout"));
+    assert_eq!(
+        content(&tree, "notes"),
+        &UiContent::TextInput {
+            value: "line one\nline two".to_owned(),
+            disabled: false,
+            placeholder_key: Some("notes.placeholder".to_owned()),
+            multiline: true,
+            rows: Some(6)
+        }
+    );
+    match content(&tree, "preset") {
+        UiContent::Select {
+            value,
+            options,
+            disabled,
+        } => {
+            assert_eq!(value.as_str(), "complete");
+            assert!(!disabled);
+            assert_eq!(options.len(), 3);
+            assert_eq!(options[0].value(), "complete");
+            assert_eq!(options[0].label_key(), Some("preset.complete"));
+            assert_eq!(options[0].text(), None);
+            assert_eq!(options[1].value(), "engineering");
+            assert_eq!(options[1].label_key(), None);
+            assert_eq!(options[1].text(), Some("Engineering"));
+            assert_eq!(options[2].value(), longest_option_value.as_str());
+        }
+        other => panic!("unexpected select content: {other:?}"),
+    }
+    match content(&tree, "templates") {
+        UiContent::List { empty_key, children } => {
+            assert_eq!(empty_key.as_str(), "templates.empty");
+            assert_eq!(children.len(), 2);
+        }
+        other => panic!("unexpected list content: {other:?}"),
+    }
+    match content(&tree, "archive") {
+        UiContent::List { children, .. } => assert!(children.is_empty()),
+        other => panic!("unexpected list content: {other:?}"),
+    }
+    assert_eq!(
+        tree.node(&ui_id("item.enabled"))
+            .expect("nested list child")
+            .id()
+            .as_str(),
+        "item.enabled"
+    );
+    assert!(UiTree::parse(
+        &json!({"id": "root", "type": "heading", "text": longest_text}).to_string()
+    )
+    .is_ok());
+}
+
+#[test]
+fn multiline_text_input_validates_multiline_and_rows() {
+    assert!(UiTree::parse(
+        &json!({"id": "root", "type": "textInput", "labelKey": "t", "a11yKey": "a", "multiline": true, "rows": 1}).to_string()
+    )
+    .is_ok());
+    assert!(UiTree::parse(
+        &json!({"id": "root", "type": "textInput", "labelKey": "t", "a11yKey": "a", "multiline": true, "rows": MAX_UI_TEXTAREA_ROWS}).to_string()
+    )
+    .is_ok());
+    assert!(UiTree::parse(
+        &json!({"id": "root", "type": "textInput", "labelKey": "t", "a11yKey": "a", "multiline": true}).to_string()
+    )
+    .is_ok());
+    assert!(UiTree::parse(
+        &json!({"id": "root", "type": "textInput", "labelKey": "t", "a11yKey": "a", "multiline": false}).to_string()
+    )
+    .is_ok());
+
+    assert_invalid(&json!({"id": "root", "type": "textInput", "labelKey": "t", "a11yKey": "a", "rows": 3}));
+    assert_invalid(&json!({"id": "root", "type": "textInput", "labelKey": "t", "a11yKey": "a", "multiline": false, "rows": 3}));
+    assert_invalid(&json!({"id": "root", "type": "textInput", "labelKey": "t", "a11yKey": "a", "multiline": true, "rows": 0}));
+    assert_invalid(&json!({"id": "root", "type": "textInput", "labelKey": "t", "a11yKey": "a", "multiline": true, "rows": MAX_UI_TEXTAREA_ROWS + 1}));
+    assert_invalid(&json!({"id": "root", "type": "textInput", "labelKey": "t", "a11yKey": "a", "multiline": "yes"}));
+    assert_invalid(&json!({"id": "root", "type": "textInput", "labelKey": "t", "a11yKey": "a", "multiline": true, "rows": -1}));
+    assert_invalid(&json!({"id": "root", "type": "textInput", "labelKey": "t", "a11yKey": "a", "multiline": true, "rows": "6"}));
+    let overlong = "x".repeat(MAX_UI_STRING_CHARS + 1);
+    assert_invalid(&json!({"id": "root", "type": "textInput", "labelKey": "t", "a11yKey": "a", "value": overlong, "multiline": true}));
+    assert_invalid(&json!({"id": "root", "type": "textInput", "labelKey": "t", "a11yKey": "a", "multiline": true, "text": "Dynamic"}));
+    assert_invalid(&json!({"id": "root", "type": "column", "children": [], "rows": 3}));
+}
+
+#[test]
+fn select_node_validates_options_value_and_labels() {
+    let valid = json!({
+        "id": "root",
+        "type": "select",
+        "labelKey": "mode",
+        "a11yKey": "mode.a11y",
+        "value": "complete",
+        "options": [
+            {"value": "complete", "labelKey": "mode.complete"},
+            {"value": "engineering", "text": "Engineering"}
+        ]
+    });
+    let tree = parse(&valid);
+    match content(&tree, "root") {
+        UiContent::Select {
+            value,
+            options,
+            disabled,
+        } => {
+            assert_eq!(value.as_str(), "complete");
+            assert!(!disabled);
+            assert_eq!(options.len(), 2);
+        }
+        other => panic!("unexpected select content: {other:?}"),
+    }
+    assert!(UiTree::parse(
+        &json!({
+            "id": "root",
+            "type": "select",
+            "labelKey": "mode",
+            "a11yKey": "mode.a11y",
+            "value": "complete",
+            "disabled": true,
+            "options": [{"value": "complete", "labelKey": "mode.complete"}]
+        })
+        .to_string()
+    )
+    .is_ok());
+
+    let options: Vec<Value> = (0..MAX_UI_OPTIONS)
+        .map(|index| json!({"value": format!("option-{index}"), "text": "Option"}))
+        .collect();
+    assert!(UiTree::parse(
+        &json!({
+            "id": "root",
+            "type": "select",
+            "labelKey": "mode",
+            "a11yKey": "mode.a11y",
+            "value": "option-0",
+            "options": options
+        })
+        .to_string()
+    )
+    .is_ok());
+    let mut too_many = options;
+    too_many.push(json!({"value": "extra", "text": "Extra"}));
+    assert_invalid(&json!({
+        "id": "root",
+        "type": "select",
+        "labelKey": "mode",
+        "a11yKey": "mode.a11y",
+        "value": "option-0",
+        "options": too_many
+    }));
+
+    let longest_option = "v".repeat(MAX_UI_OPTION_VALUE_CHARS);
+    assert!(UiTree::parse(
+        &json!({
+            "id": "root",
+            "type": "select",
+            "labelKey": "mode",
+            "a11yKey": "mode.a11y",
+            "value": longest_option,
+            "options": [{"value": longest_option, "text": "Longest"}]
+        })
+        .to_string()
+    )
+    .is_ok());
+    let overlong_option = "v".repeat(MAX_UI_OPTION_VALUE_CHARS + 1);
+    assert_invalid(&json!({
+        "id": "root",
+        "type": "select",
+        "labelKey": "mode",
+        "a11yKey": "mode.a11y",
+        "value": "x",
+        "options": [{"value": overlong_option, "text": "Overlong"}]
+    }));
+
+    for invalid in [
+        json!({"id": "root", "type": "select", "labelKey": "mode", "a11yKey": "a", "value": "missing", "options": [{"value": "complete", "text": "Complete"}]}),
+        json!({"id": "root", "type": "select", "labelKey": "mode", "a11yKey": "a", "options": [{"value": "complete", "text": "Complete"}]}),
+        json!({"id": "root", "type": "select", "labelKey": "mode", "a11yKey": "a", "value": "", "options": [{"value": "", "text": "Empty"}]}),
+        json!({"id": "root", "type": "select", "labelKey": "mode", "a11yKey": "a", "value": "complete", "options": []}),
+        json!({"id": "root", "type": "select", "labelKey": "mode", "a11yKey": "a", "value": "complete"}),
+        json!({"id": "root", "type": "select", "labelKey": "mode", "a11yKey": "a", "value": "complete", "options": [{"value": "complete", "labelKey": "a"}, {"value": "complete", "text": "Duplicate"}]}),
+        json!({"id": "root", "type": "select", "labelKey": "mode", "a11yKey": "a", "value": "complete", "options": [{"value": "complete", "labelKey": "a", "text": "Both"}]}),
+        json!({"id": "root", "type": "select", "labelKey": "mode", "a11yKey": "a", "value": "complete", "options": [{"value": "complete"}]}),
+        json!({"id": "root", "type": "select", "labelKey": "mode", "a11yKey": "a", "value": "complete", "options": [{"value": "complete", "labelKey": ""}]}),
+        json!({"id": "root", "type": "select", "labelKey": "mode", "a11yKey": "a", "value": "complete", "options": [{"value": "complete", "text": ""}]}),
+        json!({"id": "root", "type": "select", "labelKey": "mode", "a11yKey": "a", "value": "complete", "options": [{"value": "", "text": "Empty"}]}),
+        json!({"id": "root", "type": "select", "labelKey": "mode", "a11yKey": "a", "value": "complete", "options": [{"value": "complete", "text": "Complete", "extra": true}]}),
+        json!({"id": "root", "type": "select", "a11yKey": "a", "value": "complete", "options": [{"value": "complete", "text": "Complete"}]}),
+        json!({"id": "root", "type": "select", "labelKey": "mode", "value": "complete", "options": [{"value": "complete", "text": "Complete"}]}),
+        json!({"id": "root", "type": "select", "labelKey": "mode", "a11yKey": "a", "value": "complete", "text": "Dynamic", "options": [{"value": "complete", "text": "Complete"}]}),
+        json!({"id": "root", "type": "select", "labelKey": "mode", "a11yKey": "a", "value": "complete", "placeholderKey": "placeholder", "options": [{"value": "complete", "text": "Complete"}]}),
+        json!({"id": "root", "type": "select", "labelKey": "mode", "a11yKey": "a", "value": "complete", "children": [], "options": [{"value": "complete", "text": "Complete"}]}),
+        json!({"id": "root", "type": "select", "labelKey": "mode", "a11yKey": "a", "value": "complete", "multiline": true, "options": [{"value": "complete", "text": "Complete"}]}),
+    ] {
+        assert_invalid(&invalid);
+    }
+    let overlong = "x".repeat(MAX_UI_STRING_CHARS + 1);
+    assert_invalid(&json!({
+        "id": "root",
+        "type": "select",
+        "labelKey": "mode",
+        "a11yKey": "a",
+        "value": "complete",
+        "options": [{"value": "complete", "text": overlong}]
+    }));
+    assert_invalid(&json!({
+        "id": "root",
+        "type": "select",
+        "labelKey": "mode",
+        "a11yKey": "a",
+        "value": "complete",
+        "options": [{"value": "complete", "labelKey": overlong}]
+    }));
+}
+
+#[test]
+fn select_commit_must_match_enabled_option_values() {
+    let tree = parse(&column(
+        "root",
+        vec![
+            json!({
+                "id": "mode",
+                "type": "select",
+                "labelKey": "mode",
+                "a11yKey": "mode.a11y",
+                "value": "complete",
+                "options": [
+                    {"value": "complete", "labelKey": "mode.complete"},
+                    {"value": "engineering", "text": "Engineering"}
+                ]
+            }),
+            json!({
+                "id": "locked",
+                "type": "select",
+                "labelKey": "locked",
+                "a11yKey": "locked.a11y",
+                "value": "complete",
+                "disabled": true,
+                "options": [{"value": "complete", "text": "Complete"}]
+            }),
+        ],
+    ));
+
+    assert_eq!(
+        event("mode", UiEventKind::Commit, UiEventValue::Text("engineering".to_owned())).validate(&tree),
+        Ok(())
+    );
+    for invalid in [
+        event("mode", UiEventKind::Commit, UiEventValue::Text("missing".to_owned())),
+        event("mode", UiEventKind::Commit, UiEventValue::Text(String::new())),
+        event("mode", UiEventKind::Commit, UiEventValue::Bool(true)),
+        event("mode", UiEventKind::Commit, UiEventValue::Null),
+        event("mode", UiEventKind::Click, UiEventValue::Null),
+        event("locked", UiEventKind::Commit, UiEventValue::Text("complete".to_owned())),
+        event("root", UiEventKind::Commit, UiEventValue::Text("complete".to_owned())),
+    ] {
+        assert_eq!(
+            invalid.validate(&tree).expect_err("event should be rejected").code(),
+            PluginErrorCode::InvalidUi
+        );
+    }
+}
+
+#[test]
+fn heading_text_badge_callout_require_exactly_one_dynamic_or_key_text() {
+    for node_type in ["heading", "text", "badge", "callout"] {
+        assert_invalid(&json!({"id": "root", "type": node_type, "labelKey": "key", "text": "Dynamic"}));
+        assert_invalid(&json!({"id": "root", "type": node_type}));
+        assert!(UiTree::parse(
+            &json!({"id": "root", "type": node_type, "text": "Dynamic"}).to_string()
+        )
+        .is_ok());
+        assert!(UiTree::parse(
+            &json!({"id": "root", "type": node_type, "labelKey": "key"}).to_string()
+        )
+        .is_ok());
+    }
+    let overlong = "x".repeat(MAX_UI_STRING_CHARS + 1);
+    assert_invalid(&json!({"id": "root", "type": "heading", "text": overlong}));
+    assert_invalid(&json!({"id": "root", "type": "text", "text": ""}));
+    for invalid in [
+        json!({"id": "root", "type": "button", "labelKey": "b", "a11yKey": "a", "text": "Dynamic"}),
+        json!({"id": "root", "type": "switch", "labelKey": "s", "a11yKey": "a", "text": "Dynamic"}),
+        json!({"id": "root", "type": "textInput", "labelKey": "t", "a11yKey": "a", "text": "Dynamic"}),
+        json!({"id": "root", "type": "column", "children": [], "text": "Dynamic"}),
+        json!({"id": "root", "type": "row", "children": [], "text": "Dynamic"}),
+        json!({"id": "root", "type": "divider", "text": "Dynamic"}),
+        json!({"id": "root", "type": "progress", "text": "Dynamic"}),
+        json!({"id": "root", "type": "list", "emptyKey": "empty", "text": "Dynamic", "children": []}),
+    ] {
+        assert_invalid(&invalid);
+    }
+}
+
+#[test]
+fn list_node_validates_children_ids_limits_and_rejects_events() {
+    let tree = parse(&json!({
+        "id": "root",
+        "type": "list",
+        "emptyKey": "list.empty",
+        "children": [
+            {"id": "first", "type": "text", "text": "One"},
+            {
+                "id": "nested",
+                "type": "list",
+                "emptyKey": "nested.empty",
+                "children": [
+                    {"id": "toggle", "type": "switch", "labelKey": "toggle", "a11yKey": "toggle.a11y", "value": true}
+                ]
+            }
+        ]
+    }));
+    assert_eq!(tree.node_count(), 4);
+    assert_eq!(tree.depth(), 3);
+    assert_eq!(tree.node(&ui_id("toggle")).expect("nested child").id().as_str(), "toggle");
+    assert_eq!(
+        event("toggle", UiEventKind::Commit, UiEventValue::Bool(true)).validate(&tree),
+        Ok(())
+    );
+    for invalid in [
+        event("root", UiEventKind::Click, UiEventValue::Null),
+        event("root", UiEventKind::Commit, UiEventValue::Text("x".to_owned())),
+        event("root", UiEventKind::Commit, UiEventValue::Bool(true)),
+        event("nested", UiEventKind::Commit, UiEventValue::Text("x".to_owned())),
+    ] {
+        assert_eq!(
+            invalid.validate(&tree).expect_err("list cannot emit events").code(),
+            PluginErrorCode::InvalidUi
+        );
+    }
+
+    let wide = |children: usize| {
+        json!({
+            "id": "root",
+            "type": "list",
+            "emptyKey": "list.empty",
+            "children": (0..children)
+                .map(|index| json!({"id": format!("item-{index}"), "type": "text", "text": "Item"}))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert!(UiTree::parse(&wide(MAX_UI_NODES - 1).to_string()).is_ok());
+    assert_invalid(&wide(MAX_UI_NODES));
+    assert!(UiTree::parse(&nested_list(MAX_UI_DEPTH).to_string()).is_ok());
+    assert_invalid(&nested_list(MAX_UI_DEPTH + 1));
+
+    let overlong = "x".repeat(MAX_UI_STRING_CHARS + 1);
+    for invalid in [
+        json!({"id": "root", "type": "list", "children": []}),
+        json!({"id": "root", "type": "list", "emptyKey": "", "children": []}),
+        json!({"id": "root", "type": "list", "emptyKey": overlong, "children": []}),
+        json!({"id": "root", "type": "list", "emptyKey": "empty", "spacing": "tight", "children": []}),
+        json!({"id": "root", "type": "list", "emptyKey": "empty", "disabled": false, "children": []}),
+        json!({"id": "root", "type": "list", "emptyKey": "empty", "children": [
+            {"id": "dup", "type": "text", "text": "One"},
+            {"id": "dup", "type": "text", "text": "Two"}
+        ]}),
+        json!({"id": "dup", "type": "list", "emptyKey": "empty", "children": [
+            {"id": "dup", "type": "text", "text": "One"}
+        ]}),
+    ] {
+        assert_invalid(&invalid);
+    }
+}
+
+#[test]
+fn ui_tree_rejects_component_aliases() {
+    for node_type in ["toggle", "input", "change", "selectInput", "selectOption", "items"] {
+        assert_invalid(&json!({"id": "root", "type": node_type}));
+    }
 }
 
 #[test]
