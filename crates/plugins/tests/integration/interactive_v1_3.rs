@@ -322,8 +322,8 @@ async fn missing_leases_map_to_lease_expired_in_1_3_and_stale_handle_in_1_0()
 -> Result<(), Box<dyn Error>> {
     let host = PluginHost::new(HostConfig::new(tokio::runtime::Handle::current()))?;
     let services = Arc::new(InteractiveV1_3Host::new());
-    let package = v1_3_package(interactive_v1_3_missing_lease());
-    let handle = load_v1_3(&host, package, services).await?;
+    let package_bytes = v1_3_package(interactive_v1_3_missing_lease());
+    let handle = load_v1_3(&host, package_bytes, services).await?;
     let lease = handle.scope().issue_node(action_binding(ACTION_ID))?;
     let error = handle
         .invoke_node_action(
