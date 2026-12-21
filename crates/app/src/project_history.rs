@@ -766,11 +766,39 @@ impl AppHandle {
         epoch: ProjectEpoch,
         cancel: CancellationToken,
     ) -> Result<Option<CommitSummary>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle
+                .checkpoint_before_agent_edit_in_runtime(epoch, cancel)
+                .await
+        })
+        .await
+    }
+
+    async fn checkpoint_before_agent_edit_in_runtime(
+        &self,
+        epoch: ProjectEpoch,
+        cancel: CancellationToken,
+    ) -> Result<Option<CommitSummary>, AppError> {
         self.checkpoint_automatic(CheckpointTrigger::AgentEdit, Some(&epoch), &cancel)
             .await
     }
 
     pub async fn checkpoint_before_cascade(
+        &self,
+        epoch: ProjectEpoch,
+        cancel: CancellationToken,
+    ) -> Result<Option<CommitSummary>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle
+                .checkpoint_before_cascade_in_runtime(epoch, cancel)
+                .await
+        })
+        .await
+    }
+
+    async fn checkpoint_before_cascade_in_runtime(
         &self,
         epoch: ProjectEpoch,
         cancel: CancellationToken,
@@ -809,6 +837,19 @@ impl AppHandle {
     }
 
     pub async fn checkpoint_project_if_idle(
+        &self,
+        idle_for: Duration,
+    ) -> Result<Option<CommitSummary>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle
+                .checkpoint_project_if_idle_in_runtime(idle_for)
+                .await
+        })
+        .await
+    }
+
+    async fn checkpoint_project_if_idle_in_runtime(
         &self,
         idle_for: Duration,
     ) -> Result<Option<CommitSummary>, AppError> {
