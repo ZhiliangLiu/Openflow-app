@@ -3382,7 +3382,8 @@ pub(crate) mod app_tests {
                     .await
                     .expect("workspace root"),
                 workspace_id.clone(),
-            );
+            )
+            .with_plugin_teams(assistant_team_roots(&handle));
         let summaries = catalog
             .list(workspace_id.clone(), CancellationToken::new())
             .await

@@ -97,14 +97,17 @@ fn load_tool_schema(unpacked: &Path, relative: &str) -> Option<Value> {
     if segments == 0 {
         return None;
     }
-    let metadata = match fs::metadata(&path) {
+    let metadata = match fs::symlink_metadata(&path) {
         Ok(metadata) => metadata,
         Err(error) => {
             logging::debug!(error = %error, "app.plugin_skipped");
             return None;
         }
     };
-    if !metadata.is_file() || metadata.len() > MAX_TOOL_SCHEMA_BYTES {
+    if metadata.file_type().is_symlink()
+        || !metadata.is_file()
+        || metadata.len() > MAX_TOOL_SCHEMA_BYTES
+    {
         return None;
     }
     let bytes = match fs::read(&path) {
@@ -148,6 +151,32 @@ impl Tool for PluginTool {
             let Some(handle) = self.handle.upgrade().map(AppHandle) else {
                 return Err(ToolError::Failed("app.closed".to_owned()));
             };
+            let locale = rust_i18n::locale().to_string();
+            let available = handle
+                .0
+                .plugins
+                .assistant_plugin_snapshot()
+                .into_iter()
+                .any(|snapshot| {
+                    snapshot.plugin_id == self.plugin_id
+                        && snapshot
+                            .switches
+                            .enabled(plugins::AssistantContribution::Tools)
+                        && snapshot
+                            .contributions
+                            .tools()
+                            .iter()
+                            .any(|tool| tool.name() == self.tool_name.as_str())
+                });
+            if !available {
+                let error =
+                    plugins::PluginError::new(plugins::PluginErrorCode::StaleHandle);
+                return Ok(ToolOutput::failure(plugin_tool_error_message(
+                    &locale,
+                    &self.plugin_name,
+                    &error,
+                )));
+            }
             let arguments_json = serde_json::to_string(&call.arguments)
                 .map_err(|_| ToolError::InvalidArguments("arguments".to_owned()))?;
             match handle
@@ -168,7 +197,6 @@ impl Tool for PluginTool {
                     {
                         return Err(ToolError::Cancelled);
                     }
-                    let locale = rust_i18n::locale().to_string();
                     let message = if error.code() == plugins::PluginErrorCode::PluginBusy {
                         plugin_busy_tool_message(&locale, &self.plugin_name)
                     } else {
@@ -404,6 +432,19 @@ mod tests {
             .await
             .expect("tools off");
         assert!(empty.is_empty());
+        let disabled = lookup
+            .execute(
+                ToolInvocation {
+                    call_id: "call-2".to_owned(),
+                    name: lookup_name,
+                    arguments: json!({"query": "value"}),
+                },
+                tool_context(CancellationToken::new()),
+            )
+            .await
+            .expect("disabled output");
+        assert!(disabled.failed);
+        assert!(disabled.text_content().contains("Tools Plugin"));
         harness.shutdown().await.expect("shutdown");
     }
 

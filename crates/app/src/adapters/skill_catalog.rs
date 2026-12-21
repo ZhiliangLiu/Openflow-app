@@ -385,7 +385,7 @@ fn resolve_plugin_path(unpacked: &Path, segments: &[String]) -> Option<PathBuf> 
 }
 
 fn read_plugin_text(path: &Path) -> Option<String> {
-    let metadata = match fs::metadata(path) {
+    let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) => {
             if error.kind() != std::io::ErrorKind::NotFound {
@@ -394,7 +394,10 @@ fn read_plugin_text(path: &Path) -> Option<String> {
             return None;
         }
     };
-    if !metadata.is_file() || metadata.len() > MAX_SKILL_BYTES {
+    if metadata.file_type().is_symlink()
+        || !metadata.is_file()
+        || metadata.len() > MAX_SKILL_BYTES
+    {
         return None;
     }
     let bytes = match fs::read(path) {
@@ -1286,6 +1289,48 @@ mod plugin_tests {
         .expect("hidden by uri");
         assert!(hidden_by_uri.is_none());
         harness.shutdown().await.expect("shutdown");
+    }
+
+    #[test]
+    fn plugin_skill_path_resolution_rejects_symlink_escape() {
+        let root = tempfile::tempdir().expect("root");
+        let outside = tempfile::tempdir().expect("outside");
+        std::fs::create_dir_all(root.path().join("skills/inside")).expect("inside");
+        std::fs::write(root.path().join("skills/inside/SKILL.md"), "inside").expect("skill");
+        std::fs::write(outside.path().join("secret.md"), "secret").expect("secret");
+        assert_eq!(
+            resolve_plugin_path(
+                root.path(),
+                &[
+                    "skills".to_owned(),
+                    "inside".to_owned(),
+                    "SKILL.md".to_owned(),
+                ],
+            ),
+            Some(
+                std::fs::canonicalize(root.path().join("skills/inside/SKILL.md"))
+                    .expect("canonical")
+            )
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                outside.path().join("secret.md"),
+                root.path().join("skills/inside/escape.md"),
+            )
+            .expect("symlink");
+            assert!(
+                resolve_plugin_path(
+                    root.path(),
+                    &[
+                        "skills".to_owned(),
+                        "inside".to_owned(),
+                        "escape.md".to_owned(),
+                    ],
+                )
+                .is_none()
+            );
+        }
     }
 
     #[tokio::test]

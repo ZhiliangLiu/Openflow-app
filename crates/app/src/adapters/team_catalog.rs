@@ -60,10 +60,18 @@ impl WorkspaceTeamCatalog {
         }
     }
 
+    async fn workspace_team_exists(&self, team_id: &str) -> Result<bool, AgentError> {
+        let root = self.team_root(team_id)?;
+        let manifest = root
+            .join("team.json")
+            .map_err(|_| AgentError::InvalidCommand("team".to_owned()))?;
+        self.workspace_path_exists(&manifest).await
+    }
+
     fn plugin_team_directory(&self, team_id: &str) -> Option<(&PluginTeamRoot, PathBuf)> {
         for root in &self.plugin_teams {
             let directory = root.teams_dir.join(team_id);
-            if fs::metadata(&directory).is_ok_and(|metadata| metadata.is_dir()) {
+            if fs::symlink_metadata(&directory).is_ok_and(|metadata| metadata.is_dir()) {
                 return Some((root, directory));
             }
         }
@@ -190,8 +198,7 @@ impl WorkspaceTeamCatalog {
         }
         let mut resources = BTreeMap::new();
         for relative in files {
-            let path = plugin_relative_path(directory, &relative)
-                .ok_or_else(|| AgentError::InvalidCommand("team_resource".to_owned()))?;
+            let path = plugin_confined_path(directory, &relative)?;
             let bytes = fs::read(&path)
                 .map_err(|_| AgentError::InvalidCommand("team_resource".to_owned()))?;
             let text = String::from_utf8(bytes)
@@ -269,10 +276,10 @@ impl TeamCatalog for WorkspaceTeamCatalog {
                     .next()
                     .unwrap_or_default()
                     .to_owned();
-                seen.insert(name.clone());
                 let Ok(definition) = self.read_manifest(&name).await else {
                     continue;
                 };
+                seen.insert(name.clone());
                 summaries.push(
                     TeamSummary::new(name, definition.display_name, definition.description)
                         .with_source(ResourceSource::Project),
@@ -348,8 +355,7 @@ impl TeamCatalog for WorkspaceTeamCatalog {
             if workspace != self.workspace_id {
                 return Err(AgentError::InvalidCommand("workspace".to_owned()));
             }
-            let team_root = self.team_root(&team_id)?;
-            if self.workspace_path_exists(&team_root).await? {
+            if self.workspace_team_exists(&team_id).await? {
                 let mut definition = self.read_manifest(&team_id).await?;
                 Self::validate_definition(&definition)?;
                 let resources = self.load_resources(&team_id, &definition).await?;
@@ -384,8 +390,7 @@ impl TeamCatalog for WorkspaceTeamCatalog {
             }
             let resource = WorkspacePath::parse(&path)
                 .map_err(|_| AgentError::InvalidCommand("team_resource".to_owned()))?;
-            let team_root = self.team_root(&team_id)?;
-            if !self.workspace_path_exists(&team_root).await? {
+            if !self.workspace_team_exists(&team_id).await? {
                 if self.plugin_team_directory(&team_id).is_some() {
                     return Err(plugin_read_only_error());
                 }
@@ -430,7 +435,12 @@ fn valid_plugin_segment(segment: &str) -> bool {
 }
 
 fn try_read_plugin_manifest(directory: &Path) -> Option<TeamDefinition> {
-    let bytes = fs::read(directory.join("team.json")).ok()?;
+    let path = directory.join("team.json");
+    let metadata = fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let bytes = fs::read(&path).ok()?;
     match serde_json::from_slice(&bytes) {
         Ok(definition) => Some(definition),
         Err(error) => {
@@ -441,9 +451,28 @@ fn try_read_plugin_manifest(directory: &Path) -> Option<TeamDefinition> {
 }
 
 fn read_plugin_manifest(directory: &Path) -> Result<TeamDefinition, AgentError> {
-    let bytes = fs::read(directory.join("team.json"))
+    let path = directory.join("team.json");
+    let metadata = fs::symlink_metadata(&path)
+        .map_err(|_| AgentError::InvalidCommand("team".to_owned()))?;
+    if !metadata.is_file() {
+        return Err(AgentError::InvalidCommand("team".to_owned()));
+    }
+    let bytes = fs::read(&path)
         .map_err(|_| AgentError::InvalidCommand("team".to_owned()))?;
     serde_json::from_slice(&bytes).map_err(|_| AgentError::InvalidCommand("team".to_owned()))
+}
+
+fn plugin_confined_path(root: &Path, relative: &str) -> Result<PathBuf, AgentError> {
+    let canonical_root = fs::canonicalize(root)
+        .map_err(|_| AgentError::InvalidCommand("team_store".to_owned()))?;
+    let path = plugin_relative_path(root, relative)
+        .ok_or_else(|| AgentError::InvalidCommand("team_resource".to_owned()))?;
+    let resolved = fs::canonicalize(&path)
+        .map_err(|_| AgentError::InvalidCommand("team_resource".to_owned()))?;
+    if !resolved.starts_with(&canonical_root) {
+        return Err(AgentError::InvalidCommand("team_resource".to_owned()));
+    }
+    Ok(resolved)
 }
 
 fn plugin_relative_path(root: &Path, relative: &str) -> Option<PathBuf> {
@@ -481,6 +510,7 @@ fn collect_plugin_files(
     if metadata.file_type().is_symlink() {
         return Ok(());
     }
+    let path = plugin_confined_path(team_root, relative)?;
     if metadata.is_file() {
         files.insert(relative.to_owned());
         return Ok(());
