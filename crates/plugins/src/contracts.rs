@@ -2907,33 +2907,71 @@ impl CallPurpose {
 }
 
 #[derive(Debug)]
+struct CallDeadlineState {
+    deadline: Instant,
+    paused: usize,
+    paused_at: Option<Instant>,
+    extra: Duration,
+}
+
+#[derive(Debug)]
 pub(crate) struct CallDeadline {
     started: Instant,
-    deadline: Mutex<Instant>,
+    state: Mutex<CallDeadlineState>,
 }
 
 impl CallDeadline {
     pub(crate) fn new(deadline: Instant) -> Self {
         Self {
             started: Instant::now(),
-            deadline: Mutex::new(deadline),
+            state: Mutex::new(CallDeadlineState {
+                deadline,
+                paused: 0,
+                paused_at: None,
+                extra: Duration::ZERO,
+            }),
+        }
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, CallDeadlineState> {
+        match self.state.lock() {
+            Ok(state) => state,
+            Err(poisoned) => poisoned.into_inner(),
         }
     }
 
     pub(crate) fn current(&self) -> Instant {
-        match self.deadline.lock() {
-            Ok(deadline) => *deadline,
-            Err(poisoned) => *poisoned.into_inner(),
+        let state = self.lock_state();
+        let elapsed = state.extra.saturating_add(match (state.paused, state.paused_at) {
+            (count, Some(started)) if count > 0 => {
+                Instant::now().saturating_duration_since(started)
+            }
+            _ => Duration::ZERO,
+        });
+        state.deadline.checked_add(elapsed).unwrap_or(state.deadline)
+    }
+
+    pub(crate) fn effective(&self) -> Option<Instant> {
+        let state = self.lock_state();
+        if state.paused > 0 {
+            return None;
         }
+        Some(state.deadline.checked_add(state.extra).unwrap_or(state.deadline))
+    }
+
+    pub(crate) fn is_expired(&self) -> bool {
+        let state = self.lock_state();
+        if state.paused > 0 {
+            return false;
+        }
+        let deadline = state.deadline.checked_add(state.extra).unwrap_or(state.deadline);
+        Instant::now() >= deadline
     }
 
     fn extend_to(&self, deadline: Instant) {
-        let mut current = match self.deadline.lock() {
-            Ok(current) => current,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if deadline > *current {
-            *current = deadline;
+        let mut state = self.lock_state();
+        if deadline > state.deadline {
+            state.deadline = deadline;
         }
     }
 
@@ -2944,14 +2982,42 @@ impl CallDeadline {
         self.extend_to(deadline);
     }
 
-    pub(crate) async fn expired(&self) {
-        loop {
-            let deadline = self.current();
-            tokio::time::sleep_until(deadline.into()).await;
-            if self.current() <= deadline {
-                return;
+    fn suspend(deadline: &Arc<Self>) -> DeadlineSuspensionGuard {
+        {
+            let mut state = deadline.lock_state();
+            if state.paused == 0 {
+                state.paused_at = Some(Instant::now());
             }
+            state.paused = state.paused.saturating_add(1);
         }
+        DeadlineSuspensionGuard {
+            deadline: Arc::clone(deadline),
+        }
+    }
+
+    fn resume(&self) {
+        let mut state = self.lock_state();
+        if state.paused == 0 {
+            return;
+        }
+        state.paused -= 1;
+        if state.paused == 0 {
+            let now = Instant::now();
+            let started = state.paused_at.take().unwrap_or(now);
+            state.extra = state
+                .extra
+                .saturating_add(now.saturating_duration_since(started));
+        }
+    }
+}
+
+pub struct DeadlineSuspensionGuard {
+    deadline: Arc<CallDeadline>,
+}
+
+impl Drop for DeadlineSuspensionGuard {
+    fn drop(&mut self) {
+        self.deadline.resume();
     }
 }
 
@@ -3006,6 +3072,10 @@ impl CallContext {
         self.deadline.clone()
     }
 
+    pub fn suspend_deadline(&self) -> DeadlineSuspensionGuard {
+        CallDeadline::suspend(&self.deadline)
+    }
+
     pub(crate) fn extend_for_staged_download(&self) {
         if self.purpose != CallPurpose::ProviderResume {
             return;
@@ -3056,7 +3126,7 @@ impl CallContext {
         if self.cancel.is_cancelled() {
             return Err(PluginError::new(PluginErrorCode::Cancelled));
         }
-        if Instant::now() >= self.deadline() {
+        if self.deadline.is_expired() {
             return Err(PluginError::new(PluginErrorCode::Timeout));
         }
         Ok(())

@@ -17,6 +17,7 @@ mod personalization;
 pub mod playback;
 
 mod platform_entry;
+mod plugin_assistant;
 mod plugins_runtime;
 mod project;
 mod project_checks;

@@ -78,6 +78,34 @@ fn slow_call_threshold_ms(purpose: CallPurpose) -> u64 {
     }
 }
 
+fn deadline_reached_for(deadline: &Arc<crate::contracts::CallDeadline>) -> bool {
+    deadline.is_expired()
+}
+
+fn call_deadline_reached(call: &CallContext) -> bool {
+    deadline_reached_for(&call.deadline_handle())
+}
+
+async fn wait_for_deadline(deadline: Arc<crate::contracts::CallDeadline>) {
+    loop {
+        match deadline.effective() {
+            Some(deadline_at) => {
+                if Instant::now() >= deadline_at {
+                    return;
+                }
+                tokio::time::sleep_until(deadline_at.into()).await;
+                if deadline
+                    .effective()
+                    .is_some_and(|current| Instant::now() >= current)
+                {
+                    return;
+                }
+            }
+            None => tokio::time::sleep(Duration::from_millis(5)).await,
+        }
+    }
+}
+
 const HOSTCALL_FUEL: usize = 262_144;
 const MEDIA_HOSTCALL_FUEL: usize = MAX_CALL_STAGING_BYTES as usize + 1024 * 1024;
 const MAX_COMPONENT_HANDLES: usize = 4_096;
@@ -2012,7 +2040,7 @@ fn new_store(
         let data = context.data_mut();
         match data.call.as_ref() {
             Some(call)
-                if call.cancellation().is_cancelled() || Instant::now() >= call.deadline() =>
+                if call.cancellation().is_cancelled() || call_deadline_reached(call) =>
             {
                 Ok(UpdateDeadline::Interrupt)
             }
@@ -2609,7 +2637,7 @@ impl PluginHandle {
                     Err(_) => Err(stale_handle()),
                 },
                 () = cancel.cancelled() => Err(cancelled_error()),
-                () = deadline_handle.expired() => Err(timeout_error()),
+                () = wait_for_deadline(deadline_handle.clone()) => Err(timeout_error()),
             };
             drop(permit);
             result
@@ -4847,7 +4875,7 @@ where
         biased;
         () = shared.cancel.cancelled() => CallOutcome::Stopped,
         () = call.cancellation().cancelled() => CallOutcome::Cancelled,
-        () = deadline.expired() => CallOutcome::TimedOut,
+        () = wait_for_deadline(deadline) => CallOutcome::TimedOut,
         result = future => CallOutcome::Guest(result.map(|result| result.map_err(map_failure))),
     }
 }
@@ -7284,7 +7312,7 @@ fn classify_call_error(error: &wasmtime::Error, call: &CallContext, exceeded: bo
             Trap::Interrupt => {
                 if call.cancellation().is_cancelled() {
                     cancelled_error()
-                } else if Instant::now() >= call.deadline() {
+                } else if call_deadline_reached(call) {
                     timeout_error()
                 } else {
                     trap_error()
@@ -8404,6 +8432,35 @@ mod tests {
 
     fn staging(token: &str, bytes: u64) -> StagingFile {
         StagingFile::new(token, "", "", bytes, PluginMediaType::Image, "image/png")
+    }
+
+    #[tokio::test]
+    async fn suspending_a_call_deadline_excludes_confirmation_wait() {
+        let context = CallContext::new(
+            PluginId::parse("example.wait").expect("id"),
+            PackageDigest::from_bytes(b"package"),
+            PluginGeneration::new(1),
+            CallPurpose::AssistantCommand,
+            Instant::now() + Duration::from_millis(80),
+            CancellationToken::new(),
+        );
+        let deadline = context.deadline_handle();
+        let waiter = tokio::spawn(wait_for_deadline(deadline.clone()));
+        let guard = context.suspend_deadline();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(!waiter.is_finished());
+        assert!(!call_deadline_reached(&context));
+        assert!(context.check().is_ok());
+        drop(guard);
+        assert!(!call_deadline_reached(&context));
+        assert!(context.check().is_ok());
+        let resumed = Instant::now();
+        waiter.await.expect("deadline waiter");
+        assert!(resumed.elapsed() >= Duration::from_millis(40));
+        assert_eq!(
+            context.check().expect_err("expired").code(),
+            PluginErrorCode::Timeout
+        );
     }
 
     #[test]

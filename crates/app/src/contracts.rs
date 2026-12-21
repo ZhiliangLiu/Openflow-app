@@ -44,7 +44,8 @@ pub use connectors::{
 };
 pub use logging::{FlushOutcome, LogConfig, LogHandle, Secret};
 pub use plugins::{
-    PackageDigest, PluginId, UiAlignment, UiButtonVariant, UiContent, UiEvent, UiEventKind,
+    AssistantContribution, ContributionState, PackageDigest, PluginId, UiAlignment, UiButtonVariant,
+    UiContent, UiEvent, UiEventKind,
     UiEventValue, UiId, UiNode, UiSnapshot, UiSpacing, UiTone, UiTree,
 };
 pub use project_model::{
@@ -918,6 +919,15 @@ pub enum AppEvent {
     },
     PluginActivityChanged {
         plugin: plugins::PluginId,
+    },
+    PluginAssistantChanged {
+        plugin: plugins::PluginId,
+    },
+    PluginContributionConfirmRequested {
+        request_id: String,
+        plugin: plugins::PluginId,
+        plugin_name: String,
+        kinds: Vec<plugins::AssistantContribution>,
     },
     PluginNodeStatusChanged {
         project: ProjectEpoch,
@@ -4961,6 +4971,84 @@ impl PluginInventory {
 
     pub fn plugins(&self) -> &[InstalledPlugin] {
         &self.plugins
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum PluginAssistantHookStatus {
+    Inactive,
+    Active,
+    Faulted { at_ms: u64, reason: AppError },
+    ResourceLimited,
+}
+
+impl PluginAssistantHookStatus {
+    pub fn is_active(&self) -> bool {
+        matches!(self, Self::Active)
+    }
+
+    pub fn is_faulted(&self) -> bool {
+        matches!(self, Self::Faulted { .. })
+    }
+
+    pub fn is_resource_limited(&self) -> bool {
+        matches!(self, Self::ResourceLimited)
+    }
+
+    pub fn faulted_at_ms(&self) -> Option<u64> {
+        match self {
+            Self::Faulted { at_ms, .. } => Some(*at_ms),
+            Self::Inactive | Self::Active | Self::ResourceLimited => None,
+        }
+    }
+
+    pub fn fault_reason(&self) -> Option<&AppError> {
+        match self {
+            Self::Faulted { reason, .. } => Some(reason),
+            Self::Inactive | Self::Active | Self::ResourceLimited => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct PluginAssistantView {
+    plugin: plugins::PluginId,
+    contributions: Vec<plugins::ContributionState>,
+    hook_status: PluginAssistantHookStatus,
+    replace_all_conflicts: bool,
+}
+
+impl PluginAssistantView {
+    pub(crate) fn new(
+        plugin: plugins::PluginId,
+        contributions: Vec<plugins::ContributionState>,
+        hook_status: PluginAssistantHookStatus,
+        replace_all_conflicts: bool,
+    ) -> Self {
+        Self {
+            plugin,
+            contributions,
+            hook_status,
+            replace_all_conflicts,
+        }
+    }
+
+    pub fn plugin(&self) -> &plugins::PluginId {
+        &self.plugin
+    }
+
+    pub fn contributions(&self) -> &[plugins::ContributionState] {
+        &self.contributions
+    }
+
+    pub fn hook_status(&self) -> &PluginAssistantHookStatus {
+        &self.hook_status
+    }
+
+    pub fn replace_all_conflicts(&self) -> bool {
+        self.replace_all_conflicts
     }
 }
 
