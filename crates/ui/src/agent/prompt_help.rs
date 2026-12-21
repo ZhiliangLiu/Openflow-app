@@ -1251,6 +1251,7 @@ impl PromptHelpBar {
                         });
                     }
                 }
+                app::SessionMessageRole::PluginContext => {}
             }
         }
         turns

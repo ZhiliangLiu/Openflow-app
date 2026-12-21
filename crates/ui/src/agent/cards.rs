@@ -2211,6 +2211,8 @@ mod tests {
             mentions: Vec::new(),
             delivery: None,
             automation: None,
+            rewritten_by: Vec::new(),
+            original: None,
         };
         assert_eq!(user_message_copy_payload(&view).as_ref(), "见 @{linxiao}");
     }

@@ -523,11 +523,14 @@ fn prepare_rows(messages: Vec<SessionMessage>) -> Vec<PreparedRow> {
                             mentions: message.mentions.clone(),
                             delivery: message.delivery,
                             automation: message.automation.clone(),
+                            rewritten_by: Vec::new(),
+                            original: None,
                         },
                         from_automation: message.automation.is_some(),
                     },
                 });
             }
+            SessionMessageRole::PluginContext => {}
             SessionMessageRole::Assistant => {
                 let message_id = message.id.clone();
                 let references = reference_addresses(&message.content);
@@ -1292,6 +1295,8 @@ impl TranscriptModel {
             mentions: Vec::new(),
             delivery: None,
             automation: None,
+            rewritten_by: Vec::new(),
+            original: None,
         };
         let mut prepared = vec![PreparedRow {
             entry_id: SharedString::from("snapshot-user-1"),
@@ -1394,6 +1399,8 @@ impl TranscriptModel {
             mentions: Vec::new(),
             delivery: None,
             automation: None,
+            rewritten_by: Vec::new(),
+            original: None,
         };
         let prepared = vec![
             PreparedRow {
@@ -1548,6 +1555,8 @@ impl TranscriptModel {
             mentions: Vec::new(),
             delivery: None,
             automation: None,
+            rewritten_by: Vec::new(),
+            original: None,
         };
         let prepared = vec![
             PreparedRow {
@@ -2695,6 +2704,7 @@ mod tests {
             delivery: None,
             report: None,
             peer_message: None,
+            plugin_context: None,
         };
         let rows = prepare_rows(vec![message]);
         assert!(rows.iter().any(|row| matches!(
@@ -2808,6 +2818,8 @@ mod tests {
             mentions: Vec::new(),
             delivery: None,
             automation: None,
+            rewritten_by: Vec::new(),
+            original: None,
         };
         assert_eq!(
             readable_references_text(&view.content, Some(&snapshot)),
@@ -3171,6 +3183,8 @@ mod tests {
                         mentions: Vec::new(),
                         delivery: None,
                         automation: None,
+                        rewritten_by: Vec::new(),
+                        original: None,
                     }),
                     cx,
                 );
@@ -3576,6 +3590,7 @@ mod tests {
             delivery: None,
             report: None,
             peer_message: None,
+            plugin_context: None,
         };
         let durations = prepare_rows(vec![message])
             .into_iter()
@@ -3779,6 +3794,7 @@ mod tests {
                 delivery: None,
                 report: None,
                 peer_message: None,
+                plugin_context: None,
             });
         }
         let prepared = prepare_rows(messages);

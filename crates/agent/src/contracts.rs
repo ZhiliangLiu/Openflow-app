@@ -2111,6 +2111,23 @@ pub struct ToolCallView {
 pub enum SessionMessageRole {
     User,
     Assistant,
+    PluginContext,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginContextView {
+    pub id: String,
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub plugin_version: String,
+    pub text: String,
+    pub consumed_by: Option<String>,
+}
+
+impl PluginContextView {
+    pub fn consumed(&self) -> bool {
+        self.consumed_by.is_some()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2166,6 +2183,12 @@ pub struct SessionMessage {
     pub delivery: Option<DeliveryMode>,
     pub report: Option<ReportView>,
     pub peer_message: Option<PeerMessageView>,
+    pub plugin_context: Option<PluginContextView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RewriteInfo {
+    pub plugin_name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2177,6 +2200,8 @@ pub struct UserMessageView {
     pub mentions: Vec<AgentMention>,
     pub delivery: Option<DeliveryMode>,
     pub automation: Option<AutomationSource>,
+    pub rewritten_by: Vec<RewriteInfo>,
+    pub original: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
