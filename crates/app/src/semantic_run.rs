@@ -1554,6 +1554,10 @@ impl AppHandle {
         execution_id: u64,
         cancel: CancellationToken,
     ) -> Result<RunSummary, AppError> {
+        let _generating = self
+            .0
+            .generating_nodes
+            .register(quote.binding().closure().iter().cloned());
         let (project_id, project_summary) = {
             let state = self.state();
             let project = state.project()?;
@@ -2167,5 +2171,167 @@ mod tests {
             &["4".to_owned(), "8".to_owned(), "10".to_owned()]
         );
         assert!(diagnostic.error().is_none());
+    }
+}
+
+#[cfg(all(test, feature = "test-support"))]
+mod generating_tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::test_support::{ProviderError, ScriptedMediaProvider, TestAppHarness};
+    use crate::{NewSemanticProject, SemanticCanvasCreation};
+
+    fn key_on(canvas: &str, node: &str) -> NodeKey {
+        NodeKey::new(
+            SymbolScope::Canvas(SymbolId::parse(canvas).expect("canvas")),
+            SymbolId::parse(node).expect("node"),
+        )
+    }
+
+    async fn wait_for(mut predicate: impl FnMut() -> bool) {
+        for _ in 0..500 {
+            if predicate() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(predicate(), "condition was not reached");
+    }
+
+    fn scripted_provider() -> Arc<ScriptedMediaProvider> {
+        let mut descriptor = ProviderDescriptor::new("studio", "Studio", "1.0.0");
+        descriptor.requires_secret = false;
+        descriptor.models = vec![ProviderModel::new(
+            "image-preview",
+            "Image",
+            ProviderModelType::Image,
+        )];
+        Arc::new(
+            ScriptedMediaProvider::new(descriptor)
+                .with_empty_schema("image-preview", MediaType::Image),
+        )
+    }
+
+    fn generated_image() -> Result<Vec<GeneratedMedia>, ProviderError> {
+        Ok(vec![GeneratedMedia::new(
+            0,
+            MediaType::Image,
+            MediaSource::Bytes(b"image-bytes".to_vec()),
+            "image/png",
+        )])
+    }
+
+    async fn create_project(handle: &AppHandle, temp: &tempfile::TempDir) {
+        let directory = temp.path().join("generating");
+        std::fs::create_dir_all(&directory).expect("project directory");
+        handle
+            .create_semantic_project(NewSemanticProject::new(directory, "Generating"))
+            .await
+            .expect("create project");
+        handle
+            .create_semantic_canvas(
+                SemanticCanvasCreation::new(
+                    WorkspacePath::parse("canvases/other/canvas.json").expect("canvas path"),
+                    "other",
+                    "Other",
+                ),
+                CancellationToken::new(),
+            )
+            .await
+            .expect("create other canvas");
+        for (canvas, id, prompt) in [
+            ("main", "a", "node a"),
+            ("main", "b", "node b"),
+            ("main", "c", "node c"),
+            ("other", "a", "other a"),
+        ] {
+            let path = WorkspacePath::parse(&format!("canvases/{canvas}/nodes/{id}.xml"))
+                .expect("node path");
+            let body = format!(
+                "<image-gen id=\"{id}\" name=\"{id}\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <prompt>{prompt}</prompt>\n</image-gen>\n"
+            );
+            handle
+                .write_project_file(&path, &body, None)
+                .await
+                .expect("write node");
+        }
+        handle
+            .refresh_semantic_snapshot()
+            .await
+            .expect("refresh snapshot");
+    }
+
+    #[tokio::test]
+    async fn semantic_run_registers_closure_and_releases_after_success_and_failure() {
+        let provider = scripted_provider();
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        harness.install_media_provider(provider.clone());
+        let temp = tempfile::tempdir().expect("temp");
+        create_project(&handle, &temp).await;
+        let a = key_on("main", "a");
+        let b = key_on("main", "b");
+        let c = key_on("main", "c");
+        let other_a = key_on("other", "a");
+
+        let release_a = Arc::new(tokio::sync::Notify::new());
+        let release_b = Arc::new(tokio::sync::Notify::new());
+        provider.push_gated_generation(release_a.clone(), generated_image());
+        provider.push_gated_generation(release_b.clone(), generated_image());
+        let quote = handle
+            .plan_semantic_run(vec![a.clone(), b.clone()])
+            .expect("plan handle")
+            .result()
+            .await
+            .expect("quote");
+        assert!(!handle.is_node_generating(&a));
+        assert!(!handle.is_node_generating(&b));
+        let task = handle
+            .run_semantic_plan(quote, CascadeMode::Single)
+            .expect("run handle");
+        wait_for(|| handle.is_node_generating(&a) && handle.is_node_generating(&b)).await;
+        assert!(!handle.is_node_generating(&other_a));
+        assert!(!handle.is_node_generating(&c));
+        release_a.notify_one();
+        release_b.notify_one();
+        let summary = task.result().await.expect("run summary");
+        assert!(
+            summary
+                .outcomes()
+                .iter()
+                .all(|outcome| outcome.disposition() == RunDisposition::Ready)
+        );
+        assert!(!handle.is_node_generating(&a));
+        assert!(!handle.is_node_generating(&b));
+        assert!(!handle.is_node_generating(&other_a));
+
+        let release_c = Arc::new(tokio::sync::Notify::new());
+        provider.push_gated_generation(
+            release_c.clone(),
+            Err(ProviderError::bad_response("boom")),
+        );
+        let quote = handle
+            .plan_semantic_node(c.clone())
+            .expect("plan handle")
+            .result()
+            .await
+            .expect("quote c");
+        let task = handle
+            .run_semantic_plan(quote, CascadeMode::Single)
+            .expect("run c");
+        wait_for(|| handle.is_node_generating(&c)).await;
+        assert!(!handle.is_node_generating(&other_a));
+        release_c.notify_one();
+        let summary = task.result().await.expect("failed run summary");
+        let outcome = summary
+            .outcomes()
+            .iter()
+            .find(|outcome| outcome.node() == &c)
+            .expect("c outcome");
+        assert_eq!(outcome.disposition(), RunDisposition::Failed);
+        assert!(!handle.is_node_generating(&c));
+        harness.shutdown().await.expect("shutdown");
     }
 }

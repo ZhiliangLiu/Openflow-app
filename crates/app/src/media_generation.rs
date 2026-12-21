@@ -4485,6 +4485,10 @@ impl AppHandle {
                 .await?;
             return Err(unknown);
         }
+        let generating_node = loaded.record.node_key();
+        let _generating = generating_node
+            .as_ref()
+            .map(|node| self.0.generating_nodes.register(std::iter::once(node.clone())));
         self.resume_semantic_media(&scope, task, loaded, cancel)
             .await
     }
