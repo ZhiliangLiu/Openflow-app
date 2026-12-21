@@ -2,21 +2,25 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _};
+use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{AnyWindowHandle, AppContext as _, *};
 use rust_i18n::t;
 use theme::{AppTheme, Category, TypographyRole};
 
+use crate::design::dialog::{
+    AppDialog, AppDialogWindowExt as _, DialogActions, DialogSize, DialogVariant,
+};
 use crate::design::icons::{Concept, concept};
 use crate::design::{
-    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, InlineAlert, SectionHeader, SettingRow,
-    StatusBadge, StatusTone, Surface, SwitchField, action_button, typography,
+    AppMenu, AppMenuItem, EmptyState, EmptyStateVariant, IconButton, InlineAlert, SectionHeader,
+    SettingRow, StatusBadge, StatusTone, Surface, SwitchField, action_button, typography,
 };
 use crate::i18n::localize_error;
 use crate::plugin_ui;
@@ -54,6 +58,181 @@ struct PluginRowFocus {
     menu: FocusHandle,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct AssistantContributionCopy {
+    kind: app::AssistantContribution,
+    label_key: &'static str,
+    description_key: &'static str,
+    permission: Option<&'static str>,
+}
+
+const ASSISTANT_CONTRIBUTION_COPY: [AssistantContributionCopy; 8] = [
+    AssistantContributionCopy {
+        kind: app::AssistantContribution::Skills,
+        label_key: "plugins.assistant.skills.label",
+        description_key: "plugins.assistant.skills.description",
+        permission: None,
+    },
+    AssistantContributionCopy {
+        kind: app::AssistantContribution::Teams,
+        label_key: "plugins.assistant.teams.label",
+        description_key: "plugins.assistant.teams.description",
+        permission: None,
+    },
+    AssistantContributionCopy {
+        kind: app::AssistantContribution::Sections,
+        label_key: "plugins.assistant.sections.label",
+        description_key: "plugins.assistant.sections.description",
+        permission: Some("assistant_prompt"),
+    },
+    AssistantContributionCopy {
+        kind: app::AssistantContribution::ReplaceAll,
+        label_key: "plugins.assistant.replace_all.label",
+        description_key: "plugins.assistant.replace_all.description",
+        permission: Some("assistant_prompt_replace"),
+    },
+    AssistantContributionCopy {
+        kind: app::AssistantContribution::Tools,
+        label_key: "plugins.assistant.tools.label",
+        description_key: "plugins.assistant.tools.description",
+        permission: Some("assistant_tools"),
+    },
+    AssistantContributionCopy {
+        kind: app::AssistantContribution::Commands,
+        label_key: "plugins.assistant.commands.label",
+        description_key: "plugins.assistant.commands.description",
+        permission: Some("assistant_commands"),
+    },
+    AssistantContributionCopy {
+        kind: app::AssistantContribution::BeforeTurn,
+        label_key: "plugins.assistant.before_turn.label",
+        description_key: "plugins.assistant.before_turn.description",
+        permission: Some("assistant_input"),
+    },
+    AssistantContributionCopy {
+        kind: app::AssistantContribution::AfterAssistant,
+        label_key: "plugins.assistant.after_assistant.label",
+        description_key: "plugins.assistant.after_assistant.description",
+        permission: Some("assistant_observe"),
+    },
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AssistantContributionRow {
+    kind: app::AssistantContribution,
+    label_key: &'static str,
+    description_key: &'static str,
+    enabled: bool,
+    authorized: bool,
+    disabled_permission: Option<&'static str>,
+}
+
+struct AssistantOrderRow {
+    plugin: app::PluginId,
+    name: SharedString,
+    meta: SharedString,
+    enabled: bool,
+}
+
+fn assistant_contribution_copy(
+    kind: app::AssistantContribution,
+) -> Option<&'static AssistantContributionCopy> {
+    ASSISTANT_CONTRIBUTION_COPY
+        .iter()
+        .find(|copy| copy.kind == kind)
+}
+
+fn assistant_contribution_rows(
+    states: &[app::ContributionState],
+) -> Vec<AssistantContributionRow> {
+    states
+        .iter()
+        .filter_map(|state| {
+            let copy = assistant_contribution_copy(state.kind())?;
+            Some(AssistantContributionRow {
+                kind: copy.kind,
+                label_key: copy.label_key,
+                description_key: copy.description_key,
+                enabled: state.enabled(),
+                authorized: state.authorized(),
+                disabled_permission: if state.authorized() {
+                    None
+                } else {
+                    copy.permission
+                },
+            })
+        })
+        .collect()
+}
+
+fn assistant_disabled_reason(kind: app::AssistantContribution) -> Option<SharedString> {
+    let copy = assistant_contribution_copy(kind)?;
+    let message = if let Some(permission) = copy.permission {
+        let permission = crate::plugin_ui::permission_text(permission).to_string();
+        t!(
+            "plugins.assistant.permission_missing",
+            permission = permission
+        )
+        .into_owned()
+    } else {
+        t!("plugins.assistant.permission_missing_generic").into_owned()
+    };
+    Some(SharedString::from(message))
+}
+
+fn assistant_replace_conflict_note(conflicts: bool) -> Option<SharedString> {
+    conflicts.then(|| SharedString::from(t!("plugins.assistant.replace_conflict").into_owned()))
+}
+
+fn assistant_uses_hook(view: &app::PluginAssistantView) -> bool {
+    view.contributions().iter().any(|state| {
+        matches!(
+            state.kind(),
+            app::AssistantContribution::Sections
+                | app::AssistantContribution::ReplaceAll
+                | app::AssistantContribution::BeforeTurn
+                | app::AssistantContribution::AfterAssistant
+        )
+    })
+}
+
+fn assistant_hook_status_copy(
+    status: &app::PluginAssistantHookStatus,
+) -> (StatusTone, &'static str, &'static str, bool) {
+    match status {
+        app::PluginAssistantHookStatus::Active => (
+            StatusTone::Success,
+            "plugins.assistant.hook.active",
+            "plugins.assistant.hook.active_description",
+            false,
+        ),
+        app::PluginAssistantHookStatus::Inactive => (
+            StatusTone::Neutral,
+            "plugins.assistant.hook.inactive",
+            "plugins.assistant.hook.inactive_description",
+            false,
+        ),
+        app::PluginAssistantHookStatus::Faulted { .. } => (
+            StatusTone::Danger,
+            "plugins.assistant.hook.faulted",
+            "plugins.assistant.hook.faulted_description",
+            true,
+        ),
+        app::PluginAssistantHookStatus::ResourceLimited => (
+            StatusTone::Warning,
+            "plugins.assistant.hook.resource_limited",
+            "plugins.assistant.hook.resource_limited_description",
+            true,
+        ),
+        _ => (
+            StatusTone::Neutral,
+            "plugins.assistant.hook.inactive",
+            "plugins.assistant.hook.inactive_description",
+            false,
+        ),
+    }
+}
+
 pub struct PluginsSettingsPage {
     app_state: Entity<AppState>,
     selected: Option<app::PluginId>,
@@ -72,6 +251,11 @@ pub struct PluginsSettingsPage {
     error: Option<PluginPageError>,
     row_focus: HashMap<app::PluginId, PluginRowFocus>,
     busy: HashSet<app::PluginId>,
+    assistant_view: Option<app::PluginAssistantView>,
+    assistant_order: Vec<app::PluginId>,
+    assistant_busy: bool,
+    assistant_order_busy: bool,
+    assistant_error: Option<PluginPageError>,
     page_focus: FocusHandle,
     restore_focus: Option<FocusHandle>,
     window_handle: Option<AnyWindowHandle>,
@@ -99,12 +283,18 @@ impl PluginsSettingsPage {
             error: None,
             row_focus: HashMap::new(),
             busy: HashSet::new(),
+            assistant_view: None,
+            assistant_order: Vec::new(),
+            assistant_busy: false,
+            assistant_order_busy: false,
+            assistant_error: None,
             page_focus,
             restore_focus: None,
             window_handle: Some(window.window_handle()),
             _subscriptions: Vec::new(),
         };
         page.sync_row_focus(cx);
+        page.refresh_assistant_order(cx);
         page._subscriptions.push(
             cx.subscribe(
                 &app_state,
@@ -126,17 +316,25 @@ impl PluginsSettingsPage {
                         {
                             this.reload(cx);
                         }
+                        this.refresh_assistant_view(cx);
+                        this.refresh_assistant_order(cx);
                         cx.notify();
                     }
                     AppStateEvent::PluginSettingsChanged { plugin } => {
                         if this.selected.as_ref() == Some(plugin) && this.pending.is_none() {
                             this.reload(cx);
                         }
+                        this.refresh_assistant_view(cx);
+                        this.refresh_assistant_order(cx);
+                        cx.notify();
                     }
                     AppStateEvent::PluginActivityChanged { plugin } => {
                         if this.selected.as_ref() == Some(plugin) {
                             this.reload(cx);
                         }
+                        this.refresh_assistant_view(cx);
+                        this.refresh_assistant_order(cx);
+                        cx.notify();
                     }
                     AppStateEvent::SettingsChanged => {
                         if this.selected.is_some() && rust_i18n::locale().to_string() != this.locale
@@ -163,6 +361,25 @@ impl PluginsSettingsPage {
             ),
         );
         page
+    }
+
+    fn refresh_assistant_view(&mut self, cx: &App) {
+        self.assistant_view = self.selected.as_ref().and_then(|plugin| {
+            self.app_state
+                .read(cx)
+                .handle()
+                .plugin_assistant_view(plugin)
+                .ok()
+        });
+    }
+
+    fn refresh_assistant_order(&mut self, cx: &App) {
+        self.assistant_order = self
+            .app_state
+            .read(cx)
+            .handle()
+            .plugin_assistant_order()
+            .unwrap_or_default();
     }
 
     fn sync_row_focus(&mut self, cx: &App) {
@@ -216,8 +433,11 @@ impl PluginsSettingsPage {
         self.pending = None;
         self.error = None;
         self.plugin_busy = false;
+        self.assistant_busy = false;
+        self.assistant_error = None;
         self.load = PluginPageLoad::Loading;
         self.clear_inputs();
+        self.refresh_assistant_view(cx);
         if has_settings_page {
             self.reload(cx);
         } else {
@@ -249,6 +469,9 @@ impl PluginsSettingsPage {
         self.load = PluginPageLoad::Idle;
         self.error = None;
         self.plugin_busy = false;
+        self.assistant_view = None;
+        self.assistant_busy = false;
+        self.assistant_error = None;
         self.clear_inputs();
         cx.notify();
     }
@@ -309,6 +532,14 @@ impl PluginsSettingsPage {
             self.clear(cx);
             return;
         };
+        if !summary.settings_page() {
+            self.snapshot = None;
+            self.pending = None;
+            self.error = None;
+            self.load = PluginPageLoad::Ready;
+            cx.notify();
+            return;
+        }
         let Some(window_handle) = self.window_handle else {
             logging::warn!("plugin settings load requested without a window");
             return;
@@ -621,6 +852,265 @@ impl PluginsSettingsPage {
         .detach();
     }
 
+    fn set_assistant_contribution(
+        &mut self,
+        plugin: app::PluginId,
+        kind: app::AssistantContribution,
+        enabled: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.assistant_busy {
+            return;
+        }
+        self.assistant_busy = true;
+        self.assistant_error = None;
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = handle
+                .set_plugin_assistant_contribution(&plugin, kind, enabled)
+                .await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |page, cx| {
+                    page.assistant_busy = false;
+                    match result {
+                        Ok(view) => {
+                            if page.selected.as_ref() == Some(&plugin) {
+                                page.assistant_view = Some(view);
+                                page.assistant_error = None;
+                            }
+                        }
+                        Err(error) => {
+                            if page.selected.as_ref() == Some(&plugin) {
+                                page.assistant_error =
+                                    Some(PluginPageError::from_app(&error));
+                            } else {
+                                logging::warn!(
+                                    error.code = %error.code(),
+                                    "plugin assistant contribution update failed"
+                                );
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn re_enable_assistant_hooks(&mut self, plugin: app::PluginId, cx: &mut Context<Self>) {
+        if self.assistant_busy {
+            return;
+        }
+        self.assistant_busy = true;
+        self.assistant_error = None;
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = handle.re_enable_plugin_assistant_hooks(&plugin).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |page, cx| {
+                    page.assistant_busy = false;
+                    match result {
+                        Ok(view) => {
+                            if page.selected.as_ref() == Some(&plugin) {
+                                page.assistant_view = Some(view);
+                                page.assistant_error = None;
+                            }
+                        }
+                        Err(error) => {
+                            if page.selected.as_ref() == Some(&plugin) {
+                                page.assistant_error =
+                                    Some(PluginPageError::from_app(&error));
+                            } else {
+                                logging::warn!(
+                                    error.code = %error.code(),
+                                    "plugin assistant hook re-enable failed"
+                                );
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn assistant_replace_conflict_with_earlier(&self, plugin: &app::PluginId, cx: &App) -> bool {
+        let handle = self.app_state.read(cx).handle();
+        let Ok(order) = handle.plugin_assistant_order() else {
+            return false;
+        };
+        let Some(position) = order.iter().position(|other| other == plugin) else {
+            return false;
+        };
+        order.iter().take(position).any(|other| {
+            handle
+                .plugin_assistant_view(other)
+                .is_ok_and(|view| {
+                    view.contributions().iter().any(|state| {
+                        state.kind() == app::AssistantContribution::ReplaceAll
+                            && state.authorized()
+                            && state.enabled()
+                    })
+                })
+        })
+    }
+
+    fn confirm_replace_all(
+        &mut self,
+        plugin: app::PluginId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(summary) = self.summary(cx, &plugin) else {
+            return;
+        };
+        let plugin_name = summary.name().to_owned();
+        let conflict = self.assistant_replace_conflict_with_earlier(&plugin, cx);
+        let page = cx.entity();
+        window.open_app_dialog(cx, move |_, cx| {
+            let theme = cx.global::<AppTheme>();
+            let permission_row =
+                crate::plugin_ui::permission_rows(&["assistant_prompt_replace".to_owned()], cx);
+            let mut content = v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap)
+                .children(permission_row);
+            if conflict {
+                content = content.child(
+                    InlineAlert::new(
+                        "plugin-assistant-replace-conflict",
+                        t!("plugins.assistant.replace_conflict"),
+                    )
+                    .tone(StatusTone::Warning),
+                );
+            }
+            let confirm_page = page.clone();
+            let confirm_plugin = plugin.clone();
+            let title_name = plugin_name.clone();
+            AppDialog::new("plugin-assistant-replace-confirm")
+                .variant(DialogVariant::Form)
+                .size(DialogSize::Medium)
+                .title(t!(
+                    "plugins.assistant.replace_confirm.title",
+                    name = title_name
+                ))
+                .subtitle(t!("plugins.assistant.replace_confirm.body"))
+                .child(content)
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel"))
+                        .primary(t!("plugins.assistant.replace_confirm.confirm")),
+                )
+                .on_confirm(move |_, window, cx| {
+                    window.close_dialog(cx);
+                    confirm_page.update(cx, |page, cx| {
+                        page.set_assistant_contribution(
+                            confirm_plugin.clone(),
+                            app::AssistantContribution::ReplaceAll,
+                            true,
+                            cx,
+                        );
+                    });
+                    false
+                })
+        });
+    }
+
+    fn assistant_order_rows(&self, cx: &App) -> Vec<AssistantOrderRow> {
+        let handle = self.app_state.read(cx).handle();
+        let installed = self.app_state.read(cx).plugins();
+        self.assistant_order
+            .iter()
+            .filter_map(|plugin| {
+                let view = handle.plugin_assistant_view(plugin).ok()?;
+                if view.contributions().is_empty() {
+                    return None;
+                }
+                let summary = installed.iter().find(|item| item.plugin() == plugin);
+                let name = summary.map_or_else(
+                    || SharedString::from(plugin.as_str().to_owned()),
+                    |summary| SharedString::from(summary.name().to_owned()),
+                );
+                let meta = summary.map_or_else(
+                    || SharedString::from(plugin.as_str().to_owned()),
+                    plugin_ui::plugin_summary_meta,
+                );
+                let enabled = summary.is_none_or(|summary| summary.enabled());
+                Some(AssistantOrderRow {
+                    plugin: plugin.clone(),
+                    name,
+                    meta,
+                    enabled,
+                })
+            })
+            .collect()
+    }
+
+    fn move_assistant_plugin(
+        &mut self,
+        plugin: app::PluginId,
+        up: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.assistant_order_busy {
+            return;
+        }
+        let rows = self.assistant_order_rows(cx);
+        let visible: Vec<app::PluginId> =
+            rows.iter().map(|row| row.plugin.clone()).collect();
+        let Some(position) = visible.iter().position(|id| id == &plugin) else {
+            return;
+        };
+        let target = if up {
+            if position == 0 {
+                return;
+            }
+            position - 1
+        } else {
+            if position + 1 >= visible.len() {
+                return;
+            }
+            position + 1
+        };
+        let other = visible[target].clone();
+        let Some(source_index) = self.assistant_order.iter().position(|id| id == &plugin) else {
+            return;
+        };
+        let Some(target_index) = self.assistant_order.iter().position(|id| id == &other) else {
+            return;
+        };
+        let mut order = self.assistant_order.clone();
+        order.swap(source_index, target_index);
+        self.assistant_order_busy = true;
+        self.assistant_error = None;
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = handle.set_plugin_assistant_order(order).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |page, cx| {
+                    page.assistant_order_busy = false;
+                    match result {
+                        Ok(()) => {
+                            page.assistant_error = None;
+                            page.refresh_assistant_order(cx);
+                        }
+                        Err(error) => {
+                            page.assistant_error = Some(PluginPageError::from_app(&error));
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn availability_alert(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         match self.app_state.read(cx).plugin_availability() {
             PluginAvailability::Unavailable(_) => Some(
@@ -742,13 +1232,122 @@ impl PluginsSettingsPage {
                         .id("settings-plugins-local-models-status"),
                     ),
             );
-        let content = v_flex()
+        let mut content = v_flex()
             .w_full()
             .min_w_0()
             .gap(theme.style.layout.section_gap)
-            .child(card)
-            .child(media_tools);
+            .child(card);
+        let order_rows = self.assistant_order_rows(cx);
+        if !order_rows.is_empty() {
+            content = content.child(self.render_assistant_order(&order_rows, cx));
+        }
+        if let Some(error) = self.assistant_error.clone() {
+            content = content.child(error_inline_alert(
+                "settings-plugins-assistant-order-error",
+                &error,
+            ));
+        }
+        content = content.child(media_tools);
         self.draw_error_alert(content, cx)
+    }
+
+    fn render_assistant_order(
+        &mut self,
+        rows: &[AssistantOrderRow],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let count = rows.len();
+        let mut list = v_flex().w_full().min_w_0();
+        for (index, row) in rows.iter().enumerate() {
+            let label_up = t!(
+                "settings.plugins.assistant_order.move_up",
+                name = row.name.clone()
+            );
+            let label_down = t!(
+                "settings.plugins.assistant_order.move_down",
+                name = row.name.clone()
+            );
+            let plugin_up = row.plugin.clone();
+            let plugin_down = row.plugin.clone();
+            let busy = self.assistant_order_busy;
+            let up = IconButton::new(
+                ElementId::Name(
+                    format!(
+                        "settings-plugins-assistant-order-up-{}",
+                        row.plugin.as_str()
+                    )
+                    .into(),
+                ),
+                Icon::new(IconName::ArrowUp),
+                label_up.clone(),
+            )
+            .tooltip(label_up)
+            .with_size(Size::Small)
+            .disabled(index == 0 || busy)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.move_assistant_plugin(plugin_up.clone(), true, cx);
+            }));
+            let down = IconButton::new(
+                ElementId::Name(
+                    format!(
+                        "settings-plugins-assistant-order-down-{}",
+                        row.plugin.as_str()
+                    )
+                    .into(),
+                ),
+                Icon::new(IconName::ArrowDown),
+                label_down.clone(),
+            )
+            .tooltip(label_down)
+            .with_size(Size::Small)
+            .disabled(index + 1 >= count || busy)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.move_assistant_plugin(plugin_down.clone(), false, cx);
+            }));
+            let mut controls = h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(theme.style.space.control_gap);
+            if !row.enabled {
+                controls = controls.child(
+                    StatusBadge::new(
+                        StatusTone::Neutral,
+                        t!("plugins.state.disabled").into_owned(),
+                    )
+                    .id(ElementId::Name(
+                        format!(
+                            "settings-plugins-assistant-order-disabled-{}",
+                            row.plugin.as_str()
+                        )
+                        .into(),
+                    )),
+                );
+            }
+            controls = controls.child(up).child(down);
+            list = list.child(
+                SettingRow::new(row.name.clone())
+                    .description(row.meta.clone())
+                    .divider(index + 1 < count)
+                    .control(controls),
+            );
+        }
+        div()
+            .id("settings-plugins-assistant-order")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .child(
+                Surface::new()
+                    .padding(theme.style.space.panel_padding)
+                    .gap(theme.style.space.section_gap)
+                    .child(
+                        SectionHeader::new(t!("settings.plugins.assistant_order.title"))
+                            .description(t!("settings.plugins.assistant_order.description")),
+                    )
+                    .child(list),
+            )
+            .into_any_element()
     }
 
     fn draw_error_alert(&self, content: Div, cx: &mut Context<Self>) -> AnyElement {
@@ -895,6 +1494,145 @@ impl PluginsSettingsPage {
             .into_any_element()
     }
 
+    fn render_assistant_section(
+        &mut self,
+        summary: &app::InstalledPlugin,
+        view: &app::PluginAssistantView,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let plugin = summary.plugin().clone();
+        let rows = assistant_contribution_rows(view.contributions());
+        let busy = self.assistant_busy;
+        let page = cx.weak_entity();
+        let uses_hook = assistant_uses_hook(view);
+        let total_rows = rows.len() + if uses_hook { 1 } else { 0 };
+        let mut list = v_flex().w_full().min_w_0();
+        for (index, row) in rows.iter().enumerate() {
+            let label = t!(row.label_key).into_owned();
+            let mut description = t!(row.description_key).into_owned();
+            if !row.authorized && let Some(reason) = assistant_disabled_reason(row.kind) {
+                description.push(' ');
+                description.push_str(reason.as_ref());
+            }
+            let switch_id = ElementId::NamedChild(
+                Arc::new(ElementId::NamedChild(
+                    Arc::new(ElementId::Name("settings-plugin-assistant".into())),
+                    plugin.as_str().to_owned().into(),
+                )),
+                row.kind.as_str().to_owned().into(),
+            );
+            let page_weak = page.clone();
+            let switch_plugin = plugin.clone();
+            let kind = row.kind;
+            let accessibility_label = SharedString::from(format!(
+                "{} {}",
+                summary.name(),
+                label.as_str()
+            ));
+            let switch = SwitchField::new(switch_id, row.enabled && row.authorized)
+                .label(SharedString::from(label))
+                .description(SharedString::from(description))
+                .accessibility_label(accessibility_label)
+                .divider(index + 1 < total_rows)
+                .disabled(busy || !row.authorized)
+                .on_change(move |checked, window, cx| {
+                    if let Some(page) = page_weak.upgrade() {
+                        page.update(cx, |page, cx| {
+                            if kind == app::AssistantContribution::ReplaceAll && *checked {
+                                page.confirm_replace_all(switch_plugin.clone(), window, cx);
+                            } else {
+                                page.set_assistant_contribution(
+                                    switch_plugin.clone(),
+                                    kind,
+                                    *checked,
+                                    cx,
+                                );
+                            }
+                        });
+                    }
+                });
+            list = list.child(switch);
+        }
+        if uses_hook {
+            let (tone, status_key, description_key, reenable) =
+                assistant_hook_status_copy(view.hook_status());
+            let status_badge = StatusBadge::new(tone, t!(status_key).into_owned()).id(
+                ElementId::Name(
+                    format!(
+                        "settings-plugin-assistant-hook-status-{}",
+                        plugin.as_str()
+                    )
+                    .into(),
+                ),
+            );
+            let mut control = h_flex()
+                .flex_shrink_0()
+                .flex_wrap()
+                .items_center()
+                .justify_end()
+                .gap(theme.style.space.control_gap)
+                .child(status_badge);
+            if reenable {
+                let page_weak = page.clone();
+                let reenable_plugin = plugin.clone();
+                let button = action_button(
+                    ElementId::Name(
+                        format!(
+                            "settings-plugin-assistant-reenable-{}",
+                            plugin.as_str()
+                        )
+                        .into(),
+                    ),
+                    !busy,
+                    cx,
+                )
+                .label(t!("plugins.assistant.hook.re_enable"))
+                .on_click(move |_, _, cx| {
+                    if let Some(page) = page_weak.upgrade() {
+                        page.update(cx, |page, cx| {
+                            page.re_enable_assistant_hooks(
+                                reenable_plugin.clone(),
+                                cx,
+                            );
+                        });
+                    }
+                });
+                control = control.child(button);
+            }
+            list = list.child(
+                SettingRow::new(t!("plugins.assistant.hook.title"))
+                    .description(t!(description_key).into_owned())
+                    .divider(false)
+                    .control(control),
+            );
+        }
+        let mut card = Surface::new()
+            .padding(theme.style.space.panel_padding)
+            .gap(theme.style.space.section_gap)
+            .child(
+                SectionHeader::new(t!("plugins.assistant.section"))
+                    .description(t!("plugins.assistant.section_description")),
+            )
+            .child(list);
+        if let Some(note) = assistant_replace_conflict_note(view.replace_all_conflicts()) {
+            card = card.child(
+                InlineAlert::new("settings-plugin-assistant-replace-conflict", note)
+                    .tone(StatusTone::Warning),
+            );
+        }
+        if let Some(error) = self.assistant_error.clone() {
+            card = card.child(error_inline_alert("settings-plugin-assistant-error", &error));
+        }
+        div()
+            .id("settings-plugin-assistant")
+            .test_support()
+            .w_full()
+            .min_w_0()
+            .child(card)
+            .into_any_element()
+    }
+
     fn render_detail(
         &mut self,
         summary: &app::InstalledPlugin,
@@ -952,6 +1690,14 @@ impl PluginsSettingsPage {
                     .child(Spinner::new())
                     .child(t!("settings.plugins.pending")),
             );
+        }
+        let assistant_view = self
+            .assistant_view
+            .clone()
+            .filter(|view| !view.contributions().is_empty());
+        let has_assistant_section = assistant_view.is_some();
+        if let Some(view) = assistant_view.as_ref() {
+            body = body.child(self.render_assistant_section(summary, view, cx));
         }
         match self.load {
             PluginPageLoad::Idle | PluginPageLoad::Loading => {
@@ -1022,7 +1768,7 @@ impl PluginsSettingsPage {
                                 .padding(theme.style.space.panel_padding)
                                 .child(tree),
                         );
-                    } else if !summary.settings_page() {
+                    } else if !summary.settings_page() && !has_assistant_section {
                         body = body.child(
                             InlineAlert::new(
                                 "settings-plugin-no-page",
@@ -1031,7 +1777,7 @@ impl PluginsSettingsPage {
                             .tone(StatusTone::Info),
                         );
                     }
-                } else if !summary.settings_page() {
+                } else if !summary.settings_page() && !has_assistant_section {
                     body = body.child(
                         InlineAlert::new("settings-plugin-no-page", t!("settings.plugins.no_page"))
                             .tone(StatusTone::Info),
@@ -1088,5 +1834,93 @@ impl Render for PluginsSettingsPage {
                     .gap(theme.style.layout.section_gap)
                     .child(content),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use app::{AssistantContribution, ContributionState};
+
+    use super::{
+        assistant_contribution_copy, assistant_contribution_rows, assistant_disabled_reason,
+        assistant_replace_conflict_note,
+    };
+    use crate::i18n::{LocalePreference, scope_locale};
+
+    #[test]
+    fn assistant_rows_include_only_declared_contributions_with_permissions() {
+        let rows = assistant_contribution_rows(&[
+            ContributionState::new(AssistantContribution::Sections, false, false),
+            ContributionState::new(AssistantContribution::Skills, true, true),
+            ContributionState::new(AssistantContribution::ReplaceAll, false, false),
+            ContributionState::new(AssistantContribution::Tools, true, false),
+        ]);
+        assert_eq!(
+            rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
+            vec![
+                AssistantContribution::Sections,
+                AssistantContribution::Skills,
+                AssistantContribution::ReplaceAll,
+                AssistantContribution::Tools,
+            ]
+        );
+        assert!(!rows[0].authorized);
+        assert!(!rows[0].enabled);
+        assert_eq!(rows[0].disabled_permission, Some("assistant_prompt"));
+        assert!(rows[1].authorized);
+        assert!(rows[1].enabled);
+        assert_eq!(rows[1].disabled_permission, None);
+        assert_eq!(
+            rows[2].disabled_permission,
+            Some("assistant_prompt_replace")
+        );
+        assert_eq!(rows[3].disabled_permission, None);
+    }
+
+    #[test]
+    fn unauthorized_contribution_reason_uses_install_permission_copy() {
+        {
+            let _locale = scope_locale(LocalePreference::En, None);
+            let reason =
+                assistant_disabled_reason(AssistantContribution::ReplaceAll).expect("reason");
+            assert_eq!(
+                reason.as_ref(),
+                "Permission not granted: Can replace the assistant's entire system prompt (you must approve it or turn it on in settings)"
+            );
+        }
+        {
+            let _locale = scope_locale(LocalePreference::ZhCn, None);
+            let reason =
+                assistant_disabled_reason(AssistantContribution::BeforeTurn).expect("reason");
+            assert_eq!(reason.as_ref(), "未授予权限：可读取并修改你发给助手的消息");
+        }
+    }
+
+    #[test]
+    fn conflict_note_only_appears_for_conflicting_replace_all() {
+        let _locale = scope_locale(LocalePreference::En, None);
+        assert!(assistant_replace_conflict_note(false).is_none());
+        assert_eq!(
+            assistant_replace_conflict_note(true)
+                .expect("conflict note")
+                .as_ref(),
+            "Another plugin earlier in the Assistant extension order also replaces the system prompt. Only the first enabled one takes effect."
+        );
+    }
+
+    #[test]
+    fn every_assistant_contribution_has_display_copy() {
+        for kind in [
+            AssistantContribution::Skills,
+            AssistantContribution::Teams,
+            AssistantContribution::Sections,
+            AssistantContribution::ReplaceAll,
+            AssistantContribution::Tools,
+            AssistantContribution::Commands,
+            AssistantContribution::BeforeTurn,
+            AssistantContribution::AfterAssistant,
+        ] {
+            assert!(assistant_contribution_copy(kind).is_some());
+        }
     }
 }

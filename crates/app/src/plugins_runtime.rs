@@ -76,6 +76,27 @@ struct PluginBrowserSessionState {
     listener: StateMutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
+fn inspection_bundled_resources<'a>(
+    files: impl Iterator<Item = (&'a plugins::PackagePath, &'a [u8])>,
+    root: &str,
+) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for (path, _) in files {
+        let mut segments = path.as_str().split('/');
+        if segments.next() != Some(root) {
+            continue;
+        }
+        let Some(name) = segments.next() else {
+            continue;
+        };
+        if name.is_empty() || names.iter().any(|existing| existing.as_str() == name) {
+            continue;
+        }
+        names.push(name.to_owned());
+    }
+    names
+}
+
 fn abort_session_listener(state: &PluginBrowserSessionState) {
     if let Some(listener) = state
         .listener
@@ -3238,6 +3259,8 @@ impl PluginCoordinator {
                 None => (None, false),
             }
         };
+        let bundled_skills = inspection_bundled_resources(verified.skills(), "skills");
+        let bundled_teams = inspection_bundled_resources(verified.teams(), "teams");
         let inspection = PluginInspection::new(
             manifest.id().clone(),
             manifest.name().to_owned(),
@@ -3246,6 +3269,8 @@ impl PluginCoordinator {
             manifest.wit_version().to_string(),
             verified.digest().clone(),
             plugins::PermissionGrants::approve_all(manifest.permissions()).canonical_permissions(),
+            bundled_skills,
+            bundled_teams,
             manifest.contributions().settings_page(),
             node_actions,
             retained.config().is_some(),

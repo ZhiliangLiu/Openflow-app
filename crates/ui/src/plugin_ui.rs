@@ -1077,36 +1077,16 @@ pub fn permission_element_id(token: &str) -> ElementId {
 }
 
 pub fn permission_rows(permissions: &[String], cx: &App) -> Vec<AnyElement> {
-    let theme = cx.global::<AppTheme>();
-    let size = theme.style.default_size;
     let mut seen = HashSet::new();
     permissions
         .iter()
         .filter(|permission| seen.insert(permission.as_str()))
         .map(|permission| {
-            let label = permission_text(permission);
-            let check = Icon::new(concept(Concept::Copied))
-                .with_size(Size::Small)
-                .flex_shrink_0()
-                .text_color(theme.colors.text.secondary);
-            let text = typography(
-                div().w_full().min_w_0().whitespace_normal(),
-                TypographyRole::Body,
-                size,
+            permission_style_row(
+                permission_element_id(permission),
+                permission_text(permission),
                 cx,
             )
-            .text_color(theme.colors.text.primary)
-            .child(label);
-            h_flex()
-                .id(permission_element_id(permission))
-                .test_support()
-                .w_full()
-                .min_w_0()
-                .items_start()
-                .gap(theme.style.space.control_gap)
-                .child(check)
-                .child(div().flex_1().min_w_0().child(text))
-                .into_any_element()
         })
         .collect()
 }
@@ -1150,6 +1130,107 @@ pub fn permission_text(permission: &str) -> SharedString {
         other => return SharedString::from(other.to_owned()),
     };
     label.into_owned().into()
+}
+
+pub fn assistant_contribution_permission_text(kind: app::AssistantContribution) -> SharedString {
+    match kind {
+        app::AssistantContribution::Skills => t!("plugins.permission.assistant_skills")
+            .into_owned()
+            .into(),
+        app::AssistantContribution::Teams => t!("plugins.permission.assistant_teams")
+            .into_owned()
+            .into(),
+        app::AssistantContribution::Sections => permission_text("assistant_prompt"),
+        app::AssistantContribution::ReplaceAll => permission_text("assistant_prompt_replace"),
+        app::AssistantContribution::Tools => permission_text("assistant_tools"),
+        app::AssistantContribution::Commands => permission_text("assistant_commands"),
+        app::AssistantContribution::BeforeTurn => permission_text("assistant_input"),
+        app::AssistantContribution::AfterAssistant => permission_text("assistant_observe"),
+    }
+}
+
+fn permission_style_row(id: ElementId, label: SharedString, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    let check = Icon::new(concept(Concept::Copied))
+        .with_size(Size::Small)
+        .flex_shrink_0()
+        .text_color(theme.colors.text.secondary);
+    let text = typography(
+        div().w_full().min_w_0().whitespace_normal(),
+        TypographyRole::Body,
+        size,
+        cx,
+    )
+    .text_color(theme.colors.text.primary)
+    .child(label);
+    h_flex()
+        .id(id)
+        .test_support()
+        .w_full()
+        .min_w_0()
+        .items_start()
+        .gap(theme.style.space.control_gap)
+        .child(check)
+        .child(div().flex_1().min_w_0().child(text))
+        .into_any_element()
+}
+
+pub fn show_plugin_contribution_confirmation(
+    plugin_name: SharedString,
+    kinds: Vec<app::AssistantContribution>,
+    on_answer: Rc<dyn Fn(bool, &mut Window, &mut App)>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let answered = Rc::new(Cell::new(false));
+    window.open_app_dialog(cx, move |_, cx| {
+        let theme = cx.global::<AppTheme>();
+        let size = theme.style.default_size;
+        let row_gap = theme.style.space.control_gap;
+        let rows = kinds.iter().copied().map(|kind| {
+            permission_style_row(
+                ElementId::Name(
+                    format!("plugin-contribution-kind-{}", kind.as_str()).into(),
+                ),
+                assistant_contribution_permission_text(kind),
+                cx,
+            )
+        });
+        let body = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(row_gap)
+            .children(rows);
+        let title_name = plugin_name.to_string();
+        let confirm_answered = answered.clone();
+        let confirm_answer = on_answer.clone();
+        let close_answered = answered.clone();
+        let close_answer = on_answer.clone();
+        AppDialog::new("plugin-contribution-confirm")
+            .variant(DialogVariant::Form)
+            .size(DialogSize::Medium)
+            .title(t!("plugins.assistant.confirm.title", name = title_name))
+            .subtitle(t!("plugins.assistant.confirm.body"))
+            .child(body)
+            .actions(
+                DialogActions::new()
+                    .cancel(t!("plugins.assistant.confirm.deny"))
+                    .primary(t!("plugins.assistant.confirm.allow")),
+            )
+            .on_confirm(move |_, window, cx| {
+                if !confirm_answered.replace(true) {
+                    (confirm_answer)(true, window, cx);
+                }
+                window.close_dialog(cx);
+                false
+            })
+            .on_close(move |window, cx| {
+                if !close_answered.replace(true) {
+                    (close_answer)(false, window, cx);
+                }
+            })
+    });
 }
 
 fn plugin_status_element_id(status: &app::PluginNodeStatus) -> ElementId {
@@ -1384,6 +1465,82 @@ pub(crate) fn show_install_confirmation(
             );
         }
         let permissions = pending.permissions();
+        let network_origins: Vec<&str> = permissions
+            .iter()
+            .filter_map(|permission| permission.strip_prefix("network_origin:"))
+            .collect();
+        let reads_conversation = permissions
+            .iter()
+            .any(|permission| permission == "assistant_input" || permission == "assistant_observe");
+        if reads_conversation && !network_origins.is_empty() {
+            let theme = cx.global::<AppTheme>();
+            let size = theme.style.default_size;
+            let mut notice = v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap)
+                .child(
+                    InlineAlert::new(
+                        "plugin-install-assistant-network",
+                        t!("plugins.permission.assistant_network_notice"),
+                    )
+                    .tone(StatusTone::Warning),
+                );
+            for origin in network_origins {
+                notice = notice.child(
+                    typography(
+                        div().w_full().min_w_0().whitespace_normal(),
+                        TypographyRole::Code,
+                        size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.primary)
+                    .child(SharedString::from(origin.to_owned())),
+                );
+            }
+            body = body.child(notice);
+        }
+        let bundled_skills = pending.bundled_skills();
+        let bundled_teams = pending.bundled_teams();
+        if !bundled_skills.is_empty() || !bundled_teams.is_empty() {
+            let theme = cx.global::<AppTheme>();
+            let size = theme.style.default_size;
+            let mut included = v_flex()
+                .w_full()
+                .min_w_0()
+                .gap(theme.style.space.control_gap);
+            for skill in bundled_skills {
+                included = included.child(permission_style_row(
+                    ElementId::Name(format!("plugin-install-skill-{skill}").into()),
+                    t!("plugins.permission.bundled_skill", name = skill)
+                        .into_owned()
+                        .into(),
+                    cx,
+                ));
+            }
+            for team in bundled_teams {
+                included = included.child(permission_style_row(
+                    ElementId::Name(format!("plugin-install-team-{team}").into()),
+                    t!("plugins.permission.bundled_team", name = team)
+                        .into_owned()
+                        .into(),
+                    cx,
+                ));
+            }
+            body = body
+                .child(SectionHeader::new(t!("plugins.permission.included")))
+                .child(included)
+                .child(
+                    typography(
+                        div().min_w_0().whitespace_normal(),
+                        TypographyRole::Caption,
+                        size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.muted)
+                    .child(t!("plugins.permission.included_note")),
+                );
+        }
         let rows = permission_rows(permissions, cx);
         let permission_gap = cx.global::<AppTheme>().style.space.control_gap;
         body = body.child(SectionHeader::new(t!("plugins.permission.permissions")));

@@ -751,6 +751,213 @@ fn credential_error() -> AppError {
     AppError::new(ErrorCode::from_static("app.credential_store_unavailable"))
 }
 
+const ASSISTANT_FIXTURE_MANIFEST: &str = r#"schema_version = 1
+id = "example.assistant"
+name = "Prompt Kit"
+version = "1.4.0"
+world = "interactive-plugin"
+wit_version = "1.4.0"
+
+[permissions]
+network_origins = ["https://prompts.example.com"]
+assistant_prompt = true
+assistant_prompt_replace = true
+assistant_input = true
+assistant_observe = true
+assistant_tools = true
+assistant_commands = true
+
+[contributions.assistant]
+short_name = "promptkit"
+skills = true
+teams = true
+
+[contributions.assistant.sections]
+scopes = ["main", "child", "scheduled", "prompt-help"]
+on_failure = "skip"
+timeout_secs = 5
+replace_all = true
+
+[contributions.assistant.before_turn]
+scopes = ["main"]
+on_failure = "skip"
+timeout_secs = 5
+
+[contributions.assistant.after_assistant]
+scopes = ["main"]
+on_failure = "skip"
+timeout_secs = 5
+
+[[contributions.assistant.tools]]
+name = "lookup"
+description_key = "tools.lookup.description"
+parameters_schema = "tools/lookup.schema.json"
+access = "read"
+scopes = ["main"]
+timeout_secs = 30
+
+[[contributions.assistant.tools]]
+name = "add_note"
+description_key = "tools.add_note.description"
+parameters_schema = "tools/add-note.schema.json"
+access = "write"
+scopes = ["main"]
+timeout_secs = 60
+
+[[contributions.assistant.commands]]
+name = "mode"
+label_key = "commands.mode.label"
+description_key = "commands.mode.description"
+
+[[contributions.assistant.commands]]
+name = "polish"
+label_key = "commands.polish.label"
+description_key = "commands.polish.description"
+"#;
+
+const ASSISTANT_TWO_FIXTURE_MANIFEST: &str = r#"schema_version = 1
+id = "example.assistant-two"
+name = "Style Notes"
+version = "1.4.0"
+world = "interactive-plugin"
+wit_version = "1.4.0"
+
+[permissions]
+assistant_prompt = true
+assistant_prompt_replace = true
+assistant_input = true
+assistant_observe = true
+
+[contributions.assistant]
+short_name = "style"
+
+[contributions.assistant.sections]
+scopes = ["main"]
+on_failure = "skip"
+timeout_secs = 5
+replace_all = true
+
+[contributions.assistant.before_turn]
+scopes = ["main"]
+on_failure = "skip"
+timeout_secs = 5
+
+[contributions.assistant.after_assistant]
+scopes = ["main"]
+on_failure = "skip"
+timeout_secs = 5
+"#;
+
+const ASSISTANT_FIXTURE_LOCALE_EN: &str = r#"{"tools.lookup.description":"Look up a saved prompt note","tools.add_note.description":"Save a prompt note","commands.mode.label":"Mode","commands.mode.description":"Switch the prompt mode","commands.polish.label":"Polish","commands.polish.description":"Polish the draft prompt"}"#;
+const ASSISTANT_FIXTURE_LOCALE_ZH_CN: &str = r#"{"tools.lookup.description":"查找已保存的提示词笔记","tools.add_note.description":"保存提示词笔记","commands.mode.label":"模式","commands.mode.description":"切换提示词模式","commands.polish.label":"润色","commands.polish.description":"润色草稿提示词"}"#;
+const ASSISTANT_FIXTURE_LOOKUP_SCHEMA: &str =
+    r#"{"type":"object","properties":{"query":{"type":"string"}}}"#;
+const ASSISTANT_FIXTURE_ADD_NOTE_SCHEMA: &str =
+    r#"{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title"]}"#;
+const ASSISTANT_FIXTURE_SKILL: &str = "---\nname: prompt-review\ndescription: 'Review a draft prompt for clarity and missing constraints.'\n---\n\n# Prompt review\n\nCheck the draft prompt for its goal, audience, constraints and output format, then list the missing details before rewriting.\n";
+const ASSISTANT_FIXTURE_TEAM: &str = r#"{"name":"rewrite-crew","displayName":"Rewrite crew","description":"Turns rough briefs into clear prompts.","version":"1.0.0","entry":"lead","members":{"lead":{"description":"Coordinates the rewrite and checks the result.","instructions":"lead.md","delegates":[],"tools":[],"skills":[],"knowledge":[]}}}"#;
+const ASSISTANT_FIXTURE_TEAM_MEMBER: &str =
+    "# Lead\n\nTurn the brief into a clear prompt and keep every user constraint.\n";
+
+fn fixture_crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffff_u32;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            let mask = if crc & 1 != 0 { 0xedb8_8320 } else { 0 };
+            crc = (crc >> 1) ^ mask;
+        }
+    }
+    !crc
+}
+
+fn fixture_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, data) in entries {
+        let offset = out.len() as u32;
+        let name = name.as_bytes();
+        let crc = fixture_crc32(data);
+        let size = data.len() as u32;
+        out.extend_from_slice(&0x0403_4b50_u32.to_le_bytes());
+        out.extend_from_slice(&20_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(name);
+        out.extend_from_slice(data);
+
+        central.extend_from_slice(&0x0201_4b50_u32.to_le_bytes());
+        central.extend_from_slice(&20_u16.to_le_bytes());
+        central.extend_from_slice(&20_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&0_u16.to_le_bytes());
+        central.extend_from_slice(&(0o100_644_u32 << 16).to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name);
+    }
+    let central_offset = out.len() as u32;
+    let central_size = central.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50_u32.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&central_size.to_le_bytes());
+    out.extend_from_slice(&central_offset.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out
+}
+
+fn assistant_fixture_package(manifest: &str, with_resources: bool) -> Vec<u8> {
+    let component = plugins::test_support::interactive_v1_4_minimal();
+    let locale_en = if with_resources {
+        ASSISTANT_FIXTURE_LOCALE_EN
+    } else {
+        "{}"
+    };
+    let mut entries: Vec<(&str, &[u8])> = vec![
+        ("plugin.toml", manifest.as_bytes()),
+        ("plugin.wasm", component.as_slice()),
+        ("i18n/en.json", locale_en.as_bytes()),
+    ];
+    if with_resources {
+        entries.push((
+            "i18n/zh-CN.json",
+            ASSISTANT_FIXTURE_LOCALE_ZH_CN.as_bytes(),
+        ));
+        entries.push(("tools/lookup.schema.json", ASSISTANT_FIXTURE_LOOKUP_SCHEMA.as_bytes()));
+        entries.push((
+            "tools/add-note.schema.json",
+            ASSISTANT_FIXTURE_ADD_NOTE_SCHEMA.as_bytes(),
+        ));
+        entries.push(("skills/prompt-review/SKILL.md", ASSISTANT_FIXTURE_SKILL.as_bytes()));
+        entries.push(("teams/rewrite-crew/team.json", ASSISTANT_FIXTURE_TEAM.as_bytes()));
+        entries.push((
+            "teams/rewrite-crew/lead.md",
+            ASSISTANT_FIXTURE_TEAM_MEMBER.as_bytes(),
+        ));
+    }
+    fixture_stored_zip(&entries)
+}
+
 pub struct TestAppHarness {
     app: Option<App>,
     handle: AppHandle,
@@ -811,14 +1018,12 @@ impl TestAppHarness {
             .await
     }
 
-    pub async fn install_plugin_fixture(&self, name: &str) -> Result<InstalledPlugin, AppError> {
+    pub fn plugin_fixture_package(name: &str) -> Result<Vec<u8>, AppError> {
         if name == "example.media-provider-v11" {
-            return self
-                .install_plugin_package(
-                    include_bytes!("../tests/fixtures/plugins/example-media-provider-1.1.ofplugin")
-                        .to_vec(),
-                )
-                .await;
+            return Ok(include_bytes!(
+                "../tests/fixtures/plugins/example-media-provider-1.1.ofplugin"
+            )
+            .to_vec());
         }
         let (manifest, component, locales) = match name {
             "example.preferences" => (
@@ -839,9 +1044,19 @@ impl TestAppHarness {
                 plugins::test_support::media_minimal(),
                 &[("en", plugins::test_support::MEDIA_LOCALE_EN)][..],
             ),
+            "example.assistant" => {
+                return Ok(assistant_fixture_package(ASSISTANT_FIXTURE_MANIFEST, true))
+            }
+            "example.assistant-two" => {
+                return Ok(assistant_fixture_package(ASSISTANT_TWO_FIXTURE_MANIFEST, false))
+            }
             _ => return Err(app_error("app.not_found")),
         };
-        let bytes = plugins::test_support::package(manifest, &component, locales);
+        Ok(plugins::test_support::package(manifest, &component, locales))
+    }
+
+    pub async fn install_plugin_fixture(&self, name: &str) -> Result<InstalledPlugin, AppError> {
+        let bytes = Self::plugin_fixture_package(name)?;
         self.install_plugin_package(bytes).await
     }
 

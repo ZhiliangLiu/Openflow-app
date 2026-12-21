@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -69,6 +70,7 @@ const PRIMARY_BUTTON_OFFSET_FROM_MAIN_CENTER: (f32, f32) = (-150.0, 58.0);
 
 const SAMPLE_PROJECT_DIRECTORY: &str = "openflow-semantic-sample";
 const ASSISTANT_REFERENCES_PROJECT_DIRECTORY: &str = "openflow-assistant-references";
+const ASSISTANT_INSTALL_PACKAGE_FILE: &str = "assistant-install.ofplugin";
 const TITLE_CARD_PROJECT_DIRECTORY: &str = "openflow-title-card-sample";
 const SEMANTIC_SAMPLE_ENTITY: &str = r#"<entity id="linxiao" kind="character" name="林霄">
   <alias>Lin Xiao</alias>
@@ -458,6 +460,7 @@ enum FixtureState {
     AssembleFilm,
     PluginsInstalled,
     MediaAddProvider,
+    PluginAssistantInstalled,
 }
 
 fn is_plugin_overlay(overlay: SnapshotOverlay) -> bool {
@@ -538,7 +541,8 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
         | FixtureState::CanvasCandidateStrip
         | FixtureState::SemanticGeneration
         | FixtureState::PluginsInstalled
-        | FixtureState::MediaAddProvider => None,
+        | FixtureState::MediaAddProvider
+        | FixtureState::PluginAssistantInstalled => None,
     }
 }
 
@@ -957,6 +961,20 @@ const OPT_IN_ROUTE_SPECS: &[RouteSpec] = &[
         fixture: FixtureState::PluginsInstalled,
         window_height: None,
     },
+    RouteSpec {
+        route: Route::Settings(SettingsSection::Plugins),
+        slug: "settings-plugin-assistant",
+        aliases: &[],
+        fixture: FixtureState::PluginAssistantInstalled,
+        window_height: Some(1000),
+    },
+    RouteSpec {
+        route: Route::Settings(SettingsSection::Plugins),
+        slug: "settings-plugins-assistant-order",
+        aliases: &[],
+        fixture: FixtureState::PluginAssistantInstalled,
+        window_height: None,
+    },
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1008,6 +1026,38 @@ enum SnapshotPalette {
     Tide,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OptInOverlay {
+    PluginContributionConfirm,
+    PluginInstallAssistant,
+}
+
+impl OptInOverlay {
+    fn slug(self) -> &'static str {
+        match self {
+            OptInOverlay::PluginContributionConfirm => "plugin-contribution-confirm",
+            OptInOverlay::PluginInstallAssistant => "plugin-install-assistant",
+        }
+    }
+
+    fn route(self) -> Route {
+        Route::Plugins
+    }
+
+    fn confirmation_dialog(self) -> &'static str {
+        match self {
+            OptInOverlay::PluginContributionConfirm => "plugin-contribution-confirm",
+            OptInOverlay::PluginInstallAssistant => "plugin-install",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct OverlaySelection {
+    builtin: Vec<SnapshotOverlay>,
+    opt_in: Vec<OptInOverlay>,
+}
+
 impl SnapshotPalette {
     fn id(self) -> &'static str {
         match self {
@@ -1024,6 +1074,7 @@ struct SnapshotOptions {
     routes: Vec<RouteSpec>,
     galleries: Vec<GallerySpec>,
     overlays: Vec<SnapshotOverlay>,
+    opt_in_overlays: Vec<OptInOverlay>,
     modes: Vec<ResolvedMode>,
     locale: LocalePreference,
     window_size: WindowSize,
@@ -1116,10 +1167,19 @@ fn overlay_output_path(
     mode: ResolvedMode,
     overlay: SnapshotOverlay,
 ) -> PathBuf {
+    slug_output_path(output_directory, locale, mode, overlay.slug())
+}
+
+fn slug_output_path(
+    output_directory: &Path,
+    locale: LocalePreference,
+    mode: ResolvedMode,
+    slug: &str,
+) -> PathBuf {
     output_directory
         .join(locale_slug(locale))
         .join(mode_slug(mode))
-        .join(format!("overlay-{}.png", overlay.slug()))
+        .join(format!("overlay-{slug}.png"))
 }
 
 fn normalize_token(raw: &str) -> String {
@@ -1216,27 +1276,50 @@ fn parse_routes(value: &str) -> Result<RouteSelection, String> {
     Ok(selection)
 }
 
-fn parse_overlays(value: &str) -> Result<Vec<SnapshotOverlay>, String> {
-    let mut overlays = Vec::new();
+fn parse_overlays(value: &str) -> Result<OverlaySelection, String> {
+    let mut selection = OverlaySelection::default();
     for item in value.split(',') {
         let trimmed = item.trim();
         if trimmed.is_empty() {
             continue;
         }
         match trimmed.to_ascii_lowercase().as_str() {
-            "all" => return Ok(default_overlays()),
-            "none" => return Ok(Vec::new()),
+            "all" => {
+                return Ok(OverlaySelection {
+                    builtin: default_overlays(),
+                    opt_in: Vec::new(),
+                });
+            }
+            "none" => return Ok(OverlaySelection::default()),
+            _ => {}
+        }
+        let normalized = normalize_token(trimmed);
+        match normalized.as_str() {
+            "plugin-contribution-confirm" => {
+                let overlay = OptInOverlay::PluginContributionConfirm;
+                if !selection.opt_in.contains(&overlay) {
+                    selection.opt_in.push(overlay);
+                }
+                continue;
+            }
+            "plugin-install-assistant" => {
+                let overlay = OptInOverlay::PluginInstallAssistant;
+                if !selection.opt_in.contains(&overlay) {
+                    selection.opt_in.push(overlay);
+                }
+                continue;
+            }
             _ => {}
         }
         let overlay = SnapshotOverlay::from_slug(trimmed)?;
-        if !overlays.contains(&overlay) {
-            overlays.push(overlay);
+        if !selection.builtin.contains(&overlay) {
+            selection.builtin.push(overlay);
         }
     }
-    if overlays.is_empty() {
+    if selection.builtin.is_empty() && selection.opt_in.is_empty() {
         return Err("--overlays requires at least one overlay, 'all' or 'none'".to_owned());
     }
-    Ok(overlays)
+    Ok(selection)
 }
 
 fn parse_modes(value: &str) -> Result<Vec<ResolvedMode>, String> {
@@ -1337,7 +1420,7 @@ where
 {
     let mut output_directory: Option<PathBuf> = None;
     let mut routes: Option<RouteSelection> = None;
-    let mut overlays: Option<Vec<SnapshotOverlay>> = None;
+    let mut overlays: Option<OverlaySelection> = None;
     let mut modes: Option<Vec<ResolvedMode>> = None;
     let mut locale = LocalePreference::ZhCn;
     let mut window_size = DEFAULT_WINDOW_SIZE;
@@ -1391,11 +1474,16 @@ where
         routes: default_routes(),
         galleries: default_galleries(),
     });
+    let overlays = overlays.unwrap_or_else(|| OverlaySelection {
+        builtin: default_overlays(),
+        opt_in: Vec::new(),
+    });
     Ok(SnapshotOptions {
         output_directory,
         routes: selection.routes,
         galleries: selection.galleries,
-        overlays: overlays.unwrap_or_else(default_overlays),
+        overlays: overlays.builtin,
+        opt_in_overlays: overlays.opt_in,
         modes: modes.unwrap_or_else(default_modes),
         locale,
         window_size,
@@ -3418,6 +3506,65 @@ fn reset_snapshot_inspector_scroll(
     Err("semantic inspector scroll region never became ready for reset".to_owned())
 }
 
+fn scroll_assistant_order_into_view(
+    window_handle: AnyWindowHandle,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    for _ in 0..400 {
+        let done = cx
+            .update_window(window_handle, |_, window, cx| {
+                window.simulate_next_frame(cx);
+                window.render_frame(cx);
+                let viewport = window.viewport_size();
+                let Some(card) = window.try_find("settings-plugins-assistant-order") else {
+                    return false;
+                };
+                let bounds = card.bounds();
+                let top = f32::from(bounds.origin.y);
+                let bottom = top + f32::from(bounds.size.height);
+                let viewport_height = f32::from(viewport.height);
+                let target_top = 160.0_f32;
+                let target_bottom = viewport_height - 24.0;
+                if top >= target_top - 4.0
+                    && top <= target_top + 40.0
+                    && bottom <= target_bottom
+                {
+                    return true;
+                }
+                let delta = if bottom > target_bottom {
+                    -(bottom - target_bottom).max(60.0)
+                } else if top < target_top {
+                    (target_top - top).max(60.0)
+                } else {
+                    -(top - target_top).max(60.0)
+                };
+                let position = point(viewport.width * 0.5, viewport.height * 0.6);
+                window.dispatch_event(
+                    PlatformInput::Scroll(ScrollEvent {
+                        position,
+                        delta: ScrollDelta::Pixels(point(px(0.0), px(delta))),
+                        modifiers: Modifiers::default(),
+                        touch_phase: TouchPhase::Moved,
+                        source: ScrollSource::Pointer,
+                    }),
+                    cx,
+                );
+                window.render_frame(cx);
+                false
+            })
+            .map_err(|error| {
+                format!(
+                    "window unavailable while scrolling the assistant extension order: {error}"
+                )
+            })?;
+        if done {
+            return Ok(());
+        }
+        settle(cx, Duration::from_millis(10));
+    }
+    Err("assistant extension order did not scroll into view".to_owned())
+}
+
 fn resync_snapshot_state(shell: &Entity<AppShell>, cx: &mut HeadlessAppContext) {
     cx.update(|cx| {
         shell.update(cx, |shell, cx| shell.snapshot_resync(cx));
@@ -3718,7 +3865,9 @@ fn capture_route_inner(
         });
         cx.refresh_windows();
     });
-    if spec.slug == "settings-plugins-installed" {
+    if spec.slug == "settings-plugins-installed"
+        || spec.slug == "settings-plugins-assistant-order"
+    {
         cx.update_window(window_handle, |_, window, cx| {
             shell.update(cx, |shell, cx| {
                 shell.snapshot_close_plugin_settings(window, cx);
@@ -3911,7 +4060,8 @@ fn capture_route_inner(
                             });
                         }
                     }
-                    FixtureState::PluginsInstalled => {}
+                    FixtureState::PluginsInstalled
+                    | FixtureState::PluginAssistantInstalled => {}
                     FixtureState::Plain
                     | FixtureState::DeveloperUnlocked
                     | FixtureState::LogsSeeded
@@ -4056,10 +4206,18 @@ fn capture_route_inner(
         }
         settle(cx, ROUTE_SETTLE_DELAY);
     }
-    if spec.slug == "settings-plugin-example" || spec.slug == "settings-plugin-busy" {
+    if spec.slug == "settings-plugin-example"
+        || spec.slug == "settings-plugin-busy"
+        || spec.slug == "settings-plugin-assistant"
+    {
+        let plugin_id = if spec.slug == "settings-plugin-assistant" {
+            "example.assistant"
+        } else {
+            "example.preferences"
+        };
         let opened = cx.update_window(window_handle, |_, window, cx| {
             shell.update(cx, |shell, cx| {
-                shell.snapshot_open_plugin_settings("example.preferences", window, cx)
+                shell.snapshot_open_plugin_settings(plugin_id, window, cx)
             })
         });
         opened
@@ -4072,6 +4230,22 @@ fn capture_route_inner(
             }
             settle(cx, Duration::from_millis(10));
             pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+        }
+        if spec.slug == "settings-plugin-assistant" {
+            let plugin = app::PluginId::parse("example.assistant")
+                .map_err(|error| format!("invalid example.assistant plugin id: {error:?}"))?;
+            for _ in 0..300 {
+                let active = environment
+                    .projects
+                    .handle
+                    .plugin_assistant_view(&plugin)
+                    .is_ok_and(|view| view.hook_status().is_active());
+                if active {
+                    break;
+                }
+                settle(cx, Duration::from_millis(10));
+                pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+            }
         }
         if spec.slug == "settings-plugin-busy" {
             cx.update(|cx| {
@@ -4096,6 +4270,11 @@ fn capture_route_inner(
         .filter(|height| *height > options.window_size.height);
     if let Some(height) = tall_height {
         resize_snapshot_window(window_handle, options.window_size.width, height, cx)?;
+        settle(cx, ROUTE_SETTLE_DELAY);
+        pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    }
+    if slug == "settings-plugins-assistant-order" {
+        scroll_assistant_order_into_view(window_handle, cx)?;
         settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     }
@@ -4294,6 +4473,86 @@ fn capture_overlay(
     Ok(())
 }
 
+fn capture_opt_in_overlay(
+    window_handle: AnyWindowHandle,
+    shell: &Entity<AppShell>,
+    harness: &TestAppHarness,
+    options: &SnapshotOptions,
+    mode: ResolvedMode,
+    overlay: OptInOverlay,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    let slug = overlay.slug();
+    let output_path = slug_output_path(&options.output_directory, options.locale, mode, slug);
+    reset_overlays(window_handle, cx)?;
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| shell.navigate(overlay.route(), cx));
+        cx.refresh_windows();
+    });
+    if overlay == OptInOverlay::PluginInstallAssistant {
+        let path = harness.data_directory().join(ASSISTANT_INSTALL_PACKAGE_FILE);
+        cx.update(|cx| {
+            shell.update(cx, |shell, _| shell.set_snapshot_plugin_install_path(path));
+        });
+    }
+    pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    settle(cx, ROUTE_SETTLE_DELAY);
+    let opened = cx.update_window(window_handle, |_, window, cx| match overlay {
+        OptInOverlay::PluginContributionConfirm => {
+            let on_answer: Rc<dyn Fn(bool, &mut Window, &mut App)> =
+                Rc::new(|_: bool, _: &mut Window, _: &mut App| {});
+            ui::plugin_ui::show_plugin_contribution_confirmation(
+                SharedString::from("Prompt Kit"),
+                vec![
+                    app::AssistantContribution::ReplaceAll,
+                    app::AssistantContribution::Tools,
+                    app::AssistantContribution::BeforeTurn,
+                ],
+                on_answer,
+                window,
+                cx,
+            );
+            Ok(())
+        }
+        OptInOverlay::PluginInstallAssistant => shell.update(cx, |shell, cx| {
+            shell.snapshot_open_overlay(
+                SnapshotOverlay::PluginPermission,
+                Some("canvases/main/canvas.json"),
+                window,
+                cx,
+            )
+        }),
+    });
+    opened
+        .map_err(|error| format!("window unavailable for {slug}: {error}"))?
+        .map_err(|error| format!("failed to open {slug}: {error}"))?;
+    let dialog = overlay.confirmation_dialog();
+    let cancel_id = format!("{dialog}-cancel");
+    let mut shown = false;
+    for _ in 0..300 {
+        let active = cx
+            .update_window(window_handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.has_active_dialog(cx) && window.try_find(cancel_id.clone()).is_some()
+            })
+            .map_err(|error| format!("window unavailable for {slug}: {error}"))?;
+        if active {
+            shown = true;
+            break;
+        }
+        settle(cx, Duration::from_millis(10));
+        pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+    }
+    if !shown {
+        remove_stale_capture(&output_path, slug);
+        return Err(format!("overlay {slug} did not show its confirmation dialog"));
+    }
+    settle(cx, ROUTE_SETTLE_DELAY);
+    cx.update(|cx| cx.refresh_windows());
+    pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    save_capture(window_handle, &output_path, slug, cx)
+}
+
 fn save_capture(
     window_handle: AnyWindowHandle,
     output_path: &Path,
@@ -4435,6 +4694,22 @@ fn capture_all_snapshots(
             .filter(|spec| is_deferred_route(**spec))
         {
             capture_route(window_handle, &environment, *mode, *spec, cx)?;
+        }
+    }
+    if !options.opt_in_overlays.is_empty() {
+        for mode in &options.modes {
+            apply_snapshot_mode(&preferences, *mode, options.style, options.palette, cx)?;
+            for overlay in &options.opt_in_overlays {
+                capture_opt_in_overlay(
+                    window_handle,
+                    &shell,
+                    harness,
+                    &options,
+                    *mode,
+                    *overlay,
+                    cx,
+                )?;
+            }
         }
     }
     Ok(())
@@ -5319,7 +5594,8 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
         || options
             .overlays
             .iter()
-            .any(|overlay| is_plugin_overlay(*overlay));
+            .any(|overlay| is_plugin_overlay(*overlay))
+        || !options.opt_in_overlays.is_empty();
     let mut plugin_install_path = None;
     if plugins_fixture {
         runtime
@@ -5329,6 +5605,29 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             .block_on(harness.install_plugin_fixture("example.captions"))
             .map_err(|error| format!("failed to install example.captions: {error:?}"))?;
         plugin_install_path = Some(installed_package_path(&harness, &captions));
+    }
+    if options
+        .routes
+        .iter()
+        .any(|route| route.fixture == FixtureState::PluginAssistantInstalled)
+    {
+        for name in ["example.assistant", "example.assistant-two"] {
+            runtime
+                .block_on(harness.install_plugin_fixture(name))
+                .map_err(|error| format!("failed to install {name}: {error:?}"))?;
+        }
+    }
+    if options
+        .opt_in_overlays
+        .contains(&OptInOverlay::PluginInstallAssistant)
+    {
+        let bytes = TestAppHarness::plugin_fixture_package("example.assistant")
+            .map_err(|error| format!("failed to build example.assistant: {error:?}"))?;
+        std::fs::write(
+            harness.data_directory().join(ASSISTANT_INSTALL_PACKAGE_FILE),
+            bytes,
+        )
+        .map_err(|error| format!("failed to write assistant install package: {error}"))?;
     }
     if media_fixture_selected(&options) {
         runtime
@@ -5503,6 +5802,8 @@ fn usage() -> &'static str {
      The home-activity route is opt-in and captures Home with seeded task activity.\n\
      The assemble-film-ready route is opt-in and captures Assemble Film with a paused Ready preview.\n\
      The settings-plugin-busy route is opt-in and captures the example plugin settings page in its busy state.\n\
+     The settings-plugin-assistant and settings-plugins-assistant-order routes are opt-in.\n\
+     The plugin-contribution-confirm and plugin-install-assistant overlays are opt-in.\n\
      Workspace routes and overlays use the semantic sample project; the document route uses a separate reference project."
 }
 
@@ -5533,9 +5834,9 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_WINDOW_SIZE, FixtureState, GALLERY_SPECS, LocalePreference, ROUTE_SPECS,
-        ResolvedMode, Route, SettingsSection, SnapshotOverlay, SnapshotPalette,
-        SnapshotPlaybackBackend, SnapshotPlaybackDurationOverride, WindowSize,
+        DEFAULT_WINDOW_SIZE, FixtureState, GALLERY_SPECS, LocalePreference, OptInOverlay,
+        OverlaySelection, ROUTE_SPECS, ResolvedMode, Route, SettingsSection, SnapshotOverlay,
+        SnapshotPalette, SnapshotPlaybackBackend, SnapshotPlaybackDurationOverride, WindowSize,
         assemble_film_preview_is_ready, default_galleries, default_modes, default_overlays,
         default_routes, needs_semantic_canvas_fixture, overlay_output_path, parse_arguments,
         parse_overlays, parse_palette, parse_style, parse_window_size, plugin_confirmation_dialog,
@@ -5561,6 +5862,7 @@ mod tests {
             assert_eq!(options.routes, default_routes());
             assert_eq!(options.galleries, default_galleries());
             assert_eq!(options.overlays, default_overlays());
+            assert!(options.opt_in_overlays.is_empty());
             assert_eq!(options.modes, default_modes());
             assert_eq!(options.locale, LocalePreference::ZhCn);
             assert_eq!(options.window_size, DEFAULT_WINDOW_SIZE);
@@ -5783,12 +6085,50 @@ mod tests {
             assert!(options.routes.is_empty());
             assert_eq!(options.overlays, default_overlays());
         }
-        assert_eq!(parse_overlays("none"), Ok(Vec::new()));
+        assert_eq!(parse_overlays("none"), Ok(OverlaySelection::default()));
     }
 
     #[test]
     fn rejects_unknown_overlay() {
         assert!(parse_overlays("not-an-overlay").is_err());
+    }
+
+    #[test]
+    fn keeps_assistant_routes_and_overlays_opt_in() {
+        assert!(!default_routes()
+            .iter()
+            .any(|spec| spec.slug == "settings-plugin-assistant"
+                || spec.slug == "settings-plugins-assistant-order"));
+        let parsed = parse_arguments([
+            "--out".to_owned(),
+            "/tmp/out".to_owned(),
+            "--routes".to_owned(),
+            "settings-plugin-assistant,settings-plugins-assistant-order".to_owned(),
+            "--overlays".to_owned(),
+            "plugin-contribution-confirm,plugin-install-assistant".to_owned(),
+        ]);
+        assert!(parsed.is_ok());
+        if let Ok(options) = parsed {
+            assert_eq!(
+                options
+                    .routes
+                    .iter()
+                    .map(|spec| spec.slug)
+                    .collect::<Vec<_>>(),
+                vec![
+                    "settings-plugin-assistant",
+                    "settings-plugins-assistant-order",
+                ]
+            );
+            assert!(options.overlays.is_empty());
+            assert_eq!(
+                options.opt_in_overlays,
+                vec![
+                    OptInOverlay::PluginContributionConfirm,
+                    OptInOverlay::PluginInstallAssistant,
+                ]
+            );
+        }
     }
 
     #[test]
