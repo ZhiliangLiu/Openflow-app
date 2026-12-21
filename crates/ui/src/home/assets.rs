@@ -47,10 +47,10 @@ use crate::design::toast::Toast;
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, AppSplit, ArtTone, DialogActions, DialogSize, DialogVariant,
     DropZone, EmptyState, EmptyStateVariant, FilterBar, FilterChip, GenerativeArt,
-    HoldToConfirmButton, InlineAlert, OverlayHeader, OverlayPanel, PageScaffold, PageWidth, Row,
-    ScrollRegion, SearchField, SegmentedControl, SegmentedItem, SelectTrigger, SelectionBar,
-    SplitPanel, StatusTone, Surface, SurfaceVariant, ToolbarSeparator, action_button,
-    contain_vertical_scroll,
+    HoldToConfirmButton, IconButton, InlineAlert, OverlayHeader, OverlayPanel, PageScaffold,
+    PageWidth, Row, ScrollRegion, SearchField, SegmentedControl, SegmentedItem, SelectTrigger,
+    SelectionBar, SplitPanel, StatusTone, Surface, SurfaceVariant, ToolbarSeparator,
+    action_button, action_button_sized, contain_vertical_scroll, link_button,
 };
 use crate::format;
 use crate::home::projects::RevealBatch;
@@ -932,6 +932,7 @@ fn retained_notice(count: usize) -> Option<String> {
 struct MeasuredGeometry {
     root: Option<Bounds<Pixels>>,
     body: Option<Bounds<Pixels>>,
+    scale_factor: f32,
 }
 
 fn schedule_geometry(
@@ -956,6 +957,7 @@ pub struct AssetLibraryView {
     app_state: Entity<AppState>,
     project_directory: Option<PathBuf>,
     sidebar: bool,
+    active: bool,
     query: Entity<InputState>,
     _query_task: Option<Task<()>>,
     reveal: RevealBatch,
@@ -1014,26 +1016,34 @@ pub struct AssetLibraryView {
 impl AssetLibraryView {
     pub fn new_page(
         app_state: Entity<AppState>,
-        prefs: Entity<UiPreferences>,
+        _prefs: Entity<UiPreferences>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new(app_state, prefs, false, window, cx)
+        Self::new(app_state, false, true, window, cx)
     }
 
     pub fn new_sidebar_browser(
         app_state: Entity<AppState>,
-        prefs: Entity<UiPreferences>,
+        _prefs: Entity<UiPreferences>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new(app_state, prefs, true, window, cx)
+        Self::new(app_state, true, true, window, cx)
+    }
+
+    pub(crate) fn new_sidebar(
+        app_state: Entity<AppState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new(app_state, true, false, window, cx)
     }
 
     fn new(
         app_state: Entity<AppState>,
-        _prefs: Entity<UiPreferences>,
         sidebar: bool,
+        active: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -1066,6 +1076,7 @@ impl AssetLibraryView {
             app_state: app_state.clone(),
             project_directory,
             sidebar,
+            active,
             query,
             _query_task: None,
             reveal: RevealBatch::default(),
@@ -1149,7 +1160,9 @@ impl AssetLibraryView {
         if !sidebar {
             view.load_preferences(cx);
         }
-        view.reload(cx);
+        if active {
+            view.reload(cx);
+        }
         view
     }
 
@@ -1159,6 +1172,66 @@ impl AssetLibraryView {
         }
         if !self.loading {
             self.reload(cx);
+        }
+    }
+
+    pub(crate) fn snapshot_ready(&self, cx: &App) -> bool {
+        if !self.active || self.loading || self.metadata_loading {
+            return false;
+        }
+        if self.no_project || self.load_error.is_some() || self.view_model.is_empty() {
+            return true;
+        }
+        let grid_state = self.grid_state.read(cx);
+        let cache = self.grid_cache.read(cx);
+        let scale_factor = {
+            let scale_factor = self.measured.borrow().scale_factor;
+            if scale_factor.is_finite() && scale_factor > 0. {
+                scale_factor
+            } else {
+                1.
+            }
+        };
+        let aspect = self.density.aspect().max(0.01);
+        let mut has_visible_item = false;
+        for item in self.view_model.iter() {
+            let Some(bounds) = grid_state.visible_frame(item.id()) else {
+                continue;
+            };
+            has_visible_item = true;
+            if item.asset_type() != AssetType::Image {
+                continue;
+            }
+            let width = bounds.size.width.max(px(1.));
+            let request = ThumbnailRequest::new(
+                item.clone(),
+                Size {
+                    width,
+                    height: px(width.as_f32() / aspect),
+                },
+                scale_factor,
+                MediaFit::Cover,
+                DecodeTier::Thumbnail,
+            );
+            if matches!(cache.presentation(&request).state(), MediaState::Loading) {
+                return false;
+            }
+        }
+        has_visible_item
+    }
+
+    pub(crate) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.active == active {
+            return;
+        }
+        self.active = active;
+        if active {
+            self.refresh_on_open(cx);
+        } else {
+            self.page.begin();
+            self.loading = false;
+            self.metadata_loading = false;
+            self.appending = false;
         }
     }
 
@@ -1222,6 +1295,12 @@ impl AssetLibraryView {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         let generation = self.page.begin();
+        if self.sidebar && !self.active {
+            self.loading = false;
+            self.metadata_loading = false;
+            self.appending = false;
+            return;
+        }
         let handle = self.app_state.read(cx).handle().clone();
         let directory = self.current.clone();
         self.no_project = self.app_state.read(cx).project().is_none();
@@ -1322,7 +1401,7 @@ impl AssetLibraryView {
     }
 
     fn load_metadata(&mut self, cx: &mut Context<Self>) {
-        if self.metadata_loading {
+        if self.metadata_loading || (self.sidebar && !self.active) {
             return;
         }
         let generation = self.page.generation;
@@ -1391,6 +1470,18 @@ impl AssetLibraryView {
 
     fn settle_geometry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let measured = *self.measured.borrow();
+        if self.sidebar {
+            let Some(root) = measured.root else {
+                return;
+            };
+            let width = root.size.width;
+            if (f32::from(self.body_width) - f32::from(width)).abs() > 0.5 {
+                self.body_width = width;
+                self.content_width = width;
+                cx.notify();
+            }
+            return;
+        }
         let (Some(root), Some(body)) = (measured.root, measured.body) else {
             return;
         };
@@ -2637,6 +2728,56 @@ impl AssetLibraryView {
         self.page.truncated
     }
 
+    fn folder_trigger_label(&self) -> SharedString {
+        if self.current == AssetPath::root() {
+            return t!("assets.folders.title").into_owned().into();
+        }
+        if let Some(section) = media_section(&self.current)
+            && self.current.as_str() == section.path()
+        {
+            return section.label();
+        }
+        self.current
+            .as_str()
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+            .map(|name| SharedString::from(name.to_owned()))
+            .unwrap_or_else(|| t!("assets.folders.title").into_owned().into())
+    }
+
+    fn render_type_filter_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.weak_entity();
+        let selected = self.filter;
+        let label = filter_label(selected);
+        let menu = move |menu: PopupMenu, window: &mut Window, cx: &mut Context<PopupMenu>| {
+            let entries = FILTERS
+                .into_iter()
+                .fold(AppMenu::new(), |app_menu, filter| {
+                    let view = view.clone();
+                    app_menu.item(
+                        AppMenuItem::new(filter_label(filter))
+                            .checked(selected == filter)
+                            .on_select(move |_, _, cx| {
+                                if let Some(view) = view.upgrade() {
+                                    apply_to_view(&view, cx, |view, cx| {
+                                        view.set_filter(filter, cx);
+                                    });
+                                }
+                            }),
+                    )
+                });
+            entries.build_in(menu, window, cx)
+        };
+        SelectTrigger::new("assets-sidebar-type")
+            .with_size(ControlSize::Small)
+            .label(label.clone())
+            .tooltip(label)
+            .w_full()
+            .dropdown_menu(menu)
+            .into_any_element()
+    }
+
     fn render_header_actions(&self, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
             .gap(theme_control_gap(cx))
@@ -3170,9 +3311,18 @@ impl AssetLibraryView {
             }
             app_menu.build_in(menu, window, cx)
         };
+        let label = self.folder_trigger_label();
+        let size = if self.sidebar {
+            ControlSize::Small
+        } else {
+            cx.global::<AppTheme>().style.default_size
+        };
         SelectTrigger::new("assets-folders")
+            .with_size(size)
             .icon(Icon::new(concept(Concept::Folder)))
-            .label(t!("assets.folders.title"))
+            .label(label)
+            .tooltip(t!("assets.folders.title"))
+            .when(self.sidebar, |trigger| trigger.w_full())
             .dropdown_menu(menu)
             .into_any_element()
     }
@@ -3361,22 +3511,37 @@ impl AssetLibraryView {
 
     fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let action_size = if self.sidebar {
+            ControlSize::Small
+        } else {
+            size
+        };
+        let page_variant = if self.sidebar {
+            EmptyStateVariant::Inline
+        } else {
+            EmptyStateVariant::Page
+        };
         if self.no_project {
+            let mut state = EmptyState::new(
+                "assets-empty-no-project",
+                Icon::new(concept(Concept::AssetLibrary)),
+                t!("assets.empty.no_project"),
+            )
+            .variant(page_variant)
+            .description(t!("assets.empty.no_project_description"));
+            if !self.sidebar {
+                state = state
+                    .artwork(empty_art_path(EmptyArtScene::Assets, theme.mode))
+                    .art(Some(GenerativeArt::new(202).tone(ArtTone::Soft)));
+            }
             return v_flex()
                 .size_full()
                 .min_h_0()
                 .items_center()
                 .justify_center()
                 .bg(theme.colors.surface.panel)
-                .child(
-                    EmptyState::new(
-                        "assets-empty-no-project",
-                        Icon::new(concept(Concept::AssetLibrary)),
-                        t!("assets.empty.no_project"),
-                    )
-                    .variant(EmptyStateVariant::Page)
-                    .description(t!("assets.empty.no_project_description")),
-                )
+                .child(state)
                 .into_any_element();
         }
         let filtered = self.has_query_or_filter(cx);
@@ -3388,7 +3553,7 @@ impl AssetLibraryView {
             )
             .variant(EmptyStateVariant::Inline)
             .action(
-                action_button("assets-clear-filters", true, cx)
+                action_button_sized("assets-clear-filters", true, action_size, cx)
                     .ghost()
                     .label(t!("assets.action.clear_filters"))
                     .on_click(cx.listener(|view, _, window, cx| {
@@ -3399,20 +3564,24 @@ impl AssetLibraryView {
                     })),
             )
         } else {
-            EmptyState::new(
+            let mut state = EmptyState::new(
                 "assets-empty",
                 Icon::new(concept(Concept::AssetLibrary)),
                 t!("assets.empty"),
             )
-            .variant(EmptyStateVariant::Page)
-            .artwork(empty_art_path(EmptyArtScene::Assets, theme.mode))
-            .art(Some(GenerativeArt::new(202).tone(ArtTone::Soft)))
+            .variant(page_variant)
             .description(t!("assets.empty.drop"))
             .action(
-                action_button("assets-empty-import", true, cx)
+                action_button_sized("assets-empty-import", true, action_size, cx)
                     .label(t!("assets.action.import"))
                     .on_click(cx.listener(|view, _, _, cx| view.import(cx))),
-            )
+            );
+            if !self.sidebar {
+                state = state
+                    .artwork(empty_art_path(EmptyArtScene::Assets, theme.mode))
+                    .art(Some(GenerativeArt::new(202).tone(ArtTone::Soft)));
+            }
+            state
         };
         v_flex()
             .size_full()
@@ -3425,20 +3594,20 @@ impl AssetLibraryView {
     }
 
     fn render_grid(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
         if self.loading && self.entries.is_empty() {
             return v_flex()
                 .size_full()
+                .min_h_0()
                 .items_center()
                 .justify_center()
+                .gap(theme.style.space.control_gap)
+                .child(Spinner::new().with_size(ControlSize::Size(px(14.))))
                 .child(
-                    crate::design::typography(
-                        div(),
-                        TypographyRole::Caption,
-                        cx.global::<AppTheme>().style.default_size,
-                        cx,
-                    )
-                    .text_color(cx.global::<AppTheme>().colors.text.secondary)
-                    .child(t!("assets.loading")),
+                    crate::design::typography(div(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.text.secondary)
+                        .child(t!("assets.loading")),
                 )
                 .into_any_element();
         }
@@ -3447,16 +3616,21 @@ impl AssetLibraryView {
             return v_flex()
                 .size_full()
                 .min_h_0()
-                .items_start()
-                .justify_start()
+                .items_center()
+                .justify_center()
                 .child(
-                    InlineAlert::new("assets-list-error", SharedString::from(message))
-                        .title(t!("assets.list.failed"))
-                        .tone(StatusTone::Danger)
-                        .action(
-                            action_button("assets-list-retry", true, cx)
-                                .label(t!("assets.action.retry"))
-                                .on_click(cx.listener(|view, _, _, cx| view.reload(cx))),
+                    div()
+                        .w_full()
+                        .max_w(theme.style.layout.reading_width)
+                        .child(
+                            InlineAlert::new("assets-list-error", SharedString::from(message))
+                                .title(t!("assets.list.failed"))
+                                .tone(StatusTone::Danger)
+                                .action(
+                                    action_button("assets-list-retry", true, cx)
+                                        .label(t!("assets.action.retry"))
+                                        .on_click(cx.listener(|view, _, _, cx| view.reload(cx))),
+                                ),
                         ),
                 )
                 .into_any_element();
@@ -3750,49 +3924,133 @@ impl AssetLibraryView {
 
     fn render_sidebar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>().clone();
-        let details_tooltip = SharedString::from(t!("assets.action.show_details").into_owned());
-        let details = action_button("assets-details", true, cx)
-            .ghost()
-            .icon(Icon::new(concept(Concept::AssetLibrary)))
-            .label(t!("assets.action.show_details"))
-            .tooltip(details_tooltip)
-            .on_click(cx.listener(|view, _, window, cx| view.open_details(window, cx)));
+        let control_gap = theme.style.space.control_gap;
+        let size = theme.style.default_size;
+        let import_label: SharedString = t!("assets.action.import").into_owned().into();
+        let select_label: SharedString = t!("assets.action.select").into_owned().into();
+        let details_label: SharedString = t!("assets.action.show_details").into_owned().into();
+        let selection_active = self.selection_mode || !self.selected.is_empty();
+        let details = IconButton::new(
+            "assets-details",
+            Icon::new(concept(Concept::Inspector)),
+            details_label.clone(),
+        )
+        .with_size(ControlSize::Small)
+        .tooltip(details_label)
+        .on_click(cx.listener(|view, _, window, cx| view.open_details(window, cx)));
+        let import = IconButton::new(
+            "assets-sidebar-import",
+            Icon::new(IconName::FilePlus),
+            import_label.clone(),
+        )
+        .with_size(ControlSize::Small)
+        .tooltip(import_label)
+        .on_click(cx.listener(|view, _, _, cx| view.import(cx)));
+        let select = IconButton::new(
+            "assets-sidebar-select",
+            Icon::new(IconName::MousePointer2),
+            select_label.clone(),
+        )
+        .with_size(ControlSize::Small)
+        .tooltip(select_label)
+        .selected(selection_active)
+        .on_click(cx.listener(|view, _, _, cx| {
+            view.selection_mode = true;
+            cx.notify();
+        }));
+        let view_for_prepaint = cx.weak_entity();
+        let pending = self.geometry_pending.clone();
+        let measured = self.measured.clone();
+        let skipped_view = cx.weak_entity();
+        let drop_view = cx.weak_entity();
         div()
             .id("assets-sidebar-view")
             .relative()
             .size_full()
             .min_h_0()
+            .on_prepaint(move |bounds, window, cx| {
+                let changed = {
+                    let mut current = measured.borrow_mut();
+                    current.scale_factor = window.scale_factor();
+                    if current.root == Some(bounds) {
+                        false
+                    } else {
+                        current.root = Some(bounds);
+                        true
+                    }
+                };
+                if changed {
+                    schedule_geometry(view_for_prepaint.clone(), pending.clone(), window, cx);
+                }
+            })
             .child(
                 v_flex()
                     .id("assets-sidebar-column")
                     .size_full()
                     .min_h_0()
-                    .gap(theme.style.space.control_gap)
-                    .p(theme.style.space.panel_padding)
-                    .child(SearchField::new(&self.query).clearable(true))
+                    .gap(control_gap)
+                    .child(
+                        SearchField::new(&self.query)
+                            .clearable(true)
+                            .with_size(ControlSize::Small),
+                    )
+                    .child(self.render_folders_menu(cx))
+                    .child(self.render_type_filter_menu(cx))
                     .child(
                         h_flex()
                             .w_full()
-                            .gap(theme.style.space.control_gap)
-                            .child(
-                                action_button("assets-sidebar-import", true, cx)
-                                    .ghost()
-                                    .icon(Icon::new(IconName::FilePlus))
-                                    .label(t!("assets.action.import"))
-                                    .on_click(cx.listener(|view, _, _, cx| view.import(cx))),
-                            )
-                            .child(
-                                action_button("assets-sidebar-select", true, cx)
-                                    .ghost()
-                                    .label(t!("assets.action.select"))
-                                    .on_click(cx.listener(|view, _, _, cx| {
-                                        view.selection_mode = true;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(self.render_folders_menu(cx))
-                            .when(!self.selected.is_empty(), |row| row.child(details)),
+                            .min_w_0()
+                            .items_center()
+                            .gap(control_gap)
+                            .child(import)
+                            .child(select)
+                            .when(selection_active, |row| row.child(details)),
                     )
+                    .when(selection_active, |column| {
+                        let count = format::integer(self.selected.len() as i64);
+                        column.child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .justify_between()
+                                .gap(control_gap)
+                                .child(
+                                    crate::design::typography(
+                                        div().min_w_0().truncate(),
+                                        TypographyRole::Caption,
+                                        size,
+                                        cx,
+                                    )
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(SharedString::from(
+                                        t!("design.selection.count", count = count).into_owned(),
+                                    )),
+                                )
+                                .child(
+                                    link_button("assets-sidebar-deselect", true, cx)
+                                        .label(t!("design.selection.deselect"))
+                                        .on_click(cx.listener(|view, _, window, cx| {
+                                            view.clear_selection(window, cx);
+                                        })),
+                                ),
+                        )
+                    })
+                    .when_some(self.folder_error.as_ref(), |column, error| {
+                        column.child(
+                            InlineAlert::new(
+                                "assets-sidebar-folders-error",
+                                SharedString::from(localize_error(error).message),
+                            )
+                            .title(t!("assets.folders.failed"))
+                            .tone(StatusTone::Danger)
+                            .action(
+                                action_button("assets-sidebar-folders-retry", true, cx)
+                                    .label(t!("assets.action.retry"))
+                                    .on_click(cx.listener(|view, _, _, cx| view.reload(cx))),
+                            ),
+                        )
+                    })
                     .when(self.viewer_error, |column| {
                         column.child(self.render_viewer_error(cx))
                     })
@@ -3800,13 +4058,50 @@ impl AssetLibraryView {
                         column.child(self.render_import_error(cx))
                     })
                     .child(
-                        div()
-                            .id("assets-sidebar-grid-scroll")
+                        DropZone::new("assets-sidebar-drop")
+                            .frameless()
                             .flex_1()
                             .min_h_0()
                             .w_full()
-                            .on_scroll(cx.listener(|view, _, _, cx| view.schedule_load_more(cx)))
-                            .child(self.render_grid(cx)),
+                            .accepts(vec![
+                                AssetType::Image,
+                                AssetType::Video,
+                                AssetType::Audio,
+                                AssetType::Document,
+                                AssetType::Model3d,
+                                AssetType::Other,
+                            ])
+                            .on_drop_paths(move |paths, _, cx| {
+                                if let Some(view) = drop_view.upgrade() {
+                                    let paths = paths.to_vec();
+                                    apply_to_view(&view, cx, |view, cx| {
+                                        view.import_paths(paths, cx)
+                                    });
+                                }
+                            })
+                            .on_skipped_paths(move |_, _, cx| {
+                                if let Some(view) = skipped_view.upgrade() {
+                                    apply_to_view(&view, cx, |view, cx| {
+                                        view.show_import_error(
+                                            SharedString::from(
+                                                t!("assets.import.skipped").into_owned(),
+                                            ),
+                                            cx,
+                                        );
+                                    });
+                                }
+                            })
+                            .child(
+                                div()
+                                    .id("assets-sidebar-grid-scroll")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .w_full()
+                                    .on_scroll(cx.listener(|view, _, _, cx| {
+                                        view.schedule_load_more(cx)
+                                    }))
+                                    .child(self.render_grid(cx)),
+                            ),
                     )
                     .when(
                         self.page.cursor.is_some()
@@ -3827,9 +4122,14 @@ impl AssetLibraryView {
     ) -> OverlayPanel {
         let dismiss = cx.weak_entity();
         let exit = cx.weak_entity();
+        let overlay_width = if self.sidebar {
+            sidebar_overlay_width(self.body_width, self.detail_width)
+        } else {
+            self.detail_width
+        };
         OverlayPanel::new(id, Side::Right)
             .header(OverlayHeader::Close)
-            .width(self.detail_width)
+            .width(overlay_width)
             .present(self.detail_open)
             .focus_handle(self.detail_focus.clone())
             .restore_focus(self.collection_focus.clone())
@@ -3867,11 +4167,83 @@ impl AssetLibraryView {
                 .into_any_element(),
             [entry] => self.render_detail_single(entry, window, cx),
             entries => {
-                crate::design::typography(div().min_w_0(), TypographyRole::Caption, size, cx)
-                    .child(SharedString::from(t!(
-                        "design.selection.count",
-                        count = format::integer(entries.len() as i64)
-                    )))
+                let images: Vec<&MediaEntry> = entries
+                    .iter()
+                    .copied()
+                    .filter(|entry| entry.asset_type() == AssetType::Image)
+                    .collect();
+                let all_files = entries
+                    .iter()
+                    .all(|entry| entry.asset_type() != AssetType::Directory);
+                let bulk_add = all_files
+                    && entries.iter().all(|entry| supports_bulk_canvas(entry))
+                    && self.active_canvas_path(cx).is_some();
+                let compare = entries.len() == 2
+                    && images.len() == 2
+                    && images[0].path() != images[1].path();
+                let add_paths: Vec<AssetPath> = entries
+                    .iter()
+                    .map(|entry| entry.path().clone())
+                    .collect();
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        crate::design::typography(
+                            div().min_w_0(),
+                            TypographyRole::Caption,
+                            size,
+                            cx,
+                        )
+                        .child(SharedString::from(t!(
+                            "design.selection.count",
+                            count = format::integer(entries.len() as i64)
+                        ))),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .flex_wrap()
+                            .gap(theme.style.space.control_gap)
+                            .when(compare, |row| {
+                                row.child(
+                                    action_button("assets-detail-compare", true, cx)
+                                        .ghost()
+                                        .icon(Icon::new(concept(Concept::Compare)))
+                                        .label(t!("assets.action.compare"))
+                                        .on_click(cx.listener(|view, _, window, cx| {
+                                            view.compare_selected(window, cx);
+                                        })),
+                                )
+                            })
+                            .when(bulk_add, |row| {
+                                let add_paths = add_paths.clone();
+                                row.child(
+                                    action_button("assets-detail-bulk-add", true, cx)
+                                        .ghost()
+                                        .icon(Icon::new(concept(Concept::Add)))
+                                        .label(t!("assets.action.add_to_canvas"))
+                                        .on_click(cx.listener(move |view, _, window, cx| {
+                                            view.add_to_canvas(add_paths.clone(), window, cx);
+                                        })),
+                                )
+                            })
+                            .when(all_files, |row| {
+                                row.child(
+                                    action_button("assets-detail-bulk-delete", true, cx)
+                                        .ghost()
+                                        .icon(Icon::new(concept(Concept::Delete)))
+                                        .text_color(theme.colors.status.danger)
+                                        .label(t!("assets.action.delete"))
+                                        .on_click(cx.listener(|view, _, window, cx| {
+                                            let targets = view.frozen_selected(true);
+                                            view.open_bulk_delete(targets, window, cx);
+                                        })),
+                                )
+                            }),
+                    )
                     .into_any_element()
             }
         };
@@ -3900,15 +4272,31 @@ impl AssetLibraryView {
         let theme = cx.global::<AppTheme>().clone();
         let size = theme.style.default_size;
         let item = self.detail_item(entry, cx);
-        let request = ThumbnailRequest::new(
-            item.clone(),
-            self.detail_request_size(),
-            window.scale_factor(),
-            MediaFit::Contain,
-            DecodeTier::Thumbnail,
-        );
-        let presentation = self.details_cache.read(cx).presentation(&request);
         let image = entry.asset_type() == AssetType::Image;
+        let presentation = if image {
+            let request = ThumbnailRequest::new(
+                item.clone(),
+                self.detail_request_size(),
+                window.scale_factor(),
+                MediaFit::Contain,
+                DecodeTier::Thumbnail,
+            );
+            Some(self.details_cache.read(cx).presentation(&request))
+        } else {
+            None
+        };
+        let source = if image {
+            project_media_source(entry)
+        } else {
+            MediaSource::Placeholder(MediaState::PosterUnavailable)
+        };
+        let mut media_frame = MediaFrame::new("asset-detail-frame", source)
+            .asset_type(entry.asset_type())
+            .fit(MediaFit::Contain)
+            .aspect(Some(DETAIL_FRAME_ASPECT));
+        if let Some(presentation) = presentation {
+            media_frame = media_frame.presentation(presentation);
+        }
         let (add_enabled, add_reason) = self.can_add_single(entry, cx);
         let reveal_entry = entry.clone();
         let preview_entry = entry.clone();
@@ -3929,32 +4317,12 @@ impl AssetLibraryView {
                     });
                 });
             })
-            .child(
-                MediaFrame::new("asset-detail-frame", project_media_source(entry))
-                    .asset_type(entry.asset_type())
-                    .fit(MediaFit::Contain)
-                    .aspect(Some(DETAIL_FRAME_ASPECT))
-                    .presentation(presentation),
-            );
-        let placeholder = {
-            let (icon, category) = asset_type_icon(entry.asset_type());
-            let color = category
-                .map(|category| theme.category(category))
-                .unwrap_or(theme.colors.text.muted);
-            div()
-                .w_full()
-                .h(px(120.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(theme.style.radius.sm)
-                .bg(theme.colors.surface.sunken)
-                .child(Icon::new(icon).size(px(32.)).text_color(color))
-        };
+            .child(media_frame);
         let previewable = matches!(
             entry.asset_type(),
             AssetType::Image | AssetType::Video | AssetType::Audio
         );
+        let deletable = entry.asset_type() != AssetType::Directory;
         let add_tooltip = add_reason.clone();
         v_flex()
             .w_full()
@@ -3969,8 +4337,7 @@ impl AssetLibraryView {
                 )
                 .child(SharedString::from(entry.name().to_owned())),
             )
-            .when(image, |column| column.child(frame))
-            .when(!image, |column| column.child(placeholder))
+            .child(frame)
             .when_some(media_section(entry.path()), |column, section| {
                 column.child(
                     crate::design::typography(
@@ -4000,6 +4367,7 @@ impl AssetLibraryView {
                         row.child(
                             action_button("assets-detail-preview", true, cx)
                                 .ghost()
+                                .icon(Icon::new(concept(Concept::Preview)))
                                 .label(t!("assets.action.preview"))
                                 .on_click(cx.listener(move |view, _, window, cx| {
                                     view.preview_from_detail(preview_entry.clone(), window, cx);
@@ -4009,6 +4377,7 @@ impl AssetLibraryView {
                     .child(
                         action_button("assets-detail-add", add_enabled, cx)
                             .ghost()
+                            .icon(Icon::new(concept(Concept::Add)))
                             .label(t!("assets.action.add_to_canvas"))
                             .when(!add_enabled, |button| button.tooltip(add_tooltip.clone()))
                             .on_click(cx.listener(move |view, _, window, cx| {
@@ -4018,20 +4387,24 @@ impl AssetLibraryView {
                     .child(
                         action_button("assets-detail-reveal", true, cx)
                             .ghost()
+                            .icon(Icon::new(concept(Concept::Reveal)))
                             .label(t!("assets.action.reveal"))
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.reveal(&reveal_entry, cx);
                             })),
                     )
-                    .child(
-                        action_button("assets-detail-delete", true, cx)
-                            .ghost()
-                            .text_color(theme.colors.status.danger)
-                            .label(t!("assets.action.delete"))
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.open_single_delete(&delete_entry, window, cx);
-                            })),
-                    ),
+                    .when(deletable, |row| {
+                        row.child(
+                            action_button("assets-detail-delete", true, cx)
+                                .ghost()
+                                .icon(Icon::new(concept(Concept::Delete)))
+                                .text_color(theme.colors.status.danger)
+                                .label(t!("assets.action.delete"))
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.open_single_delete(&delete_entry, window, cx);
+                                })),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -4094,6 +4467,14 @@ fn density_label(density: Density) -> SharedString {
         Density::Comfortable => "assets.density.comfortable",
     };
     t!(key).into_owned().into()
+}
+
+fn sidebar_overlay_width(available: Pixels, detail_width: Pixels) -> Pixels {
+    if available > px(0.) {
+        detail_width.min(available)
+    } else {
+        detail_width
+    }
 }
 
 fn apply_to_view(
@@ -4191,6 +4572,7 @@ impl Render for AssetLibraryView {
             .on_prepaint(move |bounds, window, cx| {
                 let changed = {
                     let mut current = measured.borrow_mut();
+                    current.scale_factor = window.scale_factor();
                     if current.root == Some(bounds) {
                         false
                     } else {
@@ -4543,6 +4925,75 @@ mod tests {
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
+    #[gpui_kit::test]
+    fn sidebar_asset_view_loads_only_while_active(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        seed_media_project(&handle, &runtime, directory.path());
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let asset_view: Rc<RefCell<Option<Entity<AssetLibraryView>>>> = Rc::new(RefCell::new(None));
+        let captured = asset_view.clone();
+        let view_handle = handle.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let state = cx.new(|cx| AppState::new(view_handle.clone(), cx));
+            let view = cx.new(|cx| AssetLibraryView::new_sidebar(state, window, cx));
+            *captured.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let view = asset_view
+            .borrow()
+            .clone()
+            .expect("asset library view attached");
+        window.update(|_, cx| {
+            let view = view.read(cx);
+            assert!(!view.active);
+            assert!(!view.loading);
+            assert!(view.entries.is_empty());
+        });
+        window.update(|_, cx| {
+            view.update(cx, |view, cx| view.set_active(true, cx));
+            assert!(view.read(cx).loading);
+        });
+        for _ in 0..100 {
+            window.run_until_parked();
+            if !window.update(|_, cx| {
+                let view = view.read(cx);
+                view.loading || view.metadata_loading
+            }) {
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+        }
+        window.update(|_, cx| {
+            {
+                let state = view.read(cx);
+                assert!(!state.entries.is_empty());
+                assert!(state.entries.iter().all(|entry| {
+                    entry.asset_type == AssetType::Document && entry.mime_type.is_some()
+                }));
+            }
+            view.update(cx, |view, cx| view.set_active(false, cx));
+            assert!(!view.read(cx).snapshot_ready(cx));
+            view.update(cx, |view, cx| view.reload(cx));
+            assert!(!view.read(cx).loading);
+            assert!(!view.read(cx).metadata_loading);
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
     #[test]
     fn media_sections_cover_only_managed_media_roots() {
         assert_eq!(media_section(&path("")), None);
@@ -4639,6 +5090,14 @@ mod tests {
         assert_eq!(view_mode_id(MediaView::Grid), "assets-view-grid");
         assert_eq!(view_mode_id(MediaView::Rows), "assets-view-rows");
         assert_eq!(view_mode_id(MediaView::List), "assets-view-list");
+    }
+
+    #[test]
+    fn sidebar_detail_overlay_fits_the_available_panel_width() {
+        assert_eq!(sidebar_overlay_width(px(0.), px(300.)), px(300.));
+        assert_eq!(sidebar_overlay_width(px(220.), px(300.)), px(220.));
+        assert_eq!(sidebar_overlay_width(px(320.), px(300.)), px(300.));
+        assert_eq!(sidebar_overlay_width(px(420.), px(300.)), px(300.));
     }
 
     #[test]
@@ -4817,6 +5276,202 @@ mod tests {
             AssetType::Image,
             MediaSource::Placeholder(MediaState::Broken),
         )
+    }
+
+    fn add_sidebar_asset_view<'a>(
+        cx: &'a mut TestAppContext,
+        handle: &app::AppHandle,
+    ) -> (Entity<AssetLibraryView>, &'a mut gpui_kit::VisualTestContext) {
+        let captured: Rc<RefCell<Option<Entity<AssetLibraryView>>>> =
+            Rc::new(RefCell::new(None));
+        let slot = captured.clone();
+        let view_handle = handle.clone();
+        let (_, window) = cx.add_window_view(move |window, cx| {
+            let state = cx.new(|cx| AppState::new(view_handle.clone(), cx));
+            let view = cx.new(|cx| AssetLibraryView::new_sidebar(state, window, cx));
+            *slot.borrow_mut() = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let view = captured.borrow().clone().expect("asset library view attached");
+        (view, window)
+    }
+
+    fn create_sidebar_project(
+        handle: &app::AppHandle,
+        runtime: &tokio::runtime::Runtime,
+        directory: &std::path::Path,
+    ) {
+        runtime
+            .block_on(
+                handle.create_semantic_project(
+                    NewSemanticProject::new(directory.to_path_buf(), "Sidebar Assets")
+                        .with_creative_defaults(CreativeDefaults::default()),
+                ),
+            )
+            .expect("project created");
+        std::fs::create_dir_all(directory.join("media/imports")).expect("media directory");
+    }
+
+    #[gpui_kit::test]
+    fn sidebar_snapshot_ready_waits_for_the_visible_image_cache(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        create_sidebar_project(&handle, &runtime, directory.path());
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([92, 126, 158, 255]))
+            .save(directory.path().join("media/imports/photo.png"))
+            .expect("image fixture");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let (view, window) = add_sidebar_asset_view(cx, &handle);
+        window.update(|window, cx| {
+            window.activate_window();
+            window.resize(size(px(232.), px(700.)));
+            window.bounds_changed(cx);
+            assert!(!view.read(cx).snapshot_ready(cx));
+            view.update(cx, |view, cx| view.set_active(true, cx));
+            assert!(view.read(cx).loading);
+            assert!(!view.read(cx).snapshot_ready(cx));
+        });
+        for _ in 0..100 {
+            window.run_until_parked();
+            if !window.update(|_, cx| {
+                let view = view.read(cx);
+                view.loading || view.metadata_loading
+            }) {
+                break;
+            }
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+        }
+        window.update(|_, cx| {
+            let state = view.read(cx);
+            assert!(state.entries.iter().any(|entry| {
+                entry.path == path("media/imports/photo.png")
+                    && entry.asset_type == AssetType::Image
+                    && entry.mime_type.is_some()
+            }));
+            assert!(
+                !state.snapshot_ready(cx),
+                "metadata alone must not satisfy visible image readiness"
+            );
+        });
+        let deadline = Instant::now() + ASSET_WAIT_DEADLINE;
+        loop {
+            window.run_until_parked();
+            window.update(|window, cx| window.render_frame(cx));
+            window.run_until_parked();
+            if window.update(|_, cx| view.read(cx).snapshot_ready(cx)) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "visible sidebar image never became ready");
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            });
+        }
+        window.update(|window, cx| window.render_frame(cx));
+        window.run_until_parked();
+        window.update(|_, cx| {
+            let state = view.read(cx);
+            let item = state
+                .view_model
+                .iter()
+                .find(|item| item.id() == &id("media/imports/photo.png"))
+                .expect("visible image item");
+            assert_eq!(item.asset_type(), AssetType::Image);
+            assert!(state.grid_cache.read(cx).has_resident_image(item));
+            assert!(state.grid_state.read(cx).visible_frame(item.id()).is_some());
+            let (_, presentation) = state
+                .grid_state
+                .read(cx)
+                .visible_raster(item)
+                .expect("visible image raster");
+            assert!(presentation.image().is_some());
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn sidebar_snapshot_ready_accepts_a_broken_visible_image(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        create_sidebar_project(&handle, &runtime, directory.path());
+        std::fs::write(
+            directory.path().join("media/imports/broken.png"),
+            b"\x89PNG\r\n\x1a\nnot a png",
+        )
+        .expect("broken image fixture");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let (view, window) = add_sidebar_asset_view(cx, &handle);
+        window.update(|window, cx| {
+            window.activate_window();
+            view.update(cx, |view, cx| view.set_active(true, cx));
+            assert!(!view.read(cx).snapshot_ready(cx));
+        });
+        let deadline = Instant::now() + ASSET_WAIT_DEADLINE;
+        loop {
+            window.run_until_parked();
+            window.update(|window, cx| window.render_frame(cx));
+            window.run_until_parked();
+            if window.update(|_, cx| view.read(cx).snapshot_ready(cx)) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "broken visible image never settled");
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            });
+        }
+        window.update(|_, cx| {
+            let state = view.read(cx);
+            let item = state
+                .view_model
+                .iter()
+                .find(|item| item.id() == &id("media/imports/broken.png"))
+                .expect("visible broken image item");
+            assert_eq!(item.asset_type(), AssetType::Image);
+            assert!(!state.grid_cache.read(cx).has_resident_image(item));
+            let request = ThumbnailRequest::new(
+                item.clone(),
+                Size {
+                    width: px(1.),
+                    height: px(1.),
+                },
+                1.,
+                MediaFit::Cover,
+                DecodeTier::Thumbnail,
+            );
+            let presentation = state.grid_cache.read(cx).presentation(&request);
+            assert!(!matches!(presentation.state(), MediaState::Loading));
+            assert!(presentation.image().is_none());
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
     fn seed_media_project(

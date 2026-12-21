@@ -23,7 +23,7 @@ use crate::design::toast::Toast;
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, DropZone,
     EmptyState, EmptyStateVariant, IconButton, InputField, SearchField, SelectTrigger, Surface,
-    SurfaceVariant, action_button, action_button_sized, check_menu_item, typography,
+    SurfaceVariant, action_button, action_button_sized, check_menu_item, link_button, typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
@@ -1863,6 +1863,7 @@ fn library_card(
                 .into_any_element()
         }
         _ => div()
+            .id(entry.frame_id.clone())
             .w_full()
             .h(preview_height)
             .min_w_0()
@@ -1872,6 +1873,12 @@ fn library_card(
             .justify_center()
             .rounded(theme.style.radius.md)
             .bg(theme.colors.surface.sunken)
+            .role(Role::Image)
+            .aria_label(SharedString::from(format!(
+                "{} · {}",
+                entry.name,
+                entry.category_label()
+            )))
             .child(
                 Icon::new(concept(library_entry_concept(
                     entry.group,
@@ -1915,6 +1922,27 @@ fn library_card(
         .min_w_0()
         .flex_shrink_0()
         .child(preview)
+        .when(selected, |frame| {
+            frame.child(
+                div()
+                    .id(ElementId::from(format!(
+                        "semantic-library-selected-{}",
+                        entry.address
+                    )))
+                    .test_support()
+                    .absolute()
+                    .top(theme.style.space.control_gap)
+                    .left(theme.style.space.control_gap)
+                    .size(px(18.))
+                    .rounded(theme.style.radius.full)
+                    .bg(theme.colors.accent.default)
+                    .text_color(theme.colors.text.on_accent)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(concept(Concept::Copied)).size(px(12.))),
+            )
+        })
         .child(
             div()
                 .id(ElementId::from(format!(
@@ -1958,14 +1986,24 @@ fn library_card(
                 .justify_between()
                 .gap(theme.style.space.control_gap)
                 .child(
-                    typography(div().truncate(), TypographyRole::Caption, Size::Small, cx)
-                        .text_color(theme.colors.text.muted)
-                        .child(entry.id.clone()),
+                    typography(
+                        div().flex_1().min_w_0().truncate(),
+                        TypographyRole::Caption,
+                        Size::Small,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.muted)
+                    .child(entry.id.clone()),
                 )
                 .child(
-                    typography(div().truncate(), TypographyRole::Caption, Size::Small, cx)
-                        .text_color(theme.colors.text.muted)
-                        .child(entry.category_label()),
+                    typography(
+                        div().flex_shrink_1().min_w_0().truncate(),
+                        TypographyRole::Caption,
+                        Size::Small,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.muted)
+                    .child(entry.category_label()),
                 ),
         )
         .on_click(move |event, _, cx| {
@@ -2070,6 +2108,7 @@ impl Render for SemanticLibrary {
             let create_category = self.create_kind;
             let category_menu = SelectTrigger::new("semantic-library-create-category")
                 .min_w_0()
+                .w_full()
                 .label(create_category.label())
                 .dropdown_menu({
                     let panel = cx.entity().downgrade();
@@ -2153,21 +2192,21 @@ impl Render for SemanticLibrary {
                     }
                 }))
                 .child(
+                    InputField::new(&self.create_name)
+                        .disabled(self.saving)
+                        .aria_label(t!("workspace.library.create_name").into_owned())
+                        .w_full(),
+                )
+                .child(
                     h_flex()
                         .w_full()
+                        .min_w_0()
                         .items_center()
                         .gap(theme.style.space.control_gap)
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                InputField::new(&self.create_name)
-                                    .disabled(self.saving)
-                                    .aria_label(t!("workspace.library.create_name").into_owned())
-                                    .w_full(),
-                            ),
-                        )
-                        .child(category_menu)
+                        .child(div().flex_1().min_w_0().child(category_menu))
                         .child(
                             action_button("semantic-library-create-submit", can_submit, cx)
+                                .small()
                                 .label(t!("workspace.library.create_submit"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.submit_create(window, cx);
@@ -2221,60 +2260,70 @@ impl Render for SemanticLibrary {
                     BatchImageStatus::Conflict => t!("workspace.library.batch_conflict"),
                     BatchImageStatus::Failed => t!("workspace.library.batch_failed"),
                 };
-                h_flex()
+                v_flex()
                     .id(SharedString::from(format!(
                         "semantic-library-batch-{index}"
                     )))
                     .w_full()
-                    .items_center()
-                    .gap(theme.style.space.control_gap)
+                    .min_w_0()
+                    .gap(theme.style.space.field_detail_gap)
                     .child(
-                        typography(
-                            div().flex_1().min_w_0().truncate(),
-                            TypographyRole::Control,
-                            Size::Small,
-                            cx,
-                        )
-                        .child(item.name.clone()),
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_center()
+                            .gap(theme.style.space.control_gap)
+                            .child(
+                                typography(
+                                    div().flex_1().min_w_0().truncate(),
+                                    TypographyRole::Control,
+                                    Size::Small,
+                                    cx,
+                                )
+                                .child(item.name.clone()),
+                            )
+                            .child(
+                                typography(div(), TypographyRole::Caption, Size::Small, cx)
+                                    .text_color(match item.status {
+                                        BatchImageStatus::Failed => theme.colors.status.danger,
+                                        BatchImageStatus::Conflict => theme.colors.status.warning,
+                                        BatchImageStatus::Created => theme.colors.status.success,
+                                        BatchImageStatus::Queued
+                                        | BatchImageStatus::Importing => {
+                                            theme.colors.text.muted
+                                        }
+                                    })
+                                    .child(status),
+                            )
+                            .when(item.status == BatchImageStatus::Failed, |row| {
+                                row.child(
+                                    action_button_sized(
+                                        SharedString::from(format!(
+                                            "semantic-library-retry-{index}"
+                                        )),
+                                        !self.batch_importing,
+                                        Size::Small,
+                                        cx,
+                                    )
+                                    .label(t!("workspace.library.batch_retry"))
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.retry_batch_item(index, window, cx);
+                                        },
+                                    )),
+                                )
+                            }),
                     )
-                    .child(
-                        typography(div(), TypographyRole::Caption, Size::Small, cx)
-                            .text_color(match item.status {
-                                BatchImageStatus::Failed => theme.colors.status.danger,
-                                BatchImageStatus::Conflict => theme.colors.status.warning,
-                                BatchImageStatus::Created => theme.colors.status.success,
-                                BatchImageStatus::Queued | BatchImageStatus::Importing => {
-                                    theme.colors.text.muted
-                                }
-                            })
-                            .child(status),
-                    )
-                    .when_some(item.detail.clone(), |row, detail| {
-                        row.child(
+                    .when_some(item.detail.clone(), |column, detail| {
+                        column.child(
                             typography(
-                                div().max_w(px(120.)).truncate(),
+                                div().min_w_0().truncate(),
                                 TypographyRole::Caption,
                                 Size::Small,
                                 cx,
                             )
                             .text_color(theme.colors.text.muted)
                             .child(detail),
-                        )
-                    })
-                    .when(item.status == BatchImageStatus::Failed, |row| {
-                        row.child(
-                            action_button_sized(
-                                SharedString::from(format!("semantic-library-retry-{index}")),
-                                !self.batch_importing,
-                                Size::Small,
-                                cx,
-                            )
-                            .label(t!("workspace.library.batch_retry"))
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.retry_batch_item(index, window, cx);
-                                },
-                            )),
                         )
                     })
                     .into_any_element()
@@ -2292,16 +2341,25 @@ impl Render for SemanticLibrary {
                 .child(
                     h_flex()
                         .w_full()
+                        .min_w_0()
                         .items_center()
                         .justify_between()
+                        .gap(theme.style.space.control_gap)
                         .child(
-                            typography(div(), TypographyRole::Control, size, cx).child(t!(
+                            typography(
+                                div().flex_1().min_w_0().truncate(),
+                                TypographyRole::Control,
+                                size,
+                                cx,
+                            )
+                            .child(t!(
                                 "workspace.library.batch_title",
                                 count = self.batch.len()
                             )),
                         )
                         .child(
                             h_flex()
+                                .flex_shrink_0()
                                 .items_center()
                                 .gap(theme.style.space.field_detail_gap)
                                 .child(
@@ -2567,16 +2625,30 @@ impl Render for SemanticLibrary {
                         .w_full()
                         .min_w_0()
                         .items_center()
+                        .justify_between()
                         .gap(theme.style.space.control_gap)
                         .child(
-                            typography(div().truncate(), TypographyRole::Caption, Size::Small, cx)
-                                .text_color(theme.colors.text.muted)
-                                .child(if count == 1 {
-                                    primary
-                                } else {
-                                    t!("canvas.semantic.selection.count", count = count)
-                                        .into_owned()
-                                }),
+                            typography(
+                                div().flex_1().min_w_0().truncate(),
+                                TypographyRole::Caption,
+                                Size::Small,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.muted)
+                            .child(if count == 1 {
+                                primary
+                            } else {
+                                t!("canvas.semantic.selection.count", count = count)
+                                    .into_owned()
+                            }),
+                        )
+                        .child(
+                            link_button("semantic-library-selection-clear", true, cx)
+                                .label(t!("design.selection.deselect"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.clear_selection();
+                                    cx.notify();
+                                })),
                         ),
                 )
             })
@@ -3071,6 +3143,28 @@ mod tests {
             menu.press("escape", cx);
         });
         window.run_until_parked();
+        window.update(|_, cx| assert_eq!(library.read(cx).selected_address(), None));
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn selected_library_card_shows_a_check_badge_and_deselect_action(cx: &mut TestAppContext) {
+        let _locale = scope_locale(LocalePreference::En, None);
+        let project = start_library_project(cx);
+        let (library, window) = add_library_window(cx, project.state.clone());
+        render_library(window);
+        window.update(|_, cx| {
+            library.update(cx, |library, cx| library.select("hero", cx));
+        });
+        render_library(window);
+        window.update(|window, cx| {
+            assert!(window.try_find("semantic-library-selected-hero").is_some());
+            window.click("semantic-library-selection-clear", cx);
+        });
+        render_library(window);
         window.update(|_, cx| assert_eq!(library.read(cx).selected_address(), None));
         project
             .runtime
