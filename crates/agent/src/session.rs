@@ -6,6 +6,27 @@ use crate::contracts::{AgentError, ContextLimit, ForkPoint, PromptDecision, Prom
 
 pub(crate) const SESSION_VERSION: u32 = 1;
 pub(crate) const SESSION_FORMAT: &str = "openflow-session";
+pub(crate) const PLUGIN_CONTEXT_ENTRY: &str = "plugin_context";
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PluginContextRecord {
+    pub(crate) id: String,
+    pub(crate) plugin_id: String,
+    pub(crate) plugin_name: String,
+    pub(crate) plugin_version: String,
+    pub(crate) text: String,
+    pub(crate) created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) consumed_by: Option<String>,
+}
+
+pub(crate) fn plugin_context_record(entry: &SessionEntry) -> Option<PluginContextRecord> {
+    if entry.custom_type() != Some(PLUGIN_CONTEXT_ENTRY) {
+        return None;
+    }
+    serde_json::from_value(entry.data()?.clone()).ok()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SessionNameSource {
@@ -988,6 +1009,90 @@ impl SessionDocument {
         data.insert("outputTokens".to_owned(), Value::from(output_tokens));
         data.insert("decodeMs".to_owned(), Value::from(decode_ms));
         self.append_custom("openflowTiming", Value::Object(data), timestamp)
+    }
+
+    pub(crate) fn plugin_contexts(&self) -> Vec<PluginContextRecord> {
+        self.branch()
+            .into_iter()
+            .filter_map(plugin_context_record)
+            .collect()
+    }
+
+    pub(crate) fn append_plugin_context(
+        &mut self,
+        plugin_id: &str,
+        plugin_name: &str,
+        plugin_version: &str,
+        text: &str,
+        timestamp: &str,
+    ) -> Result<String, AgentError> {
+        let id = uuid::Uuid::new_v4().to_string();
+        let record = PluginContextRecord {
+            id: id.clone(),
+            plugin_id: plugin_id.to_owned(),
+            plugin_name: plugin_name.to_owned(),
+            plugin_version: plugin_version.to_owned(),
+            text: text.to_owned(),
+            created_at: timestamp.to_owned(),
+            consumed_by: None,
+        };
+        let data = serde_json::to_value(&record).map_err(|_| AgentError::SessionInvalid)?;
+        let existing = self
+            .effective
+            .iter()
+            .filter_map(|position| self.entries.get(*position))
+            .find(|entry| {
+                plugin_context_record(entry).is_some_and(|record| {
+                    record.plugin_id == plugin_id && record.consumed_by.is_none()
+                })
+            })
+            .map(|entry| entry.id.clone());
+        if let Some(entry_id) = existing
+            && let Some(position) = self.index.get(&entry_id).copied()
+            && let Some(entry) = self.entries.get_mut(position)
+        {
+            entry.raw.insert("data".to_owned(), data);
+            entry
+                .raw
+                .insert("timestamp".to_owned(), Value::String(timestamp.to_owned()));
+            entry.line = None;
+            self.dirty = true;
+            return Ok(id);
+        }
+        self.append_custom(PLUGIN_CONTEXT_ENTRY, data, timestamp)?;
+        Ok(id)
+    }
+
+    pub(crate) fn consume_plugin_context(
+        &mut self,
+        ids: &[String],
+        message_id: &str,
+    ) -> Result<(), AgentError> {
+        let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let positions = self.effective.clone();
+        let mut changed = false;
+        for position in positions {
+            let Some(entry) = self.entries.get(position) else {
+                continue;
+            };
+            let Some(mut record) = plugin_context_record(entry) else {
+                continue;
+            };
+            if record.consumed_by.is_some() || !id_set.contains(record.id.as_str()) {
+                continue;
+            }
+            record.consumed_by = Some(message_id.to_owned());
+            let data = serde_json::to_value(&record).map_err(|_| AgentError::SessionInvalid)?;
+            if let Some(entry) = self.entries.get_mut(position) {
+                entry.raw.insert("data".to_owned(), data);
+                entry.line = None;
+            }
+            changed = true;
+        }
+        if changed {
+            self.dirty = true;
+        }
+        Ok(())
     }
 
     pub(crate) fn offloaded_images(&self) -> (HashSet<String>, HashSet<String>) {

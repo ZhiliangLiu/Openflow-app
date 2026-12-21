@@ -24,13 +24,16 @@ use crate::contracts::{
     AgentStats, AppError, ApprovalDecision, ApprovalRequest, Attachment, ClientToolResult,
     CommandStream, ContextBudget, ContextLimit, ContextUsage, DeliveryMode, ExecutionMode,
     ForkPoint, ForkedSession, FrozenProjectContext, InternalRun, MessagePart, ModelSelection,
-    PatchPhase, QuestionAnswer, QuestionRequest, QuestionSink, QueueCommand, QueueOutcome,
-    QueuedMessage, ReportView, RunCompletion, RunOptions, RunOutcome, RunSource, SessionDelivery,
-    SessionHandle, SessionMessage, SessionMessageRole, SessionSnapshot, SessionSummary,
-    SubAgentStatus, SubAgentView, TemporaryControl, TemporaryEvents, TemporaryHandle,
-    TemporaryOptions, TemporaryRun, TemporaryStatus, ToolAccess, ToolCallView, ToolContent,
-    ToolContext, ToolError, ToolInvocation, ToolOutput, ToolRequest, ToolScope, ToolStatus,
-    ToolTiming, UserMessage, UserMessageDraft, UserMessageView, usage_from_value,
+    PatchPhase, QuestionAnswer, QuestionRequest, QuestionSink, PluginContextView, QueueCommand,
+    QueueOutcome, QueuedMessage, ReportView, RewriteInfo, RunCompletion, RunOptions, RunOutcome,
+    RunSource, SessionDelivery, SessionHandle, SessionMessage, SessionMessageRole, SessionSnapshot,
+    SessionSummary, SubAgentStatus, SubAgentView, TemporaryControl, TemporaryEvents,
+    TemporaryHandle, TemporaryOptions, TemporaryRun, TemporaryStatus, ToolAccess, ToolCallView,
+    ToolContent, ToolContext, ToolError, ToolInvocation, ToolOutput, ToolRequest, ToolScope,
+    ToolStatus, ToolTiming, UserMessage, UserMessageDraft, UserMessageView, usage_from_value,
+};
+use crate::extensions::{
+    AssistantReply, DeliveryKind, PluginRewrite, ReplyOutcome, TurnInput, TurnOutcome,
 };
 use crate::memory::{
     MemoryDeleteTool, MemoryListTool, MemoryReadTool, MemorySaveTool, MemorySearchTool,
@@ -223,6 +226,7 @@ struct QueueItem {
     id: String,
     content: String,
     frozen: Option<FrozenProjectContext>,
+    plugin_rewrites: Vec<PluginRewrite>,
 }
 
 #[derive(Default)]
@@ -264,6 +268,7 @@ pub(crate) struct ActiveRun {
     control: Arc<RunControl>,
     pub(crate) scheduled: bool,
     context_window: u64,
+    plugin_context_built: AtomicBool,
 }
 
 pub(crate) struct StreamingMessage {
@@ -301,6 +306,7 @@ pub(crate) struct SessionState {
     compaction_failures: Mutex<CompactionFailures>,
     commit_lock: tokio::sync::Mutex<()>,
     closed: AtomicBool,
+    close_cancel: types::CancellationToken,
 }
 
 #[derive(Default)]
@@ -362,6 +368,7 @@ impl SessionState {
             compaction_failures: Mutex::new(CompactionFailures::default()),
             commit_lock: tokio::sync::Mutex::new(()),
             closed: AtomicBool::new(false),
+            close_cancel: types::CancellationToken::new(),
         }
     }
 
@@ -538,10 +545,26 @@ impl SessionState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         self.closed.store(true, Ordering::SeqCst);
+        self.close_cancel.cancel();
     }
 
     fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+
+    fn close_cancel(&self) -> types::CancellationToken {
+        self.close_cancel.clone()
+    }
+
+    fn take_plugin_context_first_build(&self) -> bool {
+        let active = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match active.as_ref() {
+            Some(active) => !active.plugin_context_built.swap(true, Ordering::SeqCst),
+            None => true,
+        }
     }
 
     fn is_unpersisted_empty_draft(&self) -> bool {
@@ -727,6 +750,7 @@ struct PreparedRun {
     options: RunOptions,
     kind: RunKind,
     frozen: Option<FrozenProjectContext>,
+    plugin_rewrites: Vec<PluginRewrite>,
     admission: RunAdmissionMode,
 }
 
@@ -1287,17 +1311,30 @@ impl AgentRuntime {
         let state = self.session_state(session)?;
         message.validate()?;
         crate::mentions::validate_mentions(&message.content, &message.mentions)?;
+        let initial_queued = queued_delivery(&state, &message, &options)?;
+        if initial_queued.is_none() && options.selection.is_none() {
+            return Err(AgentError::ModelUnavailable);
+        }
+        let delivery = match initial_queued {
+            Some((_, DeliveryMode::Steer)) => DeliveryKind::Steer,
+            Some((_, DeliveryMode::FollowUp)) => DeliveryKind::FollowUp,
+            None => DeliveryKind::Immediate,
+        };
+        let (rewritten, plugin_rewrites) = self
+            .inner
+            .apply_before_turn(
+                &state,
+                RunSource::User,
+                delivery,
+                message.content.clone(),
+                message.attachments.len() as u32,
+            )
+            .await?;
+        message.content = rewritten;
+        message.validate()?;
+        crate::mentions::validate_mentions(&message.content, &message.mentions)?;
         let cancel = types::CancellationToken::new();
-        if let Some(active_run) = state.active_run_id() {
-            if state.handle.file().prompt_help_node().is_some() {
-                return Err(AgentError::RunActive);
-            }
-            let Some(delivery) = options.delivery else {
-                return Err(AgentError::RunActive);
-            };
-            if !message.attachments.is_empty() || !message.mentions.is_empty() {
-                return Err(AgentError::InvalidCommand("queued_message".to_owned()));
-            }
+        if let Some((active_run, delivery)) = queued_delivery(&state, &message, &options)? {
             let frozen = if message.content.trim().is_empty() && message.automation.is_none() {
                 None
             } else {
@@ -1329,6 +1366,7 @@ impl AgentRuntime {
                 id: message_id.clone(),
                 content: message.content.clone(),
                 frozen,
+                plugin_rewrites,
             };
             match delivery {
                 DeliveryMode::Steer => {
@@ -1389,6 +1427,7 @@ impl AgentRuntime {
                 options,
                 RunKind::Chat,
                 context,
+                plugin_rewrites,
                 RunAdmissionMode::External,
             )
             .map(SendOutcome::Prepared)
@@ -1457,7 +1496,6 @@ impl AgentRuntime {
         {
             return Err(AgentError::InvalidCommand("queued_message".to_owned()));
         }
-        let active_run = state.active_run_id();
         let (run_id, message_id, revision) = match &command {
             QueueCommand::Edit {
                 run_id,
@@ -1476,6 +1514,49 @@ impl AgentRuntime {
                 revision,
             } => (run_id.clone(), message_id.clone(), *revision),
         };
+        let mut edited_content = None;
+        let mut edited_rewrites = None;
+        if let QueueCommand::Edit { content, .. } = &command {
+            let steering = {
+                let active_run = state.active_run_id();
+                let queue = state
+                    .queue
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(active_run) = &active_run {
+                    if run_id != *active_run {
+                        return Err(AgentError::QueueConflict);
+                    }
+                } else if queue.run_id.as_ref() != Some(&run_id) {
+                    return Err(AgentError::QueueConflict);
+                }
+                if queue.revision != revision {
+                    return Err(AgentError::QueueConflict);
+                }
+                if queue.steering.iter().any(|item| item.id == message_id) {
+                    true
+                } else if queue.follow_up.iter().any(|item| item.id == message_id) {
+                    false
+                } else {
+                    return Err(AgentError::QueueConflict);
+                }
+            };
+            let delivery = if steering {
+                DeliveryKind::Steer
+            } else {
+                DeliveryKind::FollowUp
+            };
+            let (rewritten, rewrites) = self
+                .inner
+                .apply_before_turn(&state, RunSource::User, delivery, content.clone(), 0)
+                .await?;
+            if rewritten.trim().is_empty() {
+                return Err(AgentError::InvalidCommand("queued_message".to_owned()));
+            }
+            edited_content = Some(rewritten);
+            edited_rewrites = Some(rewrites);
+        }
+        let active_run = state.active_run_id();
         if let Some(active_run) = &active_run {
             if run_id != *active_run {
                 return Err(AgentError::QueueConflict);
@@ -1517,7 +1598,10 @@ impl AgentRuntime {
         };
         match command {
             QueueCommand::Edit { content, .. } => {
-                message.content = content;
+                message.content = edited_content.unwrap_or(content);
+                if let Some(rewrites) = edited_rewrites {
+                    message.plugin_rewrites = rewrites;
+                }
                 if steering {
                     queue.steering.insert(position, message.clone());
                 } else {
@@ -1662,7 +1746,7 @@ impl AgentRuntime {
                     .ok_or(AgentError::ModelUnavailable)?;
                 let cancel = types::CancellationToken::new();
                 self.inner.validate_selection(&selection, &cancel).await?;
-                let (content, attachments, text_attachments, mentions, stored) = {
+                let (content, attachments, text_attachments, mentions, plugin_rewrites, stored) = {
                     let document = state
                         .document
                         .lock()
@@ -1698,6 +1782,10 @@ impl AgentRuntime {
                             .as_ref()
                             .map(|metadata| metadata.mentions.clone())
                             .unwrap_or_default(),
+                        metadata
+                            .as_ref()
+                            .map(|metadata| metadata.plugin_rewrites.clone())
+                            .unwrap_or_default(),
                         stored,
                     )
                 };
@@ -1732,6 +1820,7 @@ impl AgentRuntime {
                             original_id: message_id,
                         },
                         frozen,
+                        plugin_rewrites,
                         RunAdmissionMode::External,
                     )
                     .map(CommandOutcome::Prepared)
@@ -1773,6 +1862,19 @@ impl AgentRuntime {
                 message.automation = None;
                 message.validate()?;
                 crate::mentions::validate_mentions(&message.content, &message.mentions)?;
+                let (rewritten, plugin_rewrites) = self
+                    .inner
+                    .apply_before_turn(
+                        &state,
+                        RunSource::User,
+                        DeliveryKind::Immediate,
+                        message.content.clone(),
+                        message.attachments.len() as u32,
+                    )
+                    .await?;
+                message.content = rewritten;
+                message.validate()?;
+                crate::mentions::validate_mentions(&message.content, &message.mentions)?;
                 message.mentions = crate::mentions::prepare_mentions(
                     session.workspace(),
                     &message.content,
@@ -1810,6 +1912,7 @@ impl AgentRuntime {
                             original_id: message_id,
                         },
                         frozen,
+                        plugin_rewrites,
                         RunAdmissionMode::External,
                     )
                     .map(CommandOutcome::Prepared)
@@ -2025,6 +2128,26 @@ fn ensure_idle(state: &SessionState) -> Result<(), AgentError> {
     } else {
         Ok(())
     }
+}
+
+fn queued_delivery(
+    state: &SessionState,
+    message: &UserMessage,
+    options: &RunOptions,
+) -> Result<Option<(types::RunId, DeliveryMode)>, AgentError> {
+    let Some(active_run) = state.active_run_id() else {
+        return Ok(None);
+    };
+    if state.handle.file().prompt_help_node().is_some() {
+        return Err(AgentError::RunActive);
+    }
+    let Some(delivery) = options.delivery else {
+        return Err(AgentError::RunActive);
+    };
+    if !message.attachments.is_empty() || !message.mentions.is_empty() {
+        return Err(AgentError::InvalidCommand("queued_message".to_owned()));
+    }
+    Ok(Some((active_run, delivery)))
 }
 
 pub(crate) fn summary_name(document: &SessionDocument) -> Option<String> {
@@ -2428,6 +2551,7 @@ impl RuntimeInner {
             options,
             kind,
             frozen,
+            Vec::new(),
             admission,
         )
     }
@@ -2445,6 +2569,7 @@ impl RuntimeInner {
         options: RunOptions,
         kind: RunKind,
         frozen: Option<FrozenProjectContext>,
+        plugin_rewrites: Vec<PluginRewrite>,
         admission: RunAdmissionMode,
     ) -> Result<RunHandle, AgentError> {
         if state.is_closed() {
@@ -2498,6 +2623,7 @@ impl RuntimeInner {
             control: control.clone(),
             scheduled,
             context_window,
+            plugin_context_built: AtomicBool::new(false),
         });
         drop(active);
         *state
@@ -2517,6 +2643,7 @@ impl RuntimeInner {
             options,
             kind,
             frozen,
+            plugin_rewrites,
             admission,
         };
         let prepared = Arc::new(Mutex::new(Some(prepared)));
@@ -2731,9 +2858,187 @@ pub(crate) struct UserMetadata {
     pub(crate) text_attachments: BTreeMap<String, String>,
     #[serde(default)]
     pub(crate) mentions: Vec<crate::contracts::AgentMention>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) plugin_rewrites: Vec<PluginRewrite>,
     delivery: Option<DeliveryMode>,
     automation: Option<crate::contracts::AutomationSource>,
     queue_id: Option<String>,
+}
+
+struct CancelOnDrop(types::CancellationToken);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+impl RuntimeInner {
+    async fn apply_before_turn(
+        &self,
+        state: &SessionState,
+        source: RunSource,
+        delivery: DeliveryKind,
+        text: String,
+        attachment_count: u32,
+    ) -> Result<(String, Vec<PluginRewrite>), AgentError> {
+        if state.handle.file().prompt_help_node().is_some() {
+            return Ok((text, Vec::new()));
+        }
+        let original = text.clone();
+        let session_id = state.handle.session_id().as_str().to_owned();
+        let scope = Self::run_scope(state, &source);
+        let cancel = types::CancellationToken::new();
+        let _guard = CancelOnDrop(cancel.clone());
+        let outcome = self
+            .dependencies
+            .extensions()
+            .before_turn(
+                TurnInput {
+                    session_id,
+                    scope,
+                    source,
+                    delivery,
+                    text,
+                    attachment_count,
+                },
+                cancel.clone(),
+            )
+            .await?;
+        if cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
+        match outcome {
+            TurnOutcome::Continue => Ok((original, Vec::new())),
+            TurnOutcome::Rewritten { text, rewrites } => {
+                let rewrites = rewrites
+                    .into_iter()
+                    .map(|mut rewrite| {
+                        rewrite.original = original.clone();
+                        rewrite
+                    })
+                    .collect();
+                Ok((text, rewrites))
+            }
+        }
+    }
+
+    fn collect_run_assistant_output(
+        state: &SessionState,
+        existing_entry_ids: &HashSet<String>,
+    ) -> Option<(String, Vec<String>)> {
+        let loaded = state
+            .document
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut last_text = None;
+        let mut tool_names = Vec::new();
+        for entry in loaded.document.branch() {
+            if existing_entry_ids.contains(&entry.id) || entry.role() != Some("assistant") {
+                continue;
+            }
+            let Some(content) = entry.content().and_then(Value::as_array) else {
+                continue;
+            };
+            let mut texts = Vec::new();
+            for part in content {
+                match part.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        if let Some(text) = part.get("text").and_then(Value::as_str)
+                            && !text.is_empty()
+                        {
+                            texts.push(text.to_owned());
+                        }
+                    }
+                    Some("toolCall") => {
+                        if let Some(name) = part.get("name").and_then(Value::as_str) {
+                            tool_names.push(name.to_owned());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let text = texts.join("\n");
+            if !text.trim().is_empty() {
+                last_text = Some(text);
+            }
+        }
+        last_text.map(|text| (text, tool_names))
+    }
+
+    fn spawn_after_assistant(
+        self: &Arc<Self>,
+        state: &Arc<SessionState>,
+        kind: &RunKind,
+        source: &RunSource,
+        outcome: &RunOutcome,
+        assistant_output: Option<(String, Vec<String>)>,
+    ) {
+        if !matches!(
+            kind,
+            RunKind::Chat | RunKind::Resend { .. } | RunKind::GoalStart { .. }
+        ) {
+            return;
+        }
+        let reply_outcome = match outcome {
+            RunOutcome::Completed => ReplyOutcome::Completed,
+            RunOutcome::Failed(_) => ReplyOutcome::Failed,
+            RunOutcome::Cancelled
+            | RunOutcome::Interrupted
+            | RunOutcome::Limited(_)
+            | RunOutcome::ResultUnknown(_) => return,
+        };
+        let scope = Self::run_scope(state, source);
+        if scope == ToolScope::PromptHelp {
+            return;
+        }
+        let Some((text, tool_names)) = assistant_output else {
+            return;
+        };
+        let reply = AssistantReply {
+            session_id: state.handle.session_id().as_str().to_owned(),
+            scope,
+            source: source.clone(),
+            outcome: reply_outcome,
+            text,
+            tool_names,
+        };
+        let cancel = state.close_cancel();
+        let hook_cancel = cancel.clone();
+        let extensions = self.dependencies.extensions().clone();
+        let inner = self.clone();
+        let state = state.clone();
+        tokio::spawn(async move {
+            let contexts = tokio::select! {
+                biased;
+                contexts = extensions.after_assistant(reply, hook_cancel) => contexts,
+                _ = cancel.cancelled() => return,
+            };
+            if cancel.is_cancelled() || contexts.is_empty() || state.is_closed() {
+                return;
+            }
+            let timestamp = now_iso(inner.dependencies.clock.as_ref());
+            let persisted = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return,
+                result = inner.commit(&state, |document| {
+                    for context in contexts {
+                        document.append_plugin_context(
+                            &context.plugin.id,
+                            &context.plugin.name,
+                            &context.plugin.version,
+                            &context.text,
+                            &timestamp,
+                        )?;
+                    }
+                    Ok(())
+                }) => result,
+            };
+            if let Err(error) = persisted {
+                logging::warn!(error.code = error.code(), "agent.stop_not_recorded");
+            }
+        });
+    }
 }
 
 fn run_failure(error: AgentError) -> RunOutcome {
@@ -2810,9 +3115,25 @@ impl RuntimeInner {
     async fn execute_run_inner(self: Arc<Self>, prepared: PreparedRun) -> RunOutcome {
         let state = prepared.state.clone();
         let run_id = prepared.internal.run_id.clone();
+        let kind = prepared.kind.clone();
+        let source = prepared.internal.source.clone();
+        let existing_entry_ids: HashSet<String> = {
+            let loaded = state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            loaded
+                .document
+                .branch()
+                .into_iter()
+                .map(|entry| entry.id.clone())
+                .collect()
+        };
         let mut turn = TurnState::default();
         let result = self.clone().execute_run_body(prepared, &mut turn).await;
         turn.finish(&self, &state, &run_id).await;
+        let assistant_output = Self::collect_run_assistant_output(&state, &existing_entry_ids);
+        self.spawn_after_assistant(&state, &kind, &source, &result, assistant_output);
         result
     }
 
@@ -2830,6 +3151,7 @@ impl RuntimeInner {
             options,
             kind,
             frozen,
+            plugin_rewrites,
             admission: _,
         } = prepared;
         let run_id = internal.run_id.clone();
@@ -2979,6 +3301,7 @@ impl RuntimeInner {
                     message.automation.clone(),
                     frozen,
                     None,
+                    plugin_rewrites,
                     rewind,
                     &cancel,
                 )
@@ -3457,6 +3780,7 @@ impl RuntimeInner {
         automation: Option<crate::contracts::AutomationSource>,
         frozen: Option<FrozenProjectContext>,
         queue_id: Option<String>,
+        plugin_rewrites: Vec<PluginRewrite>,
         rewind: Option<RewindCommit>,
         cancel: &types::CancellationToken,
     ) -> Result<(String, UserMessageView), AgentError> {
@@ -3500,6 +3824,7 @@ impl RuntimeInner {
             attachments: attachments.clone(),
             text_attachments,
             mentions: mentions.clone(),
+            plugin_rewrites: plugin_rewrites.clone(),
             delivery,
             automation: automation.clone(),
             queue_id: queue_id.clone(),
@@ -3567,6 +3892,15 @@ impl RuntimeInner {
                 Ok((entry_id, ()))
             })
             .await?;
+        let rewritten_by = plugin_rewrites
+            .iter()
+            .map(|rewrite| RewriteInfo {
+                plugin_name: rewrite.plugin.name.clone(),
+            })
+            .collect();
+        let original = plugin_rewrites
+            .first()
+            .map(|rewrite| rewrite.original.clone());
         let view = UserMessageView {
             id: entry_id.clone(),
             queue_id,
@@ -3575,6 +3909,8 @@ impl RuntimeInner {
             mentions,
             delivery,
             automation,
+            rewritten_by,
+            original,
         };
         Ok((entry_id, view))
     }
@@ -4314,6 +4650,7 @@ impl RuntimeInner {
                     None,
                     item.frozen.clone(),
                     Some(item.id.clone()),
+                    item.plugin_rewrites.clone(),
                     None,
                     &cancel,
                 )
@@ -5737,6 +6074,7 @@ fn partial_message(streaming: &StreamingMessage) -> SessionMessage {
         delivery: None,
         report: None,
         peer_message: None,
+        plugin_context: None,
     }
 }
 
@@ -5800,6 +6138,36 @@ fn project_messages(document: &SessionDocument) -> Vec<SessionMessage> {
         if entry.custom_type() == Some("openflowDeletedEntry") {
             continue;
         }
+        if entry.custom_type() == Some(crate::session::PLUGIN_CONTEXT_ENTRY) {
+            if let Some(record) = crate::session::plugin_context_record(entry) {
+                messages.push(SessionMessage {
+                    id: record.id.clone(),
+                    entry_id: entry.id.clone(),
+                    role: SessionMessageRole::PluginContext,
+                    content: record.text.clone(),
+                    parts: Vec::new(),
+                    reply_to: None,
+                    error: None,
+                    streaming: false,
+                    attachments: Vec::new(),
+                    mentions: Vec::new(),
+                    automation: None,
+                    queue_id: None,
+                    delivery: None,
+                    report: None,
+                    peer_message: None,
+                    plugin_context: Some(PluginContextView {
+                        id: record.id,
+                        plugin_id: record.plugin_id,
+                        plugin_name: record.plugin_name,
+                        plugin_version: record.plugin_version,
+                        text: record.text,
+                        consumed_by: record.consumed_by,
+                    }),
+                });
+            }
+            continue;
+        }
         if entry.entry_type == "custom_message" {
             if entry.custom_type() == Some("agentMessage")
                 && let Some(peer) = peer_message(entry)
@@ -5828,6 +6196,7 @@ fn project_messages(document: &SessionDocument) -> Vec<SessionMessage> {
                     delivery: None,
                     report: None,
                     peer_message: Some(peer),
+                    plugin_context: None,
                 });
                 continue;
             }
@@ -5854,6 +6223,7 @@ fn project_messages(document: &SessionDocument) -> Vec<SessionMessage> {
                     delivery: None,
                     report: Some(report),
                     peer_message: None,
+                    plugin_context: None,
                 });
             }
             continue;
@@ -5890,6 +6260,7 @@ fn project_messages(document: &SessionDocument) -> Vec<SessionMessage> {
                 delivery: metadata.and_then(|metadata| metadata.delivery),
                 report: None,
                 peer_message: None,
+                plugin_context: None,
             });
             continue;
         }
@@ -6052,6 +6423,7 @@ fn project_messages(document: &SessionDocument) -> Vec<SessionMessage> {
             delivery: None,
             report: None,
             peer_message: None,
+            plugin_context: None,
         });
     }
     messages.retain(|message| {
@@ -6062,6 +6434,7 @@ fn project_messages(document: &SessionDocument) -> Vec<SessionMessage> {
             || !message.mentions.is_empty()
             || message.report.is_some()
             || message.peer_message.is_some()
+            || message.plugin_context.is_some()
     });
     messages
 }
@@ -6979,6 +7352,7 @@ mod run_control_tests {
             control: new_control.clone(),
             scheduled: false,
             context_window: 0,
+            plugin_context_built: AtomicBool::new(false),
         });
         old_control.finish(RunOutcome::Completed);
         assert!(

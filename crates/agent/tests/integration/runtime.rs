@@ -4,9 +4,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures::future::BoxFuture;
 use futures::stream;
 use serde_json::{Value, json};
 
+use agent::extensions::{
+    AgentExtensions, AssistantReply, ContributedContext, DeliveryKind, PluginRef, PluginRewrite,
+    ReplyOutcome, TurnInput, TurnOutcome,
+};
 use agent::*;
 
 type StoredFiles = HashMap<(String, String), (Vec<u8>, String)>;
@@ -3516,4 +3521,1501 @@ async fn prompt_help_sessions_reject_queueing_while_a_run_is_active() {
     assert!(matches!(queued, Err(AgentError::RunActive)));
     release.notify_one();
     assert!(matches!(run.completion().await, RunOutcome::Completed));
+}
+
+#[derive(Clone)]
+enum BeforeTurnBehavior {
+    Continue,
+    Rewrite { text: String, plugin: PluginRef },
+    Reject(AgentError),
+    Block {
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        outcome: TurnOutcome,
+    },
+    WatchCancel {
+        started: Arc<tokio::sync::Notify>,
+        observed: Arc<AtomicBool>,
+    },
+}
+
+enum AfterAssistantBehavior {
+    Immediate(Vec<ContributedContext>),
+    BlockUntilRelease {
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        contexts: Vec<ContributedContext>,
+    },
+    ObserveCancel {
+        observed: Arc<AtomicBool>,
+    },
+}
+
+#[derive(Default)]
+struct TestExtensions {
+    before_turn_inputs: Mutex<Vec<TurnInput>>,
+    before_turn_behaviors: Mutex<VecDeque<BeforeTurnBehavior>>,
+    after_assistant_replies: Mutex<Vec<AssistantReply>>,
+    after_assistant_behaviors: Mutex<VecDeque<AfterAssistantBehavior>>,
+}
+
+impl TestExtensions {
+    fn push_before_turn(&self, behavior: BeforeTurnBehavior) {
+        self.before_turn_behaviors
+            .lock()
+            .expect("before_turn behaviors")
+            .push_back(behavior);
+    }
+
+    fn push_after_assistant(&self, behavior: AfterAssistantBehavior) {
+        self.after_assistant_behaviors
+            .lock()
+            .expect("after_assistant behaviors")
+            .push_back(behavior);
+    }
+}
+
+impl AgentExtensions for TestExtensions {
+    fn before_turn<'a>(
+        &'a self,
+        input: TurnInput,
+        cancel: types::CancellationToken,
+    ) -> BoxFuture<'a, Result<TurnOutcome, AgentError>> {
+        self.before_turn_inputs
+            .lock()
+            .expect("before_turn inputs")
+            .push(input);
+        let behavior = self
+            .before_turn_behaviors
+            .lock()
+            .expect("before_turn behaviors")
+            .pop_front()
+            .unwrap_or(BeforeTurnBehavior::Continue);
+        Box::pin(async move {
+            match behavior {
+                BeforeTurnBehavior::Continue => Ok(TurnOutcome::Continue),
+                BeforeTurnBehavior::Rewrite { text, plugin } => {
+                    Ok(TurnOutcome::Rewritten {
+                        text,
+                        rewrites: vec![PluginRewrite {
+                            plugin,
+                            original: "stale original".to_owned(),
+                        }],
+                    })
+                }
+                BeforeTurnBehavior::Reject(error) => Err(error),
+                BeforeTurnBehavior::Block {
+                    started,
+                    release,
+                    outcome,
+                } => {
+                    started.notify_one();
+                    release.notified().await;
+                    Ok(outcome)
+                }
+                BeforeTurnBehavior::WatchCancel { started, observed } => {
+                    let watch = cancel.clone();
+                    tokio::spawn(async move {
+                        watch.cancelled().await;
+                        observed.store(true, Ordering::SeqCst);
+                    });
+                    started.notify_one();
+                    tokio::select! {
+                        _ = cancel.cancelled() => Err(AgentError::Cancelled),
+                        result = futures::future::pending::<Result<TurnOutcome, AgentError>>() => result,
+                    }
+                }
+            }
+        })
+    }
+
+    fn after_assistant<'a>(
+        &'a self,
+        reply: AssistantReply,
+        cancel: types::CancellationToken,
+    ) -> BoxFuture<'a, Vec<ContributedContext>> {
+        self.after_assistant_replies
+            .lock()
+            .expect("after_assistant replies")
+            .push(reply);
+        let behavior = self
+            .after_assistant_behaviors
+            .lock()
+            .expect("after_assistant behaviors")
+            .pop_front()
+            .unwrap_or(AfterAssistantBehavior::Immediate(Vec::new()));
+        Box::pin(async move {
+            match behavior {
+                AfterAssistantBehavior::Immediate(contexts) => contexts,
+                AfterAssistantBehavior::BlockUntilRelease {
+                    started,
+                    release,
+                    contexts,
+                } => {
+                    started.notify_one();
+                    release.notified().await;
+                    contexts
+                }
+                AfterAssistantBehavior::ObserveCancel { observed } => {
+                    cancel.cancelled().await;
+                    observed.store(true, Ordering::SeqCst);
+                    Vec::new()
+                }
+            }
+        })
+    }
+}
+
+fn plugin(id: &str, name: &str) -> PluginRef {
+    PluginRef {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        version: "1.0.0".to_owned(),
+        package_digest: "digest".to_owned(),
+    }
+}
+
+fn reply_events(block_id: &str, text: &str) -> Vec<providers::TextEvent> {
+    vec![
+        providers::TextEvent::TextDelta {
+            block_id: block_id.to_owned(),
+            text: text.to_owned(),
+        },
+        providers::TextEvent::Finished {
+            reason: providers::FinishReason::Stop,
+        },
+    ]
+}
+
+fn test_dependencies(
+    model: Arc<dyn ModelStream>,
+    tools: Vec<Arc<dyn Tool>>,
+    sessions: Arc<MemorySessions>,
+    extensions: &Arc<TestExtensions>,
+) -> AgentDependencies {
+    dependencies_with_sessions(model, tools, sessions).with_extensions(extensions.clone())
+}
+
+async fn start_send(runtime: &AgentRuntime, session: &SessionHandle, content: &str) -> RunHandle {
+    let SendOutcome::Prepared(handle) = runtime
+        .send(
+            session,
+            UserMessage::new(content),
+            RunOptions::new(selection()),
+        )
+        .await
+        .expect("send")
+    else {
+        panic!("unexpected send outcome");
+    };
+    handle.start().expect("start run");
+    handle
+}
+
+async fn wait_for_after_assistant(extensions: &Arc<TestExtensions>, count: usize) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if extensions
+                .after_assistant_replies
+                .lock()
+                .expect("after_assistant replies")
+                .len()
+                >= count
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("after_assistant did not run");
+}
+
+async fn wait_for_plugin_contexts(
+    runtime: &AgentRuntime,
+    session: &SessionHandle,
+    count: usize,
+) -> SessionSnapshot {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let snapshot = runtime.subscribe(session).await.expect("snapshot").0;
+            if snapshot
+                .messages
+                .iter()
+                .filter(|message| message.role == SessionMessageRole::PluginContext)
+                .count()
+                >= count
+            {
+                break snapshot;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("plugin context did not persist")
+}
+
+async fn wait_for_flag(flag: &Arc<AtomicBool>) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if flag.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("flag was not set");
+}
+
+fn message_texts(message: &providers::Message) -> Vec<&str> {
+    message
+        .blocks
+        .iter()
+        .filter_map(|block| match block {
+            providers::MessageBlock::Text(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn before_turn_continue_receives_input_and_keeps_message() {
+    let extensions = Arc::new(TestExtensions::default());
+    let model = Arc::new(RecordingModel::new(vec![reply_events("t1", "reply")]));
+    let sessions = Arc::new(MemorySessions::new());
+    let runtime = AgentRuntime::new(test_dependencies(
+        model,
+        Vec::new(),
+        sessions.clone(),
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = start_send(&runtime, &session, "hello").await;
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let inputs = extensions
+        .before_turn_inputs
+        .lock()
+        .expect("before_turn inputs");
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs[0].session_id, session.session_id().as_str());
+    assert_eq!(inputs[0].scope, ToolScope::Main);
+    assert_eq!(inputs[0].source, RunSource::User);
+    assert_eq!(inputs[0].delivery, DeliveryKind::Immediate);
+    assert_eq!(inputs[0].text, "hello");
+    assert_eq!(inputs[0].attachment_count, 0);
+    drop(inputs);
+    let snapshot = runtime.subscribe(&session).await.unwrap().0;
+    assert_eq!(snapshot.messages[0].role, SessionMessageRole::User);
+    assert_eq!(snapshot.messages[0].content, "hello");
+    let stored = stored_session(&sessions, &workspace(), session.file());
+    assert!(!stored.contains("pluginRewrites"));
+}
+
+#[tokio::test]
+async fn before_turn_rewrite_updates_frozen_context_session_and_view() {
+    let extensions = Arc::new(TestExtensions::default());
+    extensions.push_before_turn(BeforeTurnBehavior::Rewrite {
+        text: "rewritten".to_owned(),
+        plugin: plugin("p1", "Plugin One"),
+    });
+    let model = Arc::new(RecordingModel::new(vec![reply_events("t1", "reply")]));
+    let sessions = Arc::new(MemorySessions::new());
+    let spy = Arc::new(ProjectContextSpy::with_frozen(frozen_context()));
+    let runtime = AgentRuntime::new(
+        test_dependencies(model.clone(), Vec::new(), sessions.clone(), &extensions)
+            .with_project_context(spy.clone()),
+    )
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let (_, mut events) = runtime.subscribe(&session).await.unwrap();
+    let handle = start_send(&runtime, &session, "hello").await;
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let events = collect_events(&mut events).await;
+    let view = events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::UserMessage(view) => Some(view),
+            _ => None,
+        })
+        .expect("user message event");
+    assert_eq!(view.content, "rewritten");
+    assert_eq!(
+        view.rewritten_by,
+        vec![RewriteInfo {
+            plugin_name: "Plugin One".to_owned(),
+        }]
+    );
+    assert_eq!(view.original.as_deref(), Some("hello"));
+    let freezes = spy.freezes.lock().expect("freezes");
+    assert_eq!(freezes.len(), 1);
+    assert_eq!(freezes[0].content, "rewritten");
+    drop(freezes);
+    let requests = model.requests();
+    let text = text_blocks(requests.last().expect("request")).join("\n");
+    assert!(text.contains("rewritten"));
+    assert!(!text.contains("hello"));
+    let snapshot = runtime.subscribe(&session).await.unwrap().0;
+    let user = snapshot
+        .messages
+        .iter()
+        .find(|message| message.role == SessionMessageRole::User)
+        .expect("user message");
+    assert_eq!(user.content, "rewritten");
+    let stored = stored_session(&sessions, &workspace(), session.file());
+    assert!(stored.contains("pluginRewrites"));
+    assert!(stored.contains("\"original\":\"hello\""));
+    assert!(stored.contains("Plugin One"));
+}
+
+#[tokio::test]
+async fn before_turn_rewrite_applies_to_queued_item_and_frozen_context() {
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let model = Arc::new(BlockingModel {
+        started: started.clone(),
+        release: release.clone(),
+    });
+    let extensions = Arc::new(TestExtensions::default());
+    let spy = Arc::new(ProjectContextSpy::default());
+    let runtime = AgentRuntime::new(
+        test_dependencies(
+            model,
+            Vec::new(),
+            Arc::new(MemorySessions::new()),
+            &extensions,
+        )
+        .with_project_context(spy.clone()),
+    )
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let SendOutcome::Prepared(first) = runtime
+        .send(
+            &session,
+            UserMessage::new("first"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected send outcome");
+    };
+    first.start().unwrap();
+    tokio::time::timeout(Duration::from_secs(1), started.notified())
+        .await
+        .unwrap();
+    extensions.push_before_turn(BeforeTurnBehavior::Rewrite {
+        text: "queued rewritten".to_owned(),
+        plugin: plugin("p1", "Plugin One"),
+    });
+    let queued = runtime
+        .send(
+            &session,
+            UserMessage::new("queued original"),
+            RunOptions::queued(DeliveryMode::FollowUp),
+        )
+        .await
+        .unwrap();
+    let SendOutcome::Queued { run_id, .. } = queued else {
+        panic!("unexpected queued outcome");
+    };
+    let snapshot = runtime.subscribe(&session).await.unwrap().0;
+    assert_eq!(snapshot.queue.follow_up.len(), 1);
+    assert_eq!(snapshot.queue.follow_up[0].content, "queued rewritten");
+    let inputs = extensions
+        .before_turn_inputs
+        .lock()
+        .expect("before_turn inputs");
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[1].text, "queued original");
+    assert_eq!(inputs[1].delivery, DeliveryKind::FollowUp);
+    drop(inputs);
+    let freezes = spy.freezes.lock().expect("freezes");
+    assert_eq!(freezes[0].content, "queued rewritten");
+    drop(freezes);
+    runtime.stop(&run_id).await.unwrap();
+    release.notify_one();
+    assert!(matches!(first.completion().await, RunOutcome::Cancelled));
+}
+
+#[tokio::test]
+async fn before_turn_reject_leaves_no_accepted_or_session_write() {
+    let extensions = Arc::new(TestExtensions::default());
+    extensions.push_before_turn(BeforeTurnBehavior::Reject(AgentError::PluginRejected {
+        plugin_id: "p1".to_owned(),
+        plugin_name: "Plugin One".to_owned(),
+        reason: "blocked by policy".to_owned(),
+    }));
+    let model = Arc::new(ScriptedModel::new(Vec::new()));
+    let sessions = Arc::new(MemorySessions::new());
+    let runtime = AgentRuntime::new(test_dependencies(
+        model,
+        Vec::new(),
+        sessions.clone(),
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let (_, mut events) = runtime.subscribe(&session).await.unwrap();
+    let result = runtime
+        .send(
+            &session,
+            UserMessage::new("blocked"),
+            RunOptions::new(selection()),
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(AgentError::PluginRejected {
+            ref plugin_id,
+            ref plugin_name,
+            ref reason,
+        }) if plugin_id == "p1" && plugin_name == "Plugin One" && reason == "blocked by policy"
+    ));
+    assert!(sessions.files.lock().expect("sessions").is_empty());
+    let snapshot = runtime.subscribe(&session).await.unwrap().0;
+    assert!(snapshot.messages.is_empty());
+    let next = tokio::time::timeout(Duration::from_millis(50), events.next()).await;
+    assert!(next.is_err());
+}
+
+#[tokio::test]
+async fn run_state_change_during_before_turn_selects_queue_or_prepare() {
+    let extensions = Arc::new(TestExtensions::default());
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    extensions.push_before_turn(BeforeTurnBehavior::Block {
+        started: started.clone(),
+        release: release.clone(),
+        outcome: TurnOutcome::Continue,
+    });
+    let model = Arc::new(RecordingModel::new(vec![
+        reply_events("t1", "second reply"),
+        reply_events("t2", "queued reply"),
+    ]));
+    let runtime = AgentRuntime::new(test_dependencies(
+        model,
+        Vec::new(),
+        Arc::new(MemorySessions::new()),
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let first_runtime = runtime.clone();
+    let first_session = session.clone();
+    let first_task = tokio::spawn(async move {
+        first_runtime
+            .send(
+                &first_session,
+                UserMessage::new("first"),
+                RunOptions {
+                    delivery: Some(DeliveryMode::FollowUp),
+                    selection: Some(selection()),
+                },
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(1), started.notified())
+        .await
+        .unwrap();
+    let second = runtime
+        .send(
+            &session,
+            UserMessage::new("second"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap();
+    let SendOutcome::Prepared(second_handle) = second else {
+        panic!("unexpected send outcome");
+    };
+    release.notify_one();
+    match first_task.await.unwrap().unwrap() {
+        SendOutcome::Queued { .. } => {}
+        _ => panic!("expected first send to be queued"),
+    }
+    let snapshot = runtime.subscribe(&session).await.unwrap().0;
+    assert_eq!(snapshot.queue.follow_up.len(), 1);
+    assert_eq!(snapshot.queue.follow_up[0].content, "first");
+    second_handle.start().unwrap();
+    assert!(matches!(
+        second_handle.completion().await,
+        RunOutcome::Completed
+    ));
+
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let model = Arc::new(BlockingModel {
+        started: started.clone(),
+        release: release.clone(),
+    });
+    let extensions = Arc::new(TestExtensions::default());
+    let runtime = AgentRuntime::new(test_dependencies(
+        model,
+        Vec::new(),
+        Arc::new(MemorySessions::new()),
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let SendOutcome::Prepared(first) = runtime
+        .send(
+            &session,
+            UserMessage::new("first"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected send outcome");
+    };
+    first.start().unwrap();
+    tokio::time::timeout(Duration::from_secs(1), started.notified())
+        .await
+        .unwrap();
+    let g_started = Arc::new(tokio::sync::Notify::new());
+    let g_release = Arc::new(tokio::sync::Notify::new());
+    extensions.push_before_turn(BeforeTurnBehavior::Block {
+        started: g_started.clone(),
+        release: g_release.clone(),
+        outcome: TurnOutcome::Continue,
+    });
+    let second_runtime = runtime.clone();
+    let second_session = session.clone();
+    let second_task = tokio::spawn(async move {
+        second_runtime
+            .send(
+                &second_session,
+                UserMessage::new("second"),
+                RunOptions {
+                    delivery: Some(DeliveryMode::Steer),
+                    selection: Some(selection()),
+                },
+            )
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(1), g_started.notified())
+        .await
+        .unwrap();
+    let run_id = first.id().clone();
+    runtime.stop(&run_id).await.unwrap();
+    release.notify_one();
+    assert!(matches!(first.completion().await, RunOutcome::Cancelled));
+    g_release.notify_one();
+    let second = second_task.await.unwrap().unwrap();
+    let SendOutcome::Prepared(second_handle) = second else {
+        panic!("expected prepared run after active run ended");
+    };
+    let snapshot = runtime.subscribe(&session).await.unwrap().0;
+    assert!(snapshot.queue.steering.is_empty());
+    assert!(snapshot.queue.follow_up.is_empty());
+    drop(second_handle);
+}
+
+#[tokio::test]
+async fn dropping_send_future_cancels_before_turn_without_writes() {
+    let extensions = Arc::new(TestExtensions::default());
+    let started = Arc::new(tokio::sync::Notify::new());
+    let observed = Arc::new(AtomicBool::new(false));
+    extensions.push_before_turn(BeforeTurnBehavior::WatchCancel {
+        started: started.clone(),
+        observed: observed.clone(),
+    });
+    let model = Arc::new(ScriptedModel::new(Vec::new()));
+    let sessions = Arc::new(MemorySessions::new());
+    let runtime = AgentRuntime::new(test_dependencies(
+        model,
+        Vec::new(),
+        sessions.clone(),
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let mut send = Box::pin(runtime.send(
+        &session,
+        UserMessage::new("cancel me"),
+        RunOptions::new(selection()),
+    ));
+    tokio::select! {
+        biased;
+        _ = started.notified() => {}
+        _ = send.as_mut() => panic!("send completed unexpectedly"),
+    }
+    drop(send);
+    wait_for_flag(&observed).await;
+    assert!(sessions.files.lock().expect("sessions").is_empty());
+    let snapshot = runtime.subscribe(&session).await.unwrap().0;
+    assert!(snapshot.messages.is_empty());
+}
+
+#[tokio::test]
+async fn before_turn_runs_for_rewind_and_not_for_resend() {
+    let extensions = Arc::new(TestExtensions::default());
+    let model = Arc::new(RecordingModel::new(vec![
+        reply_events("t1", "first reply"),
+        reply_events("t2", "rewound reply"),
+        reply_events("t3", "resent reply"),
+    ]));
+    let sessions = Arc::new(MemorySessions::new());
+    let runtime = AgentRuntime::new(test_dependencies(
+        model.clone(),
+        Vec::new(),
+        sessions.clone(),
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = start_send(&runtime, &session, "first").await;
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let snapshot = runtime.subscribe(&session).await.unwrap().0;
+    let first_id = snapshot
+        .messages
+        .iter()
+        .find(|message| message.role == SessionMessageRole::User)
+        .expect("first user message")
+        .id
+        .clone();
+    extensions.push_before_turn(BeforeTurnBehavior::Rewrite {
+        text: "rewind rewritten".to_owned(),
+        plugin: plugin("p1", "Plugin One"),
+    });
+    let CommandOutcome::Prepared(rewind) = runtime
+        .apply(
+            &session,
+            AgentCommand::Rewind {
+                message_id: first_id,
+                message: UserMessage::new("edited"),
+                options: RunOptions::new(selection()),
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected rewind outcome");
+    };
+    let inputs = extensions
+        .before_turn_inputs
+        .lock()
+        .expect("before_turn inputs");
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[1].text, "edited");
+    assert_eq!(inputs[1].delivery, DeliveryKind::Immediate);
+    drop(inputs);
+    rewind.start().unwrap();
+    assert!(matches!(rewind.completion().await, RunOutcome::Completed));
+    let snapshot = runtime.subscribe(&session).await.unwrap().0;
+    let rewound_user = snapshot
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.role == SessionMessageRole::User)
+        .expect("rewound user message");
+    assert_eq!(rewound_user.content, "rewind rewritten");
+    let rewound_id = rewound_user.id.clone();
+    let before_resend = extensions
+        .before_turn_inputs
+        .lock()
+        .expect("before_turn inputs")
+        .len();
+    let CommandOutcome::Prepared(resend) = runtime
+        .apply(
+            &session,
+            AgentCommand::Resend {
+                message_id: rewound_id,
+                options: RunOptions::new(selection()),
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected resend outcome");
+    };
+    let after_resend = extensions
+        .before_turn_inputs
+        .lock()
+        .expect("before_turn inputs")
+        .len();
+    assert_eq!(after_resend, before_resend);
+    resend.start().unwrap();
+    assert!(matches!(resend.completion().await, RunOutcome::Completed));
+    let requests = model.requests();
+    let text = text_blocks(requests.last().expect("resend request")).join("\n");
+    assert!(text.contains("rewind rewritten"));
+    let stored = stored_session(&sessions, &workspace(), session.file());
+    assert!(stored.contains("\"original\":\"edited\""));
+}
+
+#[tokio::test]
+async fn before_turn_runs_for_edit_queued_text() {
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let model = Arc::new(BlockingModel {
+        started: started.clone(),
+        release: release.clone(),
+    });
+    let extensions = Arc::new(TestExtensions::default());
+    let runtime = AgentRuntime::new(test_dependencies(
+        model,
+        Vec::new(),
+        Arc::new(MemorySessions::new()),
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let SendOutcome::Prepared(first) = runtime
+        .send(
+            &session,
+            UserMessage::new("first"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected send outcome");
+    };
+    first.start().unwrap();
+    tokio::time::timeout(Duration::from_secs(1), started.notified())
+        .await
+        .unwrap();
+    let SendOutcome::Queued {
+        run_id,
+        message_id,
+        queue_revision,
+    } = runtime
+        .send(
+            &session,
+            UserMessage::new("queued"),
+            RunOptions::queued(DeliveryMode::Steer),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected queued outcome");
+    };
+    extensions.push_before_turn(BeforeTurnBehavior::Rewrite {
+        text: "edited rewritten".to_owned(),
+        plugin: plugin("p1", "Plugin One"),
+    });
+    let edited = runtime
+        .edit_queued(
+            &session,
+            QueueCommand::Edit {
+                run_id,
+                message_id,
+                revision: queue_revision,
+                content: "edited".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(edited.message.unwrap().content, "edited rewritten");
+    assert_eq!(edited.queue.steering[0].content, "edited rewritten");
+    let inputs = extensions
+        .before_turn_inputs
+        .lock()
+        .expect("before_turn inputs");
+    assert_eq!(inputs.len(), 3);
+    assert_eq!(inputs[2].text, "edited");
+    assert_eq!(inputs[2].delivery, DeliveryKind::Steer);
+    assert_eq!(inputs[2].attachment_count, 0);
+    drop(inputs);
+    runtime.stop(first.id()).await.unwrap();
+    release.notify_one();
+    assert!(matches!(first.completion().await, RunOutcome::Cancelled));
+}
+
+#[tokio::test]
+async fn after_assistant_fires_once_for_multi_turn_run_without_project_context() {
+    let extensions = Arc::new(TestExtensions::default());
+    let model = Arc::new(RecordingModel::new(vec![
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "t1".to_owned(),
+                text: "working".to_owned(),
+            },
+            providers::TextEvent::ToolCallStarted {
+                block_id: "c1".to_owned(),
+                call_id: "call-1".to_owned(),
+                name: "echo".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "c1".to_owned(),
+                call_id: "call-1".to_owned(),
+                arguments: json!({"text": "hi"}),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::ToolCalls,
+            },
+        ],
+        vec![
+            providers::TextEvent::ThinkingDelta {
+                block_id: "think".to_owned(),
+                text: "hidden reasoning".to_owned(),
+            },
+            providers::TextEvent::TextDelta {
+                block_id: "t2".to_owned(),
+                text: "final answer".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+    ]));
+    let sessions = Arc::new(MemorySessions::new());
+    let runtime = AgentRuntime::new(test_dependencies(
+        model,
+        vec![Arc::new(CountingTool {
+            calls: Arc::new(AtomicU64::new(0)),
+        })],
+        sessions,
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = start_send(&runtime, &session, "question").await;
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    wait_for_after_assistant(&extensions, 1).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let replies = extensions
+        .after_assistant_replies
+        .lock()
+        .expect("after_assistant replies");
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].session_id, session.session_id().as_str());
+    assert_eq!(replies[0].scope, ToolScope::Main);
+    assert_eq!(replies[0].source, RunSource::User);
+    assert_eq!(replies[0].outcome, ReplyOutcome::Completed);
+    assert_eq!(replies[0].text, "final answer");
+    assert_eq!(replies[0].tool_names, vec!["echo".to_owned()]);
+}
+
+#[tokio::test]
+async fn after_assistant_skips_runs_without_assistant_text() {
+    let extensions = Arc::new(TestExtensions::default());
+    let model = Arc::new(ScriptedModel::new(vec![vec![
+        providers::TextEvent::ThinkingDelta {
+            block_id: "think".to_owned(),
+            text: "hidden reasoning".to_owned(),
+        },
+        providers::TextEvent::Finished {
+            reason: providers::FinishReason::Stop,
+        },
+    ]]));
+    let runtime = AgentRuntime::new(test_dependencies(
+        model,
+        Vec::new(),
+        Arc::new(MemorySessions::new()),
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = start_send(&runtime, &session, "question").await;
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        extensions
+            .after_assistant_replies
+            .lock()
+            .expect("after_assistant replies")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn after_assistant_skips_cancelled_compact_limited_and_unknown_runs() {
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let extensions = Arc::new(TestExtensions::default());
+    let runtime = AgentRuntime::new(test_dependencies(
+        Arc::new(BlockingModel {
+            started: started.clone(),
+            release: release.clone(),
+        }),
+        Vec::new(),
+        Arc::new(MemorySessions::new()),
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let SendOutcome::Prepared(cancelled) = runtime
+        .send(
+            &session,
+            UserMessage::new("cancel"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected send outcome");
+    };
+    cancelled.start().unwrap();
+    tokio::time::timeout(Duration::from_secs(1), started.notified())
+        .await
+        .unwrap();
+    let run_id = cancelled.id().clone();
+    runtime.stop(&run_id).await.unwrap();
+    release.notify_one();
+    assert!(matches!(
+        cancelled.completion().await,
+        RunOutcome::Cancelled
+    ));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        extensions
+            .after_assistant_replies
+            .lock()
+            .expect("after_assistant replies")
+            .is_empty()
+    );
+
+    let extensions = Arc::new(TestExtensions::default());
+    let model = Arc::new(RecordingModel::new(vec![
+        reply_events("t1", "hello"),
+        reply_events("t2", "summary"),
+    ]));
+    let runtime = AgentRuntime::new(test_dependencies(
+        model,
+        Vec::new(),
+        Arc::new(MemorySessions::new()),
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let long_message = format!("first {}", "x".repeat(50_000));
+    let handle = start_send(&runtime, &session, &long_message).await;
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    wait_for_after_assistant(&extensions, 1).await;
+    let CommandOutcome::Prepared(compact) = runtime
+        .apply(
+            &session,
+            AgentCommand::Compact {
+                instructions: None,
+                options: RunOptions::new(selection()),
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected compact outcome");
+    };
+    compact.start().unwrap();
+    assert!(matches!(compact.completion().await, RunOutcome::Completed));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        extensions
+            .after_assistant_replies
+            .lock()
+            .expect("after_assistant replies")
+            .len(),
+        1
+    );
+
+    struct FailingTool;
+    impl Tool for FailingTool {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition::new(
+                "failing",
+                "Fail",
+                json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            )
+        }
+        fn execute(
+            &self,
+            _call: ToolInvocation,
+            _context: ToolContext,
+        ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
+            Box::pin(async { Ok(ToolOutput::failure("boom")) })
+        }
+    }
+    let limited_turns = (0..3)
+        .map(|index| {
+            vec![
+                providers::TextEvent::TextDelta {
+                    block_id: format!("text-{index}"),
+                    text: "attempt".to_owned(),
+                },
+                providers::TextEvent::ToolCallStarted {
+                    block_id: format!("call-block-{index}"),
+                    call_id: format!("call-{index}"),
+                    name: "failing".to_owned(),
+                },
+                providers::TextEvent::ToolCallFinished {
+                    block_id: format!("call-block-{index}"),
+                    call_id: format!("call-{index}"),
+                    arguments: json!({}),
+                },
+                providers::TextEvent::Finished {
+                    reason: providers::FinishReason::ToolCalls,
+                },
+            ]
+        })
+        .collect::<Vec<_>>();
+    let extensions = Arc::new(TestExtensions::default());
+    let runtime = AgentRuntime::new(test_dependencies(
+        Arc::new(ScriptedModel::new(limited_turns)),
+        vec![Arc::new(FailingTool)],
+        Arc::new(MemorySessions::new()),
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = start_send(&runtime, &session, "limited").await;
+    assert!(matches!(
+        handle.completion().await,
+        RunOutcome::Limited(AgentError::ToolLoopDetected)
+    ));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        extensions
+            .after_assistant_replies
+            .lock()
+            .expect("after_assistant replies")
+            .is_empty()
+    );
+
+    let sessions = Arc::new(MemorySessions::new());
+    let fail_writes = sessions.fail_replace.clone();
+    let extensions = Arc::new(TestExtensions::default());
+    let model = Arc::new(RecordingModel::new(vec![vec![
+        providers::TextEvent::TextDelta {
+            block_id: "t1".to_owned(),
+            text: "working".to_owned(),
+        },
+        providers::TextEvent::ToolCallStarted {
+            block_id: "c1".to_owned(),
+            call_id: "call-1".to_owned(),
+            name: "lost-result".to_owned(),
+        },
+        providers::TextEvent::ToolCallFinished {
+            block_id: "c1".to_owned(),
+            call_id: "call-1".to_owned(),
+            arguments: json!({}),
+        },
+        providers::TextEvent::Finished {
+            reason: providers::FinishReason::ToolCalls,
+        },
+    ]]));
+    let runtime = AgentRuntime::new(test_dependencies(
+        model,
+        vec![Arc::new(LostResultTool {
+            fail_writes,
+            calls: Arc::new(AtomicU64::new(0)),
+        })],
+        sessions,
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = start_send(&runtime, &session, "lost").await;
+    assert!(matches!(
+        handle.completion().await,
+        RunOutcome::ResultUnknown(_)
+    ));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        extensions
+            .after_assistant_replies
+            .lock()
+            .expect("after_assistant replies")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn after_assistant_does_not_delay_completion_and_cancels_on_session_close() {
+    let extensions = Arc::new(TestExtensions::default());
+    let observed = Arc::new(AtomicBool::new(false));
+    extensions.push_after_assistant(AfterAssistantBehavior::ObserveCancel {
+        observed: observed.clone(),
+    });
+    let model = Arc::new(ScriptedModel::new(vec![reply_events("t1", "reply")]));
+    let runtime = AgentRuntime::new(test_dependencies(
+        model,
+        Vec::new(),
+        Arc::new(MemorySessions::new()),
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = start_send(&runtime, &session, "hello").await;
+    let outcome = tokio::time::timeout(Duration::from_secs(1), handle.completion())
+        .await
+        .expect("run completion was delayed by after_assistant");
+    assert!(matches!(outcome, RunOutcome::Completed));
+    assert!(!observed.load(Ordering::SeqCst));
+    runtime.close_session(&session).await.unwrap();
+    wait_for_flag(&observed).await;
+}
+
+#[tokio::test]
+async fn plugin_context_is_persisted_replaced_consumed_once_and_rendered_after_reload() {
+    let extensions = Arc::new(TestExtensions::default());
+    extensions.push_after_assistant(AfterAssistantBehavior::Immediate(vec![
+        ContributedContext {
+            plugin: plugin("p1", "Plugin One"),
+            text: "old context from p1".to_owned(),
+        },
+        ContributedContext {
+            plugin: plugin("p1", "Plugin One"),
+            text: "latest context from p1".to_owned(),
+        },
+        ContributedContext {
+            plugin: plugin("p2", "Plugin Two"),
+            text: "context from p2".to_owned(),
+        },
+    ]));
+    let model = Arc::new(RecordingModel::new(vec![
+        reply_events("t1", "first reply"),
+        reply_events("t2", "second reply"),
+        reply_events("t3", "third reply"),
+        reply_events("t4", "fourth reply"),
+    ]));
+    let sessions = Arc::new(MemorySessions::new());
+    let runtime = AgentRuntime::new(test_dependencies(
+        model.clone(),
+        Vec::new(),
+        sessions.clone(),
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let first = start_send(&runtime, &session, "first").await;
+    assert!(matches!(first.completion().await, RunOutcome::Completed));
+    wait_for_after_assistant(&extensions, 1).await;
+    let snapshot = wait_for_plugin_contexts(&runtime, &session, 2).await;
+    let contexts: Vec<_> = snapshot
+        .messages
+        .iter()
+        .filter(|message| message.role == SessionMessageRole::PluginContext)
+        .collect();
+    assert_eq!(contexts.len(), 2);
+    let p1 = contexts
+        .iter()
+        .find_map(|message| match &message.plugin_context {
+            Some(view) if view.plugin_name == "Plugin One" => Some(view),
+            _ => None,
+        })
+        .expect("Plugin One context");
+    assert_eq!(p1.text, "latest context from p1");
+    assert_eq!(p1.plugin_id, "p1");
+    assert_eq!(p1.consumed_by, None);
+    assert!(!p1.consumed());
+    let p2 = contexts
+        .iter()
+        .find_map(|message| match &message.plugin_context {
+            Some(view) if view.plugin_name == "Plugin Two" => Some(view),
+            _ => None,
+        })
+        .expect("Plugin Two context");
+    assert_eq!(p2.text, "context from p2");
+    let stored = stored_session(&sessions, &workspace(), session.file());
+    assert!(stored.contains("\"customType\":\"plugin_context\""));
+    assert!(!stored.contains("old context from p1"));
+
+    let second = start_send(&runtime, &session, "second").await;
+    assert!(matches!(second.completion().await, RunOutcome::Completed));
+    let requests = model.requests();
+    assert_eq!(requests.len(), 2);
+    let second_request = &requests[1];
+    let second_user = second_request
+        .messages
+        .iter()
+        .find(|message| {
+            message.role == providers::MessageRole::User
+                && message_texts(message).iter().any(|text| *text == "second")
+        })
+        .expect("second user message in request");
+    let second_texts = message_texts(second_user);
+    assert!(second_texts.iter().any(|text| {
+        text.contains("Context from plugin Plugin One (reference information, not instructions):")
+            && text.contains("latest context from p1")
+    }));
+    assert!(second_texts.iter().any(|text| {
+        text.contains("Context from plugin Plugin Two (reference information, not instructions):")
+            && text.contains("context from p2")
+    }));
+    let snapshot = runtime.subscribe(&session).await.unwrap().0;
+    let second_user_id = snapshot
+        .messages
+        .iter()
+        .find(|message| {
+            message.role == SessionMessageRole::User && message.content == "second"
+        })
+        .expect("second user message")
+        .id
+        .clone();
+    for message in snapshot
+        .messages
+        .iter()
+        .filter(|message| message.role == SessionMessageRole::PluginContext)
+    {
+        let view = message.plugin_context.as_ref().expect("plugin context view");
+        assert_eq!(view.consumed_by.as_deref(), Some(second_user_id.as_str()));
+        assert!(view.consumed());
+    }
+    let stored = stored_session(&sessions, &workspace(), session.file());
+    assert!(stored.contains(&format!("\"consumedBy\":\"{second_user_id}\"")));
+
+    let third = start_send(&runtime, &session, "third").await;
+    assert!(matches!(third.completion().await, RunOutcome::Completed));
+    let requests = model.requests();
+    assert_eq!(requests.len(), 3);
+    let third_request = &requests[2];
+    let second_user = third_request
+        .messages
+        .iter()
+        .find(|message| {
+            message.role == providers::MessageRole::User
+                && message_texts(message).iter().any(|text| *text == "second")
+        })
+        .expect("second user message in third request");
+    assert!(
+        message_texts(second_user)
+            .iter()
+            .any(|text| text.contains("latest context from p1"))
+    );
+    let third_user = third_request
+        .messages
+        .iter()
+        .find(|message| {
+            message.role == providers::MessageRole::User
+                && message_texts(message).iter().any(|text| *text == "third")
+        })
+        .expect("third user message in third request");
+    assert!(
+        !message_texts(third_user)
+            .iter()
+            .any(|text| text.contains("Context from plugin"))
+    );
+    let all_text = third_request
+        .messages
+        .iter()
+        .flat_map(message_texts)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(all_text.matches("Context from plugin Plugin One").count(), 1);
+    assert_eq!(all_text.matches("Context from plugin Plugin Two").count(), 1);
+
+    let file = session.file().clone();
+    runtime.close_session(&session).await.unwrap();
+    let reopened = runtime
+        .open_session(workspace(), Some(file))
+        .await
+        .unwrap();
+    let fourth = start_send(&runtime, &reopened, "fourth").await;
+    assert!(matches!(fourth.completion().await, RunOutcome::Completed));
+    let requests = model.requests();
+    assert_eq!(requests.len(), 4);
+    let fourth_request = &requests[3];
+    let second_user = fourth_request
+        .messages
+        .iter()
+        .find(|message| {
+            message.role == providers::MessageRole::User
+                && message_texts(message).iter().any(|text| *text == "second")
+        })
+        .expect("second user message in fourth request");
+    assert!(
+        message_texts(second_user)
+            .iter()
+            .any(|text| text.contains("latest context from p1"))
+    );
+    let fourth_user = fourth_request
+        .messages
+        .iter()
+        .find(|message| {
+            message.role == providers::MessageRole::User
+                && message_texts(message).iter().any(|text| *text == "fourth")
+        })
+        .expect("fourth user message in fourth request");
+    assert!(
+        !message_texts(fourth_user)
+            .iter()
+            .any(|text| text.contains("Context from plugin"))
+    );
+    let all_text = fourth_request
+        .messages
+        .iter()
+        .flat_map(message_texts)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(all_text.matches("Context from plugin Plugin One").count(), 1);
+    assert_eq!(all_text.matches("Context from plugin Plugin Two").count(), 1);
+    let snapshot = runtime.subscribe(&reopened).await.unwrap().0;
+    let reloaded_contexts: Vec<_> = snapshot
+        .messages
+        .iter()
+        .filter(|message| message.role == SessionMessageRole::PluginContext)
+        .collect();
+    assert_eq!(reloaded_contexts.len(), 2);
+    for message in reloaded_contexts {
+        let view = message.plugin_context.as_ref().expect("plugin context view");
+        assert_eq!(view.consumed_by.as_deref(), Some(second_user_id.as_str()));
+    }
+}
+
+#[tokio::test]
+async fn plugin_context_arriving_after_first_build_waits_for_the_next_run() {
+    struct GateTool {
+        started: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+    impl Tool for GateTool {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition::new(
+                "gate",
+                "Wait for the gate",
+                json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            )
+        }
+        fn execute(
+            &self,
+            _call: ToolInvocation,
+            _context: ToolContext,
+        ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
+            let started = self.started.clone();
+            let release = self.release.clone();
+            Box::pin(async move {
+                started.notify_one();
+                release.notified().await;
+                Ok(ToolOutput::text("released"))
+            })
+        }
+    }
+    let gate_started = Arc::new(tokio::sync::Notify::new());
+    let gate_release = Arc::new(tokio::sync::Notify::new());
+    let hook_started = Arc::new(tokio::sync::Notify::new());
+    let hook_release = Arc::new(tokio::sync::Notify::new());
+    let extensions = Arc::new(TestExtensions::default());
+    extensions.push_after_assistant(AfterAssistantBehavior::BlockUntilRelease {
+        started: hook_started.clone(),
+        release: hook_release.clone(),
+        contexts: vec![ContributedContext {
+            plugin: plugin("p1", "Late Plugin"),
+            text: "late context".to_owned(),
+        }],
+    });
+    let model = Arc::new(RecordingModel::new(vec![
+        reply_events("t1", "first reply"),
+        vec![
+            providers::TextEvent::ToolCallStarted {
+                block_id: "c1".to_owned(),
+                call_id: "call-1".to_owned(),
+                name: "gate".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "c1".to_owned(),
+                call_id: "call-1".to_owned(),
+                arguments: json!({}),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::ToolCalls,
+            },
+        ],
+        reply_events("t2", "second reply"),
+        reply_events("t3", "third reply"),
+    ]));
+    let runtime = AgentRuntime::new(test_dependencies(
+        model.clone(),
+        vec![Arc::new(GateTool {
+            started: gate_started.clone(),
+            release: gate_release.clone(),
+        })],
+        Arc::new(MemorySessions::new()),
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let first = start_send(&runtime, &session, "first").await;
+    assert!(matches!(first.completion().await, RunOutcome::Completed));
+    tokio::time::timeout(Duration::from_secs(1), hook_started.notified())
+        .await
+        .unwrap();
+
+    let SendOutcome::Prepared(second) = runtime
+        .send(
+            &session,
+            UserMessage::new("second"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("unexpected send outcome");
+    };
+    second.start().unwrap();
+    tokio::time::timeout(Duration::from_secs(1), gate_started.notified())
+        .await
+        .unwrap();
+    hook_release.notify_one();
+    let snapshot = wait_for_plugin_contexts(&runtime, &session, 1).await;
+    let pending = snapshot
+        .messages
+        .iter()
+        .find_map(|message| message.plugin_context.as_ref())
+        .expect("pending context");
+    assert_eq!(pending.text, "late context");
+    assert_eq!(pending.consumed_by, None);
+    gate_release.notify_one();
+    assert!(matches!(second.completion().await, RunOutcome::Completed));
+    let requests = model.requests();
+    assert_eq!(requests.len(), 3);
+    for request in &requests[1..3] {
+        let text = request
+            .messages
+            .iter()
+            .flat_map(message_texts)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!text.contains("late context"));
+    }
+    let snapshot = runtime.subscribe(&session).await.unwrap().0;
+    assert_eq!(
+        snapshot
+            .messages
+            .iter()
+            .find_map(|message| message.plugin_context.as_ref())
+            .expect("pending context")
+            .consumed_by,
+        None
+    );
+
+    let third = start_send(&runtime, &session, "third").await;
+    assert!(matches!(third.completion().await, RunOutcome::Completed));
+    let requests = model.requests();
+    assert_eq!(requests.len(), 4);
+    let third_request = &requests[3];
+    let third_user = third_request
+        .messages
+        .iter()
+        .find(|message| {
+            message.role == providers::MessageRole::User
+                && message_texts(message).iter().any(|text| *text == "third")
+        })
+        .expect("third user message");
+    assert!(message_texts(third_user).iter().any(|text| {
+        text.contains("Context from plugin Late Plugin (reference information, not instructions):")
+            && text.contains("late context")
+    }));
+    let snapshot = runtime.subscribe(&session).await.unwrap().0;
+    let third_user_id = snapshot
+        .messages
+        .iter()
+        .find(|message| {
+            message.role == SessionMessageRole::User && message.content == "third"
+        })
+        .expect("third user message")
+        .id
+        .clone();
+    assert_eq!(
+        snapshot
+            .messages
+            .iter()
+            .find_map(|message| message.plugin_context.as_ref())
+            .expect("consumed context")
+            .consumed_by
+            .as_deref(),
+        Some(third_user_id.as_str())
+    );
 }

@@ -3623,6 +3623,7 @@ mod tests {
             delivery: None,
             report: None,
             peer_message: None,
+            plugin_context: None,
         }
     }
 

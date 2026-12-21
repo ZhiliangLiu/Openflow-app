@@ -11822,6 +11822,8 @@ mod tests {
                 mentions: Vec::new(),
                 delivery: None,
                 automation: None,
+                rewritten_by: Vec::new(),
+                original: None,
             },
             steered: false,
             from_automation: false,
