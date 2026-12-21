@@ -64,6 +64,7 @@ pub(crate) struct PluginCoordinator {
     pub(crate) assistant_revision: AtomicU64,
     pub(crate) pending_assistant_confirmations:
         StateMutex<HashMap<String, crate::plugin_assistant::PendingAssistantConfirmation>>,
+    pub(crate) assistant_hook_lock: AsyncMutex<()>,
 }
 
 struct PluginBrowserSessionState {
@@ -600,6 +601,7 @@ impl PluginCoordinator {
             pending_captures: StateMutex::new(HashMap::new()),
             assistant_revision: AtomicU64::new(0),
             pending_assistant_confirmations: StateMutex::new(HashMap::new()),
+            assistant_hook_lock: AsyncMutex::new(()),
         }
     }
 
@@ -946,7 +948,10 @@ impl PluginCoordinator {
                         generation.take()
                     })
                     .is_some();
-                if had_hook || had_hook_generation {
+                if had_hook
+                    || had_hook_generation
+                    || !matches!(&record.hook_status, PluginAssistantHookStatus::Inactive)
+                {
                     record.hook_status = PluginAssistantHookStatus::Inactive;
                     assistant_changed = true;
                 }
@@ -2952,6 +2957,7 @@ impl PluginCoordinator {
                         continue;
                     }
                 };
+                let unpacked_present = unpacked_digest_root(handle, &plugin, &digest).is_dir();
                 let unpacked_dir = match ensure_unpacked_resources(handle, &verified) {
                     Ok(unpacked_dir) => unpacked_dir,
                     Err(error) => {
@@ -2960,6 +2966,7 @@ impl PluginCoordinator {
                         continue;
                     }
                 };
+                let created_unpacked = unpacked_dir.is_some() && !unpacked_present;
                 let generation = self.allocate_generation();
                 match self
                     .activate(
@@ -2988,6 +2995,9 @@ impl PluginCoordinator {
                         published = true;
                     }
                     Err(error) => {
+                        if created_unpacked {
+                            remove_unpacked_digest(handle, &plugin, &digest);
+                        }
                         record.status = PluginRuntimeStatus::Faulted { error };
                     }
                 }

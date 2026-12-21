@@ -682,10 +682,26 @@ impl PluginCoordinator {
         enabled: bool,
     ) -> Result<Vec<plugins::ContributionState>, plugins::PluginError> {
         ensure_available(handle)?;
-        if !matches!(
-            call.purpose(),
-            plugins::CallPurpose::SettingsEvent | plugins::CallPurpose::AssistantCommand
-        ) {
+        let hook_instance = {
+            let state = self.state();
+            state
+                .plugins
+                .get(call.plugin())
+                .and_then(|record| record.binding.as_ref())
+                .and_then(|binding| {
+                    *binding
+                        .hook_generation
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                })
+                .is_some_and(|generation| generation == call.generation())
+        };
+        if hook_instance
+            || !matches!(
+                call.purpose(),
+                plugins::CallPurpose::SettingsEvent | plugins::CallPurpose::AssistantCommand
+            )
+        {
             return Err(permission_denied());
         }
         let binding = self.binding_for_call(call)?;
@@ -726,16 +742,6 @@ impl PluginCoordinator {
         if all_enabled {
             return self.assistant_states_for_kinds(handle, &plugin, &kinds);
         }
-        let listening = {
-            let state = handle.state();
-            state
-                .events
-                .as_ref()
-                .is_some_and(|events| events.receiver_count() > 0)
-        };
-        if !listening {
-            return Err(permission_denied());
-        }
         let request_id = uuid::Uuid::new_v4().simple().to_string();
         let mut requested: Vec<plugins::AssistantContribution> = Vec::new();
         for kind in &kinds {
@@ -757,14 +763,28 @@ impl PluginCoordinator {
                 },
             );
         }
-        handle
-            .state()
-            .emit(AppEvent::PluginContributionConfirmRequested {
-                request_id: request_id.clone(),
-                plugin: plugin.clone(),
-                plugin_name: binding.manifest.name().to_owned(),
-                kinds: requested,
-            });
+        let listening = {
+            let mut state = handle.state();
+            if state
+                .events
+                .as_ref()
+                .is_none_or(|events| events.receiver_count() == 0)
+            {
+                false
+            } else {
+                state.emit(AppEvent::PluginContributionConfirmRequested {
+                    request_id: request_id.clone(),
+                    plugin: plugin.clone(),
+                    plugin_name: binding.manifest.name().to_owned(),
+                    kinds: requested,
+                });
+                true
+            }
+        };
+        if !listening {
+            self.remove_pending_contribution_confirmation(&request_id);
+            return Err(permission_denied());
+        }
         let approved = {
             let _suspension = call.suspend_deadline();
             tokio::select! {
@@ -996,15 +1016,22 @@ impl PluginCoordinator {
             self.bump_assistant_revision();
         }
         drop(guard);
-        if !changed_ids.is_empty() {
-            for plugin in expected {
-                emit_plugin_assistant_changed(handle, plugin);
-            }
+        for plugin in changed_ids {
+            emit_plugin_assistant_changed(handle, plugin);
         }
         Ok(())
     }
 
     pub(crate) async fn reconcile_assistant_hook(
+        &self,
+        handle: &AppHandle,
+        plugin: &plugins::PluginId,
+    ) {
+        let _guard = self.assistant_hook_lock.lock().await;
+        self.reconcile_assistant_hook_locked(handle, plugin).await;
+    }
+
+    async fn reconcile_assistant_hook_locked(
         &self,
         handle: &AppHandle,
         plugin: &plugins::PluginId,
@@ -1018,220 +1045,260 @@ impl PluginCoordinator {
             Create {
                 main_generation: plugins::PluginGeneration,
                 binding: Arc<ActivationBinding>,
-                main_handle: plugins::PluginHandle,
             },
         }
-        let action = {
-            let state = self.state();
-            let Some(record) = state.plugins.get(plugin) else {
-                return;
-            };
-            if !record.enabled || !matches!(&record.status, PluginRuntimeStatus::Active) {
-                return;
-            }
-            let Some(binding) = record.binding.clone() else {
-                return;
-            };
-            if binding.status.load(Ordering::SeqCst) != BINDING_PUBLISHED {
-                return;
-            }
-            let Some(main_handle) = record.handle.clone() else {
-                return;
-            };
-            let contributions = binding.manifest.contributions().assistant();
-            let grants = binding.effective_grants();
-            let switches = effective_switches(record.assistant.as_ref(), contributions, &grants);
-            let main_generation = main_handle.generation();
-            let existing_generation = *binding
-                .hook_generation
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if !switches.hook_required() {
-                if matches!(&record.hook_status, PluginAssistantHookStatus::Faulted { .. }) {
-                    if record.hook_handle.is_some() || existing_generation.is_some() {
+        loop {
+            let action = {
+                let state = self.state();
+                let Some(record) = state.plugins.get(plugin) else {
+                    return;
+                };
+                if !record.enabled || !matches!(&record.status, PluginRuntimeStatus::Active) {
+                    return;
+                }
+                let Some(binding) = record.binding.clone() else {
+                    return;
+                };
+                if binding.status.load(Ordering::SeqCst) != BINDING_PUBLISHED {
+                    return;
+                }
+                let Some(main_handle) = record.handle.clone() else {
+                    return;
+                };
+                let contributions = binding.manifest.contributions().assistant();
+                let grants = binding.effective_grants();
+                let switches = effective_switches(record.assistant.as_ref(), contributions, &grants);
+                let main_generation = main_handle.generation();
+                let existing_generation = *binding
+                    .hook_generation
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if !switches.hook_required() {
+                    if matches!(&record.hook_status, PluginAssistantHookStatus::Faulted { .. }) {
+                        if record.hook_handle.is_some() || existing_generation.is_some() {
+                            Action::Release {
+                                main_generation,
+                                keep_faulted: true,
+                            }
+                        } else {
+                            Action::None
+                        }
+                    } else if record.hook_handle.is_some()
+                        || existing_generation.is_some()
+                        || !matches!(&record.hook_status, PluginAssistantHookStatus::Inactive)
+                    {
                         Action::Release {
                             main_generation,
-                            keep_faulted: true,
+                            keep_faulted: false,
                         }
                     } else {
                         Action::None
                     }
-                } else if record.hook_handle.is_some()
-                    || existing_generation.is_some()
-                    || !matches!(&record.hook_status, PluginAssistantHookStatus::Inactive)
-                {
-                    Action::Release {
-                        main_generation,
-                        keep_faulted: false,
-                    }
-                } else {
-                    Action::None
-                }
-            } else if matches!(&record.hook_status, PluginAssistantHookStatus::Active)
-                && record
-                    .hook_handle
-                    .as_ref()
-                    .is_some_and(|hook| existing_generation == Some(hook.generation()))
-            {
-                Action::None
-            } else if matches!(&record.hook_status, PluginAssistantHookStatus::Faulted { .. }) {
-                Action::None
-            } else if !main_handle.supports_assistant_exports() {
-                Action::None
-            } else {
-                Action::Create {
-                    main_generation,
-                    binding,
-                    main_handle,
-                }
-            }
-        };
-        match action {
-            Action::None => {}
-            Action::Release {
-                main_generation,
-                keep_faulted,
-            } => {
-                let changed = {
-                    let mut state = self.state_mut();
-                    let Some(record) = state.plugins.get_mut(plugin) else {
-                        return;
-                    };
-                    if record.handle.as_ref().map(plugins::PluginHandle::generation)
-                        != Some(main_generation)
-                    {
-                        return;
-                    }
-                    let had_hook = record.hook_handle.take().is_some();
-                    let had_generation = record
-                        .binding
+                } else if matches!(&record.hook_status, PluginAssistantHookStatus::Active)
+                    && record
+                        .hook_handle
                         .as_ref()
-                        .and_then(|binding| {
+                        .is_some_and(|hook| existing_generation == Some(hook.generation()))
+                {
+                    Action::None
+                } else if matches!(&record.hook_status, PluginAssistantHookStatus::Faulted { .. }) {
+                    Action::None
+                } else if !main_handle.supports_assistant_exports() {
+                    Action::None
+                } else {
+                    Action::Create {
+                        main_generation,
+                        binding,
+                    }
+                }
+            };
+            match action {
+                Action::None => return,
+                Action::Release {
+                    main_generation,
+                    keep_faulted,
+                } => {
+                    let (changed, should_release) = {
+                        let mut state = self.state_mut();
+                        let Some(record) = state.plugins.get_mut(plugin) else {
+                            return;
+                        };
+                        if record.handle.as_ref().map(plugins::PluginHandle::generation)
+                            != Some(main_generation)
+                        {
+                            continue;
+                        }
+                        let Some(binding) = record.binding.clone() else {
+                            return;
+                        };
+                        let contributions = binding.manifest.contributions().assistant();
+                        let grants = binding.effective_grants();
+                        let switches =
+                            effective_switches(record.assistant.as_ref(), contributions, &grants);
+                        if switches.hook_required() {
+                            continue;
+                        }
+                        let had_hook = record.hook_handle.take().is_some();
+                        let had_generation = {
                             let mut generation = binding
                                 .hook_generation
                                 .lock()
                                 .unwrap_or_else(|error| error.into_inner());
-                            generation.take()
-                        })
-                        .is_some();
-                    let changed = had_hook
-                        || had_generation
-                        || (!keep_faulted
+                            generation.take().is_some()
+                        };
+                        let preserve_fault = keep_faulted
+                            || matches!(
+                                &record.hook_status,
+                                PluginAssistantHookStatus::Faulted { .. }
+                            );
+                        let status_changed = !preserve_fault
                             && !matches!(
                                 &record.hook_status,
                                 PluginAssistantHookStatus::Inactive
-                            ));
-                    if !keep_faulted {
-                        record.hook_status = PluginAssistantHookStatus::Inactive;
-                    }
-                    changed
-                };
-                if changed {
-                    self.bump_assistant_revision();
-                    emit_plugin_assistant_changed(handle, plugin.clone());
-                }
-                if let Some(host) = self.host.get() {
-                    match host.release_hook_instance(plugin, main_generation).await {
-                        Ok(()) => {}
-                        Err(error) => {
-                            logging::warn!(
-                                error.code = %error.code().as_str(),
-                                "app.plugin_generation_unload_failed"
                             );
+                        if !preserve_fault {
+                            record.hook_status = PluginAssistantHookStatus::Inactive;
                         }
+                        (had_hook || had_generation || status_changed, had_hook || had_generation)
+                    };
+                    if changed {
+                        self.bump_assistant_revision();
+                        emit_plugin_assistant_changed(handle, plugin.clone());
                     }
+                    if should_release {
+                        self.release_created_hook(plugin, main_generation).await;
+                    }
+                    continue;
                 }
-            }
-            Action::Create {
-                main_generation,
-                binding,
-                main_handle,
-            } => {
-                let created = match self.host() {
-                    Ok(host) => host.create_hook_instance(plugin, main_generation).await,
-                    Err(_) => Err(plugins::PluginError::new(
-                        plugins::PluginErrorCode::CapabilityUnavailable,
-                    )),
-                };
-                match created {
-                    Ok(hook) => {
-                        let outcome = {
-                            let mut state = self.state_mut();
-                            if let Some(record) = state.plugins.get_mut(plugin) {
-                                if !record.enabled
-                                    || record
-                                        .handle
-                                        .as_ref()
-                                        .map(plugins::PluginHandle::generation)
-                                        != Some(main_generation)
-                                    || record
-                                        .binding
-                                        .as_ref()
-                                        .map(|current| current.generation)
-                                        != Some(binding.generation)
+                Action::Create {
+                    main_generation,
+                    binding,
+                } => {
+                    let created = match self.host() {
+                        Ok(host) => host.create_hook_instance(plugin, main_generation).await,
+                        Err(_) => Err(plugins::PluginError::new(
+                            plugins::PluginErrorCode::CapabilityUnavailable,
+                        )),
+                    };
+                    match created {
+                        Ok(hook) => {
+                            let outcome = {
+                                let mut state = self.state_mut();
+                                match state.plugins.get_mut(plugin) {
+                                    Some(record) => match record.binding.clone() {
+                                        Some(current_binding) => {
+                                            let contributions = current_binding
+                                                .manifest
+                                                .contributions()
+                                                .assistant();
+                                            let grants = current_binding.effective_grants();
+                                            let switches = effective_switches(
+                                                record.assistant.as_ref(),
+                                                contributions,
+                                                &grants,
+                                            );
+                                            let still_desired = record.enabled
+                                                && matches!(
+                                                    &record.status,
+                                                    PluginRuntimeStatus::Active
+                                                )
+                                                && record
+                                                    .handle
+                                                    .as_ref()
+                                                    .map(plugins::PluginHandle::generation)
+                                                    == Some(main_generation)
+                                                && current_binding.generation == binding.generation
+                                                && switches.hook_required()
+                                                && !matches!(
+                                                    &record.hook_status,
+                                                    PluginAssistantHookStatus::Faulted { .. }
+                                                );
+                                            if still_desired {
+                                                *current_binding
+                                                    .hook_generation
+                                                    .lock()
+                                                    .unwrap_or_else(|error| error.into_inner()) =
+                                                    Some(hook.generation());
+                                                let changed = record
+                                                    .hook_handle
+                                                    .as_ref()
+                                                    .map(plugins::PluginHandle::generation)
+                                                    != Some(hook.generation())
+                                                    || !matches!(
+                                                        &record.hook_status,
+                                                        PluginAssistantHookStatus::Active
+                                                    );
+                                                record.hook_handle = Some(hook);
+                                                record.hook_status =
+                                                    PluginAssistantHookStatus::Active;
+                                                Some(changed)
+                                            } else {
+                                                None
+                                            }
+                                        }
+                                        None => None,
+                                    },
+                                    None => None,
+                                }
+                            };
+                            match outcome {
+                                Some(changed) => {
+                                    if changed {
+                                        self.bump_assistant_revision();
+                                        emit_plugin_assistant_changed(handle, plugin.clone());
+                                    }
+                                    continue;
+                                }
+                                None => {
+                                    self.release_created_hook(plugin, main_generation).await;
+                                    continue;
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            let next_status = hook_status_for_creation_error(&error);
+                            let changed = {
+                                let mut state = self.state_mut();
+                                let Some(record) = state.plugins.get_mut(plugin) else {
+                                    return;
+                                };
+                                if record.handle.as_ref().map(plugins::PluginHandle::generation)
+                                    != Some(main_generation)
                                 {
-                                    None
+                                    continue;
+                                }
+                                let hook_required = record.binding.as_ref().is_some_and(|binding| {
+                                    let contributions =
+                                        binding.manifest.contributions().assistant();
+                                    let grants = binding.effective_grants();
+                                    effective_switches(
+                                        record.assistant.as_ref(),
+                                        contributions,
+                                        &grants,
+                                    )
+                                    .hook_required()
+                                });
+                                let next_status = if hook_required {
+                                    next_status
                                 } else {
-                                    *binding
+                                    PluginAssistantHookStatus::Inactive
+                                };
+                                let changed = !same_hook_status(&record.hook_status, &next_status);
+                                record.hook_handle = None;
+                                if let Some(current) = record.binding.as_ref() {
+                                    *current
                                         .hook_generation
                                         .lock()
-                                        .unwrap_or_else(|error| error.into_inner()) =
-                                        Some(hook.generation());
-                                    let changed = record
-                                        .hook_handle
-                                        .as_ref()
-                                        .map(plugins::PluginHandle::generation)
-                                        != Some(hook.generation())
-                                        || !matches!(
-                                            &record.hook_status,
-                                            PluginAssistantHookStatus::Active
-                                        );
-                                    record.hook_handle = Some(hook);
-                                    record.hook_status = PluginAssistantHookStatus::Active;
-                                    Some(changed)
+                                        .unwrap_or_else(|error| error.into_inner()) = None;
                                 }
-                            } else {
-                                None
-                            }
-                        };
-                        match outcome {
-                            Some(changed) => {
-                                if changed {
-                                    self.bump_assistant_revision();
-                                    emit_plugin_assistant_changed(handle, plugin.clone());
-                                }
-                            }
-                            None => {
-                                self.release_created_hook(plugin, main_generation).await;
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        let next_status = hook_status_for_creation_error(&error);
-                        let changed = {
-                            let mut state = self.state_mut();
-                            let Some(record) = state.plugins.get_mut(plugin) else {
-                                return;
+                                record.hook_status = next_status;
+                                changed
                             };
-                            if record.handle.as_ref().map(plugins::PluginHandle::generation)
-                                != Some(main_generation)
-                            {
-                                return;
+                            if changed {
+                                self.bump_assistant_revision();
+                                emit_plugin_assistant_changed(handle, plugin.clone());
                             }
-                            let changed = !same_hook_status(&record.hook_status, &next_status);
-                            record.hook_handle = None;
-                            if let Some(current) = record.binding.as_ref() {
-                                *current
-                                    .hook_generation
-                                    .lock()
-                                    .unwrap_or_else(|error| error.into_inner()) = None;
-                            }
-                            record.hook_status = next_status;
-                            changed
-                        };
-                        if changed {
-                            self.bump_assistant_revision();
-                            emit_plugin_assistant_changed(handle, plugin.clone());
+                            return;
                         }
                     }
                 }
@@ -1322,44 +1389,28 @@ impl PluginCoordinator {
         plugin: &plugins::PluginId,
     ) -> Result<(), AppError> {
         handle.state().available()?;
-        let (generation, had_hook_generation, status) = {
-            let state = self.state();
-            let record = state
-                .plugins
-                .get(plugin)
-                .ok_or_else(|| app_error("app.not_found"))?;
-            if record.assistant.is_none() {
-                return Err(app_error("app.not_found"));
-            }
-            let generation = record.handle.as_ref().map(plugins::PluginHandle::generation);
-            let hook_generation = record
-                .binding
-                .as_ref()
-                .and_then(|binding| {
-                    *binding
-                        .hook_generation
-                        .lock()
-                        .unwrap_or_else(|error| error.into_inner())
-                });
-            (generation, hook_generation, record.hook_status.clone())
-        };
-        let Some(main_generation) = generation else {
-            self.reconcile_assistant_hook(handle, plugin).await;
-            return Ok(());
-        };
-        let changed = {
+        let _guard = self.assistant_hook_lock.lock().await;
+        let (changed, release_generation) = {
             let mut state = self.state_mut();
             let Some(record) = state.plugins.get_mut(plugin) else {
                 return Err(app_error("app.not_found"));
             };
-            if record.handle.as_ref().map(plugins::PluginHandle::generation)
-                != Some(main_generation)
-            {
-                return Err(stale_error().into());
+            if record.assistant.is_none() {
+                return Err(app_error("app.not_found"));
             }
-            let changed = matches!(status, PluginAssistantHookStatus::Faulted { .. })
-                || record.hook_handle.is_some()
-                || had_hook_generation.is_some()
+            let main_generation = record.handle.as_ref().map(plugins::PluginHandle::generation);
+            let hook_generation = record.binding.as_ref().and_then(|binding| {
+                *binding
+                    .hook_generation
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+            });
+            let hook_handle_generation = record
+                .hook_handle
+                .as_ref()
+                .map(plugins::PluginHandle::generation);
+            let changed = record.hook_handle.is_some()
+                || hook_generation.is_some()
                 || !matches!(&record.hook_status, PluginAssistantHookStatus::Inactive);
             record.hook_handle = None;
             if let Some(binding) = record.binding.as_ref() {
@@ -1369,16 +1420,21 @@ impl PluginCoordinator {
                     .unwrap_or_else(|error| error.into_inner()) = None;
             }
             record.hook_status = PluginAssistantHookStatus::Inactive;
-            changed
+            let release = if record.handle.is_some() {
+                main_generation
+            } else {
+                hook_handle_generation.or(hook_generation)
+            };
+            (changed, release)
         };
         if changed {
             self.bump_assistant_revision();
             emit_plugin_assistant_changed(handle, plugin.clone());
         }
-        if had_hook_generation.is_some() {
-            self.release_created_hook(plugin, main_generation).await;
+        if let Some(release_generation) = release_generation {
+            self.release_created_hook(plugin, release_generation).await;
         }
-        self.reconcile_assistant_hook(handle, plugin).await;
+        self.reconcile_assistant_hook_locked(handle, plugin).await;
         Ok(())
     }
 
@@ -2331,6 +2387,9 @@ mod app_tests {
         handle
             .answer_plugin_contribution_confirm(&request_id, false)
             .expect("answer denied");
+        assert!(handle
+            .answer_plugin_contribution_confirm(&request_id, true)
+            .is_err());
         let states = request.await.expect("join").expect("set result");
         assert_eq!(states[0].kind(), plugins::AssistantContribution::ReplaceAll);
         assert!(!states[0].enabled());
@@ -2381,6 +2440,49 @@ mod app_tests {
         assert!(snapshot[0].switches.enabled(plugins::AssistantContribution::ReplaceAll));
         assert!(snapshot[0].switches.enabled(plugins::AssistantContribution::Commands));
         wait_contribution_changed(&mut events, &plugin).await;
+        harness.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn pending_contribution_confirmation_is_cleaned_up_when_plugin_disabled() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        let package = interactive_v1_4_package(&interactive_v1_4_host_assistant_probe());
+        let installed = harness
+            .install_plugin_package(package)
+            .await
+            .expect("install");
+        let plugin = installed.plugin().clone();
+        let services = handle.0.plugins.services().expect("services");
+        let (_, mut events) = handle.subscribe();
+        let (settings_call, _) = call_context(
+            &handle,
+            &plugin,
+            plugins::CallPurpose::SettingsEvent,
+            false,
+        );
+        let running_services = Arc::clone(&services);
+        let running_call = settings_call.clone();
+        let request = tokio::spawn(async move {
+            running_services
+                .assistant_set_contributions(
+                    &running_call,
+                    vec![plugins::AssistantContribution::ReplaceAll],
+                    true,
+                )
+                .await
+        });
+        let (request_id, _, _, _) = wait_confirm_requested(&mut events).await;
+        let generation = handle.plugin_inventory().expect("inventory").generation();
+        handle
+            .set_plugin_enabled(PluginEnableRequest::new(plugin.clone(), generation, false))
+            .await
+            .expect("disable plugin");
+        let error = request.await.expect("join").expect_err("pending cancelled");
+        assert_eq!(error.code(), plugins::PluginErrorCode::Cancelled);
+        assert!(handle
+            .answer_plugin_contribution_confirm(&request_id, true)
+            .is_err());
         harness.shutdown().await.expect("shutdown");
     }
 
@@ -2653,6 +2755,26 @@ mod app_tests {
             view.hook_status().fault_reason().map(|error| error.code().as_str()),
             Some("plugins.trap")
         );
+        let hook_error = handle
+            .0
+            .plugins
+            .assistant_prompt_sections(
+                &plugin,
+                plugins::PromptRequest::new(
+                    "session-1",
+                    plugins::RunScope::Main,
+                    plugins::RunSource::User,
+                    "model-1",
+                    0,
+                    "en",
+                    1_000,
+                    1_000,
+                ),
+                CancellationToken::new(),
+            )
+            .await
+            .expect_err("faulted hook");
+        assert_eq!(hook_error.code(), plugins::PluginErrorCode::StaleHandle);
         let status = {
             let state = handle.0.plugins.state();
             let record = state.plugins.get(&plugin).expect("record");

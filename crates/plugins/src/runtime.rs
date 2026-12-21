@@ -6,7 +6,7 @@ use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use logging::Instrument as _;
@@ -78,103 +78,8 @@ fn slow_call_threshold_ms(purpose: CallPurpose) -> u64 {
     }
 }
 
-struct DeadlinePauseState {
-    paused: usize,
-    paused_at: Option<Instant>,
-    extra: Duration,
-}
-
-static DEADLINE_PAUSES: OnceLock<Mutex<HashMap<usize, DeadlinePauseState>>> = OnceLock::new();
-
-fn lock_deadline_pauses() -> MutexGuard<'static, HashMap<usize, DeadlinePauseState>> {
-    match DEADLINE_PAUSES.get_or_init(|| Mutex::new(HashMap::new())).lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
-}
-
-fn deadline_key(deadline: &Arc<crate::contracts::CallDeadline>) -> usize {
-    Arc::as_ptr(deadline) as usize
-}
-
-pub struct DeadlineSuspensionGuard {
-    key: usize,
-    active: bool,
-}
-
-impl Drop for DeadlineSuspensionGuard {
-    fn drop(&mut self) {
-        if !self.active {
-            return;
-        }
-        self.active = false;
-        let mut pauses = lock_deadline_pauses();
-        if let Some(state) = pauses.get_mut(&self.key) {
-            state.paused = state.paused.saturating_sub(1);
-            if state.paused == 0 {
-                let now = Instant::now();
-                let started = state.paused_at.take().unwrap_or(now);
-                state.extra = state
-                    .extra
-                    .saturating_add(now.saturating_duration_since(started));
-            }
-        }
-    }
-}
-
-fn suspend_deadline_handle(
-    deadline: &Arc<crate::contracts::CallDeadline>,
-) -> DeadlineSuspensionGuard {
-    let key = deadline_key(deadline);
-    let mut pauses = lock_deadline_pauses();
-    let state = pauses
-        .entry(key)
-        .or_insert(DeadlinePauseState {
-            paused: 0,
-            paused_at: None,
-            extra: Duration::ZERO,
-        });
-    if state.paused == 0 {
-        state.paused_at = Some(Instant::now());
-    }
-    state.paused = state.paused.saturating_add(1);
-    DeadlineSuspensionGuard { key, active: true }
-}
-
-impl CallContext {
-    pub fn suspend_deadline(&self) -> DeadlineSuspensionGuard {
-        suspend_deadline_handle(&self.deadline_handle())
-    }
-}
-
-fn deadline_pause_state(
-    deadline: &Arc<crate::contracts::CallDeadline>,
-) -> (bool, Duration) {
-    let key = deadline_key(deadline);
-    let pauses = lock_deadline_pauses();
-    match pauses.get(&key) {
-        Some(state) if state.paused > 0 => (true, state.extra),
-        Some(state) => (false, state.extra),
-        None => (false, Duration::ZERO),
-    }
-}
-
-fn effective_deadline(deadline: &Arc<crate::contracts::CallDeadline>) -> Option<Instant> {
-    let (paused, extra) = deadline_pause_state(deadline);
-    if paused {
-        return None;
-    }
-    deadline
-        .current()
-        .checked_add(extra)
-        .or_else(|| Some(deadline.current()))
-}
-
 fn deadline_reached_for(deadline: &Arc<crate::contracts::CallDeadline>) -> bool {
-    match effective_deadline(deadline) {
-        Some(deadline_at) => Instant::now() >= deadline_at,
-        None => false,
-    }
+    deadline.is_expired()
 }
 
 fn call_deadline_reached(call: &CallContext) -> bool {
@@ -183,33 +88,21 @@ fn call_deadline_reached(call: &CallContext) -> bool {
 
 async fn wait_for_deadline(deadline: Arc<crate::contracts::CallDeadline>) {
     loop {
-        match effective_deadline(&deadline) {
+        match deadline.effective() {
             Some(deadline_at) => {
                 if Instant::now() >= deadline_at {
                     return;
                 }
                 tokio::time::sleep_until(deadline_at.into()).await;
-                if effective_deadline(&deadline).is_some_and(|current| Instant::now() >= current) {
+                if deadline
+                    .effective()
+                    .is_some_and(|current| Instant::now() >= current)
+                {
                     return;
                 }
             }
             None => tokio::time::sleep(Duration::from_millis(5)).await,
         }
-    }
-}
-
-fn finish_deadline_tracking(deadline: &Arc<crate::contracts::CallDeadline>) {
-    let key = deadline_key(deadline);
-    lock_deadline_pauses().remove(&key);
-}
-
-struct DeadlineTrackingGuard {
-    key: usize,
-}
-
-impl Drop for DeadlineTrackingGuard {
-    fn drop(&mut self) {
-        lock_deadline_pauses().remove(&self.key);
     }
 }
 
@@ -2721,9 +2614,6 @@ impl PluginHandle {
                 provider.download_budget,
             );
             let deadline_handle = context.deadline_handle();
-            let _deadline_tracking = DeadlineTrackingGuard {
-                key: deadline_key(&deadline_handle),
-            };
             let permit = tokio::select! {
                 biased;
                 () = self.shared.cancel.cancelled() => return Err(stale_handle()),
@@ -2749,8 +2639,6 @@ impl PluginHandle {
                 () = cancel.cancelled() => Err(cancelled_error()),
                 () = wait_for_deadline(deadline_handle.clone()) => Err(timeout_error()),
             };
-            finish_deadline_tracking(&deadline_handle);
-            drop(_deadline_tracking);
             drop(permit);
             result
         }
@@ -8562,12 +8450,17 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(120)).await;
         assert!(!waiter.is_finished());
         assert!(!call_deadline_reached(&context));
+        assert!(context.check().is_ok());
         drop(guard);
         assert!(!call_deadline_reached(&context));
+        assert!(context.check().is_ok());
         let resumed = Instant::now();
         waiter.await.expect("deadline waiter");
         assert!(resumed.elapsed() >= Duration::from_millis(40));
-        finish_deadline_tracking(&deadline);
+        assert_eq!(
+            context.check().expect_err("expired").code(),
+            PluginErrorCode::Timeout
+        );
     }
 
     #[test]
