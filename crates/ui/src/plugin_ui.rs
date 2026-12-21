@@ -1183,6 +1183,9 @@ pub fn show_plugin_contribution_confirmation(
     window: &mut Window,
     cx: &mut App,
 ) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
     let answered = Rc::new(Cell::new(false));
     window.open_app_dialog(cx, move |_, cx| {
         let theme = cx.global::<AppTheme>();

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::DropdownMenu;
@@ -222,7 +223,7 @@ fn assistant_hook_status_copy(
             StatusTone::Warning,
             "plugins.assistant.hook.resource_limited",
             "plugins.assistant.hook.resource_limited_description",
-            true,
+            false,
         ),
         _ => (
             StatusTone::Neutral,
@@ -328,8 +329,11 @@ impl PluginsSettingsPage {
                         this.refresh_assistant_order(cx);
                         cx.notify();
                     }
-                    AppStateEvent::PluginActivityChanged { plugin } => {
-                        if this.selected.as_ref() == Some(plugin) {
+                    AppStateEvent::PluginActivityChanged {
+                        plugin,
+                        reload_settings,
+                    } => {
+                        if *reload_settings && this.selected.as_ref() == Some(plugin) {
                             this.reload(cx);
                         }
                         this.refresh_assistant_view(cx);
@@ -939,7 +943,9 @@ impl PluginsSettingsPage {
     }
 
     fn assistant_replace_conflict_with_earlier(&self, plugin: &app::PluginId, cx: &App) -> bool {
-        let handle = self.app_state.read(cx).handle();
+        let state = self.app_state.read(cx);
+        let handle = state.handle();
+        let installed = state.plugins();
         let Ok(order) = handle.plugin_assistant_order() else {
             return false;
         };
@@ -947,15 +953,21 @@ impl PluginsSettingsPage {
             return false;
         };
         order.iter().take(position).any(|other| {
-            handle
-                .plugin_assistant_view(other)
-                .is_ok_and(|view| {
-                    view.contributions().iter().any(|state| {
-                        state.kind() == app::AssistantContribution::ReplaceAll
-                            && state.authorized()
-                            && state.enabled()
+            let active = installed.iter().any(|summary| {
+                summary.plugin() == other
+                    && summary.enabled()
+                    && matches!(summary.status(), app::PluginRuntimeStatus::Active)
+            });
+            active
+                && handle
+                    .plugin_assistant_view(other)
+                    .is_ok_and(|view| {
+                        view.contributions().iter().any(|contribution| {
+                            contribution.kind() == app::AssistantContribution::ReplaceAll
+                                && contribution.authorized()
+                                && contribution.enabled()
+                        })
                     })
-                })
         })
     }
 
@@ -965,6 +977,9 @@ impl PluginsSettingsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
         let Some(summary) = self.summary(cx, &plugin) else {
             return;
         };

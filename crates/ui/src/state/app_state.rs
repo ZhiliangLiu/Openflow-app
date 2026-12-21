@@ -8,7 +8,9 @@ use app::{
     PendingApproval, PendingQuestion, ProjectSummary, SemanticSnapshot, TaskSnapshot, UpdateStatus,
     WorkspacePath,
 };
-use gpui_kit::SharedString;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{AppContext as _, SharedString};
+use theme::MotionTokens;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LocalModelSummary {
@@ -52,6 +54,7 @@ pub enum AppStateEvent {
     },
     PluginActivityChanged {
         plugin: app::PluginId,
+        reload_settings: bool,
     },
     PluginNodeStatusChanged {
         canvas: WorkspacePath,
@@ -69,6 +72,7 @@ struct ContributionConfirmRequest {
 struct ContributionConfirmQueue {
     pending: VecDeque<ContributionConfirmRequest>,
     active: Option<String>,
+    waiting_for_modal: bool,
 }
 
 impl ContributionConfirmQueue {
@@ -83,6 +87,11 @@ impl ContributionConfirmQueue {
         let request = self.pending.pop_front()?;
         self.active = Some(request.request_id.clone());
         Some(request)
+    }
+
+    fn requeue(&mut self, request: ContributionConfirmRequest) {
+        self.active = None;
+        self.pending.push_front(request);
     }
 
     fn finish(&mut self, request_id: &str) -> bool {
@@ -434,12 +443,18 @@ impl AppState {
                 false
             }
             AppEvent::PluginActivityChanged { plugin } => {
-                cx.emit(AppStateEvent::PluginActivityChanged { plugin });
+                cx.emit(AppStateEvent::PluginActivityChanged {
+                    plugin,
+                    reload_settings: true,
+                });
                 false
             }
-            AppEvent::PluginAssistantChanged { .. } => {
-                cx.emit(AppStateEvent::PluginsChanged);
-                true
+            AppEvent::PluginAssistantChanged { plugin } => {
+                cx.emit(AppStateEvent::PluginActivityChanged {
+                    plugin,
+                    reload_settings: false,
+                });
+                false
             }
             AppEvent::PluginContributionConfirmRequested {
                 request_id,
@@ -976,6 +991,9 @@ impl AppState {
     }
 
     fn schedule_contribution_confirmation(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        if self.contribution_confirms.waiting_for_modal {
+            return;
+        }
         let Some(next) = self.contribution_confirms.take_next() else {
             return;
         };
@@ -1013,9 +1031,12 @@ impl AppState {
                         });
                     }
                 });
-            let plugin_name = SharedString::from(next.plugin_name);
-            let kinds = next.kinds;
-            let result = window_handle.update(cx, |_, window, cx| {
+            let plugin_name = SharedString::from(next.plugin_name.clone());
+            let kinds = next.kinds.clone();
+            let blocked = window_handle.update(cx, |_, window, cx| {
+                if window.has_active_dialog(cx) {
+                    return true;
+                }
                 crate::plugin_ui::show_plugin_contribution_confirmation(
                     plugin_name,
                     kinds,
@@ -1023,14 +1044,51 @@ impl AppState {
                     window,
                     cx,
                 );
+                false
             });
-            if let Err(error) = result {
-                logging::warn!(reason = ?error, "plugin contribution confirmation window unavailable");
-                deny_contribution_confirmation(&handle, &request_id);
-                if let Some(state) = weak.upgrade() {
-                    state.update(cx, |state, cx| {
-                        state.finish_contribution_confirmation(&request_id, cx);
-                    });
+            match blocked {
+                Ok(false) => {}
+                Ok(true) => {
+                    if let Some(state) = weak.upgrade() {
+                        state.update(cx, |state, cx| {
+                            state.contribution_confirms.requeue(next);
+                            state.contribution_confirms.waiting_for_modal = true;
+                            let delay = MotionTokens::default().fast;
+                            cx.spawn(async move |this, cx| {
+                                loop {
+                                    cx.background_executor().timer(delay).await;
+                                    let Some(state) = this.upgrade() else {
+                                        break;
+                                    };
+                                    let ready = cx
+                                        .update_window(window_handle, |_, window, cx| {
+                                            !window.has_active_dialog(cx)
+                                        })
+                                        .unwrap_or(true);
+                                    if !ready {
+                                        continue;
+                                    }
+                                    state.update(cx, |state, cx| {
+                                        state.contribution_confirms.waiting_for_modal = false;
+                                        state.schedule_contribution_confirmation(cx);
+                                    });
+                                    break;
+                                }
+                            })
+                            .detach();
+                        });
+                    } else {
+                        deny_contribution_confirmation(&handle, &request_id);
+                    }
+                }
+                Err(error) => {
+                    logging::warn!(reason = ?error, "plugin contribution confirmation window unavailable");
+                    deny_contribution_confirmation(&handle, &request_id);
+                    if let Some(state) = weak.upgrade() {
+                        state.update(cx, |state, cx| {
+                            state.finish_contribution_confirmation(&request_id, cx);
+                        });
+                    }
                 }
             }
         });
@@ -1514,6 +1572,9 @@ mod tests {
             kinds: Vec::new(),
         });
         let first = queue.take_next().expect("first request");
+        assert_eq!(first.request_id, "first");
+        queue.requeue(first);
+        let first = queue.take_next().expect("requeued first request");
         assert_eq!(first.request_id, "first");
         assert!(queue.take_next().is_none());
         assert!(!queue.finish("second"));

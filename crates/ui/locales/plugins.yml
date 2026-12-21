@@ -388,7 +388,7 @@ plugins.assistant.hook.faulted_description:
   zh-CN: '助手扩展在多次出错后停止，插件的其他功能仍可使用。可以重新启用后再试。'
 plugins.assistant.hook.resource_limited:
   en: 'Not enabled: insufficient resources'
-  zh-CN: '未启用：资源不足'
+  zh-CN: '资源不足，未启用'
 plugins.assistant.hook.resource_limited_description:
   en: 'Live plugin instances reached their limit, so the assistant instance could not start. Other plugin features keep working.'
   zh-CN: '运行中的插件实例数已达上限，助手实例未能启动，插件的其他功能仍可使用。'
