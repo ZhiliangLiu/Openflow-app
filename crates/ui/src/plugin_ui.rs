@@ -605,44 +605,34 @@ fn render_multiline_text_input(
             holder.placeholder.clone(),
         )
     };
-    let tree_changed = tree_value.as_str() != value;
-    let rows_changed = current_rows != rows;
-    let placeholder_changed = current_placeholder != placeholder;
-    if tree_changed || rows_changed || placeholder_changed {
-        let next_value = value.to_owned();
-        let next_placeholder = placeholder.clone();
-        holder.update(cx, |holder, _| {
-            if tree_changed {
-                holder.tree_value = next_value;
-                holder.last_emitted = None;
-            }
-            if rows_changed {
-                holder.rows = rows;
-            }
-            if placeholder_changed {
-                holder.placeholder = next_placeholder;
-            }
-        });
-        if rows_changed {
-            state.update(cx, |state, cx| state.set_rows(rows, cx));
-        }
-        if placeholder_changed {
-            state.update(cx, |state, cx| {
-                state.set_placeholder(placeholder.clone(), window, cx);
+    let next_value = (tree_value.as_str() != value).then(|| value.to_owned());
+    let next_rows = (current_rows != rows).then_some(rows);
+    let next_placeholder = (current_placeholder != placeholder).then(|| placeholder.clone());
+    let mut container = div().w_full().min_w_0();
+    if next_value.is_some() || next_rows.is_some() || next_placeholder.is_some() {
+        let sync_holder = holder.clone();
+        let sync_state = state.clone();
+        container = container.on_children_prepainted(move |_, window, cx| {
+            let holder = sync_holder.clone();
+            let state = sync_state.clone();
+            let next_value = next_value.clone();
+            let next_placeholder = next_placeholder.clone();
+            window.defer(cx, move |window, cx| {
+                apply_textarea_sync(
+                    holder,
+                    state,
+                    next_value,
+                    next_rows,
+                    next_placeholder,
+                    window,
+                    cx,
+                );
             });
-        }
-        if tree_changed {
-            let focused = state.read(cx).focus_handle(cx).is_focused(window);
-            if !focused && state.read(cx).value().as_ref() != value {
-                state.update(cx, |state, cx| state.set_value(value.to_owned(), window, cx));
-            }
-        }
+        });
     }
-    div()
+    container
         .id(node_element_id(plugin, node.id()))
         .test_support()
-        .w_full()
-        .min_w_0()
         .child(
             Field::new(label).child(
                 TextareaField::new(&state)
@@ -651,6 +641,57 @@ fn render_multiline_text_input(
             ),
         )
         .into_any_element()
+}
+
+fn apply_textarea_sync(
+    holder: Entity<PluginTextareaState>,
+    state: Entity<TextareaState>,
+    next_value: Option<String>,
+    next_rows: Option<usize>,
+    next_placeholder: Option<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (value_changed, rows_changed, placeholder_changed) = {
+        let holder = holder.read(cx);
+        (
+            next_value
+                .as_deref()
+                .is_some_and(|value| holder.tree_value.as_str() != value),
+            next_rows.is_some_and(|rows| holder.rows != rows),
+            next_placeholder
+                .as_ref()
+                .is_some_and(|placeholder| &holder.placeholder != placeholder),
+        )
+    };
+    if !value_changed && !rows_changed && !placeholder_changed {
+        return;
+    }
+    holder.update(cx, |holder, _| {
+        if value_changed && let Some(value) = next_value.clone() {
+            holder.tree_value = value;
+            holder.last_emitted = None;
+        }
+        if rows_changed && let Some(rows) = next_rows {
+            holder.rows = rows;
+        }
+        if placeholder_changed && let Some(placeholder) = next_placeholder.clone() {
+            holder.placeholder = placeholder;
+        }
+    });
+    if rows_changed && let Some(rows) = next_rows {
+        state.update(cx, |state, cx| state.set_rows(rows, cx));
+    }
+    if placeholder_changed && let Some(placeholder) = next_placeholder.clone() {
+        state.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
+    }
+    if value_changed && let Some(value) = next_value {
+        let focused = state.read(cx).focus_handle(cx).is_focused(window);
+        if !focused && state.read(cx).value().as_ref() != value.as_str() {
+            state.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+    }
+    holder.update(cx, |_, cx| cx.notify());
 }
 
 fn commit_multiline_input(
@@ -740,36 +781,25 @@ fn render_select_input(
         let holder = holder.read(cx);
         (holder.options.clone(), holder.tree_value.clone())
     };
-    let options_changed = current_options != choices;
-    let tree_changed = current_tree_value.as_str() != value;
-    if options_changed || tree_changed {
-        let next_options = choices.clone();
-        let next_tree_value = value.to_owned();
-        holder.update(cx, |holder, _| {
-            if options_changed {
-                holder.options = next_options;
-            }
-            if tree_changed {
-                holder.tree_value = next_tree_value;
-            }
+    let next_options = (current_options != choices).then_some(choices);
+    let next_value = (current_tree_value.as_str() != value).then(|| value.to_owned());
+    let mut container = div().w_full().min_w_0();
+    if next_options.is_some() || next_value.is_some() {
+        let sync_holder = holder.clone();
+        let sync_state = state.clone();
+        container = container.on_children_prepainted(move |_, window, cx| {
+            let holder = sync_holder.clone();
+            let state = sync_state.clone();
+            let next_options = next_options.clone();
+            let next_value = next_value.clone();
+            window.defer(cx, move |window, cx| {
+                apply_select_sync(holder, state, next_options, next_value, window, cx);
+            });
         });
-        if options_changed {
-            state.update(cx, |state, cx| {
-                state.set_items(choices.clone(), window, cx);
-            });
-        }
-        if tree_changed {
-            let next_value = value.to_owned();
-            state.update(cx, |state, cx| {
-                state.set_selected_value(&next_value, window, cx);
-            });
-        }
     }
-    div()
+    container
         .id(node_element_id(plugin, node.id()))
         .test_support()
-        .w_full()
-        .min_w_0()
         .child(
             Field::new(label).child(
                 SelectField::new(&state)
@@ -779,6 +809,45 @@ fn render_select_input(
             ),
         )
         .into_any_element()
+}
+
+fn apply_select_sync(
+    holder: Entity<PluginSelectState>,
+    state: Entity<SelectState<Vec<SettingsChoice<String>>>>,
+    next_options: Option<Vec<SettingsChoice<String>>>,
+    next_value: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let (options_changed, value_changed) = {
+        let holder = holder.read(cx);
+        (
+            next_options
+                .as_ref()
+                .is_some_and(|options| &holder.options != options),
+            next_value
+                .as_deref()
+                .is_some_and(|value| holder.tree_value.as_str() != value),
+        )
+    };
+    if !options_changed && !value_changed {
+        return;
+    }
+    holder.update(cx, |holder, _| {
+        if options_changed && let Some(options) = next_options.clone() {
+            holder.options = options;
+        }
+        if value_changed && let Some(value) = next_value.clone() {
+            holder.tree_value = value;
+        }
+    });
+    if options_changed && let Some(options) = next_options {
+        state.update(cx, |state, cx| state.set_items(options, window, cx));
+    }
+    if value_changed && let Some(value) = next_value {
+        state.update(cx, |state, cx| state.set_selected_value(&value, window, cx));
+    }
+    holder.update(cx, |_, cx| cx.notify());
 }
 
 fn event_drafter(
@@ -1982,6 +2051,32 @@ mod tests {
         let origin = "https://api.example.com/%{origin}";
         let label = permission_text(&format!("network_origin:{origin}"));
         assert_eq!(label.matches(origin).count(), 1);
+    }
+
+    #[test]
+    fn node_write_and_storage_permission_labels_match_the_published_copy() {
+        {
+            let _locale = scope_locale(LocalePreference::En, None);
+            assert_eq!(
+                permission_text("node_write").to_string(),
+                "Can modify node prompts (undoable)"
+            );
+            assert_eq!(
+                permission_text("storage").to_string(),
+                "Store plugin data on this computer (up to 16 MiB)"
+            );
+        }
+        {
+            let _locale = scope_locale(LocalePreference::ZhCn, None);
+            assert_eq!(
+                permission_text("node_write").to_string(),
+                "可修改节点提示词（可撤销）"
+            );
+            assert_eq!(
+                permission_text("storage").to_string(),
+                "可在本机保存插件数据（最多 16 MiB）"
+            );
+        }
     }
 
     fn install_theme(cx: &mut TestAppContext) {
