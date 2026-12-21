@@ -2355,7 +2355,7 @@ fn reference_completion_ready(
     address: &str,
     preview: &str,
 ) -> bool {
-    let visible = |id: &str| {
+    let visible = |id: &'static str| {
         window
             .try_find(id)
             .is_some_and(|snapshot| snapshot.visible())
@@ -2375,7 +2375,7 @@ fn reference_completion_ready(
         && visible("doc-mention-picker-preview-text")
         && visible("doc-mention-picker-hint")
         && window
-            .try_find(selected_row.as_str())
+            .try_find(selected_row)
             .is_some_and(|snapshot| snapshot.visible() && snapshot.selected() == Some(true))
 }
 
