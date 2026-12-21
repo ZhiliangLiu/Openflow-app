@@ -417,8 +417,7 @@ fn app_locale(handle: &AppHandle) -> String {
         "en" => "en".to_owned(),
         "zh-cn" | "zhcn" | "zh" => "zh-CN".to_owned(),
         _ => {
-            let locale = rust_i18n::locale();
-            if locale.as_ref().to_ascii_lowercase().starts_with("zh") {
+            if rust_i18n::locale().starts_with("zh") {
                 "zh-CN".to_owned()
             } else {
                 "en".to_owned()
