@@ -2858,6 +2858,103 @@ const SNAPSHOT_CANVAS_PATH: &str = "canvases/main/canvas.json";
 struct SnapshotCanvasViewportState {
     panel: CanvasViewport,
     saved: Option<Viewport>,
+    fitted: CanvasViewport,
+}
+
+const SNAPSHOT_CANVAS_OVERLAY_GAP: f32 = 4.0;
+
+fn snapshot_canvas_rects_overlap_horizontally(
+    left: (f32, f32, f32, f32),
+    right: (f32, f32, f32, f32),
+) -> bool {
+    left.0 < right.0 + right.2 && right.0 < left.0 + left.2
+}
+
+fn snapshot_canvas_shift_is_clear(
+    surface: (f32, f32, f32, f32),
+    cards: &[(f32, f32, f32, f32)],
+    obstacles: &[(f32, f32, f32, f32)],
+    shift: f32,
+) -> bool {
+    let surface_right = surface.0 + surface.2;
+    let surface_bottom = surface.1 + surface.3;
+    cards.iter().all(|card| {
+        let top = card.1 + shift;
+        let bottom = top + card.3;
+        if card.0 < surface.0 - 0.5
+            || card.0 + card.2 > surface_right + 0.5
+            || top < surface.1 - 0.5
+            || bottom > surface_bottom + 0.5
+        {
+            return false;
+        }
+        obstacles.iter().all(|obstacle| {
+            if !snapshot_canvas_rects_overlap_horizontally(*card, *obstacle) {
+                return true;
+            }
+            let obstacle_top = obstacle.1;
+            let obstacle_bottom = obstacle.1 + obstacle.3;
+            bottom <= obstacle_top - SNAPSHOT_CANVAS_OVERLAY_GAP + 0.5
+                || top >= obstacle_bottom + SNAPSHOT_CANVAS_OVERLAY_GAP - 0.5
+        })
+    })
+}
+
+fn snapshot_canvas_clearance_shift(
+    surface: (f32, f32, f32, f32),
+    cards: &[(f32, f32, f32, f32)],
+    obstacles: &[(f32, f32, f32, f32)],
+) -> Option<f32> {
+    if cards.is_empty() {
+        return Some(0.0);
+    }
+    let mut candidates = vec![0.0];
+    for card in cards {
+        candidates.push(surface.1 - card.1);
+        candidates.push(surface.1 + surface.3 - (card.1 + card.3));
+        for obstacle in obstacles {
+            if snapshot_canvas_rects_overlap_horizontally(*card, *obstacle) {
+                candidates.push(obstacle.1 - (card.1 + card.3) - SNAPSHOT_CANVAS_OVERLAY_GAP);
+                candidates.push(obstacle.1 + obstacle.3 + SNAPSHOT_CANVAS_OVERLAY_GAP - card.1);
+            }
+        }
+    }
+    candidates.retain(|shift| shift.is_finite());
+    candidates.sort_by(|left, right| left.abs().total_cmp(&right.abs()));
+    candidates
+        .into_iter()
+        .find(|shift| snapshot_canvas_shift_is_clear(surface, cards, obstacles, *shift))
+}
+
+fn measure_snapshot_canvas_clearance_shift(
+    window: &Window,
+    shell: &Entity<AppShell>,
+    cx: &App,
+) -> Result<f32, String> {
+    let surface = window
+        .try_find("semantic-canvas-surface")
+        .ok_or_else(|| "semantic canvas surface is unavailable for clearance".to_owned())?;
+    let surface = snapshot_rect(surface.bounds());
+    if !snapshot_rect_valid(surface) {
+        return Err("semantic canvas surface bounds are invalid".to_owned());
+    }
+    let cards = snapshot_canvas_card_rects(window, shell, cx)
+        .ok_or_else(|| "semantic canvas card bounds are unavailable for clearance".to_owned())?;
+    let mut obstacles = Vec::new();
+    for id in ["semantic-canvas-toolbar", "semantic-canvas-zoom"] {
+        let Some(element) = window
+            .try_find(id)
+            .filter(|element| element.visible())
+        else {
+            continue;
+        };
+        let rect = snapshot_rect(element.bounds());
+        if snapshot_rect_valid(rect) {
+            obstacles.push(rect);
+        }
+    }
+    snapshot_canvas_clearance_shift(surface, &cards, &obstacles)
+        .ok_or_else(|| "semantic canvas cards cannot clear the canvas overlays".to_owned())
 }
 
 fn snapshot_saved_canvas_viewport(shell: &Entity<AppShell>, cx: &App) -> Option<Viewport> {
@@ -2890,11 +2987,10 @@ fn restore_snapshot_canvas_viewport(
                 "semantic canvas panel is unavailable while restoring the snapshot canvas viewport"
                     .to_owned()
             })?;
-        let fitted = panel.read(cx).viewport();
         let fitted = Viewport::new(
-            f64::from(fitted.offset.x),
-            f64::from(fitted.offset.y),
-            f64::from(fitted.zoom),
+            f64::from(state.fitted.offset.x),
+            f64::from(state.fitted.offset.y),
+            f64::from(state.fitted.zoom),
         )
         .map_err(|_| "fitted snapshot canvas viewport is invalid".to_owned())?;
         panel.update(cx, |panel, cx| panel.set_viewport(state.panel, cx));
@@ -2904,7 +3000,7 @@ fn restore_snapshot_canvas_viewport(
     if fitted != original_saved {
         let mut saved = false;
         for _ in 0..300 {
-            if snapshot_saved_canvas_viewport(shell, cx).as_ref() == Some(&fitted) {
+            if cx.update(|cx| snapshot_saved_canvas_viewport(shell, cx).as_ref() == Some(&fitted)) {
                 saved = true;
                 break;
             }
@@ -2946,12 +3042,12 @@ fn fit_snapshot_canvas(
                 {
                     return false;
                 }
-                original = Some(SnapshotCanvasViewportState {
-                    panel: panel.read(cx).viewport(),
-                    saved: workspace
+                original = Some((
+                    panel.read(cx).viewport(),
+                    workspace
                         .read(cx)
                         .canvas_viewport(SNAPSHOT_CANVAS_PATH, cx),
-                });
+                ));
                 panel.read(cx).fit_to_view(window);
                 true
             })
@@ -2967,7 +3063,7 @@ fn fit_snapshot_canvas(
     if !fitted {
         return Err("semantic canvas panel never became ready for fitting".to_owned());
     }
-    let Some(original) = original else {
+    let Some((original_panel, original_saved)) = original else {
         return Err("semantic canvas viewport was unavailable for fitting".to_owned());
     };
     if !wait_for_snapshot_canvas_cards(window_handle, shell, cx)? {
@@ -2986,7 +3082,65 @@ fn fit_snapshot_canvas(
     if !wait_for_snapshot_canvas_cards(window_handle, shell, cx)? {
         return Err("semantic canvas cards did not settle after refitting".to_owned());
     }
-    Ok(original)
+    let fitted = cx
+        .update(|cx| -> Result<CanvasViewport, String> {
+            let workspace = shell
+                .read(cx)
+                .workspace()
+                .cloned()
+                .ok_or_else(|| "workspace is unavailable for the snapshot canvas".to_owned())?;
+            let panel = workspace
+                .read(cx)
+                .semantic_canvas_panel()
+                .cloned()
+                .ok_or_else(|| "semantic canvas panel is unavailable for the snapshot".to_owned())?;
+            Ok(panel.read(cx).viewport())
+        })
+        .map_err(|_| "window unavailable while reading the fitted snapshot canvas".to_owned())?;
+    let shift = cx
+        .update_window(window_handle, |_, window, cx| {
+            measure_snapshot_canvas_clearance_shift(window, shell, cx)
+        })
+        .map_err(|error| format!("window unavailable while measuring the snapshot canvas: {error}"))??;
+    if shift.abs() > 0.5 {
+        cx.update(|cx| -> Result<(), String> {
+            let workspace = shell
+                .read(cx)
+                .workspace()
+                .cloned()
+                .ok_or_else(|| "workspace is unavailable while clearing canvas overlays".to_owned())?;
+            let panel = workspace
+                .read(cx)
+                .semantic_canvas_panel()
+                .cloned()
+                .ok_or_else(|| {
+                    "semantic canvas panel is unavailable while clearing canvas overlays".to_owned()
+                })?;
+            let mut viewport = panel.read(cx).viewport();
+            viewport.offset.y += shift;
+            panel.update(cx, |panel, cx| panel.set_viewport(viewport, cx));
+            Ok(())
+        })?;
+        if !wait_for_snapshot_canvas_cards(window_handle, shell, cx)? {
+            return Err("semantic canvas cards did not settle after clearing overlays".to_owned());
+        }
+        let residual = cx
+            .update_window(window_handle, |_, window, cx| {
+                window.render_frame(cx);
+                measure_snapshot_canvas_clearance_shift(window, shell, cx)
+            })
+            .map_err(|error| {
+                format!("window unavailable while verifying snapshot canvas clearance: {error}")
+            })??;
+        if residual.abs() > 0.5 {
+            return Err("semantic canvas cards did not clear the canvas overlays".to_owned());
+        }
+    }
+    Ok(SnapshotCanvasViewportState {
+        panel: original_panel,
+        saved: original_saved,
+        fitted,
+    })
 }
 
 fn snapshot_scratch_control_ids(window: &Window) -> Option<Vec<&'static str>> {
