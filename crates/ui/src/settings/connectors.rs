@@ -2,15 +2,17 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::{Scrollbar, ScrollbarMode, h_flex, v_flex};
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::select::{SelectEvent, SelectState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Selectable as _, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
+use serde_json::{Map, Value};
 use theme::{AppTheme, TypographyRole};
 
 use crate::design::dialog::AppDialogWindowExt;
@@ -28,12 +30,16 @@ use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
 const MAX_NAME_LENGTH: usize = 100;
 const MAX_JSON_BYTES: usize = 1_048_576;
+const MAX_IMPORT_SERVERS: usize = 128;
+const MAX_URL_CHARS: usize = 8_192;
 const TRANSPORT_COLUMN: Pixels = px(160.);
 const STATUS_COLUMN: Pixels = px(120.);
-
-fn invalid_config() -> app::AppError {
-    app::AppError::new(app::ErrorCode::from_static("connectors.invalid_config"))
-}
+const MIN_SEARCH_RESULTS: u8 = 1;
+const MAX_SEARCH_RESULTS: u8 = 20;
+const MIN_TIMEOUT_MS: u64 = 1_000;
+const MAX_TIMEOUT_MS: u64 = 60_000;
+const MIN_FETCH_CHARS: usize = 1_000;
+const MAX_FETCH_CHARS: usize = 100_000;
 
 fn parse_pairs(value: &SharedString) -> Vec<(String, Option<String>)> {
     value
@@ -94,7 +100,7 @@ struct ConnectorFormErrors {
 }
 
 fn name_error(name: &str) -> Option<SharedString> {
-    (name.is_empty() || name.chars().count() > MAX_NAME_LENGTH)
+    (name.is_empty() || name.chars().count() > MAX_NAME_LENGTH || name.contains('\0'))
         .then_some(t!("connectors.mcp.error_name").into_owned().into())
 }
 
@@ -105,12 +111,212 @@ fn command_error(command: &str) -> Option<SharedString> {
 }
 
 fn url_error(url: &str) -> Option<SharedString> {
-    url.is_empty()
-        .then_some(t!("connectors.mcp.error_url").into_owned().into())
+    let url = url.trim();
+    if url.is_empty() {
+        return Some(t!("connectors.mcp.error_url").into_owned().into());
+    }
+    let valid = url.chars().count() <= MAX_URL_CHARS
+        && !url.contains('\0')
+        && url::Url::parse(url).is_ok_and(|parsed| {
+            matches!(parsed.scheme(), "http" | "https")
+                && parsed.host_str().is_some()
+                && parsed.username().is_empty()
+                && parsed.password().is_none()
+                && parsed.fragment().is_none()
+        });
+    (!valid).then(|| t!("connectors.mcp.error_url_invalid").into_owned().into())
 }
 
 fn import_error(bytes: usize) -> Option<SharedString> {
     (bytes > MAX_JSON_BYTES).then_some(t!("connectors.mcp.error_import").into_owned().into())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ImportEntryTag {
+    Missing,
+    Skipped,
+    Supported(&'static str),
+}
+
+fn read_import_tag(object: &Map<String, Value>, key: &str) -> Option<ImportEntryTag> {
+    match object.get(key) {
+        None => Some(ImportEntryTag::Missing),
+        Some(Value::String(value)) => match value.as_str() {
+            "stdio" => Some(ImportEntryTag::Supported("stdio")),
+            "http" | "streamable-http" | "streamable_http" => {
+                Some(ImportEntryTag::Supported("streamable_http"))
+            }
+            "sse" => Some(ImportEntryTag::Skipped),
+            _ => None,
+        },
+        Some(_) => None,
+    }
+}
+
+fn import_entry_tag(object: &Map<String, Value>) -> Option<ImportEntryTag> {
+    let from_type = read_import_tag(object, "type")?;
+    let from_transport = read_import_tag(object, "transport")?;
+    match (from_type, from_transport) {
+        (ImportEntryTag::Missing, ImportEntryTag::Missing) => {
+            Some(ImportEntryTag::Supported(if object.contains_key("url") {
+                "streamable_http"
+            } else {
+                "stdio"
+            }))
+        }
+        (ImportEntryTag::Missing, ImportEntryTag::Skipped)
+        | (ImportEntryTag::Skipped, ImportEntryTag::Missing) => Some(ImportEntryTag::Skipped),
+        (ImportEntryTag::Missing, ImportEntryTag::Supported(tag))
+        | (ImportEntryTag::Supported(tag), ImportEntryTag::Missing) => {
+            Some(ImportEntryTag::Supported(tag))
+        }
+        (ImportEntryTag::Skipped, ImportEntryTag::Skipped) => Some(ImportEntryTag::Skipped),
+        (ImportEntryTag::Supported(left), ImportEntryTag::Supported(right)) if left == right => {
+            Some(ImportEntryTag::Supported(left))
+        }
+        (ImportEntryTag::Supported(_), ImportEntryTag::Supported(_))
+        | (ImportEntryTag::Supported(_), ImportEntryTag::Skipped)
+        | (ImportEntryTag::Skipped, ImportEntryTag::Supported(_)) => None,
+    }
+}
+
+fn import_entry_is_valid(object: &Map<String, Value>, outer_name: Option<&str>) -> bool {
+    match import_entry_tag(object) {
+        Some(ImportEntryTag::Skipped) => true,
+        Some(ImportEntryTag::Supported(_)) => {
+            let name = outer_name.or_else(|| object.get("name").and_then(Value::as_str));
+            name.is_some_and(|name| {
+                let name = name.trim();
+                !name.is_empty()
+                    && name.chars().count() <= MAX_NAME_LENGTH
+                    && !name.contains('\0')
+            })
+        }
+        Some(ImportEntryTag::Missing) | None => false,
+    }
+}
+
+fn import_json_error(source: &str) -> Option<SharedString> {
+    if let Some(error) = import_error(source.len()) {
+        return Some(error);
+    }
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return Some(t!("connectors.mcp.empty_import").into_owned().into());
+    }
+    let format_error = || -> SharedString {
+        t!("connectors.mcp.error_import_format").into_owned().into()
+    };
+    let count_error = || -> SharedString {
+        t!("connectors.mcp.error_import_count").into_owned().into()
+    };
+    match serde_json::from_str::<Value>(trimmed) {
+        Ok(Value::Object(object)) => {
+            if let Some(servers) = object.get("mcpServers") {
+                let Some(servers) = servers.as_object() else {
+                    return Some(format_error());
+                };
+                if servers.is_empty() {
+                    return Some(format_error());
+                }
+                if servers.len() > MAX_IMPORT_SERVERS {
+                    return Some(count_error());
+                }
+                if servers.iter().any(|(name, server)| {
+                    server
+                        .as_object()
+                        .is_none_or(|server| !import_entry_is_valid(server, Some(name)))
+                }) {
+                    return Some(format_error());
+                }
+            } else if !import_entry_is_valid(&object, None) {
+                return Some(format_error());
+            }
+            None
+        }
+        Ok(Value::Array(items)) => {
+            if items.is_empty() {
+                return Some(format_error());
+            }
+            if items.len() > MAX_IMPORT_SERVERS {
+                return Some(count_error());
+            }
+            if items.iter().any(|item| {
+                item.as_object()
+                    .is_none_or(|object| !import_entry_is_valid(object, None))
+            }) {
+                return Some(format_error());
+            }
+            None
+        }
+        _ => Some(format_error()),
+    }
+}
+
+fn parse_search_max_results(value: &str) -> Option<u8> {
+    value
+        .trim()
+        .parse::<u8>()
+        .ok()
+        .filter(|value| (MIN_SEARCH_RESULTS..=MAX_SEARCH_RESULTS).contains(value))
+}
+
+fn parse_timeout_ms(value: &str) -> Option<u64> {
+    value
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|value| (MIN_TIMEOUT_MS..=MAX_TIMEOUT_MS).contains(value))
+}
+
+fn parse_fetch_max_chars(value: &str) -> Option<usize> {
+    value
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|value| (MIN_FETCH_CHARS..=MAX_FETCH_CHARS).contains(value))
+}
+
+fn search_max_results_error(value: &str) -> Option<SharedString> {
+    parse_search_max_results(value)
+        .is_none()
+        .then(|| {
+            t!("connectors.web_search.error_max_results")
+                .into_owned()
+                .into()
+        })
+}
+
+fn timeout_error(value: &str) -> Option<SharedString> {
+    parse_timeout_ms(value)
+        .is_none()
+        .then(|| t!("connectors.timeout_error").into_owned().into())
+}
+
+fn fetch_max_chars_error(value: &str) -> Option<SharedString> {
+    parse_fetch_max_chars(value)
+        .is_none()
+        .then(|| {
+            t!("connectors.web_fetch.error_max_chars")
+                .into_owned()
+                .into()
+        })
+}
+
+fn browser_path_error(path: &str) -> Option<SharedString> {
+    let path = path.trim();
+    (!path.is_empty() && !Path::new(path).is_absolute())
+        .then(|| t!("connectors.browser.error_path").into_owned().into())
+}
+
+fn save_action_tooltip(changed: bool, busy: bool) -> Option<SharedString> {
+    if !changed {
+        Some(t!("connectors.no_changes").into_owned().into())
+    } else if busy {
+        Some(t!("connectors.saving").into_owned().into())
+    } else {
+        None
+    }
 }
 
 fn set_input_text(
@@ -189,6 +395,43 @@ fn parsed_dirty<T: std::str::FromStr + PartialEq>(current: &str, saved: T) -> bo
         .is_none_or(|value| value != saved)
 }
 
+fn server_configuration_changed(
+    previous: &app::McpServerView,
+    next: &app::McpServerView,
+) -> bool {
+    previous.name != next.name
+        || previous.enabled != next.enabled
+        || previous.transport != next.transport
+        || previous.bundle_id != next.bundle_id
+        || previous.command != next.command
+        || previous.args != next.args
+        || previous.env != next.env
+        || previous.cwd != next.cwd
+        || previous.url != next.url
+        || previous.headers != next.headers
+}
+
+fn stale_server_ids(
+    previous: &[app::McpServerView],
+    next: &[app::McpServerView],
+) -> Vec<String> {
+    let mut ids = Vec::new();
+    for server in next {
+        let Some(previous) = previous.iter().find(|previous| previous.id == server.id) else {
+            continue;
+        };
+        if server_configuration_changed(previous, server) {
+            ids.push(server.id.clone());
+        }
+    }
+    for server in previous {
+        if !next.iter().any(|current| current.id == server.id) && !ids.contains(&server.id) {
+            ids.push(server.id.clone());
+        }
+    }
+    ids
+}
+
 struct SearchDirty<'a> {
     saved_provider: &'a str,
     saved_max_results: u8,
@@ -261,6 +504,8 @@ struct AddConnectorDialog {
     transport: Entity<SelectState<Vec<SettingsChoice<bool>>>>,
     transport_http: bool,
     validated: bool,
+    rejection: u64,
+    body_scroll: ScrollHandle,
     errors: ConnectorFormErrors,
     _subscriptions: Vec<Subscription>,
 }
@@ -343,8 +588,10 @@ impl AddConnectorDialog {
         }
         subscriptions.push(cx.subscribe(&import, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                let source = this.import.read(cx).value().to_string();
-                this.errors.import = import_error(source.len());
+                if this.errors.import.is_some() {
+                    let source = this.import.read(cx).value().to_string();
+                    this.errors.import = import_json_error(&source);
+                }
                 cx.notify();
             }
         }));
@@ -361,6 +608,8 @@ impl AddConnectorDialog {
             transport,
             transport_http: false,
             validated: false,
+            rejection: 0,
+            body_scroll: ScrollHandle::new(),
             errors: ConnectorFormErrors::default(),
             _subscriptions: subscriptions,
         }
@@ -389,7 +638,11 @@ impl AddConnectorDialog {
         } else {
             command_error(self.command.read(cx).value().trim())
         };
-        let import = import_error(self.import.read(cx).value().len());
+        let import = if self.errors.import.is_some() {
+            import_json_error(&self.import.read(cx).value())
+        } else {
+            import_error(self.import.read(cx).value().len())
+        };
         self.errors = ConnectorFormErrors {
             name: name_error(&name),
             connection,
@@ -401,29 +654,44 @@ impl AddConnectorDialog {
         cx.notify();
     }
 
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.validated = true;
-        self.validate(cx);
-        let invalid = if self.errors.name.is_some() {
-            Some(self.name.clone())
+    fn focus_invalid_field(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.errors.name.is_some() {
+            self.body_scroll.scroll_to_item(0);
+            let input = self.name.clone();
+            let handle = input.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
         } else if self.errors.connection.is_some() {
-            Some(if self.transport_http {
+            self.body_scroll.scroll_to_item(0);
+            let input = if self.transport_http {
                 self.url.clone()
             } else {
                 self.command.clone()
-            })
-        } else {
-            None
-        };
-        if let Some(input) = invalid {
+            };
             let handle = input.read(cx).focus_handle(cx);
             window.focus(&handle, cx);
+        } else if self.errors.headers.is_some() {
+            self.body_scroll.scroll_to_bottom();
+            let input = self.headers.clone();
+            let handle = input.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        }
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.validated = true;
+        self.validate(cx);
+        if self.errors.name.is_some()
+            || self.errors.connection.is_some()
+            || self.errors.headers.is_some()
+        {
+            self.rejection = self.rejection.saturating_add(1);
+            self.focus_invalid_field(window, cx);
+            cx.notify();
             return false;
         }
         let name = self.name.read(cx).value().trim().to_owned();
         let transport = if self.transport_http {
             let Some(headers) = parse_headers(&self.headers.read(cx).value()) else {
-                window.focus(&self.headers.read(cx).focus_handle(cx), cx);
                 return false;
             };
             app::McpTransportInput::streamable_http(
@@ -463,14 +731,14 @@ impl AddConnectorDialog {
         })
     }
 
-    fn import_json(&mut self, cx: &mut Context<Self>) -> bool {
+    fn import_json(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let source = self.import.read(cx).value().to_string();
-        self.errors.import = if source.trim().is_empty() {
-            Some(t!("connectors.mcp.empty_import").into_owned().into())
-        } else {
-            import_error(source.len())
-        };
+        self.errors.import = import_json_error(&source);
         if self.errors.import.is_some() {
+            self.body_scroll.scroll_to_bottom();
+            let input = self.import.clone();
+            let handle = input.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
             cx.notify();
             return false;
         }
@@ -494,117 +762,151 @@ impl Render for AddConnectorDialog {
             .typography(TypographyRole::Multiline, style.default_size)
             .line_height
             * crate::design::text_scale(cx);
-        let height = line * 3. + style.space.control_gap * 2.;
+        let height = line * 3. + crate::design::scaled(style.space.control_gap, cx) * 2.;
         v_flex()
+            .relative()
             .w_full()
             .min_w_0()
-            .gap(cx.global::<AppTheme>().style.space.section_gap)
+            .pr(Scrollbar::width())
+            .gap(style.space.field_gap)
             .child(
-                FieldRow::new()
+                v_flex()
+                    .id("connectors-add-fields")
+                    .test_support()
+                    .w_full()
+                    .min_w_0()
+                    .gap(style.space.field_gap)
                     .child(
-                        Field::new(t!("connectors.mcp.name"))
-                            .required()
-                            .error(self.errors.name.clone())
+                        FieldRow::new()
                             .child(
-                                InputField::new(&self.name)
-                                    .invalid(self.errors.name.is_some())
-                                    .aria_label(t!("connectors.mcp.name").into_owned()),
+                                Field::new(t!("connectors.mcp.name"))
+                                    .id("connectors-add-name")
+                                    .rejection_generation(self.rejection)
+                                    .required()
+                                    .error(self.errors.name.clone())
+                                    .child(
+                                        InputField::new(&self.name)
+                                            .invalid(self.errors.name.is_some())
+                                            .aria_label(t!("connectors.mcp.name").into_owned()),
+                                    ),
+                            )
+                            .child(
+                                Field::new(t!("connectors.mcp.transport")).child(
+                                    SelectField::new(&self.transport)
+                                        .accessibility_label(
+                                            t!("connectors.mcp.transport").into_owned(),
+                                        )
+                                        .w_full(),
+                                ),
                             ),
                     )
-                    .child(
-                        Field::new(t!("connectors.mcp.transport")).child(
-                            SelectField::new(&self.transport)
-                                .accessibility_label(t!("connectors.mcp.transport").into_owned())
-                                .w_full(),
-                        ),
-                    ),
-            )
-            .when(self.transport_http, |form| {
-                form.child(
-                    Field::new(t!("connectors.mcp.service_url"))
-                        .required()
-                        .error(self.errors.connection.clone())
-                        .child(code_input(
-                            InputField::new(&self.url)
-                                .invalid(self.errors.connection.is_some())
-                                .aria_label(t!("connectors.mcp.service_url").into_owned()),
-                        )),
-                )
-                .child(
-                    Field::new(t!("connectors.mcp.request_headers"))
-                        .error(self.errors.headers.clone())
-                        .child(code_textarea(
-                            TextareaField::new(&self.headers)
-                                .invalid(self.errors.headers.is_some())
-                                .aria_label(t!("connectors.mcp.request_headers").into_owned())
-                                .h(height),
-                        )),
-                )
-            })
-            .when(!self.transport_http, |form| {
-                form.child(
-                    Field::new(t!("connectors.mcp.command"))
-                        .required()
-                        .error(self.errors.connection.clone())
-                        .child(code_input(
-                            InputField::new(&self.command)
-                                .invalid(self.errors.connection.is_some())
-                                .aria_label(t!("connectors.mcp.command").into_owned()),
-                        )),
-                )
-                .child(
-                    Field::new(t!("connectors.mcp.arguments")).child(code_textarea(
-                        TextareaField::new(&self.args)
-                            .aria_label(t!("connectors.mcp.arguments").into_owned())
-                            .h(height),
-                    )),
-                )
-                .child(
-                    Field::new(t!("connectors.mcp.working_directory"))
-                        .child(code_input(InputField::new(&self.cwd).aria_label(
-                            t!("connectors.mcp.working_directory").into_owned(),
-                        ))),
-                )
-                .child(
-                    Field::new(t!("connectors.mcp.environment")).child(code_textarea(
-                        TextareaField::new(&self.env)
-                            .aria_label(t!("connectors.mcp.environment").into_owned())
-                            .h(height),
-                    )),
-                )
-            })
-            .child(
-                FormSection::new("connector-import-json")
-                    .title(t!("connectors.mcp.import_json"))
-                    .collapsible(true)
-                    .when_some(self.errors.import.clone(), |section, error| {
-                        section.child(
-                            InlineAlert::new("connector-import-error", error)
-                                .tone(StatusTone::Danger),
+                    .when(self.transport_http, |form| {
+                        form.child(
+                            Field::new(t!("connectors.mcp.service_url"))
+                                .id("connectors-add-url")
+                                .rejection_generation(self.rejection)
+                                .required()
+                                .error(self.errors.connection.clone())
+                                .child(code_input(
+                                    InputField::new(&self.url)
+                                        .invalid(self.errors.connection.is_some())
+                                        .aria_label(t!("connectors.mcp.service_url").into_owned()),
+                                )),
+                        )
+                        .child(
+                            Field::new(t!("connectors.mcp.request_headers"))
+                                .id("connectors-add-headers")
+                                .rejection_generation(self.rejection)
+                                .error(self.errors.headers.clone())
+                                .child(code_textarea(
+                                    TextareaField::new(&self.headers)
+                                        .invalid(self.errors.headers.is_some())
+                                        .aria_label(
+                                            t!("connectors.mcp.request_headers").into_owned(),
+                                        )
+                                        .h(height),
+                                )),
                         )
                     })
-                    .child(code_textarea(
-                        TextareaField::new(&self.import)
-                            .invalid(self.errors.import.is_some())
-                            .aria_label(t!("connectors.mcp.import_json").into_owned())
-                            .h(height + line),
-                    ))
-                    .child(
-                        h_flex().w_full().justify_end().child(
-                            action_button("connector-import", true, cx)
-                                .label(t!("connectors.mcp.import"))
-                                .on_click(move |_, window, cx| {
-                                    let imported = form
-                                        .update(cx, |form, cx| form.import_json(cx))
-                                        .unwrap_or(false);
-                                    if imported {
-                                        window.close_dialog(cx);
-                                    }
-                                }),
-                        ),
-                    ),
+                    .when(!self.transport_http, |form| {
+                        form.child(
+                            Field::new(t!("connectors.mcp.command"))
+                                .id("connectors-add-command")
+                                .rejection_generation(self.rejection)
+                                .required()
+                                .error(self.errors.connection.clone())
+                                .child(code_input(
+                                    InputField::new(&self.command)
+                                        .invalid(self.errors.connection.is_some())
+                                        .aria_label(t!("connectors.mcp.command").into_owned()),
+                                )),
+                        )
+                        .child(
+                            Field::new(t!("connectors.mcp.arguments")).child(code_textarea(
+                                TextareaField::new(&self.args)
+                                    .aria_label(t!("connectors.mcp.arguments").into_owned())
+                                    .h(height),
+                            )),
+                        )
+                        .child(
+                            Field::new(t!("connectors.mcp.working_directory")).child(
+                                code_input(InputField::new(&self.cwd).aria_label(
+                                    t!("connectors.mcp.working_directory").into_owned(),
+                                )),
+                            ),
+                        )
+                        .child(
+                            Field::new(t!("connectors.mcp.environment")).child(code_textarea(
+                                TextareaField::new(&self.env)
+                                    .aria_label(t!("connectors.mcp.environment").into_owned())
+                                    .h(height),
+                            )),
+                        )
+                    }),
             )
-            .child(caption(t!("connectors.mcp.next_turn_hint"), cx))
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(style.space.field_detail_gap)
+                    .child(
+                        FormSection::new("connector-import-json")
+                            .title(t!("connectors.mcp.import_json"))
+                            .collapsible(true)
+                            .when_some(self.errors.import.clone(), |section, error| {
+                                section.child(
+                                    InlineAlert::new("connector-import-error", error)
+                                        .tone(StatusTone::Danger),
+                                )
+                            })
+                            .child(code_textarea(
+                                TextareaField::new(&self.import)
+                                    .invalid(self.errors.import.is_some())
+                                    .aria_label(t!("connectors.mcp.import_json").into_owned())
+                                    .h(height + line),
+                            ))
+                            .child(
+                                h_flex().w_full().justify_end().child(
+                                    action_button("connector-import", true, cx)
+                                        .label(t!("connectors.mcp.import"))
+                                        .on_click(move |_, window, cx| {
+                                            let imported = form
+                                                .update(cx, |form, cx| form.import_json(window, cx))
+                                                .unwrap_or(false);
+                                            if imported {
+                                                window.close_dialog(cx);
+                                            }
+                                        }),
+                                ),
+                            ),
+                    )
+                    .child(caption(t!("connectors.mcp.next_turn_hint"), cx)),
+            )
+            .child(
+                Scrollbar::vertical(&self.body_scroll)
+                    .id("connectors-add-scrollbar")
+                    .mode(ScrollbarMode::Hover),
+            )
     }
 }
 
@@ -624,11 +926,20 @@ pub struct ConnectorsPage {
     fetch_network: Entity<SelectState<Vec<SettingsChoice<String>>>>,
     notice: Option<String>,
     test_error: Option<(String, SharedString)>,
+    test_success: Option<(String, SharedString)>,
     test_generation: BTreeMap<String, u64>,
     test_rejection: u64,
     reload_generation: u64,
     apply_busy: bool,
     apply_generation: u64,
+    browser_error: Option<SharedString>,
+    browser_rejection: u64,
+    search_max_error: Option<SharedString>,
+    search_timeout_error: Option<SharedString>,
+    search_rejection: u64,
+    fetch_chars_error: Option<SharedString>,
+    fetch_timeout_error: Option<SharedString>,
+    fetch_rejection: u64,
     window_handle: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -667,13 +978,49 @@ impl ConnectorsPage {
         let subscriptions = vec![
             notify_on_select(&search_provider, cx),
             notify_on_select(&fetch_network, cx),
-            notify_on_input(&browser_path, cx),
-            notify_on_input(&search_max, cx),
-            notify_on_input(&search_timeout, cx),
+            cx.subscribe(&browser_path, |page, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if page.browser_error.is_some() {
+                        page.browser_error = browser_path_error(&input.read(cx).value());
+                    }
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&search_max, |page, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if page.search_max_error.is_some() {
+                        page.search_max_error =
+                            search_max_results_error(&input.read(cx).value());
+                    }
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&search_timeout, |page, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if page.search_timeout_error.is_some() {
+                        page.search_timeout_error = timeout_error(&input.read(cx).value());
+                    }
+                    cx.notify();
+                }
+            }),
             notify_on_input(&search_deepseek_key, cx),
             notify_on_input(&search_tavily_key, cx),
-            notify_on_input(&fetch_chars, cx),
-            notify_on_input(&fetch_timeout, cx),
+            cx.subscribe(&fetch_chars, |page, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if page.fetch_chars_error.is_some() {
+                        page.fetch_chars_error = fetch_max_chars_error(&input.read(cx).value());
+                    }
+                    cx.notify();
+                }
+            }),
+            cx.subscribe(&fetch_timeout, |page, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if page.fetch_timeout_error.is_some() {
+                        page.fetch_timeout_error = timeout_error(&input.read(cx).value());
+                    }
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&app_state, |page, _, event: &AppStateEvent, cx| {
                 if matches!(
                     event,
@@ -699,11 +1046,20 @@ impl ConnectorsPage {
             fetch_network,
             notice: None,
             test_error: None,
+            test_success: None,
             test_generation: BTreeMap::new(),
             test_rejection: 0,
             reload_generation: 0,
             apply_busy: false,
             apply_generation: 0,
+            browser_error: None,
+            browser_rejection: 0,
+            search_max_error: None,
+            search_timeout_error: None,
+            search_rejection: 0,
+            fetch_chars_error: None,
+            fetch_timeout_error: None,
+            fetch_rejection: 0,
             window_handle: window.window_handle(),
             _subscriptions: subscriptions,
         };
@@ -742,6 +1098,7 @@ impl ConnectorsPage {
                             if reset_inputs || page.snapshot.is_none() {
                                 page.fill_inputs(&snapshot, cx);
                             }
+                            page.invalidate_stale_test_results(&snapshot);
                             page.snapshot = Some(snapshot);
                             page.prune_test_generations();
                         }
@@ -846,6 +1203,7 @@ impl ConnectorsPage {
                             path.display().to_string(),
                             cx,
                         );
+                        page.browser_error = None;
                         cx.notify();
                     }
                     Ok(None) => {}
@@ -863,6 +1221,30 @@ impl ConnectorsPage {
         let servers = &snapshot.view().mcp_servers;
         self.test_generation
             .retain(|host_id, _| servers.iter().any(|server| &server.id == host_id));
+    }
+
+    fn invalidate_stale_test_results(&mut self, next: &app::ConnectorSettingsSnapshot) {
+        let stale = match self.snapshot.as_ref() {
+            Some(previous) => {
+                stale_server_ids(&previous.view().mcp_servers, &next.view().mcp_servers)
+            }
+            None => return,
+        };
+        for host_id in stale {
+            if self.test_error.as_ref().is_some_and(|(id, _)| id == &host_id) {
+                self.test_error = None;
+            }
+            if self
+                .test_success
+                .as_ref()
+                .is_some_and(|(id, _)| id == &host_id)
+            {
+                self.test_success = None;
+            }
+            if let Some(generation) = self.test_generation.get_mut(&host_id) {
+                *generation = generation.saturating_add(1);
+            }
+        }
     }
 
     fn apply(&mut self, command: app::ConnectorSettingsCommand, cx: &mut Context<Self>) -> bool {
@@ -897,6 +1279,7 @@ impl ConnectorsPage {
                     }
                     match result {
                         Ok(snapshot) => {
+                            page.invalidate_stale_test_results(&snapshot);
                             page.snapshot = Some(snapshot);
                             if clears_search_keys {
                                 page.clear_search_keys(cx);
@@ -925,12 +1308,14 @@ impl ConnectorsPage {
     pub(crate) fn open_add_connector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
         let form = cx.new(|cx| AddConnectorDialog::new(page, window, cx));
+        let body_scroll = form.read(cx).body_scroll.clone();
         window.open_app_dialog(cx, move |_, cx| {
             let confirm = form.clone();
             AppDialog::new("connectors-add")
                 .dirty(form.read(cx).dirty(cx))
                 .variant(DialogVariant::Form)
                 .size(DialogSize::Large)
+                .body_scroll(body_scroll.clone())
                 .title(t!("connectors.mcp.add_title"))
                 .child(form.clone())
                 .actions(
@@ -950,6 +1335,7 @@ impl ConnectorsPage {
         };
         let host_id = server.id.clone();
         self.test_error = None;
+        self.test_success = None;
         let generation = {
             let slot = self.test_generation.entry(host_id.clone()).or_insert(0);
             *slot = slot.saturating_add(1);
@@ -971,6 +1357,10 @@ impl ConnectorsPage {
                             match result {
                                 Ok(app::ConnectorOperationResult::McpTest(report)) => {
                                     page.test_error = None;
+                                    page.test_success = Some((
+                                        host_id.clone(),
+                                        t!("connectors.mcp.test_success").into_owned().into(),
+                                    ));
                                     logging::info!(
                                         tools = report.tools().len(),
                                         action = "connectors.test",
@@ -988,6 +1378,7 @@ impl ConnectorsPage {
                                         host_id.clone(),
                                         localize_error(&error).message.into(),
                                     ));
+                                    page.test_success = None;
                                     page.test_rejection = page.test_rejection.saturating_add(1);
                                 }
                             }
@@ -999,6 +1390,7 @@ impl ConnectorsPage {
             }
             Err(error) => {
                 self.test_error = Some((host_id, localize_error(&error).message.into()));
+                self.test_success = None;
                 self.test_rejection = self.test_rejection.saturating_add(1);
                 cx.notify();
             }
@@ -1086,6 +1478,11 @@ impl ConnectorsPage {
             .as_ref()
             .filter(|(host_id, _)| host_id == &id)
             .map(|(_, message)| message.clone());
+        let test_success = self
+            .test_success
+            .as_ref()
+            .filter(|(host_id, _)| host_id == &id)
+            .map(|(_, message)| message.clone());
         let view = cx.entity().downgrade();
         let switch_id = server.id.clone();
         let enabled = SwitchField::new(format!("connector-enabled-{id}"), server.enabled)
@@ -1107,45 +1504,48 @@ impl ConnectorsPage {
                     });
                 }
             });
+        let metrics = theme.style.size_metrics(theme.style.default_size);
         v_flex()
             .w_full()
             .min_w_0()
-            .gap_4()
-            .pt_4()
-            .border_t(cx.global::<AppTheme>().style.border.width)
-            .border_color(cx.global::<AppTheme>().colors.border.subtle)
+            .gap(theme.style.space.field_gap)
+            .pt(theme.style.space.section_gap)
+            .border_t(theme.style.border.width)
+            .border_color(theme.colors.border.subtle)
             .child(
                 h_flex()
                     .w_full()
+                    .min_w_0()
                     .flex_wrap()
-                    .gap_3()
-                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .items_start()
                     .justify_between()
                     .child(
                         h_flex()
                             .flex_1()
                             .min_w_0()
-                            .gap_3()
+                            .min_h(metrics.button_height)
+                            .gap(theme.style.space.control_gap)
                             .items_center()
                             .child(
                                 typography(
-                                    div().min_w_0(),
+                                    div().flex_1().min_w_0().whitespace_normal(),
                                     TypographyRole::SectionTitle,
-                                    cx.global::<AppTheme>().style.default_size,
+                                    theme.style.default_size,
                                     cx,
                                 )
                                 .child(server.name.clone()),
                             )
-                            .child(server_status(server.enabled)),
+                            .child(div().flex_shrink_0().child(server_status(server.enabled))),
                     )
                     .child(
                         h_flex()
                             .flex_shrink_0()
-                            .gap_3()
+                            .gap(theme.style.space.control_gap)
                             .items_center()
                             .child(
                                 h_flex()
-                                    .gap_2()
+                                    .gap(theme.style.space.control_gap)
                                     .items_center()
                                     .child(caption(t!("connectors.mcp.enabled"), cx))
                                     .child(enabled),
@@ -1171,19 +1571,37 @@ impl ConnectorsPage {
                     .error(test_error)
                     .child(
                         h_flex()
-                            .gap_3()
+                            .w_full()
+                            .min_w_0()
+                            .items_start()
+                            .gap(theme.style.space.control_gap)
                             .when(!target.is_empty(), |row| {
-                                row.child(read_only_value(target, cx))
+                                row.child(
+                                    div().flex_1().min_w_0().child(
+                                        read_only_value(target, cx)
+                                            .min_w_0()
+                                            .whitespace_normal(),
+                                    ),
+                                )
+                            })
+                            .when_some(test_success, |row, message| {
+                                row.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .child(StatusBadge::new(StatusTone::Success, message)),
+                                )
                             })
                             .child(
-                                action_button(format!("connector-test-{id}"), true, cx)
-                                    .label(t!("connectors.mcp.test"))
-                                    .on_click(cx.listener({
-                                        let server = server.clone();
-                                        move |this, _, _, cx| {
-                                            this.test_server(server.clone(), cx);
-                                        }
-                                    })),
+                                div().flex_shrink_0().child(
+                                    action_button(format!("connector-test-{id}"), true, cx)
+                                        .label(t!("connectors.mcp.test"))
+                                        .on_click(cx.listener({
+                                            let server = server.clone();
+                                            move |this, _, _, cx| {
+                                                this.test_server(server.clone(), cx);
+                                            }
+                                        })),
+                                ),
                             ),
                     ),
             )
@@ -1282,9 +1700,20 @@ impl ConnectorsPage {
         for server in servers {
             let id = server.id.clone();
             let is_selected = self.selected.as_deref() == Some(id.as_str());
+            let name_tooltip = server.name.clone();
             table = table.row(
                 TableRow::new(format!("connector-server-{id}"))
-                    .cell(server.name.clone())
+                    .cell(
+                        div()
+                            .id(format!("connector-server-name-{id}"))
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
+                            .child(server.name.clone())
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(name_tooltip.clone()).build(window, cx)
+                            }),
+                    )
                     .cell(transport_label(&server.transport))
                     .cell(server_status(server.enabled))
                     .selected(is_selected)
@@ -1446,6 +1875,7 @@ impl Render for ConnectorsPage {
             &fetch_timeout,
             &network,
         );
+        let busy = self.apply_busy;
         let add_button = action_button("connector-add", true, cx)
             .primary()
             .icon(Icon::new(concept(Concept::Add)))
@@ -1474,28 +1904,49 @@ impl Render for ConnectorsPage {
                 .min_w_0()
                 .gap(theme.style.space.section_gap)
                 .child(
-                    Field::new(t!("connectors.browser.path")).child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap(theme.style.space.control_gap)
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    InputField::new(&self.browser_path)
-                                        .aria_label(t!("connectors.browser.path").into_owned()),
+                    Field::new(t!("connectors.browser.path"))
+                        .id("connectors-browser-path-field")
+                        .rejection_generation(self.browser_rejection)
+                        .error(self.browser_error.clone())
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .min_w_0()
+                                .items_center()
+                                .gap(theme.style.space.control_gap)
+                                .child(
+                                    div().flex_1().min_w_0().child(
+                                        InputField::new(&self.browser_path)
+                                            .invalid(self.browser_error.is_some())
+                                            .aria_label(
+                                                t!("connectors.browser.path").into_owned(),
+                                            ),
+                                    ),
+                                )
+                                .child(
+                                    div().flex_shrink_0().child(
+                                        action_button("connector-browser-choose", true, cx)
+                                            .label(t!("connectors.browser.choose"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.choose_browser_path(cx);
+                                            })),
+                                    ),
                                 ),
-                            )
-                            .child(
-                                action_button("connector-browser-choose", true, cx)
-                                    .label(t!("connectors.browser.choose"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.choose_browser_path(cx);
-                                    })),
-                            ),
-                    ),
+                        ),
                 )
                 .when_some(browser.executable_path, |card, path| {
-                    card.child(caption(path.display().to_string(), cx))
+                    let saved_path = path.display().to_string();
+                    let path_tooltip = saved_path.clone();
+                    card.child(
+                        div()
+                            .id("connectors-browser-saved-path")
+                            .w_full()
+                            .min_w_0()
+                            .child(caption(saved_path, cx).min_w_0().truncate())
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(path_tooltip.clone()).build(window, cx)
+                            }),
+                    )
                 })
                 .child(
                     div()
@@ -1504,14 +1955,30 @@ impl Render for ConnectorsPage {
                         .border_color(theme.border_hairline())
                         .child(
                             FormActions::new().secondary(
-                                action_button("connector-browser-save", browser_changed, cx)
-                                    .when(!browser_changed, |button| {
-                                        button.tooltip(t!("connectors.no_changes").into_owned())
-                                    })
+                                action_button(
+                                    "connector-browser-save",
+                                    browser_changed && !busy,
+                                    cx,
+                                )
+                                    .when_some(
+                                        save_action_tooltip(browser_changed, busy),
+                                        |button, tooltip| button.tooltip(tooltip),
+                                    )
                                     .label(t!("doc.action.save"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         let path =
                                             this.browser_path.read(cx).value().trim().to_owned();
+                                        if let Some(error) = browser_path_error(&path) {
+                                            this.browser_error = Some(error);
+                                            this.browser_rejection =
+                                                this.browser_rejection.saturating_add(1);
+                                            let input = this.browser_path.clone();
+                                            let handle = input.read(cx).focus_handle(cx);
+                                            window.focus(&handle, cx);
+                                            cx.notify();
+                                            return;
+                                        }
+                                        this.browser_error = None;
                                         this.apply(
                                             app::ConnectorSettingsCommand::ReplaceBrowser {
                                                 executable_path: if path.is_empty() {
@@ -1544,18 +2011,33 @@ impl Render for ConnectorsPage {
                 )
                 .child(
                     FieldRow::new()
-                        .child(Field::new(t!("connectors.web_search.max_results")).child(
-                            metadata_input(
-                                InputField::new(&self.search_max).aria_label(
-                                    t!("connectors.web_search.max_results").into_owned(),
-                                ),
-                            ),
-                        ))
                         .child(
-                            Field::new(t!("connectors.web_search.timeout")).child(metadata_input(
-                                InputField::new(&self.search_timeout)
-                                    .aria_label(t!("connectors.web_search.timeout").into_owned()),
-                            )),
+                            Field::new(t!("connectors.web_search.max_results"))
+                                .id("connectors-search-max-field")
+                                .rejection_generation(self.search_rejection)
+                                .description(t!("connectors.web_search.max_results_hint"))
+                                .error(self.search_max_error.clone())
+                                .child(metadata_input(
+                                    InputField::new(&self.search_max)
+                                        .invalid(self.search_max_error.is_some())
+                                        .aria_label(
+                                            t!("connectors.web_search.max_results").into_owned(),
+                                        ),
+                                )),
+                        )
+                        .child(
+                            Field::new(t!("connectors.web_search.timeout"))
+                                .id("connectors-search-timeout-field")
+                                .rejection_generation(self.search_rejection)
+                                .description(t!("connectors.timeout_hint"))
+                                .error(self.search_timeout_error.clone())
+                                .child(metadata_input(
+                                    InputField::new(&self.search_timeout)
+                                        .invalid(self.search_timeout_error.is_some())
+                                        .aria_label(
+                                            t!("connectors.web_search.timeout").into_owned(),
+                                        ),
+                                )),
                         ),
                 )
                 .when(provider == "deepseek", |card| {
@@ -1643,34 +2125,47 @@ impl Render for ConnectorsPage {
                         .border_color(theme.border_hairline())
                         .child(
                             FormActions::new().secondary(
-                                action_button("connector-search-save", search_changed, cx)
-                                    .when(!search_changed, |button| {
-                                        button.tooltip(t!("connectors.no_changes").into_owned())
-                                    })
+                                action_button("connector-search-save", search_changed && !busy, cx)
+                                    .when_some(
+                                        save_action_tooltip(search_changed, busy),
+                                        |button, tooltip| button.tooltip(tooltip),
+                                    )
                                     .label(t!("doc.action.save"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let Ok(max_results) =
-                                            this.search_max.read(cx).value().trim().parse::<u8>()
-                                        else {
-                                            ErrorCenter::report(
-                                                "settings.connectors",
-                                                invalid_config(),
-                                                cx,
-                                            );
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let max_results_problem = search_max_results_error(
+                                            &this.search_max.read(cx).value(),
+                                        );
+                                        let timeout_problem = timeout_error(
+                                            &this.search_timeout.read(cx).value(),
+                                        );
+                                        if max_results_problem.is_some()
+                                            || timeout_problem.is_some()
+                                        {
+                                            let focus_max = max_results_problem.is_some();
+                                            this.search_max_error = max_results_problem;
+                                            this.search_timeout_error = timeout_problem;
+                                            this.search_rejection =
+                                                this.search_rejection.saturating_add(1);
+                                            let input = if focus_max {
+                                                this.search_max.clone()
+                                            } else {
+                                                this.search_timeout.clone()
+                                            };
+                                            let handle = input.read(cx).focus_handle(cx);
+                                            window.focus(&handle, cx);
+                                            cx.notify();
+                                            return;
+                                        }
+                                        this.search_max_error = None;
+                                        this.search_timeout_error = None;
+                                        let Some(max_results) = parse_search_max_results(
+                                            &this.search_max.read(cx).value(),
+                                        ) else {
                                             return;
                                         };
-                                        let Ok(timeout_ms) = this
-                                            .search_timeout
-                                            .read(cx)
-                                            .value()
-                                            .trim()
-                                            .parse::<u64>()
-                                        else {
-                                            ErrorCenter::report(
-                                                "settings.connectors",
-                                                invalid_config(),
-                                                cx,
-                                            );
+                                        let Some(timeout_ms) = parse_timeout_ms(
+                                            &this.search_timeout.read(cx).value(),
+                                        ) else {
                                             return;
                                         };
                                         let provider = this.selected_search_provider(cx);
@@ -1710,16 +2205,32 @@ impl Render for ConnectorsPage {
                 .child(
                     FieldRow::new()
                         .child(
-                            Field::new(t!("connectors.web_fetch.max_chars")).child(metadata_input(
-                                InputField::new(&self.fetch_chars)
-                                    .aria_label(t!("connectors.web_fetch.max_chars").into_owned()),
-                            )),
+                            Field::new(t!("connectors.web_fetch.max_chars"))
+                                .id("connectors-fetch-chars-field")
+                                .rejection_generation(self.fetch_rejection)
+                                .description(t!("connectors.web_fetch.max_chars_hint"))
+                                .error(self.fetch_chars_error.clone())
+                                .child(metadata_input(
+                                    InputField::new(&self.fetch_chars)
+                                        .invalid(self.fetch_chars_error.is_some())
+                                        .aria_label(
+                                            t!("connectors.web_fetch.max_chars").into_owned(),
+                                        ),
+                                )),
                         )
                         .child(
-                            Field::new(t!("connectors.web_fetch.timeout")).child(metadata_input(
-                                InputField::new(&self.fetch_timeout)
-                                    .aria_label(t!("connectors.web_fetch.timeout").into_owned()),
-                            )),
+                            Field::new(t!("connectors.web_fetch.timeout"))
+                                .id("connectors-fetch-timeout-field")
+                                .rejection_generation(self.fetch_rejection)
+                                .description(t!("connectors.timeout_hint"))
+                                .error(self.fetch_timeout_error.clone())
+                                .child(metadata_input(
+                                    InputField::new(&self.fetch_timeout)
+                                        .invalid(self.fetch_timeout_error.is_some())
+                                        .aria_label(
+                                            t!("connectors.web_fetch.timeout").into_owned(),
+                                        ),
+                                )),
                         ),
                 )
                 .child(
@@ -1764,38 +2275,47 @@ impl Render for ConnectorsPage {
                         .border_color(theme.border_hairline())
                         .child(
                             FormActions::new().secondary(
-                                action_button("connector-fetch-save", fetch_changed, cx)
-                                    .when(!fetch_changed, |button| {
-                                        button.tooltip(t!("connectors.no_changes").into_owned())
-                                    })
+                                action_button("connector-fetch-save", fetch_changed && !busy, cx)
+                                    .when_some(
+                                        save_action_tooltip(fetch_changed, busy),
+                                        |button, tooltip| button.tooltip(tooltip),
+                                    )
                                     .label(t!("doc.action.save"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let Ok(max_chars) = this
-                                            .fetch_chars
-                                            .read(cx)
-                                            .value()
-                                            .trim()
-                                            .parse::<usize>()
-                                        else {
-                                            ErrorCenter::report(
-                                                "settings.connectors",
-                                                invalid_config(),
-                                                cx,
-                                            );
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let max_chars_problem = fetch_max_chars_error(
+                                            &this.fetch_chars.read(cx).value(),
+                                        );
+                                        let timeout_problem = timeout_error(
+                                            &this.fetch_timeout.read(cx).value(),
+                                        );
+                                        if max_chars_problem.is_some()
+                                            || timeout_problem.is_some()
+                                        {
+                                            let focus_chars = max_chars_problem.is_some();
+                                            this.fetch_chars_error = max_chars_problem;
+                                            this.fetch_timeout_error = timeout_problem;
+                                            this.fetch_rejection =
+                                                this.fetch_rejection.saturating_add(1);
+                                            let input = if focus_chars {
+                                                this.fetch_chars.clone()
+                                            } else {
+                                                this.fetch_timeout.clone()
+                                            };
+                                            let handle = input.read(cx).focus_handle(cx);
+                                            window.focus(&handle, cx);
+                                            cx.notify();
+                                            return;
+                                        }
+                                        this.fetch_chars_error = None;
+                                        this.fetch_timeout_error = None;
+                                        let Some(max_chars) = parse_fetch_max_chars(
+                                            &this.fetch_chars.read(cx).value(),
+                                        ) else {
                                             return;
                                         };
-                                        let Ok(timeout_ms) = this
-                                            .fetch_timeout
-                                            .read(cx)
-                                            .value()
-                                            .trim()
-                                            .parse::<u64>()
-                                        else {
-                                            ErrorCenter::report(
-                                                "settings.connectors",
-                                                invalid_config(),
-                                                cx,
-                                            );
+                                        let Some(timeout_ms) = parse_timeout_ms(
+                                            &this.fetch_timeout.read(cx).value(),
+                                        ) else {
                                             return;
                                         };
                                         this.apply(
@@ -1901,15 +2421,21 @@ mod tests {
     use std::path::Path;
 
     use app::test_support::TestAppHarness;
-    use gpui_kit::component::IndexPath;
+    use gpui_kit::base::test_support::texts;
+    use gpui_kit::component::{IndexPath, Root};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Role, TestAppContext};
+    use gpui_kit::{
+        AppContext as _, ElementId, Role, ScrollDelta, TestAppContext, point, px, size,
+    };
     use rust_i18n::t;
-    use theme::{ThemePreference, ThemeRegistry};
+    use theme::{AppTheme, ThemePreference, ThemeRegistry};
 
     use super::{
-        ConnectorsPage, MAX_JSON_BYTES, MAX_NAME_LENGTH, SearchDirty, browser_dirty, command_error,
-        fetch_dirty, import_error, name_error, search_dirty, url_error,
+        ConnectorsPage, MAX_IMPORT_SERVERS, MAX_JSON_BYTES, MAX_NAME_LENGTH, MAX_URL_CHARS,
+        SearchDirty, browser_dirty, browser_path_error, command_error, fetch_dirty,
+        fetch_max_chars_error, import_error, import_json_error, name_error, parse_fetch_max_chars,
+        parse_search_max_results, parse_timeout_ms, search_dirty, search_max_results_error,
+        stale_server_ids, timeout_error, url_error,
     };
     use crate::state::AppState;
 
@@ -1976,8 +2502,164 @@ mod tests {
         assert!(command_error("npx").is_none());
         assert_eq!(url_error("").as_deref(), Some("Enter a service URL."));
         assert!(url_error("https://example.com").is_none());
+        assert!(url_error("http://127.0.0.1:3000/mcp").is_none());
+        assert_eq!(
+            url_error("ftp://example.com").as_deref(),
+            Some(
+                "Enter a full http:// or https:// URL of at most 8192 characters without a username, password or fragment."
+            )
+        );
+        assert!(url_error("https://user:secret@example.com").is_some());
+        assert!(url_error("https://example.com/#tools").is_some());
+        assert!(url_error("not a url").is_some());
+        let prefix = "https://example.com/";
+        let longest = format!("{prefix}{}", "a".repeat(MAX_URL_CHARS - prefix.len()));
+        assert!(url_error(&longest).is_none());
+        assert!(url_error(&format!("{longest}a")).is_some());
+        assert!(url_error("https://example.com/a\0b").is_some());
+        assert!(browser_path_error("").is_none());
+        assert!(browser_path_error("/opt/google/chrome").is_none());
+        assert_eq!(
+            browser_path_error("chrome").as_deref(),
+            Some(
+                "Enter an absolute path to the browser executable, or leave it empty to use the system default."
+            )
+        );
         assert!(import_error(MAX_JSON_BYTES).is_none());
         assert!(import_error(MAX_JSON_BYTES + 1).is_some());
+    }
+
+    #[test]
+    fn numeric_settings_validation_matches_connector_ranges() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        assert_eq!(parse_search_max_results(" 1 "), Some(1));
+        assert_eq!(parse_search_max_results("20"), Some(20));
+        assert_eq!(parse_search_max_results("0"), None);
+        assert_eq!(parse_search_max_results("21"), None);
+        assert_eq!(parse_search_max_results("8.5"), None);
+        assert!(search_max_results_error("20").is_none());
+        assert_eq!(
+            search_max_results_error("21").as_deref(),
+            Some("Enter a whole number from 1 to 20.")
+        );
+        for valid in ["1000", "60000"] {
+            assert!(parse_timeout_ms(valid).is_some());
+            assert!(timeout_error(valid).is_none());
+        }
+        for invalid in ["", "999", "60001", "30s"] {
+            assert!(parse_timeout_ms(invalid).is_none());
+            assert!(timeout_error(invalid).is_some());
+        }
+        assert_eq!(
+            timeout_error("999").as_deref(),
+            Some("Enter a timeout from 1000 to 60000 ms.")
+        );
+        assert_eq!(parse_fetch_max_chars("1000"), Some(1_000));
+        assert_eq!(parse_fetch_max_chars("100000"), Some(100_000));
+        assert_eq!(parse_fetch_max_chars("999"), None);
+        assert_eq!(parse_fetch_max_chars("100001"), None);
+        assert_eq!(
+            fetch_max_chars_error("999").as_deref(),
+            Some("Enter a whole number from 1000 to 100000.")
+        );
+    }
+
+    #[test]
+    fn import_validation_rejects_empty_malformed_and_oversized_sources() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        assert_eq!(
+            import_json_error("  \n ").as_deref(),
+            Some("Paste the MCP JSON before importing.")
+        );
+        let oversized = "a".repeat(MAX_JSON_BYTES + 1);
+        assert_eq!(
+            import_json_error(&oversized).as_deref(),
+            Some("The JSON is too large to import.")
+        );
+        assert_eq!(
+            import_json_error("{").as_deref(),
+            Some(
+                "Paste valid MCP server JSON: one server object, an array of server objects, or an object containing mcpServers."
+            )
+        );
+        assert!(import_json_error(r#"{"mcpServers":{}}"#).is_some());
+        assert!(import_json_error(r#"{"mcpServers":{"tools":[]}}"#).is_some());
+        assert!(import_json_error("[]").is_some());
+        assert!(import_json_error(r#"{"command":"npx"}"#).is_some());
+        assert!(import_json_error(r#"[{"command":"npx"}]"#).is_some());
+        assert!(
+            import_json_error(r#"{"name":"Project tools","command":"npx"}"#).is_none()
+        );
+        assert!(import_json_error(
+            r#"{"mcpServers":{"tools":{"command":"npx","args":["-y"]}}}"#
+        )
+        .is_none());
+        assert!(import_json_error(
+            r#"[{"name":"Project tools","url":"https://example.com/mcp"}]"#
+        )
+        .is_none());
+        assert!(import_json_error(
+            r#"{"type":"sse","url":"https://example.com/sse"}"#
+        )
+        .is_none());
+        assert!(import_json_error(
+            r#"[{"type":"sse","url":"https://example.com/sse"}]"#
+        )
+        .is_none());
+        assert!(import_json_error(
+            r#"{"mcpServers":{"legacy":{"transport":"sse","url":"https://example.com/sse"}}}"#
+        )
+        .is_none());
+        assert!(import_json_error(
+            r#"{"type":"sse","transport":"stdio","name":"tools","command":"npx"}"#
+        )
+        .is_some());
+        assert!(import_json_error(r#"{"name":"   ","command":"npx"}"#).is_some());
+        assert!(import_json_error(r#"[{"name":"","command":"npx"}]"#).is_some());
+        let long_name = format!(
+            r#"{{"name":"{}","command":"npx"}}"#,
+            "a".repeat(MAX_NAME_LENGTH + 1)
+        );
+        assert!(import_json_error(&long_name).is_some());
+        let entry = r#"{"name":"tools","command":"npx"}"#;
+        let at_limit = format!("[{}]", vec![entry; MAX_IMPORT_SERVERS].join(","));
+        assert!(import_json_error(&at_limit).is_none());
+        let over_limit = format!("[{}]", vec![entry; MAX_IMPORT_SERVERS + 1].join(","));
+        assert_eq!(
+            import_json_error(&over_limit).as_deref(),
+            Some("Import at most 128 MCP servers at a time.")
+        );
+    }
+
+    fn server_view(id: &str, name: &str, enabled: bool, url: &str) -> app::McpServerView {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "name": name,
+            "enabled": enabled,
+            "transport": "streamable_http",
+            "url": url,
+        }))
+        .expect("server view")
+    }
+
+    #[test]
+    fn stale_test_results_follow_server_configuration_changes_and_removals() {
+        let previous = vec![
+            server_view("tools", "Tools", true, "https://example.com/tools"),
+            server_view("search", "Search", true, "https://example.com/search"),
+            server_view("sync", "Sync", true, "https://example.com/sync"),
+            server_view("removed", "Removed", true, "https://example.com/removed"),
+        ];
+        let next = vec![
+            server_view("tools", "Tools", true, "https://example.com/tools"),
+            server_view("search", "Search", false, "https://example.com/search"),
+            server_view("sync", "Sync", true, "https://example.com/sync-v2"),
+            server_view("added", "Added", true, "https://example.com/added"),
+        ];
+        assert_eq!(
+            stale_server_ids(&previous, &next),
+            vec!["search".to_owned(), "sync".to_owned(), "removed".to_owned()]
+        );
     }
 
     #[test]
@@ -2211,6 +2893,131 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(window.find(row_id).selected(), Some(true));
         });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn add_connector_dialog_shows_hint_at_default_size_and_environment_border_at_minimum_size(
+        cx: &mut TestAppContext,
+    ) {
+        let _locale = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let snapshot = runtime
+            .block_on(handle.connector_settings())
+            .expect("read connectors");
+        cx.update(|cx| {
+            cx.set_reduce_motion(true);
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let mut page_slot = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let mut page = ConnectorsPage::new(app_state, window, cx);
+            page.snapshot = Some(snapshot);
+            page_slot = Some(page.clone());
+            Root::new(page, window, cx)
+        });
+        let page = page_slot.expect("connectors page");
+        window.simulate_resize(size(px(960.), px(700.)));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            page.update(cx, |page, cx| {
+                page.open_add_connector(window, cx);
+            });
+        });
+        window.run_until_parked();
+        let body = window.update(|window, cx| {
+            window.render_frame(cx);
+            window.find((ElementId::from("connectors-add"), "body")).bounds()
+        });
+        let fields = window.update(|window, cx| {
+            window.render_frame(cx);
+            window.find("connectors-add-fields").bounds()
+        });
+        let (gutter, padding) = cx.update(|cx| {
+            (
+                gpui_kit::base::Scrollbar::width(),
+                cx.global::<AppTheme>().style.dialog.body_padding,
+            )
+        });
+        assert!(
+            fields.bottom() <= body.bottom(),
+            "the environment textarea border stays inside the minimum-size body: {fields:?} vs {body:?}"
+        );
+        assert!(
+            fields.right() <= body.right() - padding - gutter,
+            "the form keeps a clear scrollbar gutter: {fields:?} vs {body:?}"
+        );
+        let footer_before = window.update(|window, cx| {
+            window.render_frame(cx);
+            [
+                window.find("connectors-add-cancel").bounds().origin,
+                window.find("connectors-add-primary").bounds().origin,
+            ]
+        });
+        window.simulate_resize(size(px(1280.), px(800.)));
+        window.update(|window, cx| window.render_frame(cx));
+        let (body, hint) = window.update(|window, cx| {
+            window.render_frame(cx);
+            let body = window.find((ElementId::from("connectors-add"), "body")).bounds();
+            let hint = texts(window)
+                .into_iter()
+                .find(|text| text.text() == "Takes effect on the next Assistant turn.")
+                .expect("the next turn hint is laid out")
+                .bounds();
+            (body, hint)
+        });
+        assert!(
+            hint.top() >= body.top() && hint.bottom() <= body.bottom(),
+            "the default add connector view fully shows the next turn hint: {hint:?} vs {body:?}"
+        );
+        window.simulate_resize(size(px(960.), px(700.)));
+        window.update(|window, cx| window.render_frame(cx));
+        window.update(|window, cx| {
+            window.scroll(
+                (ElementId::from("connectors-add"), "body"),
+                ScrollDelta::Pixels(point(px(0.), px(-10000.))),
+                cx,
+            );
+            window.render_frame(cx);
+        });
+        let (footer_after, body, import, hint) = window.update(|window, cx| {
+            window.render_frame(cx);
+            let footer = [
+                window.find("connectors-add-cancel").bounds().origin,
+                window.find("connectors-add-primary").bounds().origin,
+            ];
+            let body = window.find((ElementId::from("connectors-add"), "body")).bounds();
+            let import = texts(window)
+                .into_iter()
+                .find(|text| text.text() == "Import MCP JSON")
+                .expect("the import section label is laid out")
+                .bounds();
+            let hint = texts(window)
+                .into_iter()
+                .find(|text| text.text() == "Takes effect on the next Assistant turn.")
+                .expect("the next turn hint stays laid out")
+                .bounds();
+            (footer, body, import, hint)
+        });
+        assert_eq!(footer_after, footer_before);
+        assert!(
+            import.top() >= body.top() && import.bottom() <= body.bottom(),
+            "the overflowing form scrolls the import section into the body: {import:?} vs {body:?}"
+        );
+        assert!(
+            hint.top() >= body.top() && hint.bottom() <= body.bottom(),
+            "the overflowing form scrolls the next turn hint into the body: {hint:?} vs {body:?}"
+        );
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 }
