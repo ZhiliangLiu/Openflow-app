@@ -3627,7 +3627,13 @@ fn classify_plugin_error(error: PluginError) -> ProviderError {
         | PluginErrorCode::IncompatibleVersion
         | PluginErrorCode::NotNewer
         | PluginErrorCode::LegacyUnsupported
-        | PluginErrorCode::InvalidUi => {
+        | PluginErrorCode::InvalidUi
+        | PluginErrorCode::NodeConflict
+        | PluginErrorCode::NodeBusy
+        | PluginErrorCode::PluginBusy
+        | PluginErrorCode::LeaseExpired
+        | PluginErrorCode::InvalidInput
+        | PluginErrorCode::KvLimitExceeded => {
             ProviderError::invalid_config("media plugin returned an invalid catalog")
         }
     };

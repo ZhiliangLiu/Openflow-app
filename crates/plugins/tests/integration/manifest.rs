@@ -656,6 +656,83 @@ fn wit_1_2_is_accepted_for_media_packages_only() {
 }
 
 #[test]
+fn interactive_wit_1_3_accepts_new_permissions_only() {
+    let manifest_text = r#"schema_version = 1
+id = "example.enhance"
+name = "Example Enhance"
+version = "1.0.0"
+world = "interactive-plugin"
+wit_version = "1.3.0"
+
+[permissions]
+node_read = true
+node_write = true
+storage = true
+"#;
+    let manifest = parse_manifest(manifest_text).expect("interactive 1.3 manifest");
+    assert_eq!(manifest.wit_version().to_string(), "1.3.0");
+    assert!(manifest.permissions().node_write());
+    assert!(manifest.permissions().storage());
+    assert_eq!(
+        manifest.permissions().lines(),
+        vec![
+            plugins::PermissionLine::NodeRead,
+            plugins::PermissionLine::NodeWrite,
+            plugins::PermissionLine::Storage,
+        ]
+    );
+    let grants = plugins::PermissionGrants::approve_all(manifest.permissions());
+    assert!(grants.allows_node_write(PluginMediaType::Image));
+    assert!(grants.storage());
+    assert_eq!(
+        grants.canonical_permissions(),
+        vec![
+            "node_read".to_owned(),
+            "node_write".to_owned(),
+            "storage".to_owned(),
+        ]
+    );
+
+    let legacy = manifest_text.replace("wit_version = \"1.3.0\"", "wit_version = \"1.0.0\"");
+    assert_eq!(
+        parse_manifest(&legacy).unwrap_err().code(),
+        PluginErrorCode::IncompatibleVersion
+    );
+    for world in ["browser-plugin", "media-provider-plugin"] {
+        let other = manifest_text.replace("interactive-plugin", world);
+        assert_eq!(
+            parse_manifest(&other).unwrap_err().code(),
+            PluginErrorCode::IncompatibleVersion
+        );
+    }
+    let browser = manifest_text
+        .replace("interactive-plugin", "browser-plugin")
+        .replace("wit_version = \"1.3.0\"", "wit_version = \"1.0.0\"");
+    assert_eq!(
+        parse_manifest(&browser).unwrap_err().code(),
+        PluginErrorCode::IncompatibleVersion
+    );
+    let media = manifest_text
+        .replace("interactive-plugin", "media-provider-plugin")
+        .replace("wit_version = \"1.3.0\"", "wit_version = \"1.2.0\"");
+    assert_eq!(
+        parse_manifest(&media).unwrap_err().code(),
+        PluginErrorCode::IncompatibleVersion
+    );
+    for permission in ["node_write = true\n", "storage = true\n"] {
+        let legacy = manifest_text
+            .replace("wit_version = \"1.3.0\"", "wit_version = \"1.0.0\"")
+            .replace("node_write = true\n", "")
+            .replace("storage = true\n", "")
+            + permission;
+        assert_eq!(
+            parse_manifest(&legacy).unwrap_err().code(),
+            PluginErrorCode::IncompatibleVersion
+        );
+    }
+}
+
+#[test]
 fn loopback_is_a_1_2_media_permission() {
     let manifest =
         parse_manifest(&media_manifest("1.2.0", "loopback = true\n")).expect("loopback permission");

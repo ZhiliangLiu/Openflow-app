@@ -27,6 +27,20 @@ const BAD_STATUS_INVOKE: &str = r#"(call $set-status
 const SET_STATUS_IMPORT: &str = r#"(import "openflow:plugin/host-node@1.0.0" "set-status"
     (func $set-status (param i32 i32 i32 i32 i32 i32)))"#;
 
+const MISSING_LEASE_IMPORT: &str = r#"(import "openflow:plugin/host-node@1.0.0" "read-input"
+    (func $read-input (param i32 i32 i32)))"#;
+
+const MISSING_LEASE_INVOKE: &str = r#"(call $read-input (i32.const 64) (i32.const 13) (i32.const 600))
+    (if (i32.load8_u (i32.const 600))
+      (then
+        (i32.store8 (i32.const 512) (i32.const 1))
+        (i32.store (i32.const 516) (i32.load offset=4 (i32.const 600)))
+        (i32.store (i32.const 520) (i32.load offset=8 (i32.const 600)))
+        (i32.store (i32.const 524) (i32.const 0))
+        (return (i32.const 512))))
+    (i32.store8 (i32.const 512) (i32.const 0))
+    (i32.const 512)"#;
+
 pub fn unknown_import() -> Result<Vec<u8>, Box<dyn Error>> {
     Ok(wat::parse_str(
         r#"(component
@@ -69,6 +83,16 @@ pub fn interactive_invalid_settings() -> Result<Vec<u8>, Box<dyn Error>> {
 
 pub fn interactive_deactivate_hang() -> Result<Vec<u8>, Box<dyn Error>> {
     interactive_component(OK_RESULT, "(loop (br 0))", INVALID_RENDER, "", OK_RESULT)
+}
+
+pub fn interactive_v1_0_missing_lease() -> Result<Vec<u8>, Box<dyn Error>> {
+    interactive_component(
+        OK_RESULT,
+        "",
+        INVALID_RENDER,
+        MISSING_LEASE_IMPORT,
+        MISSING_LEASE_INVOKE,
+    )
 }
 
 pub fn interactive_bad_status_label() -> Result<Vec<u8>, Box<dyn Error>> {

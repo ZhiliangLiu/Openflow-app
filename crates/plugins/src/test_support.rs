@@ -85,6 +85,28 @@ network_origins = ["https://media.example.com"]
 id = "example-media-v11"
 "#;
 
+pub const INTERACTIVE_V1_3_MANIFEST: &str = r#"schema_version = 1
+id = "example.enhance"
+name = "Example Enhance"
+version = "1.3.0"
+world = "interactive-plugin"
+wit_version = "1.3.0"
+
+[permissions]
+node_read = true
+node_status = true
+node_write = true
+storage = true
+
+[contributions]
+[[contributions.node_actions]]
+id = "enhance-image"
+label_key = "actions.enhance"
+node_types = ["image"]
+"#;
+
+pub const INTERACTIVE_V1_3_LOCALE_EN: &str =
+    r#"{"actions.enhance":"Enhance image","example.running":"Running"}"#;
 pub const SETTINGS_LOCALE_EN: &str =
     r#"{"actions.caption":"Caption image","example.running":"Running"}"#;
 pub const NODE_ACTION_LOCALE_EN: &str =
@@ -195,6 +217,22 @@ pub fn interactive_minimal() -> Vec<u8> {
 
 pub fn interactive_limits() -> Vec<u8> {
     build_component("interactive-plugin", "wit", &interactive_limits_wat())
+}
+
+pub fn interactive_v1_3_minimal() -> Vec<u8> {
+    build_component(
+        "interactive-plugin",
+        "wit/v1_3",
+        &interactive_v1_3_minimal_wat(),
+    )
+}
+
+pub fn interactive_v1_3_missing_lease() -> Vec<u8> {
+    build_component(
+        "interactive-plugin",
+        "wit/v1_3",
+        &interactive_v1_3_missing_lease_wat(),
+    )
 }
 
 pub fn media_minimal() -> Vec<u8> {
@@ -530,6 +568,178 @@ fn interactive_limits_wat() -> String {
         contains = STRLEN_AND_CONTAINS,
     );
     assemble(imports, layout, &functions)
+}
+
+fn interactive_v1_3_failure_check() -> String {
+    format!(
+        r#"    (if (i32.load8_u (i32.const {scratch}))
+      (then
+        (i32.store8 (i32.const {result}) (i32.const 1))
+        (i32.store offset=4 (i32.const {result}) (i32.load offset=4 (i32.const {scratch})))
+        (i32.store offset=8 (i32.const {result}) (i32.load offset=8 (i32.const {scratch})))
+        (i32.store offset=12 (i32.const {result}) (i32.load offset=12 (i32.const {scratch})))
+        (i32.store offset=16 (i32.const {result}) (i32.load offset=16 (i32.const {scratch})))
+        (i32.store offset=20 (i32.const {result}) (i32.load offset=20 (i32.const {scratch})))
+        (return (i32.const {result}))))
+"#,
+        scratch = SCRATCH,
+        result = RESULT,
+    )
+}
+
+fn interactive_v1_3_exports(
+    event: StringReference,
+    activate: &str,
+    render: &str,
+    invoke: &str,
+) -> String {
+    format!(
+        r#"  (func (export "openflow:plugin/guest-lifecycle@1.3.0#activate") (result i32)
+{activate})
+  (func (export "openflow:plugin/guest-lifecycle@1.3.0#deactivate"))
+  (func (export "openflow:plugin/guest-lifecycle@1.3.0#on-host-event") (param i32 i32 i32 i32 i32 i32 i64) (result i32)
+    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.const {result}))
+  (func (export "openflow:plugin/guest-ui@1.3.0#render-settings") (result i32)
+{render})
+  (func (export "openflow:plugin/guest-ui@1.3.0#on-settings-event") (param i32 i32) (result i32)
+    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store (i32.const {string_pointer}) (i32.const {event_pointer}))
+    (i32.store (i32.const {string_length}) (i32.const {event_length}))
+    (i32.const {result}))
+  (func (export "openflow:plugin/guest-node-actions@1.3.0#invoke")
+    (param $action_pointer i32) (param $action_length i32)
+    (param $node_pointer i32) (param $node_length i32)
+    (param $media_type i32) (result i32)
+{invoke})
+"#,
+        result = RESULT,
+        string_pointer = RESULT + 4,
+        string_length = RESULT + 8,
+        event_pointer = event.pointer,
+        event_length = event.length,
+    )
+}
+
+fn interactive_v1_3_layout() -> (DataLayout, StringReference, StringReference) {
+    let mut layout = DataLayout::new();
+    let settings = layout.add(INTERACTIVE_SETTINGS_TREE);
+    let event = layout.add(INTERACTIVE_EVENT_TREE);
+    (layout, settings, event)
+}
+
+fn interactive_v1_3_minimal_wat() -> String {
+    let (mut layout, settings, event) = interactive_v1_3_layout();
+    let status = layout.add("example.running");
+    let revision = layout.add("rev-1");
+    let prompt = layout.add("enhanced prompt");
+    let key = layout.add("template.one");
+    let value = layout.add("value");
+    let prefix = layout.add("template.");
+    let imports = r#"  (import "openflow:plugin/host-node@1.3.0" "read-input" (func $read-input (param i32 i32 i32)))
+  (import "openflow:plugin/host-node@1.3.0" "read-prompt-source" (func $read-prompt-source (param i32 i32 i32)))
+  (import "openflow:plugin/host-node@1.3.0" "write-prompt" (func $write-prompt (param i32 i32 i32 i32 i32 i32 i32)))
+  (import "openflow:plugin/host-node@1.3.0" "set-status" (func $set-status (param i32 i32 i32 i32 i32 i32)))
+  (import "openflow:plugin/host-node@1.3.0" "clear-status" (func $clear-status (param i32 i32 i32)))
+  (import "openflow:plugin/host-kv@1.3.0" "get" (func $kv-get (param i32 i32 i32)))
+  (import "openflow:plugin/host-kv@1.3.0" "set" (func $kv-set (param i32 i32 i32 i32 i32)))
+  (import "openflow:plugin/host-kv@1.3.0" "delete" (func $kv-delete (param i32 i32 i32)))
+  (import "openflow:plugin/host-kv@1.3.0" "list" (func $kv-list (param i32 i32 i32)))
+"#;
+    let check = interactive_v1_3_failure_check();
+    let activate = format!(
+        "    (i32.store8 (i32.const {result}) (i32.const 0))\n    (i32.const {result})",
+        result = RESULT
+    );
+    let render = format!(
+        r#"    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store (i32.const {string_pointer}) (i32.const {settings_pointer}))
+    (i32.store (i32.const {string_length}) (i32.const {settings_length}))
+    (i32.const {result})"#,
+        result = RESULT,
+        string_pointer = RESULT + 4,
+        string_length = RESULT + 8,
+        settings_pointer = settings.pointer,
+        settings_length = settings.length,
+    );
+    let invoke = format!(
+        r#"    (call $read-input (local.get $node_pointer) (local.get $node_length) (i32.const {scratch}))
+{check}    (call $read-prompt-source (local.get $node_pointer) (local.get $node_length) (i32.const {scratch}))
+{check}    (call $set-status
+      (local.get $node_pointer) (local.get $node_length)
+      (i32.const {status_pointer}) (i32.const {status_length})
+      (i32.const 1)
+      (i32.const {scratch}))
+{check}    (call $write-prompt
+      (local.get $node_pointer) (local.get $node_length)
+      (i32.const {revision_pointer}) (i32.const {revision_length})
+      (i32.const {prompt_pointer}) (i32.const {prompt_length})
+      (i32.const {scratch}))
+{check}    (call $clear-status (local.get $node_pointer) (local.get $node_length) (i32.const {scratch}))
+{check}    (call $kv-get (i32.const {key_pointer}) (i32.const {key_length}) (i32.const {scratch}))
+{check}    (call $kv-set
+      (i32.const {key_pointer}) (i32.const {key_length})
+      (i32.const {value_pointer}) (i32.const {value_length})
+      (i32.const {scratch}))
+{check}    (call $kv-delete (i32.const {key_pointer}) (i32.const {key_length}) (i32.const {scratch}))
+{check}    (call $kv-list (i32.const {prefix_pointer}) (i32.const {prefix_length}) (i32.const {scratch}))
+{check}    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.const {result})"#,
+        scratch = SCRATCH,
+        result = RESULT,
+        check = check,
+        status_pointer = status.pointer,
+        status_length = status.length,
+        revision_pointer = revision.pointer,
+        revision_length = revision.length,
+        prompt_pointer = prompt.pointer,
+        prompt_length = prompt.length,
+        key_pointer = key.pointer,
+        key_length = key.length,
+        value_pointer = value.pointer,
+        value_length = value.length,
+        prefix_pointer = prefix.pointer,
+        prefix_length = prefix.length,
+    );
+    let exports = interactive_v1_3_exports(event, &activate, &render, &invoke);
+    assemble(imports, layout, &exports)
+}
+
+fn interactive_v1_3_missing_lease_wat() -> String {
+    let (mut layout, settings, event) = interactive_v1_3_layout();
+    let missing = layout.add("missing-lease");
+    let imports = r#"  (import "openflow:plugin/host-node@1.3.0" "read-prompt-source" (func $read-prompt-source (param i32 i32 i32)))
+"#;
+    let check = interactive_v1_3_failure_check();
+    let activate = format!(
+        "    (i32.store8 (i32.const {result}) (i32.const 0))\n    (i32.const {result})",
+        result = RESULT
+    );
+    let render = format!(
+        r#"    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.store (i32.const {string_pointer}) (i32.const {settings_pointer}))
+    (i32.store (i32.const {string_length}) (i32.const {settings_length}))
+    (i32.const {result})"#,
+        result = RESULT,
+        string_pointer = RESULT + 4,
+        string_length = RESULT + 8,
+        settings_pointer = settings.pointer,
+        settings_length = settings.length,
+    );
+    let invoke = format!(
+        r#"    (call $read-prompt-source
+      (i32.const {missing_pointer}) (i32.const {missing_length})
+      (i32.const {scratch}))
+{check}    (i32.store8 (i32.const {result}) (i32.const 0))
+    (i32.const {result})"#,
+        scratch = SCRATCH,
+        result = RESULT,
+        check = check,
+        missing_pointer = missing.pointer,
+        missing_length = missing.length,
+    );
+    let exports = interactive_v1_3_exports(event, &activate, &render, &invoke);
+    assemble(imports, layout, &exports)
 }
 
 fn media_minimal_wat() -> String {

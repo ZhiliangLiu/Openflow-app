@@ -48,6 +48,11 @@ pub fn parse_manifest(toml: &str) -> Result<PluginManifest, PluginError> {
     {
         return Err(incompatible_version());
     }
+    if (permissions.node_write() || permissions.storage())
+        && (world != PluginWorld::Interactive || wit_version < Version::new(1, 3, 0))
+    {
+        return Err(incompatible_version());
+    }
     let contributions = document.contributions.build(world)?;
     let config_fields = build_config_fields(document.config.fields)?;
     Ok(PluginManifest::builder(
@@ -66,7 +71,10 @@ pub fn parse_manifest(toml: &str) -> Result<PluginManifest, PluginError> {
 
 pub fn supports_wit_version(world: PluginWorld, version: &Version) -> bool {
     match world {
-        PluginWorld::Interactive | PluginWorld::Browser => *version == Version::new(1, 0, 0),
+        PluginWorld::Interactive => {
+            *version == Version::new(1, 0, 0) || *version == Version::new(1, 3, 0)
+        }
+        PluginWorld::Browser => *version == Version::new(1, 0, 0),
         PluginWorld::MediaProvider => {
             *version == Version::new(1, 0, 0)
                 || *version == Version::new(1, 1, 0)
@@ -465,6 +473,10 @@ struct PermissionsDocument {
     #[serde(default)]
     node_output: bool,
     #[serde(default)]
+    node_write: bool,
+    #[serde(default)]
+    storage: bool,
+    #[serde(default)]
     browser_control_origins: Vec<String>,
     #[serde(default)]
     browser_external_origins: Vec<String>,
@@ -485,6 +497,8 @@ impl PermissionsDocument {
             .with_node_read(self.node_read)
             .with_node_status(self.node_status)
             .with_node_output(self.node_output)
+            .with_node_write(self.node_write)
+            .with_storage(self.storage)
             .with_browser_control_origins(build_origin_set(self.browser_control_origins)?)
             .with_browser_external_origins(build_origin_set(self.browser_external_origins)?)
             .with_browser_signin_origins(build_origin_set(self.browser_signin_origins)?)
