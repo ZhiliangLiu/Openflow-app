@@ -8,6 +8,7 @@ mod compaction;
 mod context;
 pub mod contracts;
 mod execution;
+pub mod extensions;
 mod memory;
 mod mentions;
 mod model_client;
@@ -25,6 +26,7 @@ pub mod test_support;
 mod turn;
 
 pub use contracts::*;
+pub use extensions::*;
 pub use runtime::{AgentRuntime, CommandOutcome, EventStream, RunHandle, SendOutcome};
 
 pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
@@ -63,6 +65,8 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "agent.no_agent_session_subscribers",
     "agent.no_temporary_event_subscriber",
     "agent.peer_message_denied",
+    "agent.plugin_prompt_truncated",
+    "agent.plugin_prompt_unavailable",
     "agent.project_turn_finalization_failed",
     "agent.reply_diagnosis_failed",
     "agent.report_authorization_denied",
@@ -114,6 +118,8 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
 .with_numeric_fields(&[
     "cache_hits",
     "context_window",
+    "length",
+    "limit",
     "line",
     "released_runs",
     "reloads",

@@ -120,7 +120,8 @@ fn approval_kind(request: &ApprovalRequest) -> ApprovalKind {
         | ApprovalRequest::BundleRemoval { .. }
         | ApprovalRequest::RuntimeProbe { .. }
         | ApprovalRequest::AgentCommand { .. }
-        | ApprovalRequest::AgentPatch { .. } => ApprovalKind::Agent,
+        | ApprovalRequest::AgentPatch { .. }
+        | ApprovalRequest::AgentPluginTool { .. } => ApprovalKind::Agent,
     }
 }
 
@@ -1231,6 +1232,7 @@ impl AppHandle {
                 | ApprovalRequest::RuntimeProbe { .. }
                 | ApprovalRequest::AgentCommand { .. }
                 | ApprovalRequest::AgentPatch { .. }
+                | ApprovalRequest::AgentPluginTool { .. }
                 | ApprovalRequest::SemanticGenerationGate { .. } => {
                     return Err(app_error("app.invalid_approval_decision"));
                 }

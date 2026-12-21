@@ -4297,6 +4297,7 @@ mod tests {
             description: description.to_owned(),
             location: location.to_owned(),
             disable_model_invocation: false,
+            source: app::ResourceSource::Builtin,
         }
     }
 

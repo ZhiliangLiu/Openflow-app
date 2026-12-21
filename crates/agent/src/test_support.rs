@@ -11,11 +11,12 @@ use crate::contracts::{
     AutomationSnapshot, AutomationStore, Clock, ExecutionEnvironment, FrozenProjectContext,
     HostEnvironment, ImageInput, ImageReference, InternalRun, MentionMedia, ModelEvents,
     ModelResolveRequest, ModelResolver, ModelSelection, ModelStream, PatchFileView,
-    PromptResources, QuestionAnswer, QuestionRequest, QuestionSink, RemoteTeamPort,
-    RemoteTeamReply, RemoteTeamRequest, RunAdmission, RunCompletion, RunOptions, RunSource,
-    SessionFile, SessionListing, SessionRevision, SessionStore, SkillCatalog, StoredSession,
-    TeamCatalog, TeamDefinition, TeamSummary, Tool, ToolProvider, ToolRequest, UserMessage,
-    WorkspaceFiles, WorkspaceId,
+    PluginContributionRecord, PluginPromptDropRecord, PluginPromptSnapshotRecord, PromptResources,
+    QuestionAnswer, QuestionRequest, QuestionSink, RemoteTeamPort, RemoteTeamReply,
+    RemoteTeamRequest, RunAdmission, RunCompletion, RunOptions, RunSource, SessionFile,
+    SessionListing, SessionRevision, SessionStore, SkillCatalog, StoredSession, TeamCatalog,
+    TeamDefinition, TeamSummary, Tool, ToolProvider, ToolRequest, UserMessage, WorkspaceFiles,
+    WorkspaceId,
 };
 use crate::execution::SandboxedFiles;
 use crate::runtime::{RunAdmissionMode, RunKind, RuntimeInner, SessionOpenRequest};
@@ -403,6 +404,13 @@ impl ToolProvider for PromptNoTools {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PromptSessionRecords {
+    pub snapshots: Vec<PluginPromptSnapshotRecord>,
+    pub contributions: Vec<PluginContributionRecord>,
+    pub drops: Vec<PluginPromptDropRecord>,
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "system prompt test helper mirrors build_system_prompt inputs"
@@ -417,6 +425,38 @@ pub async fn build_system_prompt(
     subagent: bool,
     cheat_sheet: Option<&str>,
 ) -> Result<String, AgentError> {
+    let (request, _) = build_prompt_request_with_extensions(
+        resources,
+        environment,
+        now_ms,
+        plan_active,
+        tools,
+        scheduled,
+        subagent,
+        cheat_sheet,
+        1,
+        Arc::new(crate::extensions::NoExtensions),
+    )
+    .await?;
+    Ok(request.system.unwrap_or_default())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "system prompt test helper mirrors build_system_prompt inputs"
+)]
+pub async fn build_prompt_request_with_extensions(
+    resources: &PromptResources,
+    environment: HostEnvironment,
+    now_ms: i64,
+    plan_active: bool,
+    tools: &[Arc<dyn Tool>],
+    scheduled: bool,
+    subagent: bool,
+    cheat_sheet: Option<&str>,
+    repetitions: usize,
+    extensions: Arc<dyn crate::extensions::AgentExtensions>,
+) -> Result<(providers::TextRequest, PromptSessionRecords), AgentError> {
     let dependencies = AgentDependencies::new(
         Arc::new(PromptNoModel),
         Arc::new(PromptNoResolver),
@@ -431,7 +471,8 @@ pub async fn build_system_prompt(
         Arc::new(PromptFixedClock(now_ms)),
         Arc::new(PromptNoTools),
     )
-    .with_environment(environment);
+    .with_environment(environment)
+    .with_extensions(extensions);
     let inner = Arc::new(RuntimeInner {
         dependencies,
         sessions: Mutex::new(HashMap::new()),
@@ -512,15 +553,34 @@ pub async fn build_system_prompt(
     } else {
         None
     };
-    let request = inner
-        .build_request(
-            &state,
-            &selection,
-            tools,
-            "prompt-task",
-            &types::CancellationToken::new(),
-        )
-        .await?;
+    let mut request: Option<providers::TextRequest> = None;
+    for _ in 0..repetitions.max(1) {
+        request = Some(
+            inner
+                .build_request(
+                    &state,
+                    &selection,
+                    tools,
+                    "prompt-task",
+                    &types::CancellationToken::new(),
+                )
+                .await?,
+        );
+    }
     drop(prepared);
-    Ok(request.system.unwrap_or_default())
+    let records = {
+        let loaded = state
+            .document
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        PromptSessionRecords {
+            snapshots: loaded.document.plugin_prompt_snapshots(),
+            contributions: loaded
+                .document
+                .last_plugin_contributions()
+                .unwrap_or_default(),
+            drops: loaded.document.plugin_prompt_drops(),
+        }
+    };
+    Ok((request.ok_or(AgentError::RunFailed)?, records))
 }

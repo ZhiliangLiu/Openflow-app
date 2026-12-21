@@ -357,6 +357,7 @@ impl AppHandle {
             | ApprovalRequest::RuntimeProbe { .. }
             | ApprovalRequest::AgentCommand { .. }
             | ApprovalRequest::AgentPatch { .. }
+            | ApprovalRequest::AgentPluginTool { .. }
             | ApprovalRequest::SemanticGenerationGate { .. } => {
                 return Err(app_error("app.connector_operation_unavailable"));
             }
@@ -475,6 +476,7 @@ fn approval_matches(approval: &PendingApproval, value: &Value) -> bool {
         | ApprovalRequest::RuntimeProbe { .. }
         | ApprovalRequest::AgentCommand { .. }
         | ApprovalRequest::AgentPatch { .. }
+        | ApprovalRequest::AgentPluginTool { .. }
         | ApprovalRequest::SemanticGenerationGate { .. } => return true,
     };
     let Ok(Some(record)) = server_record(value, server) else {

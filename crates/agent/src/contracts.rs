@@ -358,6 +358,16 @@ impl MentionMedia {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ResourceSource {
+    #[default]
+    Builtin,
+    User,
+    Project,
+    Plugin { id: String, name: String },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SkillEntry {
     pub name: String,
@@ -365,6 +375,7 @@ pub struct SkillEntry {
     pub description: String,
     pub location: String,
     pub disable_model_invocation: bool,
+    pub source: ResourceSource,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -517,6 +528,7 @@ pub struct TeamSummary {
     pub description: String,
     pub remote: bool,
     pub enabled: bool,
+    pub source: ResourceSource,
 }
 
 impl TeamSummary {
@@ -531,6 +543,7 @@ impl TeamSummary {
             description: description.into(),
             remote: false,
             enabled: true,
+            source: ResourceSource::Builtin,
         }
     }
 
@@ -541,6 +554,11 @@ impl TeamSummary {
 
     pub fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+
+    pub fn with_source(mut self, source: ResourceSource) -> Self {
+        self.source = source;
         self
     }
 }
@@ -1168,6 +1186,7 @@ pub struct ToolDefinition {
     pub execution_mode: ExecutionMode,
     pub access: ToolAccess,
     pub timeout: Option<Duration>,
+    pub plugin: Option<crate::extensions::PluginRef>,
 }
 
 impl ToolDefinition {
@@ -1181,6 +1200,7 @@ impl ToolDefinition {
             execution_mode: ExecutionMode::Parallel,
             access: ToolAccess::Mutating,
             timeout: None,
+            plugin: None,
         }
     }
 
@@ -1206,6 +1226,11 @@ impl ToolDefinition {
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
+        self
+    }
+
+    pub fn with_plugin(mut self, plugin: crate::extensions::PluginRef) -> Self {
+        self.plugin = Some(plugin);
         self
     }
 }
@@ -1595,6 +1620,7 @@ pub trait QuestionSink: Send + Sync {
 pub enum ApprovalRequest {
     Command(CommandApproval),
     Patch(PatchApproval),
+    PluginTool(PluginToolApproval),
 }
 
 impl ApprovalRequest {
@@ -1602,6 +1628,7 @@ impl ApprovalRequest {
         match self {
             Self::Command(request) => &request.call_id,
             Self::Patch(request) => &request.call_id,
+            Self::PluginTool(request) => &request.call_id,
         }
     }
 
@@ -1609,6 +1636,7 @@ impl ApprovalRequest {
         match self {
             Self::Command(request) => request.run_id.as_ref(),
             Self::Patch(request) => request.run_id.as_ref(),
+            Self::PluginTool(request) => request.run_id.as_ref(),
         }
     }
 
@@ -1616,6 +1644,7 @@ impl ApprovalRequest {
         match self {
             Self::Command(request) => Self::Command(request.with_run_id(run_id)),
             Self::Patch(request) => Self::Patch(request.with_run_id(run_id)),
+            Self::PluginTool(request) => Self::PluginTool(request.with_run_id(run_id)),
         }
     }
 }
@@ -1691,6 +1720,60 @@ impl PatchApproval {
         self.run_id = Some(run_id);
         self
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginToolApproval {
+    pub call_id: String,
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub tool: String,
+    pub arguments_preview: String,
+    pub access: ToolAccess,
+    pub run_id: Option<RunId>,
+}
+
+impl PluginToolApproval {
+    pub fn new(
+        call_id: impl Into<String>,
+        plugin_id: impl Into<String>,
+        plugin_name: impl Into<String>,
+        tool: impl Into<String>,
+        arguments_preview: impl Into<String>,
+        access: ToolAccess,
+    ) -> Self {
+        Self {
+            call_id: call_id.into(),
+            plugin_id: plugin_id.into(),
+            plugin_name: plugin_name.into(),
+            tool: tool.into(),
+            arguments_preview: arguments_preview.into(),
+            access,
+            run_id: None,
+        }
+    }
+
+    pub fn with_run_id(mut self, run_id: RunId) -> Self {
+        self.run_id = Some(run_id);
+        self
+    }
+}
+
+pub(crate) const MAX_PLUGIN_TOOL_ARGUMENTS_PREVIEW_BYTES: usize = 4 * 1024;
+
+pub(crate) fn plugin_tool_arguments_preview(arguments: &Value) -> String {
+    let text = match serde_json::to_string_pretty(arguments) {
+        Ok(text) => text,
+        Err(_) => String::new(),
+    };
+    if text.len() <= MAX_PLUGIN_TOOL_ARGUMENTS_PREVIEW_BYTES {
+        return text;
+    }
+    let mut end = MAX_PLUGIN_TOOL_ARGUMENTS_PREVIEW_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -3067,6 +3150,29 @@ impl TemporaryEvents {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginPromptSnapshotRecord {
+    pub sha256: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginContributionRecord {
+    pub plugin_id: String,
+    pub plugin_version: String,
+    pub package_digest: String,
+    pub kind: String,
+    pub name: String,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginPromptDropRecord {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub reason: String,
+}
+
 #[derive(Clone)]
 pub struct AgentDependencies {
     pub model: Arc<dyn ModelStream>,
@@ -3085,6 +3191,7 @@ pub struct AgentDependencies {
     execution_host: Option<Arc<dyn ExecutionHost>>,
     project_context: Option<Arc<dyn ProjectAgentContext>>,
     memory_store: Option<Arc<dyn MemoryStore>>,
+    extensions: Arc<dyn crate::extensions::AgentExtensions>,
     event_capacity: usize,
     max_request_image_bytes: u64,
 }
@@ -3125,6 +3232,7 @@ impl AgentDependencies {
             execution_host: None,
             project_context: None,
             memory_store: None,
+            extensions: Arc::new(crate::extensions::NoExtensions),
             event_capacity: DEFAULT_EVENT_CAPACITY,
             max_request_image_bytes: DEFAULT_MAX_REQUEST_IMAGE_BYTES,
         }
@@ -3160,6 +3268,18 @@ impl AgentDependencies {
 
     pub fn memory_store(&self) -> Option<&Arc<dyn MemoryStore>> {
         self.memory_store.as_ref()
+    }
+
+    pub fn with_extensions(
+        mut self,
+        extensions: Arc<dyn crate::extensions::AgentExtensions>,
+    ) -> Self {
+        self.extensions = extensions;
+        self
+    }
+
+    pub(crate) fn extensions(&self) -> &Arc<dyn crate::extensions::AgentExtensions> {
+        &self.extensions
     }
 
     pub fn with_event_capacity(mut self, capacity: usize) -> Self {
@@ -3256,6 +3376,17 @@ pub enum AgentError {
     ApprovalInvalid,
     #[error("fork point is invalid")]
     ForkPointInvalid,
+    #[error("plugin {plugin_name} rejected the message: {reason}")]
+    PluginRejected {
+        plugin_id: String,
+        plugin_name: String,
+        reason: String,
+    },
+    #[error("plugin {plugin_name} blocked the request")]
+    PluginBlocked {
+        plugin_id: String,
+        plugin_name: String,
+    },
 }
 
 impl AgentError {
@@ -3297,6 +3428,8 @@ impl AgentError {
             Self::SandboxUnavailable => "agent.sandbox_unavailable",
             Self::ApprovalInvalid => "agent.approval_invalid",
             Self::ForkPointInvalid => "agent.fork_point_invalid",
+            Self::PluginRejected { .. } => "agent.plugin_rejected",
+            Self::PluginBlocked { .. } => "agent.plugin_blocked",
         }
     }
 
@@ -3428,6 +3561,15 @@ mod tests {
             AgentError::MentionInvalid,
             AgentError::NothingToCompact,
             AgentError::ForkPointInvalid,
+            AgentError::PluginRejected {
+                plugin_id: "acme".to_owned(),
+                plugin_name: "Acme".to_owned(),
+                reason: "x".to_owned(),
+            },
+            AgentError::PluginBlocked {
+                plugin_id: "acme".to_owned(),
+                plugin_name: "Acme".to_owned(),
+            },
         ];
         for error in errors {
             let code = error.code();
@@ -3498,6 +3640,33 @@ mod tests {
             AgentError::NothingToCompact.code(),
             "agent.nothing_to_compact"
         );
+        assert_eq!(
+            AgentError::PluginRejected {
+                plugin_id: "acme".to_owned(),
+                plugin_name: "Acme".to_owned(),
+                reason: "x".to_owned(),
+            }
+            .code(),
+            "agent.plugin_rejected"
+        );
+        assert_eq!(
+            AgentError::PluginBlocked {
+                plugin_id: "acme".to_owned(),
+                plugin_name: "Acme".to_owned(),
+            }
+            .code(),
+            "agent.plugin_blocked"
+        );
+    }
+
+    #[test]
+    fn plugin_tool_arguments_preview_is_pretty_and_capped_at_four_kib() {
+        let pretty = plugin_tool_arguments_preview(&json!({"b": 1, "a": [true, null]}));
+        assert!(pretty.contains('\n'));
+        assert!(pretty.contains("\"a\""));
+        let large = plugin_tool_arguments_preview(&json!({"text": "中".repeat(5_000)}));
+        assert!(large.len() <= 4096);
+        assert!(large.is_char_boundary(large.len()));
     }
 
     #[test]

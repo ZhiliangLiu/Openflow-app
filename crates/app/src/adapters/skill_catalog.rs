@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::sync::Weak;
 
-use agent::{AgentError, PromptResources, SkillCatalog, SkillEntry, WorkspaceId};
+use agent::{AgentError, PromptResources, ResourceSource, SkillCatalog, SkillEntry, WorkspaceId};
 use types::CancellationToken;
 use workspace::{EntryType, Workspace, WorkspaceError, WorkspacePath};
 
@@ -66,6 +66,7 @@ impl SkillCatalog for AppSkillCatalog {
                         description: builtin.description.to_owned(),
                         location: builtin.location.to_owned(),
                         disable_model_invocation: false,
+                        source: ResourceSource::Builtin,
                     });
                 }
             }
@@ -79,6 +80,7 @@ impl SkillCatalog for AppSkillCatalog {
                     collect_skills(
                         &project_ws,
                         root,
+                        ResourceSource::Project,
                         &mut seen_skills,
                         &mut resources.skills,
                         &cancel,
@@ -91,6 +93,7 @@ impl SkillCatalog for AppSkillCatalog {
                 collect_skills(
                     &user_ws,
                     GLOBAL_SKILLS_ROOT,
+                    ResourceSource::User,
                     &mut seen_skills,
                     &mut resources.skills,
                     &cancel,
@@ -132,6 +135,7 @@ impl SkillCatalog for AppSkillCatalog {
                 collect_skills(
                     &data_ws,
                     GLOBAL_SKILLS_ROOT,
+                    ResourceSource::User,
                     &mut seen_skills,
                     &mut resources.skills,
                     &cancel,
@@ -148,6 +152,7 @@ impl SkillCatalog for AppSkillCatalog {
                         description: builtin.description.to_owned(),
                         location: builtin.location.to_owned(),
                         disable_model_invocation: false,
+                        source: ResourceSource::Builtin,
                     });
                 }
             }
@@ -348,8 +353,13 @@ async fn read_skill_from_workspace(
             .next()
             .unwrap_or_default()
             .to_owned();
+        let source = match scope {
+            "project" => ResourceSource::Project,
+            "global" => ResourceSource::User,
+            _ => ResourceSource::Builtin,
+        };
         if folder_name.is_empty()
-            || parse_skill(&folder_name, skill_file.as_str(), &skill_text).name != name
+            || parse_skill(&folder_name, skill_file.as_str(), &skill_text, source).name != name
         {
             continue;
         }
@@ -464,6 +474,7 @@ async fn read_first_text(
 async fn collect_skills(
     workspace: &Workspace,
     root_path: &str,
+    source: ResourceSource,
     seen: &mut HashSet<String>,
     skills: &mut Vec<SkillEntry>,
     cancel: &CancellationToken,
@@ -518,7 +529,7 @@ async fn collect_skills(
         if folder_name.is_empty() {
             continue;
         }
-        let parsed = parse_skill(&folder_name, skill_file.as_str(), &text);
+        let parsed = parse_skill(&folder_name, skill_file.as_str(), &text, source.clone());
         if is_protocol_skill(&parsed.name) {
             continue;
         }
@@ -529,7 +540,12 @@ async fn collect_skills(
     Ok(())
 }
 
-fn parse_skill(folder_name: &str, location: &str, content: &str) -> SkillEntry {
+fn parse_skill(
+    folder_name: &str,
+    location: &str,
+    content: &str,
+    source: ResourceSource,
+) -> SkillEntry {
     let mut name = folder_name.to_owned();
     let mut display_name = folder_name.to_owned();
     let mut description = String::new();
@@ -577,6 +593,7 @@ fn parse_skill(folder_name: &str, location: &str, content: &str) -> SkillEntry {
         description,
         location: location.to_owned(),
         disable_model_invocation,
+        source,
     }
 }
 

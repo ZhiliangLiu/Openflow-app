@@ -14,7 +14,8 @@ use tokio::sync::broadcast;
 pub use agent::{
     AUTO_CONTEXT_LIMIT, AgentApprovalPolicy, AgentCommand, AgentError, AgentEvent, Attachment,
     CommandApproval, ContextLimit, EventStream, ForkPoint, ForkedSession, PatchApproval,
-    PromptDecision, PromptDecisionView, QuestionAnswer, QuestionRequest, RunOptions, RunOutcome,
+    PluginToolApproval, PromptDecision, PromptDecisionView, QuestionAnswer, QuestionRequest,
+    ResourceSource, RunOptions, RunOutcome,
     SessionDelivery, SessionFile, SessionHandle, SessionSnapshot, ToolScope, UserMessage,
     UserMessageDraft,
 };
@@ -1060,6 +1061,9 @@ pub enum ApprovalRequest {
     },
     AgentPatch {
         approval: PatchApproval,
+    },
+    AgentPluginTool {
+        approval: PluginToolApproval,
     },
     SemanticGenerationGate {
         quote: TaskId,

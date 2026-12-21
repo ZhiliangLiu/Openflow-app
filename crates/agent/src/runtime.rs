@@ -24,7 +24,8 @@ use crate::contracts::{
     AgentStats, AppError, ApprovalDecision, ApprovalRequest, Attachment, ClientToolResult,
     CommandStream, ContextBudget, ContextLimit, ContextUsage, DeliveryMode, ExecutionMode,
     ForkPoint, ForkedSession, FrozenProjectContext, InternalRun, MessagePart, ModelSelection,
-    PatchPhase, QuestionAnswer, QuestionRequest, QuestionSink, QueueCommand, QueueOutcome,
+    PatchPhase, PluginToolApproval, QuestionAnswer, QuestionRequest, QuestionSink, QueueCommand,
+    QueueOutcome,
     QueuedMessage, ReportView, RunCompletion, RunOptions, RunOutcome, RunSource, SessionDelivery,
     SessionHandle, SessionMessage, SessionMessageRole, SessionSnapshot, SessionSummary,
     SubAgentStatus, SubAgentView, TemporaryControl, TemporaryEvents, TemporaryHandle,
@@ -260,9 +261,10 @@ impl QueueState {
 }
 
 pub(crate) struct ActiveRun {
-    run_id: types::RunId,
+    pub(crate) run_id: types::RunId,
     control: Arc<RunControl>,
     pub(crate) scheduled: bool,
+    pub(crate) source: RunSource,
     context_window: u64,
 }
 
@@ -2478,6 +2480,7 @@ impl RuntimeInner {
         let run_id = internal.run_id.clone();
         let control = Arc::new(RunControl::new(run_id.clone(), &state));
         let scheduled = matches!(internal.source, RunSource::Automation { .. });
+        let source = internal.source.clone();
         let context_window = options
             .selection
             .as_ref()
@@ -2497,6 +2500,7 @@ impl RuntimeInner {
             run_id: run_id.clone(),
             control: control.clone(),
             scheduled,
+            source,
             context_window,
         });
         drop(active);
@@ -4101,6 +4105,68 @@ impl RuntimeInner {
             name: call.name.clone(),
             arguments: call.arguments.clone(),
         };
+        if let Some(plugin) = &definition.plugin {
+            let approval_policy = self
+                .sandboxed_auto_approve
+                .policy(&SessionKey::new(&state.handle));
+            let scope = {
+                let source = state
+                    .active
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .as_ref()
+                    .map(|active| active.source.clone())
+                    .unwrap_or(RunSource::User);
+                Self::run_scope(state, &source)
+            };
+            match crate::codex_tools::plugin_tool_approval(
+                definition.access,
+                approval_policy,
+                scope,
+            ) {
+                crate::codex_tools::PluginToolApprovalOutcome::Execute => {}
+                crate::codex_tools::PluginToolApprovalOutcome::ForegroundRequired => {
+                    return ToolExecution::Output {
+                        output: ToolOutput::failure("需要用户在前台确认"),
+                        timing: None,
+                    };
+                }
+                crate::codex_tools::PluginToolApprovalOutcome::Ask => {
+                    let request = ApprovalRequest::PluginTool(
+                        PluginToolApproval::new(
+                            call.id.clone(),
+                            plugin.id.clone(),
+                            plugin.name.clone(),
+                            definition.name.clone(),
+                            crate::contracts::plugin_tool_arguments_preview(&call.arguments),
+                            definition.access,
+                        )
+                        .with_run_id(run_id.clone()),
+                    );
+                    match context.questions.approve(request, cancel.clone()).await {
+                        Ok(ApprovalDecision::Approved) => {}
+                        Ok(ApprovalDecision::Denied) => {
+                            return ToolExecution::Output {
+                                output: ToolOutput::failure("插件工具未获批准"),
+                                timing: None,
+                            };
+                        }
+                        Ok(ApprovalDecision::Abort) => {
+                            return ToolExecution::Cancelled { timing: None };
+                        }
+                        Err(AgentError::Cancelled) => {
+                            return ToolExecution::Cancelled { timing: None };
+                        }
+                        Err(error) => {
+                            return ToolExecution::Output {
+                                output: ToolOutput::failure(ToolError::from(error).to_string()),
+                                timing: None,
+                            };
+                        }
+                    }
+                }
+            }
+        }
         if call.name == "apply_patch"
             && let Some(patch) = call
                 .arguments
@@ -4387,8 +4453,15 @@ impl RuntimeInner {
         if builtin_tool_names(scope).contains(&"tool_search")
             && names.insert("tool_search".to_owned())
         {
+            let plan_active = self.plan_active_for(state);
             let available = tools
                 .iter()
+                .filter(|tool| {
+                    let definition = tool.definition();
+                    !(plan_active
+                        && definition.plugin.is_some()
+                        && definition.access == ToolAccess::Mutating)
+                })
                 .map(|tool| {
                     let definition = tool.definition();
                     (definition.name, definition.description)
@@ -6978,6 +7051,7 @@ mod run_control_tests {
             run_id: new_id.clone(),
             control: new_control.clone(),
             scheduled: false,
+            source: RunSource::User,
             context_window: 0,
         });
         old_control.finish(RunOutcome::Completed);
