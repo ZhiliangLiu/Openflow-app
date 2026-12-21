@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -736,6 +737,16 @@ impl AssembleFilmPanel {
                 return;
             }
         };
+        self.show_ready_preview(timeline, file, player, cx);
+    }
+
+    fn show_ready_preview(
+        &mut self,
+        timeline: FilmTimeline,
+        file: FilmPreviewFile,
+        player: Entity<VideoPlayer>,
+        cx: &mut Context<Self>,
+    ) {
         let current_index =
             clip_index_for_position(&file.clip_starts_ms, player.read(cx).snapshot().position);
         let subscription = cx.observe(&player, |this, player, cx| {
@@ -1139,6 +1150,50 @@ impl AssembleFilmPanel {
             window: window.window_handle(),
         });
         cx.notify();
+    }
+
+    pub fn snapshot_preview_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(timeline) = self
+            .state
+            .selected_timeline()
+            .filter(|timeline| !timeline.clips.is_empty())
+        else {
+            return;
+        };
+        let Some(project_directory) = self
+            .app_state
+            .read(cx)
+            .project()
+            .map(|project| project.directory().to_path_buf())
+        else {
+            return;
+        };
+        let Some(file) = snapshot_preview_file(&project_directory, &timeline) else {
+            return;
+        };
+        self.stop_preview(cx);
+        let markers = file
+            .clip_starts_ms
+            .iter()
+            .map(|start| duration_from_milliseconds(*start))
+            .collect::<Vec<_>>();
+        let path = file.path.clone();
+        let label = SharedString::from(t!("assemble_film.title").into_owned());
+        let source = PlaybackSource::new(path)
+            .label(label)
+            .origin(PlaybackOrigin::Viewer);
+        let player = cx.new(|cx| {
+            VideoPlayer::new(
+                ElementId::Name("assemble-film-preview-player".into()),
+                source,
+                window,
+                cx,
+            )
+            .autoplay_muted(false)
+            .loop_(false)
+            .markers(markers)
+        });
+        self.show_ready_preview(timeline, file, player, cx);
     }
 
     fn render_header(&self, summary: String, cx: &mut Context<Self>) -> AnyElement {
@@ -1870,6 +1925,27 @@ fn studio_media_source(path: Option<&str>) -> MediaSource {
     .unwrap_or(MediaSource::Placeholder(MediaState::PosterUnavailable))
 }
 
+fn snapshot_preview_file(
+    project_directory: &Path,
+    timeline: &FilmTimeline,
+) -> Option<FilmPreviewFile> {
+    let first_clip = timeline.clips.first()?;
+    let relative_path = WorkspacePath::parse(&first_clip.visual_path)
+        .ok()
+        .filter(|path| !path.as_str().is_empty())?;
+    let mut clip_starts_ms = Vec::with_capacity(timeline.clips.len());
+    let mut total_ms = 0u64;
+    for clip in &timeline.clips {
+        clip_starts_ms.push(total_ms);
+        total_ms = total_ms.saturating_add(clip.duration_ms.unwrap_or(100).max(100));
+    }
+    Some(FilmPreviewFile::new(
+        project_directory.join(relative_path.as_str()),
+        clip_starts_ms,
+        total_ms,
+    ))
+}
+
 impl EventEmitter<AssembleFilmEvent> for AssembleFilmPanel {}
 
 impl Render for AssembleFilmPanel {
@@ -2131,15 +2207,59 @@ impl Render for AssembleFilmPanel {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::time::Duration;
 
     use gpui_kit::px;
+    use project_model::{FilmClip, FilmTimeline};
 
     use super::{
         ASSEMBLE_MEDIA_ASPECT, clip_index_for_position, fit_preview_stage,
-        preview_max_media_height, preview_percent, studio_media_source, timeline_aspect_ratio,
+        preview_max_media_height, preview_percent, snapshot_preview_file, studio_media_source,
+        timeline_aspect_ratio,
     };
     use crate::design::media::frame::{MediaSource, MediaState};
+
+    #[test]
+    fn snapshot_preview_file_uses_fixture_clip_paths_and_starts() {
+        let timeline = FilmTimeline {
+            fps: 24,
+            width: 1920,
+            height: 1080,
+            clips: vec![
+                FilmClip {
+                    order: 0,
+                    node_id: "shot_a".to_owned(),
+                    title: "Shot A".to_owned(),
+                    visual_path: "media/outputs/shot-a.mp4".to_owned(),
+                    duration_ms: Some(4_200),
+                },
+                FilmClip {
+                    order: 1,
+                    node_id: "shot_b".to_owned(),
+                    title: "Shot B".to_owned(),
+                    visual_path: "media/outputs/shot-b.mp4".to_owned(),
+                    duration_ms: Some(3_600),
+                },
+            ],
+            missing_video: Vec::new(),
+            total_duration_ms: 7_800,
+        };
+        let file = snapshot_preview_file(Path::new("/tmp/openflow-semantic-sample"), &timeline)
+            .expect("snapshot preview file");
+        assert_eq!(
+            file.path,
+            Path::new("/tmp/openflow-semantic-sample/media/outputs/shot-a.mp4")
+        );
+        assert_eq!(file.clip_starts_ms, vec![0, 4_200]);
+        assert_eq!(file.total_ms, 7_800);
+        let mut invalid = timeline.clone();
+        invalid.clips[0].visual_path = "../private.mp4".to_owned();
+        assert!(snapshot_preview_file(Path::new("/tmp"), &invalid).is_none());
+        let mut empty = timeline;
+        empty.clips.clear();
+        assert!(snapshot_preview_file(Path::new("/tmp"), &empty).is_none());
+    }
 
     #[test]
     fn timeline_aspect_ratio_uses_timeline_dimensions_with_landscape_fallback() {
