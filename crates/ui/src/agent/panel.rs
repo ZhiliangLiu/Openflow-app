@@ -1546,6 +1546,7 @@ impl TranscriptViewportView {
         let selection = ChatTextSelectionHandle::new(focus_handle.clone());
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.observe(&transcript, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.observe(&composer, |_, _, cx| cx.notify()));
         subscriptions.push(cx.observe(&thumbnails, |_, _, cx| cx.notify()));
         let scroller = transcript.read(cx).scroller().clone();
         subscriptions.push(cx.observe(&scroller, |_, _, cx| cx.notify()));
@@ -2934,6 +2935,14 @@ impl AgentPanel {
         }
     }
 
+    fn tick_retry_activity(&mut self) -> bool {
+        let Some(RunActivity::Retrying { remaining, .. }) = self.activity.as_mut() else {
+            return false;
+        };
+        *remaining = remaining.saturating_sub(1);
+        *remaining > 0
+    }
+
     fn schedule_retry_activity(
         &mut self,
         attempt: u32,
@@ -2959,13 +2968,9 @@ impl AgentPanel {
                         if panel.activity_ticker != ticker {
                             return false;
                         }
-                        let Some(RunActivity::Retrying { remaining, .. }) = panel.activity.as_mut()
-                        else {
-                            return false;
-                        };
-                        *remaining = remaining.saturating_sub(1);
+                        let keep_going = panel.tick_retry_activity();
                         cx.notify();
-                        *remaining > 0
+                        keep_going
                     }) {
                         Ok(keep_going) => keep_going,
                         Err(error) => {
@@ -4340,7 +4345,11 @@ impl AgentPanel {
             .or_else(|| self.default_selection.clone());
         self.retry_task = None;
         self.error = None;
-        self.last_message = None;
+        self.last_message = Some(LastMessage {
+            text: message.text.clone(),
+            mentions: message.mentions.clone(),
+            selection: selection.clone(),
+        });
         self.session_running = true;
         self.finished_turn = false;
         self.submit_serial = self.submit_serial.wrapping_add(1);
@@ -10024,6 +10033,12 @@ mod tests {
                 _ => panic!("retrying activity"),
             }
             assert!(!retry_reason_label("providers.server_error").is_empty());
+            assert!(panel.update(cx, |panel, _| panel.tick_retry_activity()));
+            let state = panel.read(cx);
+            assert!(matches!(
+                state.activity,
+                Some(RunActivity::Retrying { remaining: 4, .. })
+            ));
             panel.update(cx, |panel, _| panel.clear_activity());
         });
         window.update(|_, cx| {

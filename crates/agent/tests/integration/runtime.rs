@@ -167,6 +167,37 @@ impl AttachmentStore for MemoryAttachments {
     }
 }
 
+struct FailingAttachments;
+
+impl AttachmentStore for FailingAttachments {
+    fn snapshot_media(
+        &self,
+        _workspace: WorkspaceId,
+        source: MentionMedia,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<MentionMedia, AgentError>> {
+        Box::pin(async move { Ok(source) })
+    }
+
+    fn read(
+        &self,
+        _workspace: WorkspaceId,
+        _reference: ImageReference,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<u8>, AgentError>> {
+        Box::pin(async { Ok(vec![1, 2, 3]) })
+    }
+
+    fn publish(
+        &self,
+        _workspace: WorkspaceId,
+        _image: ImageInput,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<ImageReference, AgentError>> {
+        Box::pin(async { Err(AgentError::AttachmentReadFailed) })
+    }
+}
+
 struct ApprovingQuestions;
 
 impl QuestionSink for ApprovingQuestions {
@@ -2946,6 +2977,101 @@ async fn rewind_truncates_later_turns_and_sends_the_edited_message() {
         stale,
         Err(AgentError::InvalidCommand(reason)) if reason == "message"
     ));
+}
+
+#[tokio::test]
+async fn rewind_keeps_the_branch_when_the_replacement_attachment_fails() {
+    let model = Arc::new(RecordingModel::new(vec![vec![
+        providers::TextEvent::TextDelta {
+            block_id: "t1".to_owned(),
+            text: "first reply".to_owned(),
+        },
+        providers::TextEvent::Finished {
+            reason: providers::FinishReason::Stop,
+        },
+    ]]));
+    let runtime = AgentRuntime::new(
+        AgentDependencies::new(
+            model,
+            Arc::new(UnusedModelResolver),
+            Arc::new(MemorySessions::new()),
+            Arc::new(FailingAttachments),
+            Arc::new(ApprovingQuestions),
+            Arc::new(EmptySkills),
+            Arc::new(EmptyTeams),
+            Arc::new(UnusedRemoteTeams),
+            Arc::new(AcceptingAdmission),
+            Arc::new(MemoryAutomations),
+            Arc::new(FakeClock),
+            Arc::new(FixedTools { tools: Vec::new() }),
+        )
+        .with_environment(HostEnvironment {
+            platform: "test".to_owned(),
+            time_zone: "UTC".to_owned(),
+            system_prompt: None,
+        }),
+    )
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("first"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    let message_id = snapshot
+        .messages
+        .iter()
+        .find(|message| message.role == SessionMessageRole::User)
+        .expect("user message")
+        .id
+        .clone();
+    let handle = match runtime
+        .apply(
+            &session,
+            AgentCommand::Rewind {
+                message_id,
+                message: UserMessage::new("edited").with_attachments(vec![Attachment::new(
+                    "photo.png",
+                    "imports/photo.png",
+                    "image/png",
+                )]),
+                options: RunOptions::new(selection()),
+            },
+        )
+        .await
+        .unwrap()
+    {
+        CommandOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected rewind outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(
+        handle.completion().await,
+        RunOutcome::Failed(AgentError::AttachmentReadFailed)
+    ));
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    let texts: Vec<_> = snapshot
+        .messages
+        .iter()
+        .map(|message| (message.role.clone(), message.content.as_str()))
+        .collect();
+    assert_eq!(
+        texts,
+        vec![
+            (SessionMessageRole::User, "first"),
+            (SessionMessageRole::Assistant, "first reply"),
+        ]
+    );
 }
 
 #[tokio::test]
