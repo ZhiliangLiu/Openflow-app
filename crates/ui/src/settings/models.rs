@@ -248,7 +248,7 @@ fn selected_discovered_toggle(selected: &mut BTreeSet<String>, id: &str) -> bool
     }
 }
 
-fn table_label_cell(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Div {
+fn table_label_cell(id: impl Into<SharedString>, text: impl Into<SharedString>) -> Stateful<Div> {
     let text = text.into();
     let tooltip = text.clone();
     div()
