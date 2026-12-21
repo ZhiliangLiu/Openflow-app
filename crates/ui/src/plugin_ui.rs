@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::{Scrollbar, ScrollbarMode, h_flex, v_flex};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::InputState;
@@ -22,8 +22,8 @@ use crate::design::dialog::{
 use crate::design::icons::{Concept, concept};
 use crate::design::toast::Toast;
 use crate::design::{
-    AppMenu, AppMenuItem, Field, IconButton, InlineAlert, InputField, SectionHeader, StatusBadge,
-    StatusDot, StatusTone, SwitchField, action_button, typography,
+    AppMenu, AppMenuItem, Field, FieldRow, IconButton, InlineAlert, InputField, SectionHeader,
+    StatusBadge, StatusDot, StatusTone, SwitchField, action_button, typography,
 };
 use crate::i18n::{LocalizedError, localize_error};
 use crate::state::AppState;
@@ -709,6 +709,7 @@ pub(crate) fn show_install_confirmation(
     }
     let state = Rc::new(RefCell::new(PluginDialogState::default()));
     let closed = Rc::new(Cell::new(false));
+    let body_scroll = ScrollHandle::new();
     let dialog_state = state.clone();
     let dialog_closed = closed.clone();
     let dialog_pending = pending.clone();
@@ -722,6 +723,7 @@ pub(crate) fn show_install_confirmation(
         let cancel_closed = dialog_closed.clone();
         let pending = &dialog_pending;
         let state = dialog_state.borrow();
+        let scroll = body_scroll.clone();
         let actions = DialogActions::new()
             .cancel(t!("shell.action.cancel"))
             .primary(t!("plugins.permission.confirm"))
@@ -740,44 +742,64 @@ pub(crate) fn show_install_confirmation(
         });
         let digest_text = pending.digest().to_hex();
         let digest_display = digest_text.get(..16).unwrap_or(&digest_text);
-        let mut body = v_flex()
+        let control_gap = cx.global::<AppTheme>().style.space.control_gap;
+        let metadata = v_flex()
             .w_full()
             .min_w_0()
-            .gap(cx.global::<AppTheme>().style.space.section_gap)
+            .gap(control_gap)
             .child(field_value(
                 t!("plugins.permission.source").into(),
                 SharedString::from(dialog_source.clone()),
                 cx,
             ))
-            .child(field_value(
-                t!("plugins.permission.id").into(),
-                SharedString::from(pending.plugin().as_str()),
-                cx,
-            ))
-            .child(field_value(
-                t!("plugins.permission.version").into(),
-                SharedString::from(pending.version().to_string()),
-                cx,
-            ))
             .child(
-                Field::new(t!("plugins.permission.digest")).child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .items_center()
-                        .gap(cx.global::<AppTheme>().style.space.control_gap)
-                        .child(
-                            typography(
-                                div().flex_1().min_w_0().truncate(),
-                                TypographyRole::Code,
-                                cx.global::<AppTheme>().style.default_size,
-                                cx,
+                FieldRow::new()
+                    .child(field_value(
+                        t!("plugins.permission.id").into(),
+                        SharedString::from(pending.plugin().as_str()),
+                        cx,
+                    ))
+                    .child(field_value(
+                        t!("plugins.permission.version").into(),
+                        SharedString::from(pending.version().to_string()),
+                        cx,
+                    )),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(control_gap)
+                    .child(field_label(
+                        t!("plugins.permission.digest").into(),
+                        cx,
+                    ))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(control_gap)
+                            .child(
+                                typography(
+                                    div().flex_1().min_w_0().truncate(),
+                                    TypographyRole::Code,
+                                    cx.global::<AppTheme>().style.default_size,
+                                    cx,
+                                )
+                                .child(SharedString::from(digest_display.to_owned())),
                             )
-                            .child(SharedString::from(digest_display.to_owned())),
-                        )
-                        .child(copy_digest),
-                ),
+                            .child(copy_digest),
+                    ),
             );
+        let mut body = v_flex()
+            .relative()
+            .w_full()
+            .min_w_0()
+            .pr(Scrollbar::width())
+            .gap(cx.global::<AppTheme>().style.space.section_gap)
+            .child(metadata);
         if let Some(replaces) = pending.replaces() {
             body = body.child(
                 InlineAlert::new(
@@ -852,6 +874,11 @@ pub(crate) fn show_install_confirmation(
         if let Some(error) = state.error.clone() {
             body = body.child(error_alert("plugin-install-error", error));
         }
+        body = body.child(
+            Scrollbar::vertical(&scroll)
+                .id("plugin-install-scrollbar")
+                .mode(ScrollbarMode::Always),
+        );
         let state = dialog_state.clone();
         let handle = dialog_app_state.read(cx).handle().clone();
         let ticket = pending.ticket().clone();
@@ -863,6 +890,7 @@ pub(crate) fn show_install_confirmation(
         AppDialog::new("plugin-install")
             .variant(DialogVariant::Form)
             .size(DialogSize::Medium)
+            .body_scroll(scroll)
             .title(t!(
                 "plugins.permission.title",
                 name = pending.name(),
@@ -933,16 +961,38 @@ pub(crate) fn show_install_confirmation(
     });
 }
 
-fn field_value(label: SharedString, value: SharedString, cx: &App) -> Field {
-    Field::new(label).child(
-        typography(
-            div().w_full().min_w_0().whitespace_normal(),
-            TypographyRole::Body,
-            cx.global::<AppTheme>().style.default_size,
-            cx,
-        )
-        .child(value),
+fn field_label(label: SharedString, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    typography(
+        div().flex_shrink_0(),
+        TypographyRole::FieldLabel,
+        theme.style.default_size,
+        cx,
     )
+    .text_color(theme.colors.text.primary)
+    .child(label)
+    .into_any_element()
+}
+
+fn field_value(label: SharedString, value: SharedString, cx: &App) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
+    let value = typography(
+        div().w_full().min_w_0().whitespace_normal(),
+        TypographyRole::Body,
+        theme.style.default_size,
+        cx,
+    )
+    .text_color(theme.colors.text.primary)
+    .child(value)
+    .into_any_element();
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_start()
+        .gap(theme.style.space.control_gap)
+        .child(field_label(label, cx))
+        .child(div().flex_1().min_w_0().child(value))
+        .into_any_element()
 }
 
 fn permission_has_origin(permission: &str) -> bool {
