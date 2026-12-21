@@ -21,7 +21,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, Entity, HeadlessAppContext, Keystroke, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta,
-    ScrollEvent, ScrollSource, SharedString, TitlebarOptions, TouchPhase, WindowBounds,
+    ScrollEvent, ScrollSource, SharedString, TitlebarOptions, TouchPhase, Window, WindowBounds,
     WindowOptions, point, px, size,
 };
 use serde_json::{Value, json};
@@ -2348,6 +2348,37 @@ fn snapshot_control_modifiers() -> Modifiers {
     }
 }
 
+fn reference_completion_ready(
+    window: &Window,
+    candidate_count: usize,
+    label: &str,
+    address: &str,
+    preview: &str,
+) -> bool {
+    let visible = |id: &str| {
+        window
+            .try_find(id)
+            .is_some_and(|snapshot| snapshot.visible())
+    };
+    let selected_row = format!("doc-mention-picker-{address}");
+    candidate_count > 0
+        && !label.is_empty()
+        && !address.is_empty()
+        && !preview.is_empty()
+        && visible("doc-mention-overlay")
+        && visible("doc-mention-picker")
+        && visible("doc-mention-picker-count")
+        && visible("doc-mention-picker-linxiao")
+        && visible("doc-mention-picker-inn")
+        && visible("doc-mention-picker-preview-name")
+        && visible("doc-mention-picker-preview-address")
+        && visible("doc-mention-picker-preview-text")
+        && visible("doc-mention-picker-hint")
+        && window
+            .try_find(selected_row.as_str())
+            .is_some_and(|snapshot| snapshot.visible() && snapshot.selected() == Some(true))
+}
+
 fn open_reference_completion(
     window_handle: AnyWindowHandle,
     shell: &Entity<AppShell>,
@@ -2385,32 +2416,36 @@ fn open_reference_completion(
     dispatch_key(window_handle, "@", Some("@"), Modifiers::default(), cx)?;
     let mut picker_ready = false;
     for _ in 0..300 {
-        let state_ready = cx.update(|cx| {
+        let completion = cx.update(|cx| {
             shell
                 .read(cx)
                 .workspace()
-                .is_some_and(|workspace| {
-                    workspace.read(cx).document_panel().is_some_and(|document| {
-                        document.read(cx).snapshot_reference_completion_ready()
-                    })
+                .and_then(|workspace| workspace.read(cx).document_panel())
+                .and_then(|document| {
+                    document
+                        .read(cx)
+                        .snapshot_reference_completion()
+                        .map(|(count, selected)| {
+                            (
+                                count,
+                                selected.label().to_owned(),
+                                selected.address().to_owned(),
+                                selected.preview().to_owned(),
+                            )
+                        })
                 })
         });
-        let rendered_ready = cx
-            .update_window(window_handle, |_, window, _| {
-                window.try_find("doc-mention-overlay").is_some()
-                    && window.try_find("doc-mention-picker").is_some()
-                    && window.try_find("doc-mention-picker-count").is_some()
-                    && window.try_find("doc-mention-picker-linxiao").is_some()
-                    && window.try_find("doc-mention-picker-inn").is_some()
-                    && window.try_find("doc-mention-picker-preview-name").is_some()
-                    && window.try_find("doc-mention-picker-preview-address").is_some()
-                    && window.try_find("doc-mention-picker-preview-text").is_some()
-                    && window.try_find("doc-mention-picker-hint").is_some()
-            })
-            .map_err(|error| {
-                format!("window unavailable while waiting for the reference picker: {error}")
-            })?;
-        if state_ready && rendered_ready {
+        let rendered_ready = match completion {
+            Some((count, label, address, preview)) => cx
+                .update_window(window_handle, |_, window, _| {
+                    reference_completion_ready(window, count, &label, &address, &preview)
+                })
+                .map_err(|error| {
+                    format!("window unavailable while waiting for the reference picker: {error}")
+                })?,
+            None => false,
+        };
+        if rendered_ready {
             picker_ready = true;
             break;
         }
@@ -2419,7 +2454,8 @@ fn open_reference_completion(
     }
     if !picker_ready {
         return Err(
-            "reference picker did not load its seeded candidates and preview metadata".to_owned(),
+            "reference picker did not render its visible count, highlighted preview and hints"
+                .to_owned(),
         );
     }
     settle(cx, ROUTE_SETTLE_DELAY);

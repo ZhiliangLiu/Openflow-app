@@ -25,11 +25,12 @@ use crate::design::icons::{Concept, concept};
 use crate::design::reference_details::AttachedOverlay;
 use crate::design::{
     AppDialog, DialogActions, DialogSize, DialogVariant, EmptyState, EmptyStateVariant, IconButton,
-    InlineAlert, InputField, MentionAcceptance, MentionPicker, MentionState, ReferenceAnchor,
-    ReferenceDetails, ReferenceDetailsEvent, Row, SegmentedControl, SegmentedItem, SelectTrigger,
-    SelectTriggerVariant, StatusTone, action_button, apply_reference_edit, check_menu_item,
-    completion_with_recency_in_scope, insert_reference, mention_page_size,
-    mention_refinement_marker, recent_mentions, record_recent_mention, reference_addresses,
+    InlineAlert, InputField, MentionAcceptance, MentionCandidate, MentionPicker, MentionState,
+    ReferenceAnchor, ReferenceDetails, ReferenceDetailsEvent, Row, SegmentedControl,
+    SegmentedItem, SelectTrigger, SelectTriggerVariant, StatusTone, action_button,
+    apply_reference_edit, check_menu_item, completion_with_recency_in_scope, insert_reference,
+    mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
+    reference_addresses,
     reference_catalog_in_scope, reopen_closed_chip_for_refinement_in_scope, typography,
     with_description_only,
 };
@@ -815,13 +816,15 @@ impl DocumentPanel {
             return false;
         };
         editor.update(cx, |editor, cx| editor.focus(window, cx));
-        true
+        editor.read(cx).focus_handle(cx).is_focused(window)
     }
 
-    pub fn snapshot_reference_completion_ready(&self) -> bool {
-        self.mode == DocumentViewMode::RichText
-            && self.mention.is_active()
-            && self.mention.selected().is_some()
+    pub fn snapshot_reference_completion(&self) -> Option<(usize, &MentionCandidate)> {
+        if self.mode != DocumentViewMode::RichText || !self.mention.is_active() {
+            return None;
+        }
+        let selected = self.mention.selected()?;
+        Some((self.mention.candidates().len(), selected))
     }
 
     fn open_reference_details(
@@ -2813,7 +2816,7 @@ mod tests {
             window.draw(cx).clear(cx);
         });
         assert!(
-            !window.update(|_, cx| panel.read(cx).snapshot_reference_completion_ready()),
+            window.update(|_, cx| panel.read(cx).snapshot_reference_completion().is_none()),
             "picker must not be ready before the mention input"
         );
         window.simulate_input("@");
@@ -2823,23 +2826,49 @@ mod tests {
                 window.draw(cx).clear(cx);
             });
             window.run_until_parked();
-            let state_ready =
-                window.update(|_, cx| panel.read(cx).snapshot_reference_completion_ready());
-            let rendered_ready = window.update(|window, _| {
-                [
-                    "doc-mention-overlay",
-                    "doc-mention-picker",
-                    "doc-mention-picker-count",
-                    "doc-mention-picker-linxiao",
-                    "doc-mention-picker-preview-name",
-                    "doc-mention-picker-preview-address",
-                    "doc-mention-picker-preview-text",
-                    "doc-mention-picker-hint",
-                ]
-                .into_iter()
-                .all(|id| window.try_find(id).is_some())
+            let completion = window.update(|_, cx| {
+                panel
+                    .read(cx)
+                    .snapshot_reference_completion()
+                    .map(|(count, selected)| {
+                        (
+                            count,
+                            selected.label().to_owned(),
+                            selected.address().to_owned(),
+                            selected.preview().to_owned(),
+                        )
+                    })
             });
-            if state_ready && rendered_ready {
+            let rendered_ready = completion.as_ref().is_some_and(
+                |(count, label, address, preview)| {
+                    window.update(|window, _| {
+                        let visible = |id: &str| {
+                            window
+                                .try_find(id)
+                                .is_some_and(|snapshot| snapshot.visible())
+                        };
+                        let selected_row = format!("doc-mention-picker-{address}");
+                        *count > 0
+                            && !label.is_empty()
+                            && !address.is_empty()
+                            && !preview.is_empty()
+                            && visible("doc-mention-overlay")
+                            && visible("doc-mention-picker")
+                            && visible("doc-mention-picker-count")
+                            && visible("doc-mention-picker-linxiao")
+                            && visible("doc-mention-picker-preview-name")
+                            && visible("doc-mention-picker-preview-address")
+                            && visible("doc-mention-picker-preview-text")
+                            && visible("doc-mention-picker-hint")
+                            && window
+                                .try_find(selected_row.as_str())
+                                .is_some_and(|snapshot| {
+                                    snapshot.visible() && snapshot.selected() == Some(true)
+                                })
+                    })
+                },
+            );
+            if rendered_ready {
                 ready = true;
                 break;
             }
@@ -2849,7 +2878,7 @@ mod tests {
         }
         assert!(
             ready,
-            "reference picker did not render its seeded candidate and metadata"
+            "reference picker did not render its visible candidate count, preview and hints"
         );
         window.update(|_, cx| {
             let panel = panel.read(cx);
