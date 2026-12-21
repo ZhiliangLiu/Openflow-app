@@ -109,6 +109,22 @@ impl AppHandle {
         timeline: &FilmTimeline,
         cancel: &CancellationToken,
     ) -> Result<WorkspacePath, AppError> {
+        let handle = self.clone();
+        let timeline = timeline.clone();
+        let cancel = cancel.clone();
+        self.on_runtime(async move {
+            handle
+                .render_assembled_film_in_runtime(&timeline, &cancel)
+                .await
+        })
+        .await
+    }
+
+    async fn render_assembled_film_in_runtime(
+        &self,
+        timeline: &FilmTimeline,
+        cancel: &CancellationToken,
+    ) -> Result<WorkspacePath, AppError> {
         let (workspace, root) = self.current_project()?;
         let project_name = self.semantic_snapshot()?.manifest().name().to_owned();
         let root_path = root.path().to_path_buf();
@@ -219,6 +235,23 @@ impl AppHandle {
     }
 
     pub async fn render_film_preview(
+        &self,
+        timeline: &FilmTimeline,
+        progress: Arc<dyn Fn(f32) + Send + Sync>,
+        cancel: &CancellationToken,
+    ) -> Result<FilmPreviewFile, AppError> {
+        let handle = self.clone();
+        let timeline = timeline.clone();
+        let cancel = cancel.clone();
+        self.on_runtime(async move {
+            handle
+                .render_film_preview_in_runtime(&timeline, progress, &cancel)
+                .await
+        })
+        .await
+    }
+
+    async fn render_film_preview_in_runtime(
         &self,
         timeline: &FilmTimeline,
         progress: Arc<dyn Fn(f32) + Send + Sync>,

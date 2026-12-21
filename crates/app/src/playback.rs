@@ -33,10 +33,14 @@ impl AppHandle {
     }
 
     pub async fn open_media_path(&self, path: PathBuf) -> Result<(), AppError> {
-        validated_media_file(&path)?;
-        let port = self.0.ports.file_manager().cloned();
-        let manager = port.ok_or_else(|| app_error("app.port_unavailable"))?;
-        manager.open(path).await
+        let handle = self.clone();
+        self.on_runtime(async move {
+            validated_media_file(&path)?;
+            let port = handle.0.ports.file_manager().cloned();
+            let manager = port.ok_or_else(|| app_error("app.port_unavailable"))?;
+            manager.open(path).await
+        })
+        .await
     }
 
     pub fn playback_cache_directory(&self) -> Result<PathBuf, AppError> {
