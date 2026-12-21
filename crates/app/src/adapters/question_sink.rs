@@ -139,6 +139,9 @@ impl QuestionSink for AppQuestionSink {
                     ApprovalRequest::AgentCommand { approval }
                 }
                 AgentApprovalRequest::Patch(approval) => ApprovalRequest::AgentPatch { approval },
+                AgentApprovalRequest::PluginTool(approval) => {
+                    ApprovalRequest::AgentPluginTool { approval }
+                }
                 _ => return Err(AgentError::ApprovalInvalid),
             };
             let (id, receiver) = handle.register_agent_approval(

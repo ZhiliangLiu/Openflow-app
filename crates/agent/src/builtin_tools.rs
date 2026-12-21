@@ -2202,6 +2202,21 @@ impl crate::contracts::Tool for TeamResourcesTool {
                     let content = content
                         .filter(|content| content.chars().count() <= 200000)
                         .ok_or_else(|| ToolError::InvalidArguments("content".to_owned()))?;
+                    let teams = inner
+                        .dependencies
+                        .teams
+                        .list(workspace.clone(), context.cancel.clone())
+                        .await
+                        .map_err(|error| ToolError::Failed(error.code().to_owned()))?;
+                    if teams.iter().any(|team| {
+                        team.name == self.team
+                            && matches!(
+                                team.source,
+                                crate::contracts::ResourceSource::Plugin { .. }
+                            )
+                    }) {
+                        return Err(ToolError::Denied("插件提供的团队资料为只读".to_owned()));
+                    }
                     inner
                         .dependencies
                         .teams

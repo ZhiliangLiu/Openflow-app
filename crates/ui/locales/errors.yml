@@ -653,6 +653,12 @@ error.agent.sandbox_unavailable:
 error.agent.approval_invalid:
   en: 'This approval request is no longer valid.'
   zh-CN: '此审批请求已失效。'
+error.agent.plugin_rejected:
+  en: 'A plugin rejected sending this message.'
+  zh-CN: '插件拒绝了这条消息。'
+error.agent.plugin_blocked:
+  en: 'A plugin could not prepare the assistant request.'
+  zh-CN: '插件未能准备助手请求。'
 
 error.app.entity_media_incompatible_target:
   en: 'The selected entity or candidate does not support image media.'

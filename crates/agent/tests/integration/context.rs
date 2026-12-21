@@ -1592,6 +1592,7 @@ async fn skill_command_expands_frontmatter_stripped_body_and_preserves_unknown_c
         description: "code review".to_owned(),
         location: "skills/review/SKILL.md".to_owned(),
         disable_model_invocation: false,
+        source: ResourceSource::Project,
     }];
     let runtime = build_runtime(
         model.clone(),

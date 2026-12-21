@@ -2,10 +2,16 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
 
-use crate::contracts::{AgentError, ContextLimit, ForkPoint, PromptDecision, PromptDecisionView};
+use crate::contracts::{
+    AgentError, ContextLimit, ForkPoint, PluginContributionRecord, PluginPromptDropRecord,
+    PluginPromptSnapshotRecord, PromptDecision, PromptDecisionView,
+};
 
 pub(crate) const SESSION_VERSION: u32 = 1;
 pub(crate) const SESSION_FORMAT: &str = "openflow-session";
+pub(crate) const PLUGIN_PROMPT_SNAPSHOT_ENTRY: &str = "plugin_prompt_snapshot";
+pub(crate) const PLUGIN_CONTRIBUTIONS_ENTRY: &str = "plugin_contributions";
+pub(crate) const PLUGIN_PROMPT_DROPPED_ENTRY: &str = "plugin_prompt_dropped";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SessionNameSource {
@@ -764,6 +770,78 @@ impl SessionDocument {
 
     pub(crate) fn prompt_decisions(&self) -> Vec<PromptDecisionView> {
         project_prompt_decisions(self)
+    }
+
+    pub(crate) fn has_plugin_prompt_snapshot(&self, sha256: &str) -> bool {
+        self.branch().into_iter().any(|entry| {
+            entry.custom_type() == Some(PLUGIN_PROMPT_SNAPSHOT_ENTRY)
+                && entry
+                    .data()
+                    .and_then(|data| data.get("sha256"))
+                    .and_then(Value::as_str)
+                    == Some(sha256)
+        })
+    }
+
+    pub(crate) fn append_plugin_prompt_snapshot(
+        &mut self,
+        sha256: &str,
+        text: &str,
+        timestamp: &str,
+    ) -> Result<(), AgentError> {
+        let record = PluginPromptSnapshotRecord {
+            sha256: sha256.to_owned(),
+            text: text.to_owned(),
+        };
+        let data = serde_json::to_value(record).map_err(|_| AgentError::SessionInvalid)?;
+        self.append_custom(PLUGIN_PROMPT_SNAPSHOT_ENTRY, data, timestamp)?;
+        Ok(())
+    }
+
+    pub(crate) fn plugin_prompt_snapshots(&self) -> Vec<PluginPromptSnapshotRecord> {
+        self.branch()
+            .into_iter()
+            .filter(|entry| entry.custom_type() == Some(PLUGIN_PROMPT_SNAPSHOT_ENTRY))
+            .filter_map(|entry| serde_json::from_value(entry.data()?.clone()).ok())
+            .collect()
+    }
+
+    pub(crate) fn last_plugin_contributions(&self) -> Option<Vec<PluginContributionRecord>> {
+        self.branch().into_iter().rev().find_map(|entry| {
+            if entry.custom_type() != Some(PLUGIN_CONTRIBUTIONS_ENTRY) {
+                return None;
+            }
+            let data = entry.data()?;
+            serde_json::from_value(data.clone()).ok()
+        })
+    }
+
+    pub(crate) fn append_plugin_contributions(
+        &mut self,
+        contributions: &[PluginContributionRecord],
+        timestamp: &str,
+    ) -> Result<(), AgentError> {
+        let data = serde_json::to_value(contributions).map_err(|_| AgentError::SessionInvalid)?;
+        self.append_custom(PLUGIN_CONTRIBUTIONS_ENTRY, data, timestamp)?;
+        Ok(())
+    }
+
+    pub(crate) fn append_plugin_prompt_dropped(
+        &mut self,
+        drop: &PluginPromptDropRecord,
+        timestamp: &str,
+    ) -> Result<(), AgentError> {
+        let data = serde_json::to_value(drop).map_err(|_| AgentError::SessionInvalid)?;
+        self.append_custom(PLUGIN_PROMPT_DROPPED_ENTRY, data, timestamp)?;
+        Ok(())
+    }
+
+    pub(crate) fn plugin_prompt_drops(&self) -> Vec<PluginPromptDropRecord> {
+        self.branch()
+            .into_iter()
+            .filter(|entry| entry.custom_type() == Some(PLUGIN_PROMPT_DROPPED_ENTRY))
+            .filter_map(|entry| serde_json::from_value(entry.data()?.clone()).ok())
+            .collect()
     }
 
     pub(crate) fn name(&self) -> Option<String> {

@@ -1,10 +1,15 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use agent::contracts::{
-    HostEnvironment, MAX_SYSTEM_PROMPT_LENGTH, PromptResources, SkillEntry, Tool, ToolContext,
-    ToolDefinition, ToolError, ToolInvocation, ToolOutput,
+    AgentError, HostEnvironment, MAX_SYSTEM_PROMPT_LENGTH, PromptResources, ResourceSource,
+    RunSource, SkillEntry, Tool, ToolContext, ToolDefinition, ToolError, ToolInvocation,
+    ToolOutput, ToolScope,
 };
-use agent::test_support::build_system_prompt;
+use agent::extensions::{
+    AgentExtensions, PluginPrompt, PluginRef, PromptDrop, PromptDropReason, PromptPart,
+    PromptSectionRequest,
+};
+use agent::test_support::{build_prompt_request_with_extensions, build_system_prompt};
 use serde_json::json;
 
 const FIXED_NOW_MS: i64 = 1_767_225_600_000;
@@ -51,6 +56,7 @@ fn skill(name: &str, display_name: &str, location: &str, disabled: bool) -> Skil
         description: format!("{name} workflow guide"),
         location: location.to_owned(),
         disable_model_invocation: disabled,
+        source: ResourceSource::Builtin,
     }
 }
 
@@ -370,4 +376,366 @@ async fn system_prompt_truncates_at_max_length_boundary() {
         &prompt[prompt.len() - 16..]
     );
     insta::assert_snapshot!("system_prompt_truncation_boundary", summary);
+}
+
+#[derive(Clone, Debug)]
+struct CapturedPromptRequest {
+    session_id: String,
+    scope: ToolScope,
+    source: RunSource,
+    model_id: String,
+    fixed_required: usize,
+    replaceable: usize,
+}
+
+struct TestExtensions {
+    prompt: PluginPrompt,
+    error: Option<AgentError>,
+    requests: Mutex<Vec<CapturedPromptRequest>>,
+}
+
+impl TestExtensions {
+    fn new(prompt: PluginPrompt) -> Self {
+        Self {
+            prompt,
+            error: None,
+            requests: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn failing(error: AgentError) -> Self {
+        Self {
+            prompt: PluginPrompt::default(),
+            error: Some(error),
+            requests: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl AgentExtensions for TestExtensions {
+    fn prompt_sections<'a>(
+        &'a self,
+        request: PromptSectionRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<PluginPrompt, AgentError>> {
+        self.requests
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(CapturedPromptRequest {
+                session_id: request.session_id,
+                scope: request.scope,
+                source: request.source,
+                model_id: request.model_id,
+                fixed_required: request.fixed_required,
+                replaceable: request.replaceable,
+            });
+        let result = match &self.error {
+            Some(error) => Err(error.clone()),
+            None => Ok(self.prompt.clone()),
+        };
+        Box::pin(async move { result })
+    }
+}
+
+fn test_plugin() -> PluginRef {
+    PluginRef {
+        id: "acme.prompt".to_owned(),
+        name: "Acme Prompt".to_owned(),
+        version: "1.0.0".to_owned(),
+        package_digest: "digest".to_owned(),
+    }
+}
+
+fn test_environment() -> HostEnvironment {
+    HostEnvironment {
+        platform: "test".to_owned(),
+        time_zone: "UTC".to_owned(),
+        system_prompt: None,
+    }
+}
+
+#[tokio::test]
+async fn plugin_prompt_parts_and_session_records_are_assembled_and_deduplicated() {
+    let plugin = test_plugin();
+    let extensions = Arc::new(TestExtensions::new(PluginPrompt {
+        replace_all: None,
+        prefix: vec![PromptPart {
+            plugin: plugin.clone(),
+            name: "intro".to_owned(),
+            text: "PLUGIN-INTRO".to_owned(),
+        }],
+        suffix: vec![PromptPart {
+            plugin: plugin.clone(),
+            name: "tail".to_owned(),
+            text: "PLUGIN-TAIL".to_owned(),
+        }],
+        dropped: Vec::new(),
+    }));
+    let resources = PromptResources {
+        system_prompt: Some("BASE".to_owned()),
+        ..PromptResources::default()
+    };
+    let (request, records) = build_prompt_request_with_extensions(
+        &resources,
+        test_environment(),
+        FIXED_NOW_MS,
+        false,
+        &[stub_tool("read", "Read files", &[])],
+        false,
+        false,
+        Some("CHEAT"),
+        2,
+        extensions.clone(),
+    )
+    .await
+    .expect("plugin prompt");
+    let system = request.system.unwrap_or_default();
+    assert!(system.contains("## Content from plugin Acme Prompt (preferences, not permissions)"));
+    assert!(system.contains("PLUGIN-INTRO"));
+    assert!(system.contains("PLUGIN-TAIL"));
+    let base_pos = system.find("BASE").expect("base");
+    let intro_pos = system.find("PLUGIN-INTRO").expect("intro");
+    let tail_pos = system.find("PLUGIN-TAIL").expect("tail");
+    assert!(base_pos < intro_pos);
+    assert!(intro_pos < tail_pos);
+    assert_eq!(records.snapshots.len(), 2);
+    assert_eq!(
+        records
+            .snapshots
+            .iter()
+            .filter(|snapshot| snapshot.text == "PLUGIN-INTRO")
+            .count(),
+        1
+    );
+    let kinds: Vec<&str> = records
+        .contributions
+        .iter()
+        .map(|contribution| contribution.kind.as_str())
+        .collect();
+    assert_eq!(kinds, vec!["prefix", "suffix"]);
+    let captured = extensions
+        .requests
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    assert_eq!(captured.len(), 2);
+    assert!(!captured[0].session_id.is_empty());
+    assert_eq!(captured[0].scope, ToolScope::Main);
+    assert_eq!(captured[0].source, RunSource::User);
+    assert_eq!(captured[0].model_id, "fixture-model");
+    assert!(captured[0].fixed_required > 0);
+    assert!(captured[0].replaceable > 0);
+}
+
+#[tokio::test]
+async fn plugin_blocked_fails_request_while_other_extension_errors_fall_back() {
+    let resources = PromptResources {
+        system_prompt: Some("BASE".to_owned()),
+        ..PromptResources::default()
+    };
+    let blocked = Arc::new(TestExtensions::failing(AgentError::PluginBlocked {
+        plugin_id: "acme.prompt".to_owned(),
+        plugin_name: "Acme Prompt".to_owned(),
+    }));
+    let error = match build_prompt_request_with_extensions(
+        &resources,
+        test_environment(),
+        FIXED_NOW_MS,
+        false,
+        &[],
+        false,
+        false,
+        None,
+        1,
+        blocked,
+    )
+    .await
+    {
+        Ok(_) => panic!("blocked plugin must fail the request"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code(), "agent.plugin_blocked");
+    let failed = Arc::new(TestExtensions::failing(AgentError::ToolFailed));
+    let (request, _) = build_prompt_request_with_extensions(
+        &resources,
+        test_environment(),
+        FIXED_NOW_MS,
+        false,
+        &[],
+        false,
+        false,
+        None,
+        1,
+        failed,
+    )
+    .await
+    .expect("other errors fall back");
+    let system = request.system.unwrap_or_default();
+    assert!(system.starts_with("BASE"));
+    assert!(!system.contains("Content from plugin"));
+}
+
+#[tokio::test]
+async fn scheduled_prompt_request_carries_scheduled_scope_and_automation_source() {
+    let extensions = Arc::new(TestExtensions::new(PluginPrompt::default()));
+    let (request, _) = build_prompt_request_with_extensions(
+        &PromptResources::default(),
+        test_environment(),
+        FIXED_NOW_MS,
+        false,
+        &[],
+        true,
+        false,
+        None,
+        1,
+        extensions.clone(),
+    )
+    .await
+    .expect("scheduled prompt");
+    assert!(
+        request
+            .system
+            .unwrap_or_default()
+            .contains("triggered in the background by a scheduled task")
+    );
+    let captured = extensions
+        .requests
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0].scope, ToolScope::Scheduled);
+    assert!(matches!(
+        &captured[0].source,
+        RunSource::Automation { .. }
+    ));
+}
+
+#[tokio::test]
+async fn plugin_tool_contribution_is_recorded_and_hidden_in_plan_mode() {
+    let plugin = test_plugin();
+    let tool = Arc::new(StubTool {
+        definition: ToolDefinition::new(
+            "plg_acme_write",
+            "Write plugin data",
+            json!({"type": "object", "properties": {"value": {"type": "string"}}}),
+        )
+        .with_access(agent::contracts::ToolAccess::Mutating)
+        .with_plugin(plugin),
+    }) as Arc<dyn Tool>;
+    let extensions = Arc::new(TestExtensions::new(PluginPrompt::default()));
+    let resources = PromptResources::default();
+    let (request, records) = build_prompt_request_with_extensions(
+        &resources,
+        test_environment(),
+        FIXED_NOW_MS,
+        false,
+        std::slice::from_ref(&tool),
+        false,
+        false,
+        None,
+        1,
+        extensions.clone(),
+    )
+    .await
+    .expect("plugin tool prompt");
+    assert!(
+        request
+            .tools
+            .iter()
+            .any(|definition| definition.name == "plg_acme_write")
+    );
+    assert_eq!(records.contributions.len(), 1);
+    assert_eq!(records.contributions[0].kind, "tool");
+    assert_eq!(records.contributions[0].name, "plg_acme_write");
+    assert_eq!(records.contributions[0].sha256.len(), 64);
+
+    let (plan_request, plan_records) = build_prompt_request_with_extensions(
+        &resources,
+        test_environment(),
+        FIXED_NOW_MS,
+        true,
+        std::slice::from_ref(&tool),
+        false,
+        false,
+        None,
+        1,
+        extensions,
+    )
+    .await
+    .expect("plan prompt");
+    assert!(
+        !plan_request
+            .tools
+            .iter()
+            .any(|definition| definition.name == "plg_acme_write")
+    );
+    assert!(
+        !plan_request
+            .system
+            .unwrap_or_default()
+            .contains("plg_acme_write")
+    );
+    assert!(!plan_records.contributions.iter().any(|contribution| {
+        contribution.kind == "tool" && contribution.name == "plg_acme_write"
+    }));
+}
+
+#[tokio::test]
+async fn dropped_plugin_prompt_sections_are_recorded_in_the_session() {
+    let plugin = test_plugin();
+    let extensions = Arc::new(TestExtensions::new(PluginPrompt {
+        dropped: vec![PromptDrop {
+            plugin: plugin.clone(),
+            reason: PromptDropReason::PluginLimit,
+        }],
+        ..PluginPrompt::default()
+    }));
+    let (_, records) = build_prompt_request_with_extensions(
+        &PromptResources::default(),
+        test_environment(),
+        FIXED_NOW_MS,
+        false,
+        &[],
+        false,
+        false,
+        None,
+        1,
+        extensions,
+    )
+    .await
+    .expect("dropped prompt");
+    assert_eq!(records.drops.len(), 1);
+    assert_eq!(records.drops[0].plugin_id, "acme.prompt");
+    assert_eq!(records.drops[0].plugin_name, "Acme Prompt");
+    assert_eq!(records.drops[0].reason, "plugin_limit");
+
+    let oversized = Arc::new(TestExtensions::new(PluginPrompt {
+        prefix: vec![PromptPart {
+            plugin,
+            name: "large".to_owned(),
+            text: "P".repeat(20_000),
+        }],
+        ..PluginPrompt::default()
+    }));
+    let (_, records) = build_prompt_request_with_extensions(
+        &PromptResources {
+            system_prompt: Some("B".repeat(39_000)),
+            ..PromptResources::default()
+        },
+        test_environment(),
+        FIXED_NOW_MS,
+        false,
+        &[],
+        false,
+        false,
+        None,
+        1,
+        oversized,
+    )
+    .await
+    .expect("backstop dropped prompt");
+    assert_eq!(records.drops.len(), 1);
+    assert_eq!(records.drops[0].plugin_name, "Acme Prompt");
+    assert_eq!(records.drops[0].reason, "budget");
+    assert!(records.snapshots.is_empty());
+    assert!(records.contributions.is_empty());
 }

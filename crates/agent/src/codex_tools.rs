@@ -1296,6 +1296,26 @@ fn patch_needs_approval(scope: ToolScope, plan_active: bool, policy: AgentApprov
     scope != ToolScope::Scheduled && effective != AgentApprovalPolicy::FullAccess
 }
 
+pub(crate) enum PluginToolApprovalOutcome {
+    Execute,
+    Ask,
+    ForegroundRequired,
+}
+
+pub(crate) fn plugin_tool_approval(
+    access: ToolAccess,
+    policy: AgentApprovalPolicy,
+    scope: ToolScope,
+) -> PluginToolApprovalOutcome {
+    if access == ToolAccess::ReadOnly || policy == AgentApprovalPolicy::FullAccess {
+        return PluginToolApprovalOutcome::Execute;
+    }
+    if scope == ToolScope::Scheduled {
+        return PluginToolApprovalOutcome::ForegroundRequired;
+    }
+    PluginToolApprovalOutcome::Ask
+}
+
 fn known_safe(argv: &[String]) -> bool {
     let argv = if argv.len() == 3 && argv[0] == "/bin/sh" && argv[1] == "-c" {
         let command = &argv[2];
@@ -3686,5 +3706,71 @@ mod tests {
                 .text_content()
                 .contains(root.path().to_str().unwrap_or_default())
         );
+    }
+    #[test]
+    fn plugin_tool_approval_follows_policy_and_access_matrix() {
+        use super::{PluginToolApprovalOutcome, plugin_tool_approval};
+        let policies = [
+            AgentApprovalPolicy::AskForApproval,
+            AgentApprovalPolicy::ApproveForMe,
+            AgentApprovalPolicy::FullAccess,
+        ];
+        for policy in policies {
+            assert!(matches!(
+                plugin_tool_approval(ToolAccess::ReadOnly, policy, ToolScope::Main),
+                PluginToolApprovalOutcome::Execute
+            ));
+            match policy {
+                AgentApprovalPolicy::AskForApproval | AgentApprovalPolicy::ApproveForMe => {
+                    assert!(matches!(
+                        plugin_tool_approval(ToolAccess::Mutating, policy, ToolScope::Main),
+                        PluginToolApprovalOutcome::Ask
+                    ));
+                }
+                AgentApprovalPolicy::FullAccess => {
+                    assert!(matches!(
+                        plugin_tool_approval(ToolAccess::Mutating, policy, ToolScope::Main),
+                        PluginToolApprovalOutcome::Execute
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scheduled_plugin_tool_approval_requires_foreground_confirmation() {
+        use super::{PluginToolApprovalOutcome, plugin_tool_approval};
+        assert!(matches!(
+            plugin_tool_approval(
+                ToolAccess::Mutating,
+                AgentApprovalPolicy::AskForApproval,
+                ToolScope::Scheduled
+            ),
+            PluginToolApprovalOutcome::ForegroundRequired
+        ));
+        assert!(matches!(
+            plugin_tool_approval(
+                ToolAccess::Mutating,
+                AgentApprovalPolicy::ApproveForMe,
+                ToolScope::Scheduled
+            ),
+            PluginToolApprovalOutcome::ForegroundRequired
+        ));
+        assert!(matches!(
+            plugin_tool_approval(
+                ToolAccess::ReadOnly,
+                AgentApprovalPolicy::AskForApproval,
+                ToolScope::Scheduled
+            ),
+            PluginToolApprovalOutcome::Execute
+        ));
+        assert!(matches!(
+            plugin_tool_approval(
+                ToolAccess::Mutating,
+                AgentApprovalPolicy::FullAccess,
+                ToolScope::Scheduled
+            ),
+            PluginToolApprovalOutcome::Execute
+        ));
     }
 }

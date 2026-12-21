@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use agent::{AgentError, TeamCatalog, TeamDefinition, TeamSummary, WorkspaceId};
+use agent::{AgentError, ResourceSource, TeamCatalog, TeamDefinition, TeamSummary, WorkspaceId};
 use types::CancellationToken;
 use workspace::{EntryType, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode};
 
@@ -195,11 +195,10 @@ impl TeamCatalog for WorkspaceTeamCatalog {
                 let Ok(definition) = self.read_manifest(&name).await else {
                     continue;
                 };
-                summaries.push(TeamSummary::new(
-                    name,
-                    definition.display_name,
-                    definition.description,
-                ));
+                summaries.push(
+                    TeamSummary::new(name, definition.display_name, definition.description)
+                        .with_source(ResourceSource::Project),
+                );
             }
             summaries.sort_by(|left, right| left.name.cmp(&right.name));
             Ok(summaries)

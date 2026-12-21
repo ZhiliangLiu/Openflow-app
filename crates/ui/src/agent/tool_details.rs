@@ -928,6 +928,7 @@ mod tests {
                 description: "From brief to delivery.".to_owned(),
                 location: "builtin://skills/workflow/SKILL.md".to_owned(),
                 disable_model_invocation: false,
+                source: app::ResourceSource::Builtin,
             },
             SkillEntry {
                 name: "asset-design".to_owned(),
@@ -935,6 +936,7 @@ mod tests {
                 description: "Reusable project entities.".to_owned(),
                 location: ".agents/skills/asset-design/SKILL.md".to_owned(),
                 disable_model_invocation: false,
+                source: app::ResourceSource::Project,
             },
         ]
     }
