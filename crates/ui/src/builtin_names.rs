@@ -176,7 +176,7 @@ mod tests {
         (
             "character/profile",
             "Character profile",
-            "Structured realistic character appearance and personality skeleton for entity <desc>.",
+            "Describe a character’s appearance and personality for an entity description.",
         ),
         (
             "character/variant-state",
