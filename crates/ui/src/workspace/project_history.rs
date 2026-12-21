@@ -1343,7 +1343,6 @@ impl Render for ProjectHistoryPanel {
                     .when_some(diff.clone(), |detail, diff| {
                         detail.child(render_diff(&diff, selected_change.as_ref(), cx))
                     })
-                    .child(render_restore(&plan, restoring, cx))
             })
             .when_some(restored.clone(), |detail, commit| {
                 detail.child(
@@ -1462,25 +1461,39 @@ impl Render for ProjectHistoryPanel {
                 )
             })
             .child(
-                ScrollRegion::new("project-history-scroll")
-                    .restore_key("project-history-scroll")
-                    .scrollbar(true)
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
                     .child(
-                        v_flex()
-                            .w_full()
-                            .gap(theme.style.space.field_gap)
-                            .child(checkpoints_section)
-                            .when(entry_count > 0 || has_restored, |body| {
-                                body.child(
-                                    div()
-                                        .w_full()
-                                        .h(theme.style.border.divider_width)
-                                        .bg(theme.colors.border.subtle),
-                                )
-                                .child(preview_section)
-                            }),
+                        ScrollRegion::new("project-history-scroll")
+                            .restore_key("project-history-scroll")
+                            .scrollbar(true)
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .gap(theme.style.space.field_gap)
+                                    .child(checkpoints_section)
+                                    .when(entry_count > 0 || has_restored, |body| {
+                                        body.child(
+                                            div()
+                                                .w_full()
+                                                .h(theme.style.border.divider_width)
+                                                .bg(theme.colors.border.subtle),
+                                        )
+                                        .child(preview_section)
+                                    }),
+                            ),
                     ),
             )
+            .when_some(plan, |panel, plan| {
+                panel.child(
+                    v_flex()
+                        .flex_shrink_0()
+                        .w_full()
+                        .child(render_restore(&plan, restoring, cx)),
+                )
+            })
     }
 }
 
@@ -1697,7 +1710,7 @@ fn render_restore(
     };
     v_flex()
         .w_full()
-        .gap(theme.style.space.section_gap)
+        .gap(theme.style.space.control_gap)
         .child(
             div()
                 .w_full()
