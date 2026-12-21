@@ -435,6 +435,10 @@ struct RegistryPermissions {
     #[serde(default)]
     node_output: bool,
     #[serde(default)]
+    node_write: bool,
+    #[serde(default)]
+    storage: bool,
+    #[serde(default)]
     browser_control_origins: Vec<String>,
     #[serde(default)]
     browser_external_origins: Vec<String>,
@@ -455,6 +459,8 @@ impl RegistryPermissions {
             node_read: grants.node_read(),
             node_status: grants.node_status(),
             node_output: grants.node_output(),
+            node_write: grants.node_write(),
+            storage: grants.storage(),
             browser_control_origins: grants.browser_control_origins().iter().cloned().collect(),
             browser_external_origins: grants.browser_external_origins().iter().cloned().collect(),
             browser_signin_origins: grants.browser_signin_origins().iter().cloned().collect(),
@@ -470,6 +476,8 @@ impl RegistryPermissions {
             .with_node_read(self.node_read)
             .with_node_status(self.node_status)
             .with_node_output(self.node_output)
+            .with_node_write(self.node_write)
+            .with_storage(self.storage)
             .with_browser_control_origins(self.browser_control_origins.iter().cloned())
             .with_browser_external_origins(self.browser_external_origins.iter().cloned())
             .with_browser_signin_origins(self.browser_signin_origins.iter().cloned())
@@ -5043,5 +5051,25 @@ mod tests {
             again.plugins[0].extra.get("future_entry"),
             Some(&Value::String("kept".to_owned()))
         );
+    }
+
+    #[test]
+    fn registry_round_trip_preserves_1_3_grants() {
+        let permissions = RegistryPermissions::from_grants(
+            &plugins::PermissionGrants::default()
+                .with_node_write(true)
+                .with_storage(true),
+        );
+        let written = serde_json::to_vec(&permissions).expect("serialize");
+        let read: RegistryPermissions = serde_json::from_slice(&written).expect("deserialize");
+        let grants = read.to_grants();
+        assert!(grants.node_write());
+        assert!(grants.storage());
+
+        let legacy: RegistryPermissions =
+            serde_json::from_slice(br#"{"node_read":true}"#).expect("legacy");
+        let legacy_grants = legacy.to_grants();
+        assert!(!legacy_grants.node_write());
+        assert!(!legacy_grants.storage());
     }
 }

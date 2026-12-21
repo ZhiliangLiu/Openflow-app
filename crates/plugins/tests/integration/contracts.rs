@@ -4,6 +4,7 @@ use types::AppError;
 use plugins::{
     ConfigField, ConfigFieldType, ConfigValue, NodeBinding, PermissionGrants, PermissionLine,
     PermissionSet, PluginError, PluginErrorCode, PluginId, PluginMediaType, ProjectScope,
+    PromptSource,
 };
 
 #[test]
@@ -173,6 +174,15 @@ fn error_codes_map_to_stable_plugin_codes() {
         (PluginErrorCode::InvalidUi, "plugins.invalid_ui"),
         (PluginErrorCode::StaleHandle, "plugins.stale_handle"),
         (PluginErrorCode::ConfigConflict, "plugins.config_conflict"),
+        (PluginErrorCode::NodeConflict, "plugins.node_conflict"),
+        (PluginErrorCode::NodeBusy, "plugins.node_busy"),
+        (PluginErrorCode::PluginBusy, "plugins.plugin_busy"),
+        (PluginErrorCode::LeaseExpired, "plugins.lease_expired"),
+        (PluginErrorCode::InvalidInput, "plugins.invalid_input"),
+        (
+            PluginErrorCode::KvLimitExceeded,
+            "plugins.kv_limit_exceeded",
+        ),
     ];
 
     for (code, stable) in cases {
@@ -293,6 +303,34 @@ fn node_binding_round_trips_all_scope_fields() {
     );
     assert_eq!(without_action.action_id(), None);
     assert_eq!(without_action.media_type(), PluginMediaType::Video);
+}
+
+#[test]
+fn node_write_and_storage_permissions_follow_the_permission_pipeline() {
+    let declared = PermissionSet::default()
+        .with_node_write(true)
+        .with_storage(true);
+    let approved = PermissionGrants::approve_all(&declared);
+    assert!(approved.node_write());
+    assert!(approved.storage());
+    assert!(approved.allows_node_write(PluginMediaType::Image));
+    assert_eq!(
+        approved.lines(),
+        vec![PermissionLine::NodeWrite, PermissionLine::Storage]
+    );
+    assert_eq!(
+        approved.canonical_permissions(),
+        vec!["node_write".to_owned(), "storage".to_owned()]
+    );
+
+    let narrowed = PermissionSet::default().with_node_write(true);
+    let intersected = approved.intersect(&narrowed);
+    assert!(intersected.node_write());
+    assert!(!intersected.storage());
+    assert!(!intersected.is_empty());
+
+    assert_eq!(PromptSource::new("text", "revision").text(), "text");
+    assert_eq!(PromptSource::new("text", "revision").revision(), "revision");
 }
 
 #[test]

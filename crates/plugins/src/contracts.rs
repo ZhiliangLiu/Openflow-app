@@ -188,6 +188,12 @@ pub enum PluginErrorCode {
     InvalidUi,
     StaleHandle,
     ConfigConflict,
+    NodeConflict,
+    NodeBusy,
+    PluginBusy,
+    LeaseExpired,
+    InvalidInput,
+    KvLimitExceeded,
 }
 
 impl PluginErrorCode {
@@ -206,6 +212,12 @@ impl PluginErrorCode {
             Self::InvalidUi => "plugins.invalid_ui",
             Self::StaleHandle => "plugins.stale_handle",
             Self::ConfigConflict => "plugins.config_conflict",
+            Self::NodeConflict => "plugins.node_conflict",
+            Self::NodeBusy => "plugins.node_busy",
+            Self::PluginBusy => "plugins.plugin_busy",
+            Self::LeaseExpired => "plugins.lease_expired",
+            Self::InvalidInput => "plugins.invalid_input",
+            Self::KvLimitExceeded => "plugins.kv_limit_exceeded",
         }
     }
 
@@ -228,6 +240,12 @@ impl PluginErrorCode {
             "plugins.invalid_ui" => Some(Self::InvalidUi),
             "plugins.stale_handle" => Some(Self::StaleHandle),
             "plugins.config_conflict" => Some(Self::ConfigConflict),
+            "plugins.node_conflict" => Some(Self::NodeConflict),
+            "plugins.node_busy" => Some(Self::NodeBusy),
+            "plugins.plugin_busy" => Some(Self::PluginBusy),
+            "plugins.lease_expired" => Some(Self::LeaseExpired),
+            "plugins.invalid_input" => Some(Self::InvalidInput),
+            "plugins.kv_limit_exceeded" => Some(Self::KvLimitExceeded),
             _ => None,
         }
     }
@@ -399,6 +417,8 @@ pub struct PermissionSet {
     node_read: bool,
     node_status: bool,
     node_output: bool,
+    node_write: bool,
+    storage: bool,
     browser_control_origins: BTreeSet<String>,
     browser_external_origins: BTreeSet<String>,
     browser_signin_origins: BTreeSet<String>,
@@ -425,6 +445,16 @@ impl PermissionSet {
 
     pub fn with_node_output(mut self, enabled: bool) -> Self {
         self.node_output = enabled;
+        self
+    }
+
+    pub fn with_node_write(mut self, enabled: bool) -> Self {
+        self.node_write = enabled;
+        self
+    }
+
+    pub fn with_storage(mut self, enabled: bool) -> Self {
+        self.storage = enabled;
         self
     }
 
@@ -487,6 +517,14 @@ impl PermissionSet {
         self.node_output
     }
 
+    pub fn node_write(&self) -> bool {
+        self.node_write
+    }
+
+    pub fn storage(&self) -> bool {
+        self.storage
+    }
+
     pub fn browser_control_origins(&self) -> &BTreeSet<String> {
         &self.browser_control_origins
     }
@@ -523,6 +561,12 @@ impl PermissionSet {
         if self.node_output {
             lines.push(PermissionLine::NodeOutput);
         }
+        if self.node_write {
+            lines.push(PermissionLine::NodeWrite);
+        }
+        if self.storage {
+            lines.push(PermissionLine::Storage);
+        }
         lines.extend(
             self.browser_control_origins
                 .iter()
@@ -558,6 +602,8 @@ impl PermissionSet {
             && !self.node_read
             && !self.node_status
             && !self.node_output
+            && !self.node_write
+            && !self.storage
             && self.browser_control_origins.is_empty()
             && self.browser_external_origins.is_empty()
             && self.browser_signin_origins.is_empty()
@@ -573,6 +619,8 @@ pub struct PermissionGrants {
     node_read: bool,
     node_status: bool,
     node_output: bool,
+    node_write: bool,
+    storage: bool,
     browser_control_origins: BTreeSet<String>,
     browser_external_origins: BTreeSet<String>,
     browser_signin_origins: BTreeSet<String>,
@@ -588,6 +636,8 @@ impl PermissionGrants {
             node_read: declared.node_read,
             node_status: declared.node_status,
             node_output: declared.node_output,
+            node_write: declared.node_write,
+            storage: declared.storage,
             browser_control_origins: declared.browser_control_origins.clone(),
             browser_external_origins: declared.browser_external_origins.clone(),
             browser_signin_origins: declared.browser_signin_origins.clone(),
@@ -607,6 +657,8 @@ impl PermissionGrants {
             node_read: self.node_read && declared.node_read,
             node_status: self.node_status && declared.node_status,
             node_output: self.node_output && declared.node_output,
+            node_write: self.node_write && declared.node_write,
+            storage: self.storage && declared.storage,
             browser_control_origins: self
                 .browser_control_origins
                 .intersection(&declared.browser_control_origins)
@@ -645,6 +697,16 @@ impl PermissionGrants {
 
     pub fn with_node_output(mut self, enabled: bool) -> Self {
         self.node_output = enabled;
+        self
+    }
+
+    pub fn with_node_write(mut self, enabled: bool) -> Self {
+        self.node_write = enabled;
+        self
+    }
+
+    pub fn with_storage(mut self, enabled: bool) -> Self {
+        self.storage = enabled;
         self
     }
 
@@ -719,6 +781,10 @@ impl PermissionGrants {
         self.node_status
     }
 
+    pub fn allows_node_write(&self, _media_type: PluginMediaType) -> bool {
+        self.node_write
+    }
+
     pub fn node_read(&self) -> bool {
         self.node_read
     }
@@ -729,6 +795,14 @@ impl PermissionGrants {
 
     pub fn node_output(&self) -> bool {
         self.node_output
+    }
+
+    pub fn node_write(&self) -> bool {
+        self.node_write
+    }
+
+    pub fn storage(&self) -> bool {
+        self.storage
     }
 
     pub fn browser_attach(&self) -> bool {
@@ -754,6 +828,12 @@ impl PermissionGrants {
         }
         if self.node_output {
             lines.push(PermissionLine::NodeOutput);
+        }
+        if self.node_write {
+            lines.push(PermissionLine::NodeWrite);
+        }
+        if self.storage {
+            lines.push(PermissionLine::Storage);
         }
         lines.extend(
             self.browser_control_origins
@@ -790,6 +870,8 @@ impl PermissionGrants {
             && !self.node_read
             && !self.node_status
             && !self.node_output
+            && !self.node_write
+            && !self.storage
             && self.browser_control_origins.is_empty()
             && self.browser_external_origins.is_empty()
             && self.browser_signin_origins.is_empty()
@@ -806,6 +888,8 @@ impl PermissionGrants {
                 PermissionLine::NodeRead => "node_read".to_owned(),
                 PermissionLine::NodeStatus => "node_status".to_owned(),
                 PermissionLine::NodeOutput => "node_output".to_owned(),
+                PermissionLine::NodeWrite => "node_write".to_owned(),
+                PermissionLine::Storage => "storage".to_owned(),
                 PermissionLine::BrowserControlOrigin(origin) => {
                     format!("browser_control_origin:{origin}")
                 }
@@ -829,6 +913,8 @@ pub enum PermissionLine {
     NodeRead,
     NodeStatus,
     NodeOutput,
+    NodeWrite,
+    Storage,
     BrowserControlOrigin(String),
     BrowserExternalOrigin(String),
     BrowserSigninOrigin(String),
@@ -1605,6 +1691,29 @@ impl NodeInput {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct PromptSource {
+    text: String,
+    revision: String,
+}
+
+impl PromptSource {
+    pub fn new(text: impl Into<String>, revision: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            revision: revision.into(),
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ConfigSnapshot {
     revision: String,
     json: String,
@@ -2127,6 +2236,41 @@ pub trait HostServices: Send + Sync {
         cancellable: bool,
     ) -> HostFuture<'_, ()>;
     fn clear_node_status(&self, call: &CallContext, node: &NodeBinding) -> HostFuture<'_, ()>;
+
+    fn read_node_prompt_source(
+        &self,
+        _call: &CallContext,
+        _node: &NodeBinding,
+    ) -> HostFuture<'_, PromptSource> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn write_node_prompt(
+        &self,
+        _call: &CallContext,
+        _node: &NodeBinding,
+        _expected_revision: String,
+        _prompt: String,
+    ) -> HostFuture<'_, String> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn kv_get(&self, _call: &CallContext, _key: String) -> HostFuture<'_, Option<String>> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn kv_set(&self, _call: &CallContext, _key: String, _value: String) -> HostFuture<'_, ()> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn kv_delete(&self, _call: &CallContext, _key: String) -> HostFuture<'_, ()> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn kv_list(&self, _call: &CallContext, _prefix: String) -> HostFuture<'_, Vec<String>> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
     fn http_send(
         &self,
         call: &CallContext,

@@ -25,8 +25,8 @@ use crate::contracts::{
     MediaLeaseBody, NodeActionInput, NodeBinding, NodeLease, PackageDigest, PermissionGrants,
     PluginAudioFormat, PluginError, PluginErrorCode, PluginGeneration, PluginHttpMethod,
     PluginHttpRequest, PluginHttpResponse, PluginId, PluginManifest, PluginMediaType,
-    PluginStagedResponse, PluginState, PluginSummary, PluginWorld, ProviderAuth, ProviderDispatch,
-    StagingFile, TabLease,
+    PluginStagedResponse, PluginState, PluginSummary, PluginWorld, PromptSource, ProviderAuth,
+    ProviderDispatch, StagingFile, TabLease,
 };
 use crate::package::{VerifiedPackage, inspect_package};
 use crate::scope::{MediaLeaseGuard, PluginScope};
@@ -95,6 +95,15 @@ mod interactive_abi {
     });
 }
 
+mod interactive_abi_v1_3 {
+    wasmtime::component::bindgen!({
+        path: "wit/v1_3",
+        world: "interactive-plugin",
+        imports: { default: async | trappable },
+        exports: { default: async },
+    });
+}
+
 mod media_abi {
     wasmtime::component::bindgen!({
         path: "wit",
@@ -136,6 +145,7 @@ pub struct HostConfig {
     runtime: tokio::runtime::Handle,
     max_call_fuel: u64,
     general_timeout: Duration,
+    node_action_timeout: Duration,
     provider_bind_timeout: Duration,
     provider_generate_timeout: Duration,
     provider_generate_long_timeout: Duration,
@@ -164,6 +174,7 @@ impl HostConfig {
             runtime,
             max_call_fuel: 10_000_000,
             general_timeout: Duration::from_secs(10),
+            node_action_timeout: Duration::from_secs(120),
             provider_bind_timeout: Duration::from_secs(15),
             provider_generate_timeout: Duration::from_secs(60),
             provider_generate_long_timeout: Duration::from_secs(20 * 60),
@@ -194,6 +205,11 @@ impl HostConfig {
 
     pub fn with_general_timeout(mut self, timeout: Duration) -> Self {
         self.general_timeout = timeout;
+        self
+    }
+
+    pub fn with_node_action_timeout(mut self, timeout: Duration) -> Self {
+        self.node_action_timeout = timeout;
         self
     }
 
@@ -643,6 +659,7 @@ impl ProviderPriceRequest {
 pub struct PluginHost {
     engine: Engine,
     interactive_linker: Linker<StoreData>,
+    interactive_linker_v1_3: Linker<StoreData>,
     media_linker: Linker<StoreData>,
     media_linker_v1_1: Linker<StoreData>,
     media_linker_v1_2: Linker<StoreData>,
@@ -675,6 +692,12 @@ impl PluginHost {
         let mut interactive_linker = Linker::<StoreData>::new(&engine);
         interactive_abi::InteractivePlugin::add_to_linker::<StoreData, HasSelf<StoreData>>(
             &mut interactive_linker,
+            |data| data,
+        )
+        .map_err(|_| capability_unavailable())?;
+        let mut interactive_linker_v1_3 = Linker::<StoreData>::new(&engine);
+        interactive_abi_v1_3::InteractivePlugin::add_to_linker::<StoreData, HasSelf<StoreData>>(
+            &mut interactive_linker_v1_3,
             |data| data,
         )
         .map_err(|_| capability_unavailable())?;
@@ -712,6 +735,7 @@ impl PluginHost {
         Ok(Self {
             engine,
             interactive_linker,
+            interactive_linker_v1_3,
             media_linker,
             media_linker_v1_1,
             media_linker_v1_2,
@@ -737,7 +761,7 @@ impl PluginHost {
         let (component, from_memory, from_disk) = self.load_or_compile_component(&verified)?;
         let abi_checked = match inspected.manifest().world() {
             PluginWorld::Interactive => {
-                self.check_interactive(&component)?;
+                self.check_interactive(&component, inspected.manifest().wit_version())?;
                 true
             }
             PluginWorld::MediaProvider => {
@@ -845,6 +869,7 @@ impl PluginHost {
         let world_store = match activate_world(
             &self.engine,
             &self.interactive_linker,
+            &self.interactive_linker_v1_3,
             &self.media_linker,
             &self.media_linker_v1_1,
             &self.media_linker_v1_2,
@@ -870,6 +895,7 @@ impl PluginHost {
         let reactivator = Arc::new(Reactivator {
             engine: self.engine.clone(),
             interactive_linker: self.interactive_linker.clone(),
+            interactive_linker_v1_3: self.interactive_linker_v1_3.clone(),
             media_linker: self.media_linker.clone(),
             media_linker_v1_1: self.media_linker_v1_1.clone(),
             media_linker_v1_2: self.media_linker_v1_2.clone(),
@@ -890,6 +916,7 @@ impl PluginHost {
             inflight: self.inflight.clone(),
             long_inflight: self.long_inflight.clone(),
             general_timeout: self.config.general_timeout,
+            node_action_timeout: self.config.node_action_timeout,
             provider_bind_timeout: self.config.provider_bind_timeout,
             provider_generate_timeout: self.config.provider_generate_timeout,
             provider_generate_long_timeout: self.config.provider_generate_long_timeout,
@@ -1082,12 +1109,25 @@ impl PluginHost {
         Ok(component)
     }
 
-    fn check_interactive(&self, component: &Component) -> Result<(), PluginError> {
-        let pre = self
-            .interactive_linker
-            .instantiate_pre(component)
-            .map_err(|_| incompatible_version())?;
-        interactive_abi::InteractivePluginPre::new(pre).map_err(|_| incompatible_version())?;
+    fn check_interactive(
+        &self,
+        component: &Component,
+        wit_version: &Version,
+    ) -> Result<(), PluginError> {
+        if *wit_version == Version::new(1, 3, 0) {
+            let pre = self
+                .interactive_linker_v1_3
+                .instantiate_pre(component)
+                .map_err(|_| incompatible_version())?;
+            interactive_abi_v1_3::InteractivePluginPre::new(pre)
+                .map_err(|_| incompatible_version())?;
+        } else {
+            let pre = self
+                .interactive_linker
+                .instantiate_pre(component)
+                .map_err(|_| incompatible_version())?;
+            interactive_abi::InteractivePluginPre::new(pre).map_err(|_| incompatible_version())?;
+        }
         Ok(())
     }
 
@@ -1556,6 +1596,7 @@ struct HandleShared {
     inflight: Arc<Semaphore>,
     long_inflight: Arc<Semaphore>,
     general_timeout: Duration,
+    node_action_timeout: Duration,
     provider_bind_timeout: Duration,
     provider_generate_timeout: Duration,
     provider_generate_long_timeout: Duration,
@@ -1585,6 +1626,7 @@ struct WorldStore {
 struct Reactivator {
     engine: Engine,
     interactive_linker: Linker<StoreData>,
+    interactive_linker_v1_3: Linker<StoreData>,
     media_linker: Linker<StoreData>,
     media_linker_v1_1: Linker<StoreData>,
     media_linker_v1_2: Linker<StoreData>,
@@ -1612,6 +1654,7 @@ impl Reactivator {
         let world_store = activate_world(
             &self.engine,
             &self.interactive_linker,
+            &self.interactive_linker_v1_3,
             &self.media_linker,
             &self.media_linker_v1_1,
             &self.media_linker_v1_2,
@@ -1686,6 +1729,7 @@ fn new_store(
 async fn activate_world(
     engine: &Engine,
     interactive_linker: &Linker<StoreData>,
+    interactive_linker_v1_3: &Linker<StoreData>,
     media_linker: &Linker<StoreData>,
     media_linker_v1_1: &Linker<StoreData>,
     media_linker_v1_2: &Linker<StoreData>,
@@ -1710,36 +1754,47 @@ async fn activate_world(
 
     let world = match meta.world {
         PluginWorld::Interactive => {
-            let pre = interactive_linker
-                .instantiate_pre(component)
-                .map_err(|_| incompatible_version())?;
-            let pre = interactive_abi::InteractivePluginPre::new(pre)
-                .map_err(|_| incompatible_version())?;
-            let remaining = activation_deadline.saturating_duration_since(Instant::now());
-            let bindings =
+            let bindings = if meta.manifest.wit_version() == &Version::new(1, 3, 0) {
+                let pre = interactive_linker_v1_3
+                    .instantiate_pre(component)
+                    .map_err(|_| incompatible_version())?;
+                let pre = interactive_abi_v1_3::InteractivePluginPre::new(pre)
+                    .map_err(|_| incompatible_version())?;
+                let remaining = activation_deadline.saturating_duration_since(Instant::now());
                 match tokio::time::timeout(remaining, pre.instantiate_async(&mut store)).await {
                     Err(_) => return Err(timeout_error()),
-                    Ok(Ok(bindings)) => bindings,
+                    Ok(Ok(bindings)) => InteractiveGuest::V1_3(bindings),
                     Ok(Err(error)) => {
                         let exceeded = store.data().limits.exceeded();
                         return Err(classify_call_error(&error, &call, exceeded));
                     }
-                };
+                }
+            } else {
+                let pre = interactive_linker
+                    .instantiate_pre(component)
+                    .map_err(|_| incompatible_version())?;
+                let pre = interactive_abi::InteractivePluginPre::new(pre)
+                    .map_err(|_| incompatible_version())?;
+                let remaining = activation_deadline.saturating_duration_since(Instant::now());
+                match tokio::time::timeout(remaining, pre.instantiate_async(&mut store)).await {
+                    Err(_) => return Err(timeout_error()),
+                    Ok(Ok(bindings)) => InteractiveGuest::V1_0(bindings),
+                    Ok(Err(error)) => {
+                        let exceeded = store.data().limits.exceeded();
+                        return Err(classify_call_error(&error, &call, exceeded));
+                    }
+                }
+            };
             reset_fuel(&mut store, fuel);
             let remaining = activation_deadline.saturating_duration_since(Instant::now());
-            let activated = tokio::time::timeout(
-                remaining,
-                bindings
-                    .openflow_plugin_guest_lifecycle()
-                    .call_activate(&mut store),
-            )
-            .await;
+            let activated =
+                tokio::time::timeout(remaining, bindings.activate(&mut store)).await;
             store.data_mut().call = None;
             match activated {
                 Err(_) => return Err(timeout_error()),
                 Ok(Ok(Ok(()))) => {}
                 Ok(Ok(Err(failure))) => {
-                    return Err(guest_failure(meta.as_ref(), interactive_failure(failure)));
+                    return Err(guest_failure(meta.as_ref(), failure));
                 }
                 Ok(Err(error)) => {
                     let exceeded = store.data().limits.exceeded();
@@ -2129,11 +2184,11 @@ impl HandleShared {
             CallPurpose::ProviderCancel => self.provider_cancel_timeout,
             CallPurpose::ProviderPrice => self.provider_price_timeout,
             CallPurpose::ProviderBalance => self.provider_balance_timeout,
+            CallPurpose::NodeAction => self.node_action_timeout,
             CallPurpose::Activate
             | CallPurpose::Deactivate
             | CallPurpose::RenderSettings
             | CallPurpose::SettingsEvent
-            | CallPurpose::NodeAction
             | CallPurpose::HostEvent => self.general_timeout,
         }
     }
@@ -2442,9 +2497,149 @@ impl Command {
 }
 
 enum WorldInstance {
-    Interactive(interactive_abi::InteractivePlugin),
+    Interactive(InteractiveGuest),
     Media(MediaGuest),
     Browser(browser_abi::BrowserPlugin),
+}
+
+enum InteractiveGuest {
+    V1_0(interactive_abi::InteractivePlugin),
+    V1_3(interactive_abi_v1_3::InteractivePlugin),
+}
+
+impl InteractiveGuest {
+    async fn activate(
+        &self,
+        store: &mut Store<StoreData>,
+    ) -> wasmtime::Result<Result<(), GuestFailure>> {
+        match self {
+            Self::V1_0(bindings) => bindings
+                .openflow_plugin_guest_lifecycle()
+                .call_activate(store)
+                .await
+                .map(|result| result.map_err(interactive_failure)),
+            Self::V1_3(bindings) => bindings
+                .openflow_plugin_guest_lifecycle()
+                .call_activate(store)
+                .await
+                .map(|result| result.map_err(interactive_v1_3_failure)),
+        }
+    }
+
+    async fn deactivate(&self, store: &mut Store<StoreData>) -> wasmtime::Result<()> {
+        match self {
+            Self::V1_0(bindings) => {
+                bindings
+                    .openflow_plugin_guest_lifecycle()
+                    .call_deactivate(store)
+                    .await
+            }
+            Self::V1_3(bindings) => {
+                bindings
+                    .openflow_plugin_guest_lifecycle()
+                    .call_deactivate(store)
+                    .await
+            }
+        }
+    }
+
+    async fn render_settings(
+        &self,
+        store: &mut Store<StoreData>,
+    ) -> wasmtime::Result<Result<String, GuestFailure>> {
+        match self {
+            Self::V1_0(bindings) => bindings
+                .openflow_plugin_guest_ui()
+                .call_render_settings(store)
+                .await
+                .map(|result| result.map_err(interactive_failure)),
+            Self::V1_3(bindings) => bindings
+                .openflow_plugin_guest_ui()
+                .call_render_settings(store)
+                .await
+                .map(|result| result.map_err(interactive_v1_3_failure)),
+        }
+    }
+
+    async fn on_settings_event(
+        &self,
+        store: &mut Store<StoreData>,
+        event_json: &str,
+    ) -> wasmtime::Result<Result<String, GuestFailure>> {
+        match self {
+            Self::V1_0(bindings) => bindings
+                .openflow_plugin_guest_ui()
+                .call_on_settings_event(store, event_json)
+                .await
+                .map(|result| result.map_err(interactive_failure)),
+            Self::V1_3(bindings) => bindings
+                .openflow_plugin_guest_ui()
+                .call_on_settings_event(store, event_json)
+                .await
+                .map(|result| result.map_err(interactive_v1_3_failure)),
+        }
+    }
+
+    async fn invoke_node_action(
+        &self,
+        store: &mut Store<StoreData>,
+        action_id: &str,
+        input: &NodeActionInput,
+    ) -> wasmtime::Result<Result<(), GuestFailure>> {
+        match self {
+            Self::V1_0(bindings) => {
+                let action_input = interactive_abi::openflow::plugin::types::ActionInput {
+                    node: interactive_abi::openflow::plugin::types::NodeLease {
+                        token: input.node().token().to_owned(),
+                    },
+                    media_type: interactive_media_type(input.media_type()),
+                };
+                bindings
+                    .openflow_plugin_guest_node_actions()
+                    .call_invoke(store, action_id, &action_input)
+                    .await
+                    .map(|result| result.map_err(interactive_failure))
+            }
+            Self::V1_3(bindings) => {
+                let action_input = interactive_abi_v1_3::openflow::plugin::types::ActionInput {
+                    node: interactive_abi_v1_3::openflow::plugin::types::NodeLease {
+                        token: input.node().token().to_owned(),
+                    },
+                    media_type: interactive_v1_3_media_type(input.media_type()),
+                };
+                bindings
+                    .openflow_plugin_guest_node_actions()
+                    .call_invoke(store, action_id, &action_input)
+                    .await
+                    .map(|result| result.map_err(interactive_v1_3_failure))
+            }
+        }
+    }
+
+    async fn on_host_event(
+        &self,
+        store: &mut Store<StoreData>,
+        event: HostEvent,
+    ) -> wasmtime::Result<Result<(), GuestFailure>> {
+        match self {
+            Self::V1_0(bindings) => {
+                let event = interactive_host_event(event);
+                bindings
+                    .openflow_plugin_guest_lifecycle()
+                    .call_on_host_event(store, &event)
+                    .await
+                    .map(|result| result.map_err(interactive_failure))
+            }
+            Self::V1_3(bindings) => {
+                let event = interactive_host_event_v1_3(event);
+                bindings
+                    .openflow_plugin_guest_lifecycle()
+                    .call_on_host_event(store, &event)
+                    .await
+                    .map(|result| result.map_err(interactive_v1_3_failure))
+            }
+        }
+    }
 }
 
 enum MediaGuest {
@@ -2813,11 +3008,9 @@ async fn run_actor(
                     &context,
                     async {
                         match world {
-                            WorldInstance::Interactive(bindings) => bindings
-                                .openflow_plugin_guest_ui()
-                                .call_render_settings(&mut *store)
-                                .await
-                                .map(|result| result.map_err(interactive_failure)),
+                            WorldInstance::Interactive(guest) => {
+                                guest.render_settings(&mut *store).await
+                            }
                             WorldInstance::Browser(bindings) => bindings
                                 .openflow_plugin_guest_ui()
                                 .call_render_settings(&mut *store)
@@ -2907,11 +3100,11 @@ async fn run_actor(
                     &context,
                     async {
                         match world {
-                            WorldInstance::Interactive(bindings) => bindings
-                                .openflow_plugin_guest_ui()
-                                .call_on_settings_event(&mut *store, &event_json)
-                                .await
-                                .map(|result| result.map_err(interactive_failure)),
+                            WorldInstance::Interactive(guest) => {
+                                guest
+                                    .on_settings_event(&mut *store, &event_json)
+                                    .await
+                            }
                             WorldInstance::Browser(bindings) => bindings
                                 .openflow_plugin_guest_ui()
                                 .call_on_settings_event(&mut *store, &event_json)
@@ -3011,19 +3204,10 @@ async fn run_actor(
                     &context,
                     async {
                         match world {
-                            WorldInstance::Interactive(bindings) => {
-                                let action_input =
-                                    interactive_abi::openflow::plugin::types::ActionInput {
-                                        node: interactive_abi::openflow::plugin::types::NodeLease {
-                                            token: input.node().token().to_owned(),
-                                        },
-                                        media_type: interactive_media_type(input.media_type()),
-                                    };
-                                bindings
-                                    .openflow_plugin_guest_node_actions()
-                                    .call_invoke(&mut *store, &action_id, &action_input)
+                            WorldInstance::Interactive(guest) => {
+                                guest
+                                    .invoke_node_action(&mut *store, &action_id, &input)
                                     .await
-                                    .map(|result| result.map_err(interactive_failure))
                             }
                             WorldInstance::Browser(bindings) => {
                                 let action_input =
@@ -3093,13 +3277,8 @@ async fn run_actor(
                     &context,
                     async {
                         match world {
-                            WorldInstance::Interactive(bindings) => {
-                                let event = interactive_host_event(event);
-                                bindings
-                                    .openflow_plugin_guest_lifecycle()
-                                    .call_on_host_event(&mut *store, &event)
-                                    .await
-                                    .map(|result| result.map_err(interactive_failure))
+                            WorldInstance::Interactive(guest) => {
+                                guest.on_host_event(&mut *store, event).await
                             }
                             WorldInstance::Media(guest) => {
                                 guest.on_host_event(&mut *store, &event).await
@@ -3529,14 +3708,8 @@ async fn shutdown_actor(
     reset_fuel(store, shared.max_call_fuel);
     store.set_epoch_deadline(1);
     let result = match world {
-        WorldInstance::Interactive(bindings) => {
-            tokio::time::timeout(
-                shared.deactivation_timeout,
-                bindings
-                    .openflow_plugin_guest_lifecycle()
-                    .call_deactivate(&mut *store),
-            )
-            .await
+        WorldInstance::Interactive(guest) => {
+            tokio::time::timeout(shared.deactivation_timeout, guest.deactivate(&mut *store)).await
         }
         WorldInstance::Media(guest) => {
             tokio::time::timeout(shared.deactivation_timeout, guest.deactivate(&mut *store)).await
@@ -3698,15 +3871,30 @@ impl StoreData {
         Ok(services.set_config(&call, expected_revision, json).await)
     }
 
+    fn resolve_node_lease(
+        &self,
+        node: &NodeLease,
+        expire_lease: bool,
+    ) -> Result<NodeBinding, PluginError> {
+        self.meta.scope.resolve_node(node).map_err(|error| {
+            if expire_lease && error.code() == PluginErrorCode::StaleHandle {
+                lease_expired()
+            } else {
+                error
+            }
+        })
+    }
+
     async fn host_read_input(
         &mut self,
         node: NodeLease,
+        expire_lease: bool,
     ) -> wasmtime::Result<Result<GuestNodeInput, PluginError>> {
         let call = self.require_call()?;
         if call.purpose() != CallPurpose::NodeAction {
             return Ok(Err(permission_denied()));
         }
-        let binding = match self.meta.scope.resolve_node(&node) {
+        let binding = match self.resolve_node_lease(&node, expire_lease) {
             Ok(binding) => binding,
             Err(error) => return Ok(Err(error)),
         };
@@ -3745,12 +3933,13 @@ impl StoreData {
         node: NodeLease,
         label_key: String,
         cancellable: bool,
+        expire_lease: bool,
     ) -> wasmtime::Result<Result<(), PluginError>> {
         let call = self.require_call()?;
         if call.purpose() != CallPurpose::NodeAction {
             return Ok(Err(permission_denied()));
         }
-        let binding = match self.meta.scope.resolve_node(&node) {
+        let binding = match self.resolve_node_lease(&node, expire_lease) {
             Ok(binding) => binding,
             Err(error) => return Ok(Err(error)),
         };
@@ -3769,12 +3958,13 @@ impl StoreData {
     async fn host_clear_status(
         &mut self,
         node: NodeLease,
+        expire_lease: bool,
     ) -> wasmtime::Result<Result<(), PluginError>> {
         let call = self.require_call()?;
         if call.purpose() != CallPurpose::NodeAction {
             return Ok(Err(permission_denied()));
         }
-        let binding = match self.meta.scope.resolve_node(&node) {
+        let binding = match self.resolve_node_lease(&node, expire_lease) {
             Ok(binding) => binding,
             Err(error) => return Ok(Err(error)),
         };
@@ -3783,6 +3973,104 @@ impl StoreData {
         }
         let services = self.meta.services.clone();
         Ok(services.clear_node_status(&call, &binding).await)
+    }
+
+    async fn host_read_prompt_source(
+        &mut self,
+        node: NodeLease,
+    ) -> wasmtime::Result<Result<PromptSource, PluginError>> {
+        let call = self.require_call()?;
+        if call.purpose() != CallPurpose::NodeAction {
+            return Ok(Err(permission_denied()));
+        }
+        let binding = match self.resolve_node_lease(&node, true) {
+            Ok(binding) => binding,
+            Err(error) => return Ok(Err(error)),
+        };
+        if !self
+            .meta
+            .scope
+            .grants()
+            .allows_node_read(binding.media_type())
+        {
+            return Ok(Err(permission_denied()));
+        }
+        let services = self.meta.services.clone();
+        Ok(services.read_node_prompt_source(&call, &binding).await)
+    }
+
+    async fn host_write_prompt(
+        &mut self,
+        node: NodeLease,
+        expected_revision: String,
+        prompt: String,
+    ) -> wasmtime::Result<Result<String, PluginError>> {
+        let call = self.require_call()?;
+        if call.purpose() != CallPurpose::NodeAction {
+            return Ok(Err(permission_denied()));
+        }
+        let binding = match self.resolve_node_lease(&node, true) {
+            Ok(binding) => binding,
+            Err(error) => return Ok(Err(error)),
+        };
+        if !self
+            .meta
+            .scope
+            .grants()
+            .allows_node_write(binding.media_type())
+        {
+            return Ok(Err(permission_denied()));
+        }
+        let services = self.meta.services.clone();
+        Ok(services
+            .write_node_prompt(&call, &binding, expected_revision, prompt)
+            .await)
+    }
+
+    async fn host_kv_get(
+        &mut self,
+        key: String,
+    ) -> wasmtime::Result<Result<Option<String>, PluginError>> {
+        let call = self.require_call()?;
+        if !self.meta.scope.grants().storage() {
+            return Ok(Err(permission_denied()));
+        }
+        let services = self.meta.services.clone();
+        Ok(services.kv_get(&call, key).await)
+    }
+
+    async fn host_kv_set(
+        &mut self,
+        key: String,
+        value: String,
+    ) -> wasmtime::Result<Result<(), PluginError>> {
+        let call = self.require_call()?;
+        if !self.meta.scope.grants().storage() {
+            return Ok(Err(permission_denied()));
+        }
+        let services = self.meta.services.clone();
+        Ok(services.kv_set(&call, key, value).await)
+    }
+
+    async fn host_kv_delete(&mut self, key: String) -> wasmtime::Result<Result<(), PluginError>> {
+        let call = self.require_call()?;
+        if !self.meta.scope.grants().storage() {
+            return Ok(Err(permission_denied()));
+        }
+        let services = self.meta.services.clone();
+        Ok(services.kv_delete(&call, key).await)
+    }
+
+    async fn host_kv_list(
+        &mut self,
+        prefix: String,
+    ) -> wasmtime::Result<Result<Vec<String>, PluginError>> {
+        let call = self.require_call()?;
+        if !self.meta.scope.grants().storage() {
+            return Ok(Err(permission_denied()));
+        }
+        let services = self.meta.services.clone();
+        Ok(services.kv_list(&call, prefix).await)
     }
 
     async fn host_http_send(
@@ -4174,6 +4462,15 @@ impl HostFailure for interactive_abi::openflow::plugin::types::Failure {
     }
 }
 
+impl HostFailure for interactive_abi_v1_3::openflow::plugin::types::Failure {
+    fn from_plugin(meta: &PluginMeta, error: PluginError) -> Self {
+        Self {
+            code: error.code().as_str().to_owned(),
+            detail_key: permitted_detail(meta, &error),
+        }
+    }
+}
+
 impl HostFailure for media_abi::openflow::plugin::types::Failure {
     fn from_plugin(meta: &PluginMeta, error: PluginError) -> Self {
         Self {
@@ -4276,6 +4573,7 @@ macro_rules! impl_host_core {
 }
 
 impl_host_core!(interactive_abi);
+impl_host_core!(interactive_abi_v1_3);
 impl_host_core!(media_abi);
 impl_host_core!(media_abi_v1_1);
 impl_host_core!(media_abi_v1_2);
@@ -4358,6 +4656,7 @@ macro_rules! impl_host_http {
 }
 
 impl_host_http!(interactive_abi);
+impl_host_http!(interactive_abi_v1_3);
 impl_host_http!(media_abi);
 impl_host_http!(browser_abi);
 
@@ -4776,7 +5075,7 @@ impl browser_abi::openflow::plugin::host_node::Host for StoreData {
             browser_abi::openflow::plugin::types::Failure,
         >,
     > {
-        match self.host_read_input(NodeLease::new(node.token)).await {
+        match self.host_read_input(NodeLease::new(node.token), false).await {
             Ok(Ok(input)) => Ok(Ok(browser_abi::openflow::plugin::types::NodeInput {
                 prompt: input.prompt,
                 references: input
@@ -4810,7 +5109,7 @@ impl browser_abi::openflow::plugin::host_node::Host for StoreData {
         cancellable: bool,
     ) -> wasmtime::Result<Result<(), browser_abi::openflow::plugin::types::Failure>> {
         match self
-            .host_set_status(NodeLease::new(node.token), label_key, cancellable)
+            .host_set_status(NodeLease::new(node.token), label_key, cancellable, false)
             .await
         {
             Ok(Ok(())) => Ok(Ok(())),
@@ -4828,7 +5127,7 @@ impl browser_abi::openflow::plugin::host_node::Host for StoreData {
         &mut self,
         node: browser_abi::openflow::plugin::types::NodeLease,
     ) -> wasmtime::Result<Result<(), browser_abi::openflow::plugin::types::Failure>> {
-        match self.host_clear_status(NodeLease::new(node.token)).await {
+        match self.host_clear_status(NodeLease::new(node.token), false).await {
             Ok(Ok(())) => Ok(Ok(())),
             Ok(Err(error)) => Ok(Err(
                 <browser_abi::openflow::plugin::types::Failure as HostFailure>::from_plugin(
@@ -5064,7 +5363,7 @@ impl interactive_abi::openflow::plugin::host_node::Host for StoreData {
             interactive_abi::openflow::plugin::types::Failure,
         >,
     > {
-        match self.host_read_input(NodeLease::new(node.token)).await {
+        match self.host_read_input(NodeLease::new(node.token), false).await {
             Ok(Ok(input)) => Ok(Ok(interactive_abi::openflow::plugin::types::NodeInput {
                 prompt: input.prompt,
                 references: input
@@ -5098,7 +5397,7 @@ impl interactive_abi::openflow::plugin::host_node::Host for StoreData {
         cancellable: bool,
     ) -> wasmtime::Result<Result<(), interactive_abi::openflow::plugin::types::Failure>> {
         match self
-            .host_set_status(NodeLease::new(node.token), label_key, cancellable)
+            .host_set_status(NodeLease::new(node.token), label_key, cancellable, false)
             .await
         {
             Ok(Ok(())) => Ok(Ok(())),
@@ -5116,10 +5415,231 @@ impl interactive_abi::openflow::plugin::host_node::Host for StoreData {
         &mut self,
         node: interactive_abi::openflow::plugin::types::NodeLease,
     ) -> wasmtime::Result<Result<(), interactive_abi::openflow::plugin::types::Failure>> {
-        match self.host_clear_status(NodeLease::new(node.token)).await {
+        match self.host_clear_status(NodeLease::new(node.token), false).await {
             Ok(Ok(())) => Ok(Ok(())),
             Ok(Err(error)) => Ok(Err(
                 <interactive_abi::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl interactive_abi_v1_3::openflow::plugin::host_node::Host for StoreData {
+    async fn read_input(
+        &mut self,
+        node: interactive_abi_v1_3::openflow::plugin::types::NodeLease,
+    ) -> wasmtime::Result<
+        Result<
+            interactive_abi_v1_3::openflow::plugin::types::NodeInput,
+            interactive_abi_v1_3::openflow::plugin::types::Failure,
+        >,
+    > {
+        match self
+            .host_read_input(NodeLease::new(node.token), true)
+            .await
+        {
+            Ok(Ok(input)) => {
+                Ok(Ok(interactive_abi_v1_3::openflow::plugin::types::NodeInput {
+                    prompt: input.prompt,
+                    references: input
+                        .references
+                        .into_iter()
+                        .map(
+                            |reference| interactive_abi_v1_3::openflow::plugin::types::Reference {
+                                role: reference.role,
+                                media: interactive_abi_v1_3::openflow::plugin::types::MediaHandle {
+                                    token: reference.token,
+                                },
+                                media_type: interactive_v1_3_media_type(reference.media_type),
+                            },
+                        )
+                        .collect(),
+                }))
+            }
+            Ok(Err(error)) => Ok(Err(
+                <interactive_abi_v1_3::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn read_prompt_source(
+        &mut self,
+        node: interactive_abi_v1_3::openflow::plugin::types::NodeLease,
+    ) -> wasmtime::Result<
+        Result<
+            interactive_abi_v1_3::openflow::plugin::types::PromptSource,
+            interactive_abi_v1_3::openflow::plugin::types::Failure,
+        >,
+    > {
+        match self
+            .host_read_prompt_source(NodeLease::new(node.token))
+            .await
+        {
+            Ok(Ok(source)) => Ok(Ok(
+                interactive_abi_v1_3::openflow::plugin::types::PromptSource {
+                    text: source.text().to_owned(),
+                    revision: source.revision().to_owned(),
+                },
+            )),
+            Ok(Err(error)) => Ok(Err(
+                <interactive_abi_v1_3::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn write_prompt(
+        &mut self,
+        node: interactive_abi_v1_3::openflow::plugin::types::NodeLease,
+        expected_revision: String,
+        prompt: String,
+    ) -> wasmtime::Result<
+        Result<
+            String,
+            interactive_abi_v1_3::openflow::plugin::types::Failure,
+        >,
+    > {
+        match self
+            .host_write_prompt(
+                NodeLease::new(node.token),
+                expected_revision,
+                prompt,
+            )
+            .await
+        {
+            Ok(Ok(revision)) => Ok(Ok(revision)),
+            Ok(Err(error)) => Ok(Err(
+                <interactive_abi_v1_3::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn set_status(
+        &mut self,
+        node: interactive_abi_v1_3::openflow::plugin::types::NodeLease,
+        label_key: String,
+        cancellable: bool,
+    ) -> wasmtime::Result<
+        Result<(), interactive_abi_v1_3::openflow::plugin::types::Failure>,
+    > {
+        match self
+            .host_set_status(NodeLease::new(node.token), label_key, cancellable, true)
+            .await
+        {
+            Ok(Ok(())) => Ok(Ok(())),
+            Ok(Err(error)) => Ok(Err(
+                <interactive_abi_v1_3::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn clear_status(
+        &mut self,
+        node: interactive_abi_v1_3::openflow::plugin::types::NodeLease,
+    ) -> wasmtime::Result<
+        Result<(), interactive_abi_v1_3::openflow::plugin::types::Failure>,
+    > {
+        match self
+            .host_clear_status(NodeLease::new(node.token), true)
+            .await
+        {
+            Ok(Ok(())) => Ok(Ok(())),
+            Ok(Err(error)) => Ok(Err(
+                <interactive_abi_v1_3::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl interactive_abi_v1_3::openflow::plugin::host_kv::Host for StoreData {
+    async fn get(
+        &mut self,
+        key: String,
+    ) -> wasmtime::Result<
+        Result<Option<String>, interactive_abi_v1_3::openflow::plugin::types::Failure>,
+    > {
+        match self.host_kv_get(key).await {
+            Ok(Ok(value)) => Ok(Ok(value)),
+            Ok(Err(error)) => Ok(Err(
+                <interactive_abi_v1_3::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn set(
+        &mut self,
+        key: String,
+        value: String,
+    ) -> wasmtime::Result<
+        Result<(), interactive_abi_v1_3::openflow::plugin::types::Failure>,
+    > {
+        match self.host_kv_set(key, value).await {
+            Ok(Ok(())) => Ok(Ok(())),
+            Ok(Err(error)) => Ok(Err(
+                <interactive_abi_v1_3::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn delete(
+        &mut self,
+        key: String,
+    ) -> wasmtime::Result<
+        Result<(), interactive_abi_v1_3::openflow::plugin::types::Failure>,
+    > {
+        match self.host_kv_delete(key).await {
+            Ok(Ok(())) => Ok(Ok(())),
+            Ok(Err(error)) => Ok(Err(
+                <interactive_abi_v1_3::openflow::plugin::types::Failure as HostFailure>::from_plugin(
+                    self.meta.as_ref(),
+                    error,
+                ),
+            )),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn list(
+        &mut self,
+        prefix: String,
+    ) -> wasmtime::Result<
+        Result<Vec<String>, interactive_abi_v1_3::openflow::plugin::types::Failure>,
+    > {
+        match self.host_kv_list(prefix).await {
+            Ok(Ok(keys)) => Ok(Ok(keys)),
+            Ok(Err(error)) => Ok(Err(
+                <interactive_abi_v1_3::openflow::plugin::types::Failure as HostFailure>::from_plugin(
                     self.meta.as_ref(),
                     error,
                 ),
@@ -5261,6 +5781,15 @@ fn interactive_failure(failure: interactive_abi::openflow::plugin::types::Failur
     }
 }
 
+fn interactive_v1_3_failure(
+    failure: interactive_abi_v1_3::openflow::plugin::types::Failure,
+) -> GuestFailure {
+    GuestFailure {
+        code: failure.code,
+        detail_key: failure.detail_key,
+    }
+}
+
 fn media_failure(failure: media_abi::openflow::plugin::types::Failure) -> GuestFailure {
     GuestFailure {
         code: failure.code,
@@ -5366,6 +5895,16 @@ fn interactive_media_type(
     }
 }
 
+fn interactive_v1_3_media_type(
+    media_type: PluginMediaType,
+) -> interactive_abi_v1_3::openflow::plugin::types::MediaType {
+    match media_type {
+        PluginMediaType::Image => interactive_abi_v1_3::openflow::plugin::types::MediaType::Image,
+        PluginMediaType::Video => interactive_abi_v1_3::openflow::plugin::types::MediaType::Video,
+        PluginMediaType::Audio => interactive_abi_v1_3::openflow::plugin::types::MediaType::Audio,
+    }
+}
+
 fn media_media_type(media_type: PluginMediaType) -> media_abi::openflow::plugin::types::MediaType {
     match media_type {
         PluginMediaType::Image => media_abi::openflow::plugin::types::MediaType::Image,
@@ -5449,6 +5988,37 @@ fn interactive_host_event(event: HostEvent) -> interactive_abi::openflow::plugin
         }
         HostEvent::BrowserClosed => {
             interactive_abi::openflow::plugin::types::HostEvent::BrowserClosed
+        }
+    }
+}
+
+fn interactive_host_event_v1_3(
+    event: HostEvent,
+) -> interactive_abi_v1_3::openflow::plugin::types::HostEvent {
+    match event {
+        HostEvent::NodeCancelled(lease) => {
+            interactive_abi_v1_3::openflow::plugin::types::HostEvent::NodeCancelled(
+                interactive_abi_v1_3::openflow::plugin::types::NodeLease {
+                    token: lease.token().to_owned(),
+                },
+            )
+        }
+        HostEvent::DownloadCompleted(download) => {
+            interactive_abi_v1_3::openflow::plugin::types::HostEvent::DownloadCompleted(
+                interactive_abi_v1_3::openflow::plugin::types::DownloadReady {
+                    capture: interactive_abi_v1_3::openflow::plugin::types::CaptureLease {
+                        token: download.capture().token().to_owned(),
+                    },
+                    download: interactive_abi_v1_3::openflow::plugin::types::DownloadHandle {
+                        token: download.download().token().to_owned(),
+                    },
+                    media_type: interactive_v1_3_media_type(download.media_type()),
+                    size_bytes: download.size_bytes(),
+                },
+            )
+        }
+        HostEvent::BrowserClosed => {
+            interactive_abi_v1_3::openflow::plugin::types::HostEvent::BrowserClosed
         }
     }
 }
@@ -6107,6 +6677,10 @@ fn stale_handle() -> PluginError {
     PluginError::new(PluginErrorCode::StaleHandle)
 }
 
+fn lease_expired() -> PluginError {
+    PluginError::new(PluginErrorCode::LeaseExpired)
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
@@ -6203,6 +6777,14 @@ id = "example-cache"
         assert_eq!(config.activation_timeout, Duration::from_secs(5));
         assert_eq!(config.compile_timeout, Duration::from_secs(60));
         assert!(config.cache_directory.is_none());
+    }
+
+    #[tokio::test]
+    async fn host_config_has_a_120_second_node_action_timeout() {
+        let config = HostConfig::new(tokio::runtime::Handle::current());
+        assert_eq!(config.node_action_timeout, Duration::from_secs(120));
+        let config = config.with_node_action_timeout(Duration::from_millis(250));
+        assert_eq!(config.node_action_timeout, Duration::from_millis(250));
     }
 
     #[tokio::test]
