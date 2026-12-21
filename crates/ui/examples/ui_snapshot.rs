@@ -1,12 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app::playback::{
     AudioMetadata, BgraFrame, ExtractionId, ExtractionRequest, ExtractionResult,
     FakePlaybackBackend, FrameStep, OpenRequest, PixelSize, PlaybackBackend, PlaybackError,
-    PlaybackEventSink, PlaybackMetadata, PlaybackRate, SeekMode, SessionId, VideoMetadata,
+    PlaybackEventSink, PlaybackMetadata, PlaybackRate, PlaybackSnapshot, PlaybackStatus, SeekMode,
+    SessionId, VideoMetadata,
 };
 use app::test_support::{ScriptedMediaProvider, TestAppHarness};
 use app::{
@@ -55,6 +56,7 @@ const GALLERY_BOTTOM_MARGIN: f32 = 32.;
 const INITIAL_FRAMES: usize = 3;
 const PRE_SETTLE_FRAMES: usize = 2;
 const POST_SETTLE_FRAMES: usize = 3;
+const ASSEMBLE_FILM_READY_ATTEMPTS: usize = 300;
 
 const POINTER_AWAY: (f32, f32) = (-1.0, -1.0);
 const DISMISS_POINT: (f32, f32) = (4.0, 4.0);
@@ -166,25 +168,71 @@ const REFERENCE_DOCUMENT_CONTENT: &str = "# 客栈初遇\n\n@{linxiao} 推开木
 const REFERENCE_ENTITY_LINXIAO: &str = "<entity id=\"linxiao\" kind=\"character\" name=\"林霄\">\n  <alias>Lin Xiao</alias>\n  <summary>主角，左眉尾有一道浅疤</summary>\n  <variant id=\"default\" name=\"少年\">\n    <desc>黑发微乱，穿青色布衣。</desc>\n    <media id=\"front\" src=\"media/imports/linxiao.png\" name=\"正面照\" />\n  </variant>\n  <variant id=\"elder\" name=\"老年\">\n    <desc>须发花白。</desc>\n  </variant>\n</entity>\n";
 const REFERENCE_ENTITY_INN: &str = "<entity id=\"inn\" kind=\"location\" name=\"客栈\">\n  <summary>雨夜客栈</summary>\n  <variant id=\"default\" name=\"夜景\">\n    <desc>雨夜里透出暖黄灯光的木质客栈。</desc>\n  </variant>\n</entity>\n";
 
-struct SnapshotPlaybackBackend {
-    fake: Arc<FakePlaybackBackend>,
+#[derive(Clone, Default)]
+struct SnapshotPlaybackDurationOverride {
+    duration: Arc<Mutex<Option<Duration>>>,
 }
 
-impl SnapshotPlaybackBackend {
-    fn new(sink: PlaybackEventSink) -> Self {
-        Self {
-            fake: Arc::new(FakePlaybackBackend::new(sink)),
+struct SnapshotPlaybackDurationGuard {
+    duration_override: SnapshotPlaybackDurationOverride,
+}
+
+impl SnapshotPlaybackDurationOverride {
+    fn apply(&self, duration: Duration) -> SnapshotPlaybackDurationGuard {
+        let mut pending = self
+            .duration
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *pending = Some(duration);
+        SnapshotPlaybackDurationGuard {
+            duration_override: self.clone(),
         }
     }
 
-    fn metadata(request: &OpenRequest) -> PlaybackMetadata {
+    fn take(&self) -> Option<Duration> {
+        let mut pending = self
+            .duration
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        pending.take()
+    }
+
+    fn clear(&self) {
+        let mut pending = self
+            .duration
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *pending = None;
+    }
+}
+
+impl Drop for SnapshotPlaybackDurationGuard {
+    fn drop(&mut self) {
+        self.duration_override.clear();
+    }
+}
+
+struct SnapshotPlaybackBackend {
+    fake: Arc<FakePlaybackBackend>,
+    duration_override: SnapshotPlaybackDurationOverride,
+}
+
+impl SnapshotPlaybackBackend {
+    fn new(sink: PlaybackEventSink, duration_override: SnapshotPlaybackDurationOverride) -> Self {
+        Self {
+            fake: Arc::new(FakePlaybackBackend::new(sink)),
+            duration_override,
+        }
+    }
+
+    fn metadata(request: &OpenRequest, duration_override: Option<Duration>) -> PlaybackMetadata {
         let audio_only = request
             .path
             .extension()
             .and_then(|extension| extension.to_str())
             .is_some_and(|extension| extension.eq_ignore_ascii_case("wav"));
         let mut metadata = PlaybackMetadata::default();
-        metadata.duration = Some(Duration::from_secs(12));
+        metadata.duration = Some(duration_override.unwrap_or(Duration::from_secs(12)));
         let mut audio = AudioMetadata::default();
         audio.sample_rate = Some(48_000);
         audio.channels = Some(2);
@@ -203,7 +251,7 @@ impl SnapshotPlaybackBackend {
 
 impl PlaybackBackend for SnapshotPlaybackBackend {
     fn open(&self, session: SessionId, request: OpenRequest) -> Result<(), PlaybackError> {
-        let metadata = Self::metadata(&request);
+        let metadata = Self::metadata(&request, self.duration_override.take());
         self.fake.open(session, request)?;
         self.fake.complete_open(session, Ok(metadata));
         Ok(())
@@ -889,13 +937,22 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
     },
 ];
 
-const OPT_IN_ROUTE_SPECS: &[RouteSpec] = &[RouteSpec {
-    route: Route::Home,
-    slug: "home-activity",
-    aliases: &[],
-    fixture: FixtureState::HomeActivity,
-    window_height: None,
-}];
+const OPT_IN_ROUTE_SPECS: &[RouteSpec] = &[
+    RouteSpec {
+        route: Route::Home,
+        slug: "home-activity",
+        aliases: &[],
+        fixture: FixtureState::HomeActivity,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "assemble-film-ready",
+        aliases: &[],
+        fixture: FixtureState::AssembleFilm,
+        window_height: None,
+    },
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct GallerySpec {
@@ -2269,6 +2326,7 @@ struct SnapshotProjects<'a> {
     spine_directory: &'a Path,
     assistant_references_directory: &'a Path,
     title_card_directory: &'a Path,
+    playback_duration_override: &'a SnapshotPlaybackDurationOverride,
 }
 
 struct CaptureEnvironment<'a> {
@@ -2602,6 +2660,90 @@ fn resync_snapshot_state(shell: &Entity<AppShell>, cx: &mut HeadlessAppContext) 
     });
 }
 
+fn assemble_film_timeline_duration(
+    shell: &Entity<AppShell>,
+    cx: &mut HeadlessAppContext,
+) -> Result<Duration, String> {
+    cx.update(|cx| {
+        let workspace = shell
+            .read(cx)
+            .workspace()
+            .cloned()
+            .ok_or_else(|| {
+                "workspace is unavailable for the assemble-film-ready preview".to_owned()
+            })?;
+        let panel = workspace.read(cx).assemble_film_panel().clone();
+        panel
+            .read(cx)
+            .snapshot_preview_timeline_duration()
+            .ok_or_else(|| {
+                "assemble-film-ready requires a non-empty fixture timeline".to_owned()
+            })
+    })
+}
+
+fn assemble_film_ready_playback(
+    shell: &Entity<AppShell>,
+    cx: &mut HeadlessAppContext,
+) -> Option<PlaybackSnapshot> {
+    cx.update(|cx| {
+        let workspace = shell.read(cx).workspace()?.clone();
+        let panel = workspace.read(cx).assemble_film_panel().clone();
+        panel.read(cx).snapshot_preview_playback(cx)
+    })
+}
+
+fn assemble_film_preview_is_ready(
+    expected_duration: Duration,
+    playback: &PlaybackSnapshot,
+) -> bool {
+    playback.status == PlaybackStatus::Ready
+        && playback.position == Duration::ZERO
+        && playback
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.duration)
+            == Some(expected_duration)
+}
+
+fn wait_for_assemble_film_ready_preview(
+    window_handle: AnyWindowHandle,
+    shell: &Entity<AppShell>,
+    expected_duration: Duration,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    let mut last_playback = None;
+    for _ in 0..ASSEMBLE_FILM_READY_ATTEMPTS {
+        pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+        let playback = assemble_film_ready_playback(shell, cx);
+        if playback
+            .as_ref()
+            .is_some_and(|playback| assemble_film_preview_is_ready(expected_duration, playback))
+        {
+            return Ok(());
+        }
+        last_playback = playback;
+        settle(cx, Duration::from_millis(10));
+    }
+    let last_state = match last_playback {
+        Some(playback) => format!(
+            "status {:?}, position {}ms, metadata duration {:?}ms",
+            playback.status,
+            playback.position.as_millis(),
+            playback
+                .metadata
+                .as_ref()
+                .and_then(|metadata| metadata.duration)
+                .map(|duration| duration.as_millis())
+        ),
+        None => "no preview playback session".to_owned(),
+    };
+    Err(format!(
+        "assemble-film-ready preview timed out after {ASSEMBLE_FILM_READY_ATTEMPTS} polls waiting for paused Ready with zero position and metadata duration {}ms ({last_state})",
+        expected_duration.as_millis()
+    ))
+}
+
 fn capture_route(
     window_handle: AnyWindowHandle,
     environment: &CaptureEnvironment<'_>,
@@ -2869,7 +3011,26 @@ fn capture_route_inner(
             settle(cx, Duration::from_millis(10));
             pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
         }
-        if spec.fixture == FixtureState::AssembleFilm {
+        let mut assemble_film_ready_duration = None;
+        if spec.slug == "assemble-film-ready" {
+            let expected_duration = assemble_film_timeline_duration(shell, cx)?;
+            let _duration_guard = environment
+                .projects
+                .playback_duration_override
+                .apply(expected_duration);
+            cx.update_window(window_handle, |_, window, cx| {
+                let Some(workspace) = shell.read(cx).workspace().cloned() else {
+                    return Err(
+                        "workspace is unavailable for the assemble-film-ready preview".to_owned(),
+                    );
+                };
+                let panel = workspace.read(cx).assemble_film_panel().clone();
+                panel.update(cx, |panel, cx| panel.snapshot_preview_ready(window, cx))
+            })
+            .map_err(|error| format!("window unavailable for assembling film preview: {error}"))??;
+            wait_for_assemble_film_ready_preview(window_handle, shell, expected_duration, cx)?;
+            assemble_film_ready_duration = Some(expected_duration);
+        } else if spec.fixture == FixtureState::AssembleFilm {
             cx.update_window(window_handle, |_, window, cx| {
                 let Some(workspace) = shell.read(cx).workspace().cloned() else {
                     return;
@@ -2884,6 +3045,17 @@ fn capture_route_inner(
         settle(cx, ROUTE_SETTLE_DELAY);
         cx.update(|cx| cx.refresh_windows());
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+        if let Some(expected_duration) = assemble_film_ready_duration
+            && !assemble_film_ready_playback(shell, cx)
+                .as_ref()
+                .is_some_and(|playback| {
+                    assemble_film_preview_is_ready(expected_duration, playback)
+                })
+        {
+            return Err(
+                "assemble-film-ready preview did not remain paused Ready before capture".to_owned(),
+            );
+        }
         let result = save_capture(window_handle, &output_path, slug, cx);
         if spec
             .window_height
@@ -4456,6 +4628,7 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
         }
     };
 
+    let playback_duration_override = SnapshotPlaybackDurationOverride::default();
     let capture_result = {
         let mut cx = HeadlessAppContext::with_platform(
             gpui_kit::platform::current_platform(true).text_system(),
@@ -4463,8 +4636,10 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             gpui_kit::platform::current_headless_renderer,
         );
         cx.update(|cx| {
-            PlaybackState::install_with_backend(cx, |sink| {
-                Ok(Arc::new(SnapshotPlaybackBackend::new(sink)) as Arc<dyn PlaybackBackend>)
+            let duration_override = playback_duration_override.clone();
+            PlaybackState::install_with_backend(cx, move |sink| {
+                Ok(Arc::new(SnapshotPlaybackBackend::new(sink, duration_override))
+                    as Arc<dyn PlaybackBackend>)
             });
         });
         let capture_handle = handle.clone();
@@ -4476,6 +4651,7 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             spine_directory: &spine_directory,
             assistant_references_directory: &assistant_references_directory,
             title_card_directory: &title_card_directory,
+            playback_duration_override: &playback_duration_override,
         };
         open_snapshot_window(
             handle,
@@ -4513,6 +4689,7 @@ fn usage() -> &'static str {
      \n\
      The semantic-library and semantic-inspector routes are opt-in: pass one or both in --routes.\n\
      The home-activity route is opt-in and captures Home with seeded task activity.\n\
+     The assemble-film-ready route is opt-in and captures Assemble Film with a paused Ready preview.\n\
      Workspace routes and overlays use the semantic sample project; the document route uses a separate reference project."
 }
 
@@ -4544,12 +4721,20 @@ fn main() -> ExitCode {
 mod tests {
     use super::{
         DEFAULT_WINDOW_SIZE, FixtureState, GALLERY_SPECS, LocalePreference, ROUTE_SPECS,
-        ResolvedMode, Route, SettingsSection, SnapshotOverlay, SnapshotPalette, WindowSize,
-        default_galleries, default_modes, default_overlays, default_routes, overlay_output_path,
-        parse_arguments, parse_overlays, parse_palette, parse_style, parse_window_size, route_slug,
-        snapshot_output_path,
+        ResolvedMode, Route, SettingsSection, SnapshotOverlay, SnapshotPalette,
+        SnapshotPlaybackBackend, SnapshotPlaybackDurationOverride, WindowSize,
+        assemble_film_preview_is_ready, default_galleries, default_modes, default_overlays,
+        default_routes, overlay_output_path, parse_arguments, parse_overlays, parse_palette,
+        parse_style, parse_window_size, route_slug, snapshot_output_path,
+    };
+    use app::playback::{
+        ExtractionId, ExtractionRequest, ExtractionResult, OpenRequest, PlaybackBackend,
+        PlaybackEvent, PlaybackEventSink, PlaybackMetadata, PlaybackSnapshot, PlaybackStatus,
+        SessionId,
     };
     use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
     use theme::StyleTheme;
 
     #[test]
@@ -4877,5 +5062,194 @@ mod tests {
             path,
             PathBuf::from("/tmp/snapshots/en/light/overlay-canvas-context-menu.png")
         );
+    }
+
+    #[test]
+    fn keeps_assemble_film_ready_route_opt_in_with_workspace_fixture() {
+        assert!(
+            !default_routes()
+                .iter()
+                .any(|spec| spec.slug == "assemble-film-ready")
+        );
+        assert!(
+            !default_routes()
+                .iter()
+                .any(|spec| spec.slug == "assemble-film")
+        );
+        let parsed = parse_arguments([
+            "--out".to_owned(),
+            "/tmp/out".to_owned(),
+            "--routes".to_owned(),
+            "assemble-film-ready,assemble-film".to_owned(),
+            "--overlays".to_owned(),
+            "none".to_owned(),
+        ]);
+        assert!(parsed.is_ok());
+        if let Ok(options) = parsed {
+            assert_eq!(
+                options
+                    .routes
+                    .iter()
+                    .map(|spec| (spec.slug, spec.route, spec.fixture))
+                    .collect::<Vec<_>>(),
+                vec![
+                    (
+                        "assemble-film-ready",
+                        Route::Workspace,
+                        FixtureState::AssembleFilm
+                    ),
+                    (
+                        "assemble-film",
+                        Route::Workspace,
+                        FixtureState::AssembleFilm
+                    ),
+                ]
+            );
+        }
+        let all = parse_arguments([
+            "--out".to_owned(),
+            "/tmp/out".to_owned(),
+            "--routes".to_owned(),
+            "all".to_owned(),
+            "--overlays".to_owned(),
+            "none".to_owned(),
+        ]);
+        assert!(all.is_ok());
+        if let Ok(options) = all {
+            assert!(
+                !options
+                    .routes
+                    .iter()
+                    .any(|spec| spec.slug == "assemble-film-ready")
+            );
+            assert_eq!(options.routes, default_routes());
+        }
+    }
+
+    fn snapshot_backend_with_recorded_events() -> (
+        SnapshotPlaybackBackend,
+        SnapshotPlaybackDurationOverride,
+        Arc<Mutex<Vec<PlaybackEvent>>>,
+    ) {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let recorded = events.clone();
+        let sink: PlaybackEventSink = Arc::new(move |event| {
+            recorded
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(event);
+        });
+        let duration_override = SnapshotPlaybackDurationOverride::default();
+        let backend = SnapshotPlaybackBackend::new(sink, duration_override.clone());
+        (backend, duration_override, events)
+    }
+
+    fn ready_metadata_durations(events: &Arc<Mutex<Vec<PlaybackEvent>>>) -> Vec<Option<Duration>> {
+        let events = events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        events
+            .iter()
+            .filter_map(|event| match event {
+                PlaybackEvent::State(_, snapshot)
+                    if snapshot.status == PlaybackStatus::Ready =>
+                {
+                    Some(
+                        snapshot
+                            .metadata
+                            .as_ref()
+                            .and_then(|metadata| metadata.duration),
+                    )
+                }
+                PlaybackEvent::State(_, _)
+                | PlaybackEvent::Frame { .. }
+                | PlaybackEvent::Seeked { .. }
+                | PlaybackEvent::SeekFailed { .. }
+                | PlaybackEvent::CommandFailed(..)
+                | PlaybackEvent::Closed(_)
+                | PlaybackEvent::Extracted(..) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn snapshot_playback_duration_override_is_scoped_to_one_open_and_keeps_extraction_metadata() {
+        let (backend, duration_override, events) = snapshot_backend_with_recorded_events();
+        let mut request = OpenRequest::default();
+        request.path = PathBuf::from("media/outputs/shot-a.mp4");
+        backend.open(SessionId(1), request.clone()).expect("default open");
+        backend.close(SessionId(1));
+        let scoped = duration_override.apply(Duration::from_millis(7_800));
+        backend.open(SessionId(2), request.clone()).expect("scoped open");
+        backend.close(SessionId(2));
+        drop(scoped);
+        backend
+            .open(SessionId(3), request.clone())
+            .expect("next open");
+        backend.close(SessionId(3));
+        let expired = duration_override.apply(Duration::from_millis(7_800));
+        drop(expired);
+        backend
+            .open(SessionId(4), request.clone())
+            .expect("cleared open");
+        backend.close(SessionId(4));
+        assert_eq!(
+            ready_metadata_durations(&events),
+            vec![
+                Some(Duration::from_secs(12)),
+                Some(Duration::from_millis(7_800)),
+                Some(Duration::from_secs(12)),
+                Some(Duration::from_secs(12)),
+            ]
+        );
+        let extraction_scope = duration_override.apply(Duration::from_millis(7_800));
+        backend
+            .extract(
+                ExtractionId(1),
+                request.path.clone(),
+                ExtractionRequest::Metadata,
+            )
+            .expect("extraction");
+        drop(extraction_scope);
+        let extraction = events
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .find_map(|event| match event {
+                PlaybackEvent::Extracted(_, Ok(ExtractionResult::Metadata(metadata))) => {
+                    Some(metadata.duration)
+                }
+                PlaybackEvent::State(_, _)
+                | PlaybackEvent::Frame { .. }
+                | PlaybackEvent::Seeked { .. }
+                | PlaybackEvent::SeekFailed { .. }
+                | PlaybackEvent::CommandFailed(..)
+                | PlaybackEvent::Closed(_)
+                | PlaybackEvent::Extracted(..) => None,
+            });
+        assert_eq!(extraction, Some(Some(Duration::from_secs(12))));
+    }
+
+    #[test]
+    fn assemble_film_ready_guard_requires_ready_zero_position_and_matching_duration() {
+        let expected = Duration::from_millis(7_800);
+        let mut metadata = PlaybackMetadata::default();
+        metadata.duration = Some(expected);
+        let mut playback = PlaybackSnapshot::default();
+        playback.status = PlaybackStatus::Ready;
+        playback.metadata = Some(Arc::new(metadata));
+        assert!(assemble_film_preview_is_ready(expected, &playback));
+        playback.position = Duration::from_millis(1);
+        assert!(!assemble_film_preview_is_ready(expected, &playback));
+        playback.position = Duration::ZERO;
+        playback.status = PlaybackStatus::Paused;
+        assert!(!assemble_film_preview_is_ready(expected, &playback));
+        playback.status = PlaybackStatus::Ready;
+        assert!(!assemble_film_preview_is_ready(
+            Duration::from_secs(12),
+            &playback
+        ));
+        playback.metadata = None;
+        assert!(!assemble_film_preview_is_ready(expected, &playback));
     }
 }

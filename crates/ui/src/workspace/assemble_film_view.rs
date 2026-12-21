@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use app::playback::PlaybackStatus;
+use app::playback::{PlaybackSnapshot, PlaybackStatus};
 use app::{AppError, AssetType, CancellationToken, FilmPreviewFile, WorkspacePath};
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
@@ -1152,13 +1152,17 @@ impl AssembleFilmPanel {
         cx.notify();
     }
 
-    pub fn snapshot_preview_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn snapshot_preview_ready(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let Some(timeline) = self
             .state
             .selected_timeline()
             .filter(|timeline| !timeline.clips.is_empty())
         else {
-            return;
+            return Err("assemble-film-ready requires a non-empty timeline".to_owned());
         };
         let Some(project_directory) = self
             .app_state
@@ -1166,10 +1170,10 @@ impl AssembleFilmPanel {
             .project()
             .map(|project| project.directory().to_path_buf())
         else {
-            return;
+            return Err("assemble-film-ready requires an open project".to_owned());
         };
         let Some(file) = snapshot_preview_file(&project_directory, &timeline) else {
-            return;
+            return Err("assemble-film-ready sample clip path is invalid".to_owned());
         };
         self.stop_preview(cx);
         let markers = file
@@ -1194,6 +1198,23 @@ impl AssembleFilmPanel {
             .markers(markers)
         });
         self.show_ready_preview(timeline, file, player, cx);
+        Ok(())
+    }
+
+    pub fn snapshot_preview_timeline_duration(&self) -> Option<Duration> {
+        self.state
+            .selected_timeline()
+            .filter(|timeline| !timeline.clips.is_empty())
+            .map(|timeline| duration_from_milliseconds(timeline.total_duration_ms))
+    }
+
+    pub fn snapshot_preview_playback(&self, cx: &App) -> Option<PlaybackSnapshot> {
+        let FilmPreviewState::Ready { player, .. } = self.preview.as_ref()? else {
+            return None;
+        };
+        let player = player.read(cx);
+        player.session()?;
+        Some(player.snapshot().clone())
     }
 
     fn render_header(&self, summary: String, cx: &mut Context<Self>) -> AnyElement {
