@@ -1110,6 +1110,11 @@ pub enum AgentCommand {
         message_id: String,
         options: RunOptions,
     },
+    Rewind {
+        message_id: String,
+        message: UserMessage,
+        options: RunOptions,
+    },
     DeleteMessages {
         entry_ids: Vec<String>,
         reply_to: Option<String>,
@@ -2209,6 +2214,15 @@ pub enum AgentEvent {
     Retry {
         block_prefix: String,
         reply_to: Option<String>,
+    },
+    RetryScheduled {
+        attempt: u32,
+        attempts: u32,
+        wait_ms: u64,
+        error_code: String,
+    },
+    Rewound {
+        entry_id: String,
     },
     Compaction {
         active: bool,

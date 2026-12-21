@@ -213,6 +213,7 @@ impl RuntimeInner {
                             status_code = Self::provider_status(&error),
                                 "agent.request_retry"
                         );
+                        self.publish_retry_scheduled(state, attempt, delay, &error);
                         if !self
                             .wake_after_retry(
                                 state,
@@ -411,6 +412,7 @@ impl RuntimeInner {
                                 status_code = Self::provider_status(&error),
                                         "agent.request_retry"
                             );
+                            self.publish_retry_scheduled(state, attempt, delay, &error);
                             if !self
                                 .wake_after_retry(
                                     state,
@@ -484,6 +486,21 @@ impl RuntimeInner {
         state.publish(AgentEvent::Retry {
             block_prefix: format!("{turn_index}:"),
             reply_to: Some(task_id.to_owned()),
+        });
+    }
+
+    fn publish_retry_scheduled(
+        &self,
+        state: &SessionState,
+        attempt: usize,
+        delay: Duration,
+        error: &providers::ProviderError,
+    ) {
+        state.publish(AgentEvent::RetryScheduled {
+            attempt: u32::try_from(attempt.saturating_add(1)).unwrap_or(u32::MAX),
+            attempts: u32::try_from(RETRY_DELAYS_MS.len()).unwrap_or(u32::MAX),
+            wait_ms: u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+            error_code: error.code().to_owned(),
         });
     }
 

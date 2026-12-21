@@ -801,6 +801,7 @@ impl TurnState {
 pub(crate) enum RunKind {
     Chat,
     Resend { original_id: String },
+    Rewind { original_id: String },
     Compact { instructions: Option<String> },
     GoalStart { id: String, revision: u64 },
 }
@@ -1722,6 +1723,84 @@ impl AgentRuntime {
                         text_attachments,
                         options,
                         RunKind::Resend {
+                            original_id: message_id,
+                        },
+                        frozen,
+                        RunAdmissionMode::External,
+                    )
+                    .map(CommandOutcome::Prepared)
+            }
+            AgentCommand::Rewind {
+                message_id,
+                mut message,
+                options,
+            } => {
+                ensure_idle(&state)?;
+                if state.handle.file().prompt_help_node().is_some() {
+                    return Err(AgentError::InvalidCommand("rewind".to_owned()));
+                }
+                let selection = options
+                    .selection
+                    .clone()
+                    .ok_or(AgentError::ModelUnavailable)?;
+                let cancel = types::CancellationToken::new();
+                self.inner.validate_selection(&selection, &cancel).await?;
+                {
+                    let document = state
+                        .document
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let on_branch = document
+                        .document
+                        .branch()
+                        .iter()
+                        .any(|entry| entry.id == message_id && entry.role() == Some("user"));
+                    if !on_branch {
+                        return Err(AgentError::InvalidCommand("message".to_owned()));
+                    }
+                    if let Some(metadata) = user_metadata(&document.document, &message_id)
+                        && (metadata.delivery.is_some() || metadata.automation.is_some())
+                    {
+                        return Err(AgentError::InvalidCommand("message".to_owned()));
+                    }
+                }
+                message.automation = None;
+                message.validate()?;
+                crate::mentions::validate_mentions(&message.content, &message.mentions)?;
+                message.mentions = crate::mentions::prepare_mentions(
+                    session.workspace(),
+                    &message.content,
+                    &message.mentions,
+                    self.inner.dependencies.attachments.as_ref(),
+                    self.inner.dependencies.execution_host(),
+                    &cancel,
+                )
+                .await?;
+                let text_attachments = self
+                    .inner
+                    .inline_text_attachments(session.workspace(), &message.attachments, &cancel)
+                    .await?;
+                let frozen = if message.content.trim().is_empty() && message.automation.is_none() {
+                    None
+                } else {
+                    self.inner
+                        .freeze_project_context(&state, &message, &cancel)
+                        .await?
+                };
+                let internal = InternalRun {
+                    run_id: types::RunId::new(),
+                    workspace: session.workspace().clone(),
+                    session: session.clone(),
+                    source: RunSource::User,
+                };
+                self.inner
+                    .prepare_with_text_attachments(
+                        state,
+                        internal,
+                        message,
+                        text_attachments,
+                        options,
+                        RunKind::Rewind {
                             original_id: message_id,
                         },
                         frozen,
@@ -2777,22 +2856,7 @@ impl RuntimeInner {
             file: state.handle.file().clone(),
             run_id: run_id.clone(),
         });
-        state.publish(AgentEvent::Plan(modes::read_plan(
-            &state
-                .document
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .document,
-        )));
-        state.publish(AgentEvent::Goal(modes::read_goal(
-            &state
-                .document
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .document,
-            false,
-        )));
-        if let RunKind::Resend { original_id } = &kind {
+        if let RunKind::Resend { original_id } | RunKind::Rewind { original_id } = &kind {
             let parent = {
                 let document = state
                     .document
@@ -2827,8 +2891,12 @@ impl RuntimeInner {
             if let Err(error) = committed {
                 return run_failure(error);
             }
-            // The cached request size belongs to the branch before the rewind.
             state.store_context_tokens(0);
+            if matches!(&kind, RunKind::Rewind { .. }) {
+                state.publish(AgentEvent::Rewound {
+                    entry_id: original_id.clone(),
+                });
+            }
         } else {
             let committed = self
                 .commit(&state, |document| {
@@ -2846,6 +2914,21 @@ impl RuntimeInner {
                 return run_failure(error);
             }
         }
+        state.publish(AgentEvent::Plan(modes::read_plan(
+            &state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .document,
+        )));
+        state.publish(AgentEvent::Goal(modes::read_goal(
+            &state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .document,
+            false,
+        )));
         let mut pending_context = None;
         let mut auto_title_input = None;
         let view = if message.content.trim().is_empty()

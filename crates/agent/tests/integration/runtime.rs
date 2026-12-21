@@ -2810,6 +2810,145 @@ async fn resend_reuses_the_stored_frozen_context() {
 }
 
 #[tokio::test]
+async fn rewind_truncates_later_turns_and_sends_the_edited_message() {
+    let model = Arc::new(RecordingModel::new(vec![
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "t1".to_owned(),
+                text: "first reply".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "t2".to_owned(),
+                text: "second reply".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "t3".to_owned(),
+                text: "rewound reply".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+    ]));
+    let spy = Arc::new(ProjectContextSpy::with_frozen(frozen_context()));
+    let runtime =
+        AgentRuntime::new(dependencies(model.clone(), Vec::new()).with_project_context(spy.clone()))
+            .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    for content in ["first", "second"] {
+        let handle = match runtime
+            .send(
+                &session,
+                UserMessage::new(content),
+                RunOptions::new(selection()),
+            )
+            .await
+            .unwrap()
+        {
+            SendOutcome::Prepared(handle) => handle,
+            _ => panic!("unexpected send outcome"),
+        };
+        handle.start().unwrap();
+        assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    }
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    let second_id = snapshot
+        .messages
+        .iter()
+        .filter(|message| message.role == SessionMessageRole::User)
+        .map(|message| message.id.clone())
+        .nth(1)
+        .expect("second user message");
+    let (_, mut events) = runtime.subscribe(&session).await.unwrap();
+    let listener = tokio::spawn(async move {
+        let mut collected = Vec::new();
+        while let Some(delivery) = events.next().await {
+            if let SessionDelivery::Event { event, .. } = delivery {
+                let done = matches!(event, AgentEvent::Done { .. });
+                collected.push(event);
+                if done {
+                    break;
+                }
+            }
+        }
+        collected
+    });
+    let handle = match runtime
+        .apply(
+            &session,
+            AgentCommand::Rewind {
+                message_id: second_id.clone(),
+                message: UserMessage::new("edited"),
+                options: RunOptions::new(selection()),
+            },
+        )
+        .await
+        .unwrap()
+    {
+        CommandOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected rewind outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let events = listener.await.unwrap();
+    let rewound = events
+        .iter()
+        .position(|event| matches!(event, AgentEvent::Rewound { .. }))
+        .expect("rewound event");
+    let user = events
+        .iter()
+        .position(
+            |event| matches!(event, AgentEvent::UserMessage(message) if message.content == "edited"),
+        )
+        .expect("edited user message event");
+    assert!(rewound < user);
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    let texts: Vec<_> = snapshot
+        .messages
+        .iter()
+        .map(|message| (message.role.clone(), message.content.as_str()))
+        .collect();
+    assert_eq!(
+        texts,
+        vec![
+            (SessionMessageRole::User, "first"),
+            (SessionMessageRole::Assistant, "first reply"),
+            (SessionMessageRole::User, "edited"),
+            (SessionMessageRole::Assistant, "rewound reply"),
+        ]
+    );
+    assert_eq!(spy.freeze_count(), 3);
+    let requests = model.requests();
+    let last = text_blocks(requests.last().expect("rewind request")).join("\n");
+    assert!(last.contains("edited"));
+    assert!(!last.contains("second"));
+    let stale = runtime
+        .apply(
+            &session,
+            AgentCommand::Rewind {
+                message_id: second_id,
+                message: UserMessage::new("stale"),
+                options: RunOptions::new(selection()),
+            },
+        )
+        .await;
+    assert!(matches!(
+        stale,
+        Err(AgentError::InvalidCommand(reason)) if reason == "message"
+    ));
+}
+
+#[tokio::test]
 async fn turn_limit_returns_limited_turn_limit_reached_and_publishes_error_event() {
     struct YieldingCountingTool {
         calls: Arc<AtomicU64>,

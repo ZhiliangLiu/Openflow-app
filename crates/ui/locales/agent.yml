@@ -77,6 +77,45 @@ agent.empty.suggestion.review:
 agent.retry.button:
   en: 'Retry'
   zh-CN: '重试'
+agent.retry.reason.server:
+  en: 'Provider temporarily unavailable'
+  zh-CN: '服务暂时不可用'
+agent.retry.reason.network:
+  en: 'Network connection failed'
+  zh-CN: '网络连接失败'
+agent.retry.reason.rate_limited:
+  en: 'Rate limited by the provider'
+  zh-CN: '请求过于频繁'
+agent.retry.reason.not_submitted:
+  en: 'Request was not sent'
+  zh-CN: '请求未发送'
+agent.retry.reason.generic:
+  en: 'Provider request failed'
+  zh-CN: '供应商请求失败'
+agent.activity.waiting:
+  en: 'Waiting for response…'
+  zh-CN: '等待回复…'
+agent.activity.retrying:
+  en: '%{reason}, retrying in %{seconds} s (%{attempt}/%{total})'
+  zh-CN: '%{reason}，%{seconds} 秒后重试（%{attempt}/%{total}）'
+agent.activity.retrying_now:
+  en: '%{reason}, retrying (%{attempt}/%{total})'
+  zh-CN: '%{reason}，正在重试（%{attempt}/%{total}）'
+agent.message.rewind:
+  en: 'Edit and resend'
+  zh-CN: '编辑并重发'
+agent.rewind.banner:
+  en: 'Editing a message. Sending will regenerate from here.'
+  zh-CN: '正在编辑消息，发送后将从这里重新生成。'
+agent.rewind.unavailable_running:
+  en: 'Available after the current reply finishes'
+  zh-CN: '当前回复结束后可用'
+agent.rewind.unavailable_queue:
+  en: 'Clear the message queue first'
+  zh-CN: '请先清空消息队列'
+agent.rewind.unavailable_draft:
+  en: 'Clear the input before editing an earlier message'
+  zh-CN: '请先清空输入框再编辑之前的消息'
 agent.retry.countdown:
   en: 'Retry in %{seconds} s'
   zh-CN: '%{seconds} 秒后可重试'

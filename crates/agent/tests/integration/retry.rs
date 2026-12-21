@@ -783,6 +783,54 @@ async fn retry_after_within_deadline_waits() {
 }
 
 #[tokio::test]
+async fn retry_scheduled_event_reports_attempt_and_wait() {
+    let (clock, _sleeps) = ImmediateClock::new();
+    let model = Arc::new(ScriptedModel::new(vec![
+        vec![rate_limited(1)],
+        vec![text("b1", "recovered"), stop()],
+    ]));
+    let runtime = AgentRuntime::new(dependencies(
+        model,
+        Arc::new(clock),
+        Vec::new(),
+        Arc::new(MemorySessions::new()),
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let (_, mut events) = runtime.subscribe(&session).await.unwrap();
+    let listener = tokio::spawn(async move {
+        while let Some(delivery) = events.next().await {
+            if let SessionDelivery::Event {
+                event:
+                    AgentEvent::RetryScheduled {
+                        attempt,
+                        attempts,
+                        wait_ms,
+                        error_code,
+                    },
+                ..
+            } = delivery
+            {
+                return Some((attempt, attempts, wait_ms, error_code));
+            }
+        }
+        None
+    });
+    let handle = prepared(&runtime, &session, "hi").await;
+    handle.start().unwrap();
+    assert!(matches!(completed(&handle).await, RunOutcome::Completed));
+    let scheduled = tokio::time::timeout(Duration::from_secs(1), listener)
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("retry scheduled event");
+    assert_eq!(scheduled.0, 1);
+    assert_eq!(scheduled.1, 3);
+    assert_eq!(scheduled.2, 1_000);
+    assert_eq!(scheduled.3, "providers.rate_limited");
+}
+
+#[tokio::test]
 async fn retry_after_beyond_deadline_fails_without_waiting() {
     let (clock, sleeps) = ImmediateClock::new();
     let model = Arc::new(ScriptedModel::new(vec![vec![rate_limited(61)]]));

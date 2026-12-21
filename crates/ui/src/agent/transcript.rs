@@ -1734,6 +1734,10 @@ impl TranscriptModel {
                 self.apply_retry(&block_prefix, cx);
                 return;
             }
+            AgentEvent::Rewound { entry_id } => {
+                self.rewind_from(&entry_id, cx);
+                return;
+            }
             AgentEvent::UserMessage(view) => self.apply_user_message(view, cx),
             AgentEvent::SubAgent(view) => {
                 self.apply_sub_agent(view, cx);
@@ -1989,6 +1993,31 @@ impl TranscriptModel {
             self.sync_viewport_window(cx);
             cx.notify();
         }
+    }
+
+    pub fn rewind_from(&mut self, entry_id: &str, cx: &mut Context<Self>) {
+        let Some(index) = self.rows.iter().position(|row| {
+            matches!(
+                row,
+                TranscriptRow::UserMessage { entry_id: row_entry_id, .. }
+                    if row_entry_id.as_ref() == entry_id
+            )
+        }) else {
+            return;
+        };
+        self.reset_streaming_state();
+        self.rows.truncate(index);
+        self.image_generation = self.image_generation.wrapping_add(1);
+        self.rebuild_indices();
+        self.rebuild_inline_references();
+        self.rebuild_reference_canvases();
+        let count = self.rows.len();
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.reset(count, cx);
+            scroller.scroll_to_end(cx);
+        });
+        self.sync_viewport_window(cx);
+        cx.notify();
     }
 
     pub fn rebind_fork_entry_ids(&mut self, snapshot: &SessionSnapshot, cx: &mut Context<Self>) {

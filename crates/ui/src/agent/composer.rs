@@ -1738,6 +1738,30 @@ impl Composer {
         self.refresh_references(cx);
     }
 
+    pub(crate) fn has_real_input(&self, cx: &App) -> bool {
+        self.has_text(cx)
+    }
+
+    pub(crate) fn replace_draft(
+        &mut self,
+        text: impl Into<SharedString>,
+        mentions: Vec<PendingMention>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_mentions = mentions;
+        self.set_value(text, window, cx);
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn clear_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_mentions.clear();
+        self.set_value("", window, cx);
+        self.focus(window, cx);
+        cx.notify();
+    }
+
     pub fn restore_draft(
         &mut self,
         text: String,

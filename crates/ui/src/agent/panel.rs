@@ -214,6 +214,38 @@ struct ChatError {
     retry_remaining: Option<u64>,
 }
 
+#[derive(Clone)]
+struct RewindTarget {
+    message_id: String,
+    attachments: Vec<app::Attachment>,
+}
+
+#[derive(Clone)]
+struct RewindRequest {
+    message_id: String,
+    text: String,
+    mentions: Vec<app::AgentMention>,
+    attachments: Vec<app::Attachment>,
+}
+
+enum RunActivity {
+    Waiting,
+    Retrying {
+        attempt: u32,
+        attempts: u32,
+        remaining: u64,
+        error_code: String,
+    },
+}
+
+struct RewindAction {
+    entry_id: SharedString,
+    text: String,
+    mentions: Vec<app::AgentMention>,
+    attachments: Vec<app::Attachment>,
+    disabled_reason: Option<SharedString>,
+}
+
 #[derive(Default)]
 struct ApprovalAnswers {
     answered: HashSet<app::ApprovalId>,
@@ -1567,6 +1599,9 @@ pub struct AgentPanel {
     submit_serial: u64,
     opening: bool,
     error: Option<ChatError>,
+    rewind: Option<RewindTarget>,
+    activity: Option<RunActivity>,
+    activity_ticker: u64,
     retry_task: Option<Task<()>>,
     diagnostics_task: Option<Task<()>>,
     models_generation: u64,
@@ -1673,6 +1708,9 @@ impl AgentPanel {
             submit_serial: 0,
             opening: false,
             error: None,
+            rewind: None,
+            activity: None,
+            activity_ticker: 0,
             retry_task: None,
             diagnostics_task: None,
             models_generation: 0,
@@ -1728,6 +1766,8 @@ impl AgentPanel {
                         this.deferred_prompts.append(&mut this.pending_prompts);
                         this.last_message = None;
                         this.error = None;
+                        this.rewind = None;
+                        this.clear_activity();
                         this.retry_task = None;
                         this.diagnostics_task = None;
                         this.templates.clear();
@@ -2354,6 +2394,8 @@ impl AgentPanel {
         self.session_running = false;
         self.stopping = false;
         self.session_readonly = false;
+        self.rewind = None;
+        self.clear_activity();
         self.clear_stale_run_error();
         self.opening = true;
         let generation = self.generation;
@@ -2457,6 +2499,9 @@ impl AgentPanel {
                 }
                 let running = snapshot.running;
                 panel.session_running = running;
+                if running {
+                    panel.set_waiting_activity(cx);
+                }
                 if !running
                     && let Some(
                         app::RunOutcome::Failed(error)
@@ -2621,6 +2666,21 @@ impl AgentPanel {
                             &event,
                             app::AgentEvent::PromptDecision(_)
                         );
+                        let retry_scheduled = match &event {
+                            app::AgentEvent::RetryScheduled {
+                                attempt,
+                                attempts,
+                                wait_ms,
+                                error_code,
+                            } => Some((*attempt, *attempts, *wait_ms, error_code.clone())),
+                            _ => None,
+                        };
+                        let stream_started = matches!(
+                            &event,
+                            app::AgentEvent::Text { .. }
+                                | app::AgentEvent::Thinking { .. }
+                                | app::AgentEvent::Tool { .. }
+                        );
                         let current = this.update(cx, |panel, cx| {
                             if !panel.is_current_generation(generation, project_generation) {
                                 return false;
@@ -2633,6 +2693,18 @@ impl AgentPanel {
                                 panel.transcript.update(cx, |model, cx| {
                                     model.push_stream_event(event, cx);
                                 });
+                            }
+                            if let Some((attempt, attempts, wait_ms, error_code)) = retry_scheduled {
+                                panel.schedule_retry_activity(
+                                    attempt,
+                                    attempts,
+                                    wait_ms,
+                                    error_code,
+                                    cx,
+                                );
+                            } else if stream_started && panel.activity.is_some() {
+                                panel.clear_activity();
+                                cx.notify();
                             }
                             if !stale_auto_title
                                 && let Some(name) = session_name
@@ -2655,6 +2727,9 @@ impl AgentPanel {
                             }
                             if let Some(run_id) = started_run {
                                 panel.run_id = Some(run_id);
+                                if panel.rewind.take().is_some() {
+                                    cx.notify();
+                                }
                                 if !panel.session_running {
                                     panel.session_running = true;
                                     panel.stopping = false;
@@ -2662,6 +2737,9 @@ impl AgentPanel {
                                         composer.set_running(true, cx);
                                         composer.set_stopping(false, cx);
                                     });
+                                }
+                                if panel.activity.is_none() {
+                                    panel.set_waiting_activity(cx);
                                 }
                             }
                             if let Some(usage) = context_usage {
@@ -2785,8 +2863,129 @@ impl AgentPanel {
         self.pending_prompts.push_back(QueuedPrompt { id, message });
     }
 
+    fn rewind_disabled_reason(&self, cx: &App) -> Option<SharedString> {
+        if self.opening
+            || self.session_running
+            || self.stopping
+            || self.run.is_some()
+            || self.session.is_none()
+        {
+            return Some(SharedString::from(
+                t!("agent.rewind.unavailable_running").into_owned(),
+            ));
+        }
+        if self.queue_recovering
+            || !self.queue.follow_up.is_empty()
+            || !self.pending_prompts.is_empty()
+            || !self.deferred_prompts.is_empty()
+        {
+            return Some(SharedString::from(
+                t!("agent.rewind.unavailable_queue").into_owned(),
+            ));
+        }
+        if self.composer.read(cx).has_real_input(cx) {
+            return Some(SharedString::from(
+                t!("agent.rewind.unavailable_draft").into_owned(),
+            ));
+        }
+        None
+    }
+
+    fn begin_rewind(
+        &mut self,
+        request: RewindRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.rewind_disabled_reason(cx).is_some() {
+            return;
+        }
+        let mentions = draft_mentions(&request.mentions);
+        self.rewind = Some(RewindTarget {
+            message_id: request.message_id,
+            attachments: request.attachments,
+        });
+        self.error = None;
+        self.composer.update(cx, |composer, cx| {
+            composer.replace_draft(request.text, mentions, window, cx);
+        });
+        cx.notify();
+    }
+
+    fn cancel_rewind(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rewind.take().is_some() {
+            self.composer.update(cx, |composer, cx| {
+                composer.clear_draft(window, cx);
+            });
+            cx.notify();
+        }
+    }
+
+    fn clear_activity(&mut self) {
+        self.activity_ticker = self.activity_ticker.wrapping_add(1);
+        self.activity = None;
+    }
+
+    fn set_waiting_activity(&mut self, cx: &mut Context<Self>) {
+        self.activity_ticker = self.activity_ticker.wrapping_add(1);
+        if !matches!(self.activity, Some(RunActivity::Waiting)) {
+            self.activity = Some(RunActivity::Waiting);
+            cx.notify();
+        }
+    }
+
+    fn schedule_retry_activity(
+        &mut self,
+        attempt: u32,
+        attempts: u32,
+        wait_ms: u64,
+        error_code: String,
+        cx: &mut Context<Self>,
+    ) {
+        let remaining = wait_ms.saturating_add(999) / 1_000;
+        self.activity = Some(RunActivity::Retrying {
+            attempt,
+            attempts,
+            remaining,
+            error_code,
+        });
+        self.activity_ticker = self.activity_ticker.wrapping_add(1);
+        let ticker = self.activity_ticker;
+        if remaining > 0 {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(RETRY_TICK).await;
+                    let keep_going = match this.update(cx, |panel, cx| {
+                        if panel.activity_ticker != ticker {
+                            return false;
+                        }
+                        let Some(RunActivity::Retrying { remaining, .. }) = panel.activity.as_mut()
+                        else {
+                            return false;
+                        };
+                        *remaining = remaining.saturating_sub(1);
+                        cx.notify();
+                        *remaining > 0
+                    }) {
+                        Ok(keep_going) => keep_going,
+                        Err(error) => {
+                            logging::warn!(reason = ?error, "agent activity ticker released");
+                            return;
+                        }
+                    };
+                    if !keep_going {
+                        return;
+                    }
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
     fn finish_run(&mut self, outcome: app::RunOutcome, cx: &mut Context<Self>) {
         self.clear_stale_run_error();
+        self.clear_activity();
         self.finish_stopping(cx);
         if let app::RunOutcome::Failed(error)
         | app::RunOutcome::Limited(error)
@@ -2807,6 +3006,7 @@ impl AgentPanel {
         self.run_id = None;
         self.stopping = false;
         self.session_running = false;
+        self.clear_activity();
         self.composer.update(cx, |composer, cx| {
             composer.set_running(false, cx);
             composer.set_stopping(false, cx);
@@ -4035,6 +4235,24 @@ impl AgentPanel {
             cx.notify();
             return;
         };
+        if let Some(rewind) = self.rewind.take() {
+            if self.session_running || self.stopping || self.opening || self.session_readonly {
+                let window_handle = self.window_handle;
+                let composer = self.composer.clone();
+                let draft = PendingDraft {
+                    text: message.text,
+                    mentions: message.mentions,
+                };
+                cx.spawn(async move |_, cx| {
+                    restore_draft(window_handle, &composer, draft, cx);
+                })
+                .detach();
+                self.rewind = Some(rewind);
+                return;
+            }
+            self.submit_rewind(session, rewind, message, cx);
+            return;
+        }
         let prompt_help = self.prompt_help_node().is_some();
         if self.session_running || self.stopping || self.queue_recovering || self.run.is_some() {
             if !prompt_help && message.mentions.is_empty() && !self.queue_recovering {
@@ -4107,6 +4325,153 @@ impl AgentPanel {
         cx.notify();
     }
 
+    fn submit_rewind(
+        &mut self,
+        session: app::SessionHandle,
+        rewind: RewindTarget,
+        message: LastMessage,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self.app_state.read(cx).handle().clone();
+        let generation = self.generation;
+        let project_generation = self.project_generation;
+        let selection = self
+            .refreshed_selection(message.selection.as_ref(), cx)
+            .or_else(|| self.default_selection.clone());
+        self.retry_task = None;
+        self.error = None;
+        self.last_message = None;
+        self.session_running = true;
+        self.finished_turn = false;
+        self.submit_serial = self.submit_serial.wrapping_add(1);
+        let submit_serial = self.submit_serial;
+        let stop_generation = self.stop_generation;
+        self.composer
+            .update(cx, |composer, cx| composer.set_running(true, cx));
+        self.set_waiting_activity(cx);
+        let fallback_message = message.clone();
+        cx.spawn(async move |this, cx| {
+            let mut resolved = Vec::with_capacity(message.mentions.len());
+            for item in &message.mentions {
+                if let Some(mention) = item.restored.clone() {
+                    resolved.push(mention);
+                    continue;
+                }
+                let Some(reference) = item.reference.clone() else {
+                    continue;
+                };
+                match handle.resolve_mention(reference).await {
+                    Ok(mention) => resolved.push(mention),
+                    Err(error) => {
+                        release_failed_rewind(
+                            this.clone(),
+                            &rewind,
+                            &message,
+                            Some(error),
+                            generation,
+                            project_generation,
+                            Some((submit_serial, stop_generation)),
+                            cx,
+                        );
+                        return;
+                    }
+                }
+            }
+            match this.update(cx, |panel, _cx| {
+                panel.is_current_generation(generation, project_generation)
+                    && panel.stop_generation == stop_generation
+                    && panel.submit_serial == submit_serial
+            }) {
+                Ok(true) => {}
+                Ok(false) => {
+                    release_failed_rewind(
+                        this.clone(),
+                        &rewind,
+                        &message,
+                        None,
+                        generation,
+                        project_generation,
+                        Some((submit_serial, stop_generation)),
+                        cx,
+                    );
+                    return;
+                }
+                Err(error) => {
+                    logging::warn!(reason = ?error, "panel released after mention resolution");
+                    return;
+                }
+            }
+            let message_payload = app::UserMessage::new(message.text.clone())
+                .with_mentions(resolved)
+                .with_attachments(rewind.attachments.clone());
+            let result = handle
+                .apply_agent_command(
+                    &session,
+                    app::AgentCommand::Rewind {
+                        message_id: rewind.message_id.clone(),
+                        message: message_payload,
+                        options: app::RunOptions {
+                            delivery: None,
+                            selection,
+                        },
+                    },
+                )
+                .await;
+            match result {
+                Ok(app::AgentCommandResult::Started(run)) => {
+                    let mut pending_run = Some(run);
+                    if let Err(error) = this.update(cx, |panel, _cx| {
+                        let Some(run) = pending_run.take() else {
+                            return;
+                        };
+                        if !panel.is_current_generation(generation, project_generation)
+                            || panel.stop_generation != stop_generation
+                            || panel.submit_serial != submit_serial
+                            || (panel.finished_turn && !panel.session_running)
+                        {
+                            run.cancel();
+                            return;
+                        }
+                        panel.run = Some(run);
+                    }) {
+                        if let Some(run) = pending_run.take() {
+                            run.cancel();
+                        }
+                        logging::warn!(reason = ?error, "agent panel released after rewind");
+                    }
+                }
+                Ok(_) => {
+                    release_failed_rewind(
+                        this.clone(),
+                        &rewind,
+                        &fallback_message,
+                        Some(app::AppError::new(app::ErrorCode::from_static(
+                            "agent.run_failed",
+                        ))),
+                        generation,
+                        project_generation,
+                        Some((submit_serial, stop_generation)),
+                        cx,
+                    );
+                }
+                Err(error) => {
+                    release_failed_rewind(
+                        this.clone(),
+                        &rewind,
+                        &fallback_message,
+                        Some(error),
+                        generation,
+                        project_generation,
+                        Some((submit_serial, stop_generation)),
+                        cx,
+                    );
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn submit_message(
         &mut self,
         session: app::SessionHandle,
@@ -4121,6 +4486,7 @@ impl AgentPanel {
             .or_else(|| self.default_selection.clone());
         self.retry_task = None;
         self.error = None;
+        self.rewind = None;
         self.last_message = Some(LastMessage {
             text: message.text.clone(),
             mentions: message.mentions.clone(),
@@ -4132,6 +4498,7 @@ impl AgentPanel {
         let submit_serial = self.submit_serial;
         self.composer
             .update(cx, |composer, cx| composer.set_running(true, cx));
+        self.set_waiting_activity(cx);
         let prompt_help_node = self.prompt_help_node();
         let prompt_help_turn = prompt_help_node.map(|node| {
             let live_prompt = {
@@ -4484,6 +4851,7 @@ impl AgentPanel {
         }
         self.stopping = true;
         self.clear_stale_run_error();
+        self.clear_activity();
         self.composer.update(cx, |composer, cx| {
             composer.set_stopping(true, cx);
         });
@@ -7158,6 +7526,118 @@ impl AgentPanel {
         cx.notify();
     }
 
+    fn render_activity(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let activity = self.activity.as_ref()?;
+        let theme = cx.global::<AppTheme>();
+        let (icon, color, text) = match activity {
+            RunActivity::Waiting => (
+                Concept::Thinking,
+                theme.colors.text.muted,
+                t!("agent.activity.waiting").into_owned(),
+            ),
+            RunActivity::Retrying {
+                attempt,
+                attempts,
+                remaining,
+                error_code,
+            } => {
+                let reason = retry_reason_label(error_code);
+                let text = if *remaining > 0 {
+                    t!(
+                        "agent.activity.retrying",
+                        reason = reason.as_str(),
+                        seconds = *remaining,
+                        attempt = *attempt,
+                        total = *attempts
+                    )
+                    .into_owned()
+                } else {
+                    t!(
+                        "agent.activity.retrying_now",
+                        reason = reason.as_str(),
+                        attempt = *attempt,
+                        total = *attempts
+                    )
+                    .into_owned()
+                };
+                (Concept::Retry, theme.colors.status.warning, text)
+            }
+        };
+        Some(
+            h_flex()
+                .id("agent-activity-status")
+                .w_full()
+                .min_w_0()
+                .px_3()
+                .pb_2()
+                .items_center()
+                .gap_2()
+                .child(
+                    Icon::new(concept(icon))
+                        .with_size(Size::Small)
+                        .text_color(color),
+                )
+                .child(
+                    typography(
+                        div().min_w_0().flex_1(),
+                        TypographyRole::Caption,
+                        Size::Small,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.secondary)
+                    .child(SharedString::from(text)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn render_rewind_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.rewind.as_ref()?;
+        let theme = cx.global::<AppTheme>();
+        Some(
+            h_flex()
+                .id("agent-rewind-banner")
+                .w_full()
+                .min_w_0()
+                .px_3()
+                .pb_2()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .flex_1()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Icon::new(concept(Concept::Edit))
+                                .with_size(Size::Small)
+                                .text_color(theme.colors.text.secondary),
+                        )
+                        .child(
+                            typography(
+                                div().min_w_0().flex_1(),
+                                TypographyRole::Caption,
+                                Size::Small,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.secondary)
+                            .child(t!("agent.rewind.banner").into_owned()),
+                        ),
+                )
+                .child(
+                    action_button_sized("agent-rewind-cancel", true, Size::Small, cx)
+                        .ghost()
+                        .label(t!("shell.action.cancel").into_owned())
+                        .on_click(cx.listener(|panel, _, window, cx| {
+                            panel.cancel_rewind(window, cx);
+                        })),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_error(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let chat_error = self.error.as_ref()?;
         let localized = localize_error(&chat_error.error);
@@ -7251,6 +7731,7 @@ fn release_failed_prompt(
         if !keeps_running {
             panel.last_message = None;
             panel.session_running = false;
+            panel.clear_activity();
             panel
                 .composer
                 .update(cx, |composer, cx| composer.set_running(false, cx));
@@ -7274,6 +7755,65 @@ fn release_failed_prompt(
         Ok(None) => {}
         Err(error) => logging::warn!(reason = ?error, "agent panel released after a failed send"),
     }
+}
+
+fn release_failed_rewind(
+    this: WeakEntity<AgentPanel>,
+    rewind: &RewindTarget,
+    message: &LastMessage,
+    error: Option<app::AppError>,
+    generation: u64,
+    project_generation: u64,
+    submit_guard: Option<(u64, u64)>,
+    cx: &mut AsyncApp,
+) {
+    let restored = this.update(cx, |panel, cx| {
+        if !panel.is_current_generation(generation, project_generation) {
+            return None;
+        }
+        if let Some((submit_serial, stop_generation)) = submit_guard
+            && (panel.submit_serial != submit_serial || panel.stop_generation != stop_generation)
+        {
+            return None;
+        }
+        panel.last_message = None;
+        panel.session_running = false;
+        panel.rewind = Some(rewind.clone());
+        panel.clear_activity();
+        panel
+            .composer
+            .update(cx, |composer, cx| composer.set_running(false, cx));
+        if let Some(error) = error {
+            panel.report_error(error, cx);
+        }
+        cx.notify();
+        Some((
+            panel.window_handle,
+            panel.composer.clone(),
+            PendingDraft {
+                text: message.text.clone(),
+                mentions: message.mentions.clone(),
+            },
+        ))
+    });
+    match restored {
+        Ok(Some((window_handle, composer, draft))) => {
+            restore_draft(window_handle, &composer, draft, cx);
+        }
+        Ok(None) => {}
+        Err(error) => logging::warn!(reason = ?error, "agent panel released after a failed rewind"),
+    }
+}
+
+fn retry_reason_label(code: &str) -> String {
+    let key = match code {
+        "providers.server_error" => "agent.retry.reason.server",
+        "providers.network" => "agent.retry.reason.network",
+        "providers.rate_limited" => "agent.retry.reason.rate_limited",
+        "providers.not_submitted" => "agent.retry.reason.not_submitted",
+        _ => "agent.retry.reason.generic",
+    };
+    t!(key).into_owned()
 }
 
 fn retry_seconds(error: &app::AppError) -> Option<u64> {
@@ -7398,6 +7938,7 @@ fn render_message_actions(
     copy_text: impl Fn(&App) -> String + 'static,
     entry_id: SharedString,
     point: app::ForkPoint,
+    rewind: Option<RewindAction>,
     align_end: bool,
     always: bool,
     streaming: bool,
@@ -7413,6 +7954,38 @@ fn render_message_actions(
     if !always {
         copy = copy.reveal_on_hover(group.clone());
     }
+    let rewind_button = rewind.map(|rewind| {
+        let label = SharedString::from(t!("agent.message.rewind").into_owned());
+        let enabled =
+            !streaming && rewind.entry_id.as_ref() != LIVE_ENTRY_ID && rewind.disabled_reason.is_none();
+        let tooltip = rewind.disabled_reason.unwrap_or_else(|| label.clone());
+        let rewind_panel = (*panel).clone();
+        let request = RewindRequest {
+            message_id: rewind.entry_id.to_string(),
+            text: rewind.text,
+            mentions: rewind.mentions,
+            attachments: rewind.attachments,
+        };
+        let mut button = IconButton::new(
+            ElementId::Name(format!("agent-rewind-{}", rewind.entry_id).into()),
+            concept(Concept::Edit),
+            label,
+        )
+        .with_size(Size::Small)
+        .tooltip(tooltip)
+        .disabled(!enabled)
+        .on_click(move |_, window, cx| {
+            if let Some(panel) = rewind_panel.upgrade() {
+                panel.update(cx, |panel, cx| {
+                    panel.begin_rewind(request.clone(), window, cx);
+                });
+            }
+        });
+        if !always {
+            button = button.reveal_on_hover(group.clone());
+        }
+        button
+    });
     let mut fork = IconButton::new(
         ElementId::Name(format!("agent-fork-{entry_id}").into()),
         concept(Concept::Fork),
@@ -7437,6 +8010,7 @@ fn render_message_actions(
         .gap(theme.style.space.control_gap)
         .when(align_end, |row| row.justify_end())
         .child(copy)
+        .when_some(rewind_button, |row, button| row.child(button))
         .child(fork)
         .into_any_element()
 }
@@ -7932,6 +8506,24 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
             steered,
             from_automation,
         } => {
+            let rewind = panel.upgrade().and_then(|panel| {
+                let panel = panel.read(cx);
+                if panel.session_readonly
+                    || panel.prompt_help_node().is_some()
+                    || panel.session.is_none()
+                    || view.delivery.is_some()
+                    || view.automation.is_some()
+                {
+                    return None;
+                }
+                Some(RewindAction {
+                    entry_id: entry_id.clone(),
+                    text: view.content.clone(),
+                    mentions: view.mentions.clone(),
+                    attachments: view.attachments.clone(),
+                    disabled_reason: panel.rewind_disabled_reason(cx),
+                })
+            });
             let actions = (show_actions && fork_point.is_some()).then(|| {
                 render_message_actions(
                     message_group_id(entry_id),
@@ -7942,6 +8534,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                     },
                     entry_id.clone(),
                     fork_point.unwrap_or(app::ForkPoint::Before),
+                    rewind,
                     true,
                     false,
                     streaming,
@@ -8077,6 +8670,7 @@ fn render_row(row: &TranscriptRow, context: &RowRenderContext<'_>, cx: &App) -> 
                     },
                     entry_id.clone(),
                     fork_point.unwrap_or(app::ForkPoint::Through),
+                    None,
                     false,
                     actions_always,
                     streaming,
@@ -8719,6 +9313,8 @@ impl Render for AgentPanel {
             |_, _| ComposerLayoutHeight(None),
         );
         let error = self.render_error(cx);
+        let activity = self.render_activity(cx);
+        let rewind = self.render_rewind_banner(cx);
         let queue = self.render_queue(cx);
 
         v_flex()
@@ -8742,6 +9338,8 @@ impl Render for AgentPanel {
             .child(self.render_header(cx))
             .child(self.viewport.clone())
             .children(self.render_interactions(window, cx))
+            .children(activity)
+            .children(rewind)
             .children(error)
             .children(queue)
             .child(
@@ -8801,8 +9399,9 @@ mod tests {
     use super::{
         AgentPanel, ApprovalAnswers, ApprovalChoice, QUESTION_FREE_TEXT_FIELD,
         QUESTION_GRID_MIN_WIDTH, QuestionAnswers, QuestionDraft, QueueAction, QueueTarget,
-        TranscriptRow, error_tone, header_title, option_grid_columns, retry_seconds,
-        single_line_queue_preview, suggestion_affordance, tick_retry_remaining,
+        RewindRequest, RunActivity, TranscriptRow, error_tone, header_title, option_grid_columns,
+        retry_reason_label, retry_seconds, single_line_queue_preview, suggestion_affordance,
+        tick_retry_remaining,
     };
     use crate::agent::history_and_auto::{can_delete, can_fork};
     use crate::design::StatusTone;
@@ -9383,6 +9982,174 @@ mod tests {
         });
         assert!(requests_contain(&provider, "first message"));
         assert!(window.update(|_, cx| panel.read(cx).error.is_none()));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn retry_activity_tracks_attempt_and_clock(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime,
+            harness,
+            provider: _,
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        wait_for_current_session(&runtime, window, &panel);
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.schedule_retry_activity(
+                    1,
+                    3,
+                    5_000,
+                    "providers.server_error".to_owned(),
+                    cx,
+                );
+            });
+        });
+        window.update(|_, cx| {
+            let state = panel.read(cx);
+            match state.activity.as_ref() {
+                Some(RunActivity::Retrying {
+                    attempt,
+                    attempts,
+                    remaining,
+                    error_code,
+                }) => {
+                    assert_eq!(*attempt, 1);
+                    assert_eq!(*attempts, 3);
+                    assert_eq!(*remaining, 5);
+                    assert_eq!(error_code, "providers.server_error");
+                }
+                _ => panic!("retrying activity"),
+            }
+            assert!(!retry_reason_label("providers.server_error").is_empty());
+            panel.update(cx, |panel, _| panel.clear_activity());
+        });
+        window.update(|_, cx| {
+            assert!(panel.read(cx).activity.is_none());
+            panel.update(cx, |panel, cx| panel.set_waiting_activity(cx));
+            assert!(matches!(
+                panel.read(cx).activity,
+                Some(RunActivity::Waiting)
+            ));
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn rewinding_a_user_message_edits_in_place_and_replaces_the_tail(cx: &mut TestAppContext) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime,
+            harness,
+            provider,
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        wait_for_current_session(&runtime, window, &panel);
+        send_prompt(
+            &runtime,
+            window,
+            &panel,
+            &provider,
+            "first question",
+            1,
+        );
+        let entry_id = window.update(|_, cx| {
+            panel
+                .read(cx)
+                .transcript
+                .read(cx)
+                .rows()
+                .iter()
+                .find_map(|row| match row {
+                    TranscriptRow::UserMessage { entry_id, .. } => Some(entry_id.to_string()),
+                    _ => None,
+                })
+                .expect("user message row")
+        });
+        let request = RewindRequest {
+            message_id: entry_id.clone(),
+            text: "first question".to_owned(),
+            mentions: Vec::new(),
+            attachments: Vec::new(),
+        };
+        panel.update_in(window, |panel, window, cx| {
+            panel.begin_rewind(request.clone(), window, cx);
+        });
+        window.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert!(panel.rewind.is_some());
+            assert_eq!(panel.composer.read(cx).text(cx), "first question");
+        });
+        panel.update_in(window, |panel, window, cx| {
+            panel.cancel_rewind(window, cx);
+        });
+        let user_entry_id = entry_id.clone();
+        window.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert!(panel.rewind.is_none());
+            assert_eq!(panel.composer.read(cx).text(cx), "");
+            assert!(panel.transcript.read(cx).rows().iter().any(|row| {
+                matches!(
+                    row,
+                    TranscriptRow::UserMessage { entry_id, .. }
+                        if entry_id.as_ref() == user_entry_id.as_str()
+                )
+            }));
+        });
+        panel.update_in(window, |panel, window, cx| {
+            panel.begin_rewind(request.clone(), window, cx);
+        });
+        panel.update_in(window, |panel, window, cx| {
+            panel.composer.update(cx, |composer, cx| {
+                composer.set_value("edited question", window, cx);
+                composer.set_value("", window, cx);
+            });
+        });
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.send(
+                    "edited question".to_owned(),
+                    Vec::new(),
+                    Some(test_selection()),
+                    cx,
+                );
+            });
+        });
+        wait_until(&runtime, window, "the rewound agent request", |_| {
+            provider.recorded_requests().len() == 2
+        });
+        pump(&runtime);
+        window.run_until_parked();
+        wait_until(&runtime, window, "the rewound reply", |window| {
+            window.update(|_, cx| {
+                let panel = panel.read(cx);
+                panel.run.is_none()
+                    && !panel.session_running
+                    && panel.transcript.read(cx).rows().iter().any(|row| {
+                        matches!(row, TranscriptRow::AssistantChunk { .. })
+                    })
+            })
+        });
+        window.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert!(panel.rewind.is_none());
+            assert_eq!(panel.composer.read(cx).text(cx), "");
+            let rows = panel.transcript.read(cx).rows();
+            assert!(!rows.iter().any(|row| {
+                matches!(row, TranscriptRow::UserMessage { view, .. } if view.content == "first question")
+            }));
+            assert!(rows.iter().any(|row| {
+                matches!(row, TranscriptRow::UserMessage { view, .. } if view.content == "edited question")
+            }));
+        });
+        let requests = provider.recorded_requests();
+        let last = requests.last().expect("rewind request");
+        let debug = format!("{:?}", last.messages);
+        assert!(debug.contains("edited question"));
+        assert!(!debug.contains("first question"));
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
