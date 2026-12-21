@@ -73,7 +73,7 @@ Open **Settings > Media models** to configure image, video, and audio generation
 
 Plugin packages can contribute media providers. Install and enable the package on the **Settings > Plugins** page first; installation and enabling stay on that page.
 
-1. Click **Add provider…**. The dialog lists every media provider from installed and enabled plugins. Each row shows the provider label, the plugin name and version, the model count, and **Configured** when the provider already has a source. **Add** is the only primary action.
+1. Click **Add provider…**. The dialog lists every media provider from installed and enabled plugins. Each row shows the provider label, the plugin name and version, the model count, and a neutral **Added** badge when the plugin is already recorded as the provider's source. **Added** only means the source has been added; the provider may still require configuration, such as an API key. Its actual readiness is shown separately as **Ready** or **Needs configuration** on the **Media models** page. **Add** is the only primary action.
 2. Select a provider (the selected row shows a radio check next to its name) and click **Add**. Openflow records the plugin as the provider's source and opens the configure dialog for it.
 3. If no plugin provides a media provider, the empty state explains why and offers **Open plugin settings**, which closes the dialog and opens **Settings > Plugins**.
 4. If loading the list fails, the dialog shows the localized error with **Retry**; a load failure does not change any setting. Long provider and plugin labels truncate with full-text tooltips, submit errors appear at the top of the dialog and scroll into view, and **Add** disables while submitting (`Saving…`).
