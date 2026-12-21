@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::future::ready;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -12,14 +13,15 @@ use gpui_kit::base::motion::Presence;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::{Disableable, Icon, IndexPath, Sizable};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Disableable, Icon, IndexPath, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
-use crate::design::{Surface, SurfaceVariant, shortcut_keycap, typography};
+use crate::design::{Surface, SurfaceVariant, scaled, shortcut_keycap, typography};
 use crate::motion::{MotionChannel, MotionDuration, MotionEasing, transition_policy};
 use crate::shell::menu_and_window::{
     CycleRegionBackward, CycleRegionForward, NewProject, OpenProject, OpenSettings, QuickOpen,
@@ -225,7 +227,9 @@ impl PaletteSection {
 
 struct PaletteEntry {
     section: PaletteSection,
+    id: SharedString,
     label: SharedString,
+    accessibility_label: SharedString,
     detail: Option<SharedString>,
     search_text: String,
     keywords: Vec<SharedString>,
@@ -240,6 +244,113 @@ fn footer_label(text: SharedString, theme: &AppTheme, cx: &App) -> Div {
         .child(text)
 }
 
+fn search_terms(terms: &str) -> Vec<String> {
+    let mut result = Vec::new();
+    for term in terms.split_whitespace() {
+        let term = term.to_lowercase();
+        if !term.is_empty() && !result.contains(&term) {
+            result.push(term);
+        }
+    }
+    result
+}
+
+fn lowercase_with_offsets(text: &str) -> (String, Vec<Range<usize>>) {
+    let mut lowered = String::with_capacity(text.len());
+    let mut offsets = Vec::with_capacity(text.len());
+    for (offset, character) in text.char_indices() {
+        let end = offset + character.len_utf8();
+        for lower in character.to_lowercase() {
+            lowered.push(lower);
+            while offsets.len() < lowered.len() {
+                offsets.push(offset..end);
+            }
+        }
+    }
+    (lowered, offsets)
+}
+
+fn match_ranges(text: &str, terms: &[String]) -> Vec<Range<usize>> {
+    if text.is_empty() || terms.is_empty() {
+        return Vec::new();
+    }
+    let (lowered, offsets) = lowercase_with_offsets(text);
+    let mut ranges = Vec::new();
+    for term in terms {
+        let term = term.to_lowercase();
+        if term.is_empty() {
+            continue;
+        }
+        let mut search_from = 0;
+        while search_from < lowered.len() {
+            let Some(found) = lowered[search_from..].find(&term) else {
+                break;
+            };
+            let start = search_from + found;
+            let end = start + term.len();
+            if let (Some(original_start), Some(original_end)) =
+                (offsets.get(start), offsets.get(end.saturating_sub(1)))
+            {
+                let range = original_start.start..original_end.end;
+                if range.start < range.end {
+                    ranges.push(range);
+                }
+            }
+            search_from = end.max(start + 1);
+        }
+    }
+    ranges.sort_by_key(|range| (range.start, range.end));
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        if let Some(last) = merged.last_mut()
+            && range.start <= last.end
+        {
+            last.end = last.end.max(range.end);
+            continue;
+        }
+        merged.push(range);
+    }
+    merged
+}
+
+fn highlighted_line(
+    text: SharedString,
+    ranges: Vec<Range<usize>>,
+    role: TypographyRole,
+    base_color: Option<Hsla>,
+    size: Size,
+    cx: &App,
+) -> AnyElement {
+    if ranges.is_empty() {
+        let line = typography(div(), role, size, cx).child(text);
+        return match base_color {
+            Some(color) => line.text_color(color).into_any_element(),
+            None => line.into_any_element(),
+        };
+    }
+    let theme = cx.global::<AppTheme>();
+    let metrics = theme.style.typography(role, size);
+    let default_style = TextStyle {
+        color: theme.colors.text.secondary,
+        font_family: metrics.family.into(),
+        font_size: scaled(metrics.size, cx).into(),
+        line_height: scaled(metrics.line_height, cx).into(),
+        font_weight: metrics.weight,
+        ..Default::default()
+    };
+    let highlight_style = HighlightStyle {
+        color: Some(theme.colors.text.primary),
+        font_weight: Some(FontWeight::MEDIUM),
+        ..Default::default()
+    };
+    StyledText::new(text)
+        .with_default_highlights(
+            &default_style,
+            ranges.into_iter().map(|range| (range, highlight_style)),
+        )
+        .into_any_element()
+}
+
 impl PaletteEntry {
     fn new(
         section: PaletteSection,
@@ -247,10 +358,14 @@ impl PaletteEntry {
         icon: IconName,
         command: PaletteCommand,
     ) -> Self {
+        let id = SharedString::from(format!("{:?}", command));
+        let label: SharedString = label.into();
         Self {
             section,
+            id,
             search_text: label.to_lowercase(),
-            label: label.into(),
+            accessibility_label: label.clone(),
+            label,
             detail: None,
             keywords: Vec::new(),
             icon,
@@ -281,7 +396,9 @@ impl PaletteEntry {
         let (directory, name) = path_text.rsplit_once('/').unwrap_or(("", path_text));
         Self {
             section: PaletteSection::Files,
+            id: SharedString::from(format!("file:{path_text}")),
             label: name.to_owned().into(),
+            accessibility_label: path_text.to_owned().into(),
             detail: (!directory.is_empty()).then(|| SharedString::from(directory.to_owned())),
             search_text: path_text.to_lowercase(),
             keywords: Vec::new(),
@@ -294,28 +411,43 @@ impl PaletteEntry {
         }
     }
 
-    fn command_item(&self, focus: Option<FocusHandle>) -> CommandItem {
+    fn command_item(&self, focus: Option<FocusHandle>, terms: &[String]) -> CommandItem {
         let label = self.label.clone();
-        let icon = self.icon;
         let detail = self.detail.clone();
         let reason = self.disabled_reason.clone();
+        let accessibility_label = self.accessibility_label.clone();
+        let label_tooltip = accessibility_label.clone();
+        let detail_tooltip = accessibility_label.clone();
+        let label_id = SharedString::from(format!("palette-label-{}", self.id));
+        let detail_id = SharedString::from(format!("palette-detail-{}", self.id));
         let disabled = reason.is_some();
+        let label_ranges = if disabled {
+            Vec::new()
+        } else {
+            match_ranges(label.as_str(), terms)
+        };
+        let detail_ranges = detail.as_ref().map_or_else(Vec::new, |detail| {
+            if disabled {
+                Vec::new()
+            } else {
+                match_ranges(detail.as_str(), terms)
+            }
+        });
+        let icon = self.icon;
         let action = self.command.binding_action();
         let item = CommandItem::new()
-            .label(self.label.clone())
+            .label(accessibility_label)
             .keywords(self.keywords.clone())
             .child(move |window, cx| {
                 let theme = cx.global::<AppTheme>();
                 let size = theme.style.default_size;
                 let muted = theme.colors.text.muted;
-                let shortcut = action.as_deref().filter(|_| !disabled).and_then(|action| {
+                let shortcut = action.as_deref().and_then(|action| {
                     focus
                         .as_ref()
                         .and_then(|focus| Kbd::binding_for_action_in(action, focus, window))
                         .or_else(|| Kbd::global_binding_for_action(action, window))
                 });
-                let label_color = if disabled { Some(muted) } else { None };
-                let icon_color = disabled.then_some(muted);
                 h_flex()
                     .w_full()
                     .min_w_0()
@@ -324,26 +456,44 @@ impl PaletteEntry {
                     .child(
                         Icon::new(icon)
                             .size_4()
-                            .when_some(icon_color, |icon, color| icon.text_color(color)),
+                            .flex_shrink_0()
+                            .when(disabled, |icon| icon.text_color(muted)),
                     )
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
+                            .gap(theme.style.space.field_detail_gap)
                             .child(
-                                typography(
-                                    div().overflow_hidden().whitespace_nowrap().text_ellipsis(),
-                                    TypographyRole::Control,
-                                    size,
-                                    cx,
-                                )
-                                .when_some(label_color, |line, color| line.text_color(color))
-                                .child(label.clone()),
+                                div()
+                                    .id(label_id.clone())
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .tooltip({
+                                        let tooltip = label_tooltip.clone();
+                                        move |window, cx| {
+                                            Tooltip::new(tooltip.clone()).build(window, cx)
+                                        }
+                                    })
+                                    .child(highlighted_line(
+                                        label.clone(),
+                                        label_ranges.clone(),
+                                        TypographyRole::Control,
+                                        if disabled { Some(muted) } else { None },
+                                        size,
+                                        cx,
+                                    )),
                             )
                             .when_some(reason.clone(), |column, reason| {
                                 column.child(
                                     typography(
-                                        div().overflow_hidden().whitespace_nowrap().text_ellipsis(),
+                                        div()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis(),
                                         TypographyRole::Caption,
                                         size,
                                         cx,
@@ -354,24 +504,35 @@ impl PaletteEntry {
                             }),
                     )
                     .when_some(detail.clone(), |row, detail| {
+                        let tooltip = detail_tooltip.clone();
                         row.child(
-                            typography(
-                                div()
-                                    .min_w_0()
-                                    .max_w_1_2()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis(),
-                                TypographyRole::Code,
-                                size,
-                                cx,
-                            )
-                            .text_color(muted)
-                            .child(detail),
+                            div()
+                                .id(detail_id.clone())
+                                .min_w_0()
+                                .max_w_1_2()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis_middle()
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(tooltip.clone()).build(window, cx)
+                                })
+                                .child(highlighted_line(
+                                    detail,
+                                    detail_ranges.clone(),
+                                    TypographyRole::Code,
+                                    Some(muted),
+                                    size,
+                                    cx,
+                                )),
                         )
                     })
                     .when_some(shortcut, |row, shortcut| {
-                        row.child(shortcut_keycap(shortcut, cx))
+                        let keycap = shortcut_keycap(shortcut, cx);
+                        row.child(if disabled {
+                            keycap.text_color(muted)
+                        } else {
+                            keycap
+                        })
                     })
             });
         let item = item.disabled(disabled);
@@ -1191,6 +1352,7 @@ impl Render for CommandPalette {
         let muted = theme.colors.text.muted;
         let query = self.command.read(cx).query(cx);
         let (mode, terms) = query_mode(&query, self.base_mode);
+        let highlight_terms = search_terms(terms);
         let placeholder = t!(mode.placeholder_key()).into_owned();
         let mode_header = mode.label_key().map(|key| {
             let label = format!("{} {}", mode.prefix(), t!(key));
@@ -1246,7 +1408,7 @@ impl Render for CommandPalette {
                     .filter_map(|index| entries.get(*index))
                     .map(|entry| {
                         (
-                            entry.command_item(self.previous_focus.clone()),
+                            entry.command_item(self.previous_focus.clone(), &highlight_terms),
                             entry.command.clone(),
                         )
                     })
@@ -1342,6 +1504,7 @@ impl Render for CommandPalette {
                     (theme.style.radius.overlay - theme.style.border.width).max(Pixels::ZERO);
                 h_flex()
                     .w_full()
+                    .items_center()
                     .px(theme.style.space.panel_padding)
                     .py(theme.style.space.control_gap)
                     .border_t(theme.style.border.width)
@@ -1453,8 +1616,8 @@ mod tests {
 
     use super::{
         FILE_CACHE_TTL, FileCache, PaletteAction, PaletteCommand, PaletteEntry, PaletteMode,
-        PaletteSection, ProjectFiles, disabled_reason, list_project_files, parse_query,
-        query_mode, scan_current_project, visible_sections,
+        PaletteSection, ProjectFiles, disabled_reason, list_project_files, match_ranges,
+        parse_query, query_mode, scan_current_project, search_terms, visible_sections,
     };
     use crate::shell::root::Route;
 
@@ -2096,5 +2259,44 @@ mod tests {
             None
         );
         assert_eq!(disabled_reason(&PaletteCommand::ToggleSidebar, false), None);
+    }
+
+    #[test]
+    fn match_ranges_highlight_terms_without_splitting_cjk_or_unicode_characters() {
+        assert_eq!(
+            match_ranges("Home/home.md", &search_terms("HOME")),
+            vec![0..4, 5..9]
+        );
+        assert_eq!(
+            match_ranges("新建项目", &search_terms("项目")),
+            vec![6..12]
+        );
+        assert_eq!(
+            match_ranges("İstanbul", &search_terms("stan")),
+            vec![2..6]
+        );
+        assert_eq!(match_ranges("İstanbul", &search_terms("i")), vec![0..2]);
+        assert_eq!(match_ranges("İstanbul", &search_terms("İ")), vec![0..2]);
+        assert_eq!(
+            match_ranges("abcdef", &search_terms("abc bcd")),
+            vec![0..4]
+        );
+        assert_eq!(match_ranges("Home", &search_terms("")), Vec::new());
+    }
+
+    #[test]
+    fn file_entries_keep_the_full_path_for_accessible_identity() {
+        let entry = file("canvases/main/canvas.json");
+
+        assert_eq!(entry.label.as_str(), "canvas.json");
+        assert_eq!(
+            entry.detail.clone().map(String::from),
+            Some("canvases/main".to_owned())
+        );
+        assert_eq!(
+            entry.accessibility_label.as_str(),
+            "canvases/main/canvas.json"
+        );
+        assert_eq!(entry.id.as_str(), "file:canvases/main/canvas.json");
     }
 }

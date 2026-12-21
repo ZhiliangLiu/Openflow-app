@@ -366,7 +366,9 @@ pub struct WorkspaceShell {
     main_focus: FocusHandle,
     right_focus: FocusHandle,
     status_focus: FocusHandle,
+    search_trigger_focus: FocusHandle,
     show_search: bool,
+    search_previous_focus: Option<WeakFocusHandle>,
     more_menu_open: bool,
     project_switcher_open: bool,
     error: Option<app::AppError>,
@@ -472,7 +474,9 @@ impl WorkspaceShell {
             main_focus: cx.focus_handle(),
             right_focus: cx.focus_handle(),
             status_focus: cx.focus_handle(),
+            search_trigger_focus: cx.focus_handle(),
             show_search: false,
+            search_previous_focus: None,
             more_menu_open: false,
             project_switcher_open: false,
             error: None,
@@ -805,6 +809,7 @@ impl WorkspaceShell {
             |this, _, event: &OpenSearchDocument, window, cx| {
                 this.open_target(WorkspaceTabTarget::Document(event.0.clone()), window, cx);
                 this.show_search = false;
+                this.clear_search_focus_return();
                 this.sync_assemble_film_left_collapse(cx);
                 cx.notify();
             },
@@ -813,10 +818,8 @@ impl WorkspaceShell {
         let search_close_subscription = cx.subscribe_in(
             &search_for_subscription,
             window,
-            |this, _, _: &CloseSearch, _, cx| {
-                this.show_search = false;
-                this.sync_assemble_film_left_collapse(cx);
-                cx.notify();
+            |this, _, _: &CloseSearch, window, cx| {
+                this.dismiss_search(window, cx);
             },
         );
         shell._subscriptions.push(search_close_subscription);
@@ -998,6 +1001,7 @@ impl WorkspaceShell {
             self.inline_prompt
                 .update(cx, |panel, cx| panel.reset_project_state(cx));
             self.show_search = false;
+            self.clear_search_focus_return();
             self.local_state = None;
             self.local_state_generation = self.local_state_generation.wrapping_add(1);
             self.local_state_saving = false;
@@ -1034,6 +1038,7 @@ impl WorkspaceShell {
             self.left
                 .update(cx, |left, cx| left.set_previewed_template(None, cx));
             self.show_search = false;
+            self.clear_search_focus_return();
             self.local_state_generation = self.local_state_generation.wrapping_add(1);
             self.local_state_saving = false;
             self.pending_local_state.clear();
@@ -1829,6 +1834,7 @@ impl WorkspaceShell {
         cx: &mut Context<Self>,
     ) -> Result<bool, String> {
         self.show_search = false;
+        self.clear_search_focus_return();
         self.assemble_film
             .update(cx, |panel, cx| panel.close_panel(cx));
         let assistant = matches!(
@@ -1945,7 +1951,7 @@ impl WorkspaceShell {
                 Ok(true)
             }
             SnapshotFixture::WorkspaceSearch => {
-                self.show_search = true;
+                self.open_search(window, cx);
                 self.search.update(cx, |search, cx| {
                     search.snapshot_seed_search("linxiao", "linxiao_v2", window, cx)
                 });
@@ -2753,6 +2759,7 @@ impl WorkspaceShell {
         cx: &mut Context<Self>,
     ) {
         self.show_search = false;
+        self.clear_search_focus_return();
         self.sync_assemble_film_left_collapse(cx);
         if is_canvas_path(path.as_str()) {
             self.open_target(WorkspaceTabTarget::Canvas(path), window, cx);
@@ -2788,6 +2795,7 @@ impl WorkspaceShell {
         cx: &mut Context<Self>,
     ) {
         self.show_search = false;
+        self.clear_search_focus_return();
         self.tabs.open_pinned(target.clone());
         self.sync_file_tree_tab(cx);
         match &target {
@@ -3277,6 +3285,7 @@ impl WorkspaceShell {
 
     pub fn set_mode(&mut self, mode: CenterMode, cx: &mut Context<Self>) {
         self.show_search = false;
+        self.clear_search_focus_return();
         match mode {
             CenterMode::Canvas => {
                 if let Some(path) = self.canvas_path.clone() {
@@ -3367,10 +3376,83 @@ impl WorkspaceShell {
         cx.notify();
     }
 
-    fn toggle_search(&mut self, cx: &mut Context<Self>) {
-        self.show_search = !self.show_search;
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_search {
+            self.search
+                .update(cx, |search, cx| search.focus_query(window, cx));
+            return;
+        }
+        self.search_previous_focus = window
+            .focused(cx)
+            .filter(|focus| {
+                focus.is_rendered(window)
+                    || focus == &self.main_focus
+                    || focus == &self.status_focus
+                    || focus == &self.search_trigger_focus
+            })
+            .map(|focus| focus.downgrade());
+        self.show_search = true;
+        self.search
+            .update(cx, |search, cx| search.focus_query(window, cx));
         self.sync_assemble_film_left_collapse(cx);
         cx.notify();
+    }
+
+    fn clear_search_focus_return(&mut self) {
+        self.search_previous_focus = None;
+    }
+
+    fn restore_search_focus(
+        &self,
+        previous: Option<FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = previous
+            .filter(|focus| focus.is_rendered(window))
+            .or_else(|| {
+                if self.search_trigger_focus.is_rendered(window) {
+                    Some(self.search_trigger_focus.clone())
+                } else {
+                    self.main_focus
+                        .is_rendered(window)
+                        .then(|| self.main_focus.clone())
+                }
+            });
+        if let Some(target) = target {
+            window.focus(&target, cx);
+        }
+    }
+
+    fn dismiss_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.show_search {
+            self.clear_search_focus_return();
+            return;
+        }
+        let previous = self
+            .search_previous_focus
+            .take()
+            .and_then(|focus| focus.upgrade());
+        let focused = window.focused(cx);
+        let can_restore = focused.as_ref().is_none_or(|focused| {
+            focused == &self.search_trigger_focus
+                || previous.as_ref() == Some(focused)
+                || self.main_focus.contains_focused(window, cx)
+        });
+        self.show_search = false;
+        self.sync_assemble_film_left_collapse(cx);
+        if can_restore {
+            self.restore_search_focus(previous, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_search {
+            self.dismiss_search(window, cx);
+        } else {
+            self.open_search(window, cx);
+        }
     }
 
     fn sync_inspector_run_bar(&mut self, cx: &mut Context<Self>) {
@@ -5611,8 +5693,9 @@ impl Render for WorkspaceShell {
                     concept(Concept::Search),
                     t!("doc.search.title"),
                 )
+                .track_focus(&self.search_trigger_focus)
                 .selected(self.chrome_surface_selected(WorkspaceChromeSurface::Search))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_search(cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx))),
             )
             .child(
                 IconButton::new(
@@ -5948,9 +6031,7 @@ impl Render for WorkspaceShell {
                     return;
                 }
                 if this.show_search {
-                    this.show_search = false;
-                    this.sync_assemble_film_left_collapse(cx);
-                    cx.notify();
+                    this.dismiss_search(window, cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -7453,6 +7534,167 @@ mod tests {
             media_jump_target(&entity_media, empty_snapshot.as_ref(), false),
             MediaJump::Unavailable
         );
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn workspace_search_focuses_query_and_restores_previous_focus_on_escape(
+        cx: &mut TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let handle = harness.handle();
+        let (shell, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let prefs = cx.new(|cx| UiPreferences::new(handle, None, cx));
+            WorkspaceShell::new(app_state, prefs, window, cx)
+        });
+        window.update(|window, cx| {
+            window.resize(size(px(960.), px(800.)));
+            window.bounds_changed(cx);
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        let previous = window.update(|_, cx| shell.read(cx).main_focus.clone());
+        window.update(|window, cx| {
+            window.focus(&previous, cx);
+            shell.update(cx, |shell, cx| shell.toggle_search(window, cx));
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            assert!(shell.read(cx).show_search);
+            assert_ne!(window.focused(cx), Some(previous.clone()));
+            assert!(window.context_stack().iter().any(|context| {
+                context
+                    .primary()
+                    .is_some_and(|entry| entry.key.as_ref() == "Input")
+            }));
+        });
+        window.simulate_input("notes");
+        window.simulate_keystrokes("escape");
+        window.update(|_, cx| {
+            assert!(shell.read(cx).show_search);
+        });
+        window.simulate_keystrokes("escape");
+        window.update(|window, cx| {
+            assert!(!shell.read(cx).show_search);
+            assert_eq!(window.focused(cx), Some(previous));
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn workspace_search_dismissal_falls_back_to_trigger_and_keeps_other_focus(
+        cx: &mut TestAppContext,
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let handle = harness.handle();
+        let (shell, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let prefs = cx.new(|cx| UiPreferences::new(handle, None, cx));
+            WorkspaceShell::new(app_state, prefs, window, cx)
+        });
+        window.update(|window, cx| {
+            window.resize(size(px(960.), px(800.)));
+            window.bounds_changed(cx);
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        let stale_focus = window.update(|_, cx| cx.focus_handle());
+        let trigger = window.update(|_, cx| shell.read(cx).search_trigger_focus.clone());
+        let main_focus = window.update(|_, cx| shell.read(cx).main_focus.clone());
+        let status_focus = window.update(|_, cx| shell.read(cx).status_focus.clone());
+        window.update(|window, cx| {
+            window.focus(&stale_focus, cx);
+            shell.update(cx, |shell, cx| shell.toggle_search(window, cx));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        let search = window.update(|_, cx| shell.read(cx).search.clone());
+        window.update(|_, cx| {
+            search.update(cx, |_, cx| {
+                cx.emit(crate::workspace::search::CloseSearch)
+            });
+        });
+        window.update(|window, cx| {
+            assert!(!shell.read(cx).show_search);
+            assert_eq!(window.focused(cx), Some(trigger.clone()));
+        });
+        window.update(|window, cx| {
+            window.focus(&main_focus, cx);
+            shell.update(cx, |shell, cx| {
+                shell.open_search(window, cx);
+                shell.search_previous_focus = Some(stale_focus.downgrade());
+            });
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        window.update(|_, cx| {
+            search.update(cx, |_, cx| {
+                cx.emit(crate::workspace::search::CloseSearch)
+            });
+        });
+        window.update(|window, cx| {
+            assert!(!shell.read(cx).show_search);
+            assert_eq!(window.focused(cx), Some(trigger.clone()));
+            assert_ne!(window.focused(cx), Some(stale_focus.clone()));
+        });
+        window.update(|window, cx| {
+            window.focus(&main_focus, cx);
+            shell.update(cx, |shell, cx| shell.toggle_search(window, cx));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            window.focus(&status_focus, cx);
+        });
+        window.update(|_, cx| {
+            search.update(cx, |_, cx| {
+                cx.emit(crate::workspace::search::CloseSearch)
+            });
+        });
+        window.update(|window, cx| {
+            assert!(!shell.read(cx).show_search);
+            assert_eq!(window.focused(cx), Some(status_focus));
+        });
+        window.update(|window, cx| {
+            window.focus(&main_focus, cx);
+            shell.update(cx, |shell, cx| shell.toggle_search(window, cx));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        let document = app::WorkspacePath::parse("docs/script.md").expect("document path");
+        window.update(|_, cx| {
+            search.update(cx, |_, cx| {
+                cx.emit(crate::workspace::search::OpenSearchDocument(document))
+            });
+        });
+        window.update(|window, cx| {
+            assert!(!shell.read(cx).show_search);
+            assert!(shell.read(cx).search_previous_focus.is_none());
+            assert_ne!(window.focused(cx), Some(main_focus));
+            assert_ne!(window.focused(cx), Some(trigger));
+        });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 }

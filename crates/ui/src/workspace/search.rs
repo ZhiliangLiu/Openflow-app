@@ -2,11 +2,12 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::{Scrollbar, h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{Disableable, Icon, Sizable, Size};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -15,7 +16,7 @@ use theme::{SharedAppTheme, TypographyRole};
 use crate::design::icons::{Concept, concept};
 use crate::design::{
     CheckboxField, IconButton, InputField, PanelHeader, Row, SearchField, action_button_sized,
-    typography,
+    scaled, typography,
 };
 use crate::i18n::localize_count;
 
@@ -32,6 +33,7 @@ enum SearchRow {
     },
     Match {
         file_index: usize,
+        path: String,
         line: usize,
         column: usize,
         before: String,
@@ -193,6 +195,7 @@ fn flatten_search_rows(files: &[SearchFileSummary]) -> Vec<SearchRow> {
         });
         rows.extend(file.matches.iter().map(|matched| SearchRow::Match {
             file_index: file.file_index,
+            path: file.path.clone(),
             line: matched.line,
             column: matched.column,
             before: matched.before.clone(),
@@ -210,6 +213,7 @@ pub struct ProjectSearchPanel {
     case_sensitive: bool,
     report: Option<app::TextSearchReport>,
     results: SearchResultsState,
+    scroll: UniformListScrollHandle,
     running: bool,
     replacing: bool,
     replace_generation: u64,
@@ -255,6 +259,7 @@ impl ProjectSearchPanel {
             case_sensitive: false,
             report: None,
             results: SearchResultsState::default(),
+            scroll: UniformListScrollHandle::new(),
             running: false,
             replacing: false,
             replace_generation: 0,
@@ -263,6 +268,10 @@ impl ProjectSearchPanel {
             notice: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn focus_query(&self, window: &mut Window, cx: &mut App) {
+        self.query.read(cx).focus_handle(cx).focus(window, cx);
     }
 
     pub(crate) fn snapshot_seed_search(
@@ -351,6 +360,7 @@ impl ProjectSearchPanel {
                         Ok(report) => {
                             panel.results = SearchResultsState::from_report(&report);
                             panel.report = Some(report);
+                            panel.scroll.scroll_to_item(0, ScrollStrategy::Top);
                         }
                         Err(error) => ErrorCenter::report("workspace.search", error, cx),
                     }
@@ -520,8 +530,8 @@ fn result_row(
             } else {
                 concept(Concept::Document)
             };
+            let tooltip_path = path.clone();
             Row::new(SharedString::from(format!("search-file-row-{path}")))
-                .with_size(Size::Small)
                 .leading(
                     h_flex()
                         .items_center()
@@ -548,6 +558,27 @@ fn result_row(
                         .child(Icon::new(icon).small().text_color(muted)),
                 )
                 .label(path.clone())
+                .hide_label()
+                .child(
+                    typography(
+                        div()
+                            .id(SharedString::from(format!("search-file-path-{path}")))
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis_middle()
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(SharedString::from(tooltip_path.clone()))
+                                    .build(window, cx)
+                            }),
+                        TypographyRole::Control,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.primary)
+                    .child(path.clone()),
+                )
                 .trailing(
                     typography(
                         Label::new(localize_count("doc.search.matches", *match_count)),
@@ -561,6 +592,7 @@ fn result_row(
         }
         SearchRow::Match {
             file_index,
+            path,
             line,
             column,
             before,
@@ -568,10 +600,17 @@ fn result_row(
             after,
         } => {
             let file_index = *file_index;
+            let before_text = before.trim_start();
+            let accessible_label =
+                format!("{path} {line}:{column} {before_text}{matched}{after}");
+            let tooltip_text =
+                SharedString::from(format!("{line}:{column} {before_text}{matched}{after}"));
             Row::new(SharedString::from(format!(
-                "search-match-row-{file_index}-{line}-{column}"
+                "search-match-row-{path}-{line}-{column}"
             )))
             .depth(1)
+            .label(accessible_label)
+            .hide_label()
             .on_click({
                 let panel = panel.clone();
                 move |_, _, cx| {
@@ -587,7 +626,10 @@ fn result_row(
                     .child(
                         typography(
                             div()
-                                .min_w(theme.style.size_metrics(theme.style.default_size).text * 4.)
+                                .min_w(scaled(
+                                    theme.style.size_metrics(theme.style.default_size).text * 4.,
+                                    cx,
+                                ))
                                 .flex_shrink_0()
                                 .whitespace_nowrap()
                                 .text_right(),
@@ -600,10 +642,16 @@ fn result_row(
                     )
                     .child(
                         h_flex()
+                            .id(SharedString::from(format!(
+                                "search-match-snippet-{path}-{line}-{column}"
+                            )))
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
                             .items_center()
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(tooltip_text.clone()).build(window, cx)
+                            })
                             .child(
                                 typography(
                                     h_flex()
@@ -617,7 +665,7 @@ fn result_row(
                                     cx,
                                 )
                                 .text_color(theme.colors.text.secondary)
-                                .child(div().flex_shrink_0().child(before.trim_start().to_owned())),
+                                .child(div().flex_shrink_0().child(before_text.to_owned())),
                             )
                             .child(
                                 typography(
@@ -657,6 +705,45 @@ pub struct CloseSearch;
 
 impl gpui_kit::EventEmitter<CloseSearch> for ProjectSearchPanel {}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SearchEscape {
+    Ignore,
+    Close,
+    Clear,
+}
+
+fn search_escape(composing: bool, query: &str) -> SearchEscape {
+    if composing {
+        SearchEscape::Ignore
+    } else if query.is_empty() {
+        SearchEscape::Close
+    } else {
+        SearchEscape::Clear
+    }
+}
+
+impl ProjectSearchPanel {
+    fn escape_decision(&self, cx: &App) -> SearchEscape {
+        let composing =
+            self.query.read(cx).is_composing() || self.replacement.read(cx).is_composing();
+        let query = self.query.read(cx).value();
+        search_escape(composing, query.as_str())
+    }
+
+    fn handle_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        match self.escape_decision(cx) {
+            SearchEscape::Ignore => {}
+            SearchEscape::Close => cx.emit(CloseSearch),
+            SearchEscape::Clear => {
+                self.query.update(cx, |input, cx| input.clean(window, cx));
+                self.clear_search(cx);
+                self.focus_query(window, cx);
+            }
+        }
+    }
+}
+
 impl Render for ProjectSearchPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.results.rows();
@@ -676,20 +763,18 @@ impl Render for ProjectSearchPanel {
         };
         let size = control_size(cx);
         let gap = theme.style.space.control_gap;
+        let scroll = self.scroll.clone();
         v_flex()
             .size_full()
+            .min_w_0()
             .min_h_0()
             .bg(theme.colors.surface.panel)
-            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
-                if this.query.read(cx).value().is_empty() {
-                    cx.stop_propagation();
-                    cx.emit(CloseSearch);
-                }
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                this.handle_escape(window, cx);
             }))
-            .capture_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    cx.emit(CloseSearch);
+                    this.handle_escape(window, cx);
                 }
             }))
             .child(
@@ -859,21 +944,35 @@ impl Render for ProjectSearchPanel {
                             })
                             .when(!rows.is_empty(), |state| {
                                 state.child(
-                                    uniform_list(
-                                        "project-search-results",
-                                        rows.len(),
-                                        move |range, _, cx| {
-                                            range
-                                                .filter_map(|index| {
-                                                    rows.get(index).map(|row| {
-                                                        result_row(row, panel.clone(), replacing, cx)
-                                                    })
-                                                })
-                                                .collect::<Vec<AnyElement>>()
-                                        },
-                                    )
-                                    .flex_1()
-                                    .min_h_0(),
+                                    div()
+                                        .relative()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .min_h_0()
+                                        .w_full()
+                                        .child(
+                                            uniform_list(
+                                                "project-search-results",
+                                                rows.len(),
+                                                move |range, _, cx| {
+                                                    range
+                                                        .filter_map(|index| {
+                                                            rows.get(index).map(|row| {
+                                                                result_row(
+                                                                    row,
+                                                                    panel.clone(),
+                                                                    replacing,
+                                                                    cx,
+                                                                )
+                                                            })
+                                                        })
+                                                        .collect::<Vec<AnyElement>>()
+                                                },
+                                            )
+                                            .track_scroll(&scroll)
+                                            .size_full(),
+                                        )
+                                        .child(Scrollbar::vertical(&scroll)),
                                 )
                             }),
                     )
@@ -887,7 +986,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::{
-        SearchFileSummary, SearchMatchSummary, SearchResultsState, SearchRow, flatten_search_rows,
+        SearchEscape, SearchFileSummary, SearchMatchSummary, SearchResultsState, SearchRow,
+        flatten_search_rows, search_escape,
     };
 
     fn summary(file_index: usize, path: &str, lines: &[(usize, usize)]) -> SearchFileSummary {
@@ -938,6 +1038,7 @@ mod tests {
             },
             SearchRow::Match {
                 file_index: 0,
+                path: "notes.md".to_owned(),
                 line: 2,
                 column: 5,
                 before: "before ".to_owned(),
@@ -946,6 +1047,7 @@ mod tests {
             },
             SearchRow::Match {
                 file_index: 0,
+                path: "notes.md".to_owned(),
                 line: 9,
                 column: 1,
                 before: "before ".to_owned(),
@@ -960,6 +1062,7 @@ mod tests {
             },
             SearchRow::Match {
                 file_index: 1,
+                path: "scene.canvas.json".to_owned(),
                 line: 1,
                 column: 1,
                 before: "before ".to_owned(),
@@ -1041,5 +1144,13 @@ mod tests {
                 exceeded_cap: false,
             }]
         );
+    }
+
+    #[test]
+    fn escape_leaves_ime_composition_alone_then_clears_before_closing() {
+        assert_eq!(search_escape(true, ""), SearchEscape::Ignore);
+        assert_eq!(search_escape(true, "lin"), SearchEscape::Ignore);
+        assert_eq!(search_escape(false, ""), SearchEscape::Close);
+        assert_eq!(search_escape(false, "linxiao"), SearchEscape::Clear);
     }
 }
