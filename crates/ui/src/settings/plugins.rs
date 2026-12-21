@@ -374,6 +374,7 @@ impl PluginsSettingsPage {
         }
         if view.busy() {
             self.generation = Some(view.generation());
+            self.revision = view.revision();
             self.locale = view.locale().to_owned();
             self.snapshot_sequence = self.snapshot_sequence.wrapping_add(1);
             self.plugin_busy = true;

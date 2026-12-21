@@ -580,7 +580,7 @@ A component built for 1.3.0 loads only under a 1.3.0 manifest; 1.0.0, 1.1.0 and 
 
 Each key is written atomically by replacing a temporary file, so a crash never leaves a half-written value; there are no multi-key transactions. Keys are encoded to safe filenames, so arbitrary key strings cannot escape the plugin directory. `delete` on a missing key succeeds. `list(prefix)` returns matching keys in lexicographic order and at most 1,000 keys.
 
-Upgrading a plugin keeps its KV data. Uninstalling a plugin keeps its local data, including KV. The separate **Delete local data…** confirmation removes the package copy, configuration, credentials and plugin KV data; an uninstalled plugin cannot write KV data. Users can see and remove it only through that host action.
+Upgrading a plugin keeps its KV data. Uninstalling a plugin keeps its local data, including KV. The separate **Delete local data…** confirmation removes the package copy, configuration, credentials and plugin KV data; an uninstalled plugin cannot write KV data. The host exposes no UI to browse plugin KV data; users remove it only through that confirmation.
 
 #### Node action concurrency and instance lifetime
 
@@ -977,7 +977,7 @@ The Python archive contains only the listed entries, has no directory entries, a
 4. Review the permission dialog. It names the package, the plugin ID, the version, the first 16 characters of the SHA-256 digest with a **Copy SHA-256** action, and every requested permission with its exact origins, or states that the plugin requests no permissions.
 5. Choose **Install**. The plugin is copied into the Openflow data directory, its grants are stored, and it is activated.
 
-The plugin card shows the name, id, version, status badge, enable switch, and a **Configure…** action when the package contributes a settings page. Disabling stops the plugin but keeps its approved permissions and configuration; enabling it again does not ask for approval. **Uninstall…** in the card menu stops the plugin and revokes its permissions while keeping configuration, credentials and plugin KV data; a separate **Delete local data…** confirmation removes the package copy, configuration, credentials and plugin KV data.
+The plugin card shows the name, id, version, status badge, enable switch, and a **Configure…** action when the package contributes a settings page. Disabling stops the plugin but keeps its approved permissions and configuration; enabling it again does not ask for approval. **Uninstall…** in the card menu stops the plugin and revokes its permissions while keeping the installed package copy, configuration, credentials and plugin KV data; a separate **Delete local data…** confirmation removes the package copy, configuration, credentials and plugin KV data.
 
 Packages are local files and are not signed in this release. The SHA-256 digest in the dialog identifies the exact bytes that were verified and installed.
 

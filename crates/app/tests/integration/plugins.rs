@@ -1092,6 +1092,17 @@ async fn plugin_settings_view_returns_tree_after_busy_ends() {
         installed.generation(),
         "en".to_owned(),
     );
+    let initial = handle
+        .plugin_settings_view(query.clone(), CancellationToken::new())
+        .await
+        .expect("initial view");
+    assert!(!initial.busy());
+    assert!(initial.tree().is_some());
+    let localized = PluginSettingsQuery::new(
+        installed.plugin().clone(),
+        installed.generation(),
+        "zh-CN".to_owned(),
+    );
     let canvas = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas");
     let node = SymbolId::parse("plugin_action").expect("node");
     handle
@@ -1103,11 +1114,12 @@ async fn plugin_settings_view_returns_tree_after_busy_ends() {
         )
         .expect("reserve running action");
     let busy = handle
-        .plugin_settings_view(query.clone(), CancellationToken::new())
+        .plugin_settings_view(localized, CancellationToken::new())
         .await
         .expect("busy view");
     assert!(busy.busy());
     assert!(busy.tree().is_none());
+    assert_eq!(busy.locale(), "zh-CN");
     handle
         .test_release_running_action(installed.plugin(), &canvas, &node)
         .expect("release running action");

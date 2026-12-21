@@ -3697,6 +3697,9 @@ fn capture_route_inner(
     let preferences = environment.preferences;
     let output_path = snapshot_output_path(&options.output_directory, options.locale, mode, slug);
     reset_overlays(window_handle, cx)?;
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| shell.snapshot_set_plugin_busy(false, cx));
+    });
     let semantic = is_semantic_fixture(spec.fixture);
     let mut fitted_canvas_viewport = None;
     if spec.fixture == FixtureState::DeveloperUnlocked {
@@ -4114,6 +4117,11 @@ fn capture_route_inner(
         }
     }
     let result = save_capture(window_handle, &output_path, slug, cx);
+    if slug == "settings-plugin-busy" {
+        cx.update(|cx| {
+            shell.update(cx, |shell, cx| shell.snapshot_set_plugin_busy(false, cx));
+        });
+    }
     if tall_height.is_some() {
         resize_snapshot_window(
             window_handle,

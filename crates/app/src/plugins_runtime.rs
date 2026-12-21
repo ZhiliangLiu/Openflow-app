@@ -3543,16 +3543,11 @@ impl PluginCoordinator {
         if self.plugin_action_running(query.plugin(), plugin_handle.generation()) {
             let state = settings.lock().await;
             let revision = state.revision;
-            let locale = if state.locale.is_empty() {
-                query.locale().to_owned()
-            } else {
-                state.locale.clone()
-            };
             return Ok(PluginSettingsView::new(
                 query.plugin().clone(),
                 generation,
                 revision,
-                locale,
+                query.locale().to_owned(),
                 Arc::clone(&localization),
                 None,
                 true,
