@@ -1180,6 +1180,96 @@ fn fit_view_keeps_the_top_left_card_clear_of_the_canvas_toolbar(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn fit_view_frames_the_isolated_generation_sample_inside_the_uncovered_canvas(
+    cx: &mut TestAppContext,
+) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    ui::state::runtime::install(runtime.handle().clone());
+    let _locale = install_test_theme(cx);
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    write(&handle, &runtime, "entities/linxiao.xml", ENTITY_XML);
+    write(&handle, &runtime, "entities/inn.xml", LOCATION_XML);
+    write(
+        &handle,
+        &runtime,
+        "canvases/main/nodes/shot01.xml",
+        "<image-gen id=\"shot01\" name=\"Shot\">\n  <params provider=\"studio\" model=\"image-preview\" />\n  <inputs>\n    <ref role=\"style-reference\" target=\"inn\" />\n  </inputs>\n  <prompt>@{linxiao} at @{inn}.</prompt>\n</image-gen>\n",
+    );
+    runtime
+        .block_on(handle.refresh_semantic_snapshot())
+        .expect("snapshot refreshed");
+    let path = WorkspacePath::parse("canvases/main/canvas.json").expect("canvas path");
+    let view = runtime
+        .block_on(handle.open_semantic_canvas(&path))
+        .expect("canvas view");
+    let state = cx.update(|cx| cx.new(|cx| AppState::new(handle.clone(), cx)));
+    let panel = cx.update(|cx| cx.new(|cx| SemanticCanvasPanel::from_view(state, view, cx)));
+    panel.update(cx, |panel, cx| {
+        panel.set_canvas_insets(CanvasInsets::new(px(232.0), px(400.0)), cx);
+    });
+    let (_root, window) = cx.add_window_view(|window, cx| Root::new(panel.clone(), window, cx));
+    window.update(|_, cx| cx.set_reduce_motion(true));
+    window.update(|window, cx| {
+        window.resize(size(px(1280.0), px(800.0)));
+        window.bounds_changed(cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+    });
+    for _ in 0..2 {
+        window.update(|window, cx| {
+            panel.update(cx, |panel, _| panel.fit_to_view(window));
+        });
+        for _ in 0..4 {
+            window.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                window.render_frame(cx);
+            });
+            window.run_until_parked();
+        }
+    }
+    let (surface, toolbar, zoom_bar, cards) = window.update(|window, _| {
+        let surface = window.find("semantic-canvas-surface").bounds();
+        let toolbar = window.find("semantic-canvas-toolbar").bounds();
+        let zoom_bar = window.find("semantic-canvas-zoom").bounds();
+        let cards = [
+            ("shot01", window.find("semantic-card-shot01").bounds()),
+            (
+                "rail:linxiao",
+                window.find("semantic-card-rail:linxiao").bounds(),
+            ),
+            ("rail:inn", window.find("semantic-card-rail:inn").bounds()),
+        ];
+        (surface, toolbar, zoom_bar, cards)
+    });
+    let visible_left = f32::from(surface.origin.x) + 232.0;
+    let visible_right = f32::from(surface.origin.x) + f32::from(surface.size.width) - 400.0;
+    let toolbar_bottom = f32::from(toolbar.origin.y) + f32::from(toolbar.size.height);
+    let zoom_bar_top = f32::from(zoom_bar.origin.y);
+    for (id, card) in cards {
+        let card_left = f32::from(card.origin.x);
+        let card_top = f32::from(card.origin.y);
+        let card_right = card_left + f32::from(card.size.width);
+        let card_bottom = card_top + f32::from(card.size.height);
+        assert!(
+            card_left >= visible_left - 1.5 && card_right <= visible_right + 1.5,
+            "fitted {id} card escapes the uncovered canvas width: {card_left}..{card_right} vs {visible_left}..{visible_right}"
+        );
+        assert!(
+            card_top >= toolbar_bottom - 1.5,
+            "fitted {id} card overlaps the canvas toolbar: card top {card_top}, toolbar bottom {toolbar_bottom}"
+        );
+        assert!(
+            card_bottom <= zoom_bar_top + 1.5,
+            "fitted {id} card overlaps the canvas zoom bar: card bottom {card_bottom}, zoom bar top {zoom_bar_top}"
+        );
+    }
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
 fn compact_fit_at_minimum_zoom_keeps_tall_graph_clear_of_canvas_chrome(
     cx: &mut TestAppContext,
 ) {

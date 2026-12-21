@@ -20,9 +20,8 @@ use gpui_kit::component::WindowExt;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, ElementId, Entity, HeadlessAppContext, Keystroke, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta,
-    ScrollEvent, ScrollSource, SharedString, TitlebarOptions, TouchPhase, Window, WindowBounds,
-    WindowOptions, point, px, size,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, ScrollDelta,
+    SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, point, px, size,
 };
 use serde_json::{Value, json};
 use theme::{AppTheme, AppearanceMode, PaletteId, ResolvedMode, StyleTheme};
@@ -2735,6 +2734,277 @@ fn set_snapshot_canvas_zoom(
     }
 }
 
+fn snapshot_fixture_fits_canvas(fixture: FixtureState) -> bool {
+    matches!(
+        fixture,
+        FixtureState::SemanticLibrary
+            | FixtureState::SemanticInspector
+            | FixtureState::SemanticInspectorGeneration
+            | FixtureState::SemanticMediaInspector
+            | FixtureState::SemanticSceneInspector
+            | FixtureState::SemanticGeneration
+    )
+}
+
+fn snapshot_rect(bounds: Bounds<Pixels>) -> (f32, f32, f32, f32) {
+    (
+        f32::from(bounds.origin.x),
+        f32::from(bounds.origin.y),
+        f32::from(bounds.size.width),
+        f32::from(bounds.size.height),
+    )
+}
+
+fn snapshot_canvas_card_ids(shell: &Entity<AppShell>, cx: &App) -> Vec<String> {
+    let Some(workspace) = shell.read(cx).workspace().cloned() else {
+        return Vec::new();
+    };
+    let Some(panel) = workspace.read(cx).semantic_canvas_panel().cloned() else {
+        return Vec::new();
+    };
+    panel
+        .read(cx)
+        .projection()
+        .cards()
+        .iter()
+        .map(|card| format!("semantic-card-{}", card.id().as_str()))
+        .collect()
+}
+
+fn snapshot_canvas_card_rects(
+    window: &Window,
+    shell: &Entity<AppShell>,
+    cx: &App,
+) -> Option<Vec<(f32, f32, f32, f32)>> {
+    let ids = snapshot_canvas_card_ids(shell, cx);
+    if ids.is_empty() {
+        return None;
+    }
+    let mut rects = Vec::with_capacity(ids.len());
+    for id in ids {
+        let rect = snapshot_rect(window.try_find(id)?.bounds());
+        if !(rect.0.is_finite()
+            && rect.1.is_finite()
+            && rect.2.is_finite()
+            && rect.3.is_finite())
+            || rect.2 <= 0.0
+            || rect.3 <= 0.0
+        {
+            return None;
+        }
+        rects.push(rect);
+    }
+    Some(rects)
+}
+
+fn wait_for_snapshot_canvas_cards(
+    window_handle: AnyWindowHandle,
+    shell: &Entity<AppShell>,
+    cx: &mut HeadlessAppContext,
+) -> Result<bool, String> {
+    let mut previous: Option<Vec<(f32, f32, f32, f32)>> = None;
+    let mut stable_frames = 0usize;
+    for _ in 0..300 {
+        let rects = cx
+            .update_window(window_handle, |_, window, cx| {
+                window.simulate_next_frame(cx);
+                window.render_frame(cx);
+                snapshot_canvas_card_rects(window, shell, cx)
+            })
+            .map_err(|error| {
+                format!("window unavailable while waiting for the snapshot canvas cards: {error}")
+            })?;
+        if let Some(rects) = rects {
+            if previous.as_ref() == Some(&rects) {
+                stable_frames += 1;
+                if stable_frames >= 2 {
+                    return Ok(true);
+                }
+            } else {
+                previous = Some(rects);
+                stable_frames = 0;
+            }
+        } else {
+            previous = None;
+            stable_frames = 0;
+        }
+        cx.run_until_parked();
+    }
+    Ok(false)
+}
+
+fn fit_snapshot_canvas(
+    window_handle: AnyWindowHandle,
+    shell: &Entity<AppShell>,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    let mut fitted = false;
+    for _ in 0..300 {
+        let ready = cx
+            .update_window(window_handle, |_, window, cx| {
+                window.simulate_next_frame(cx);
+                window.render_frame(cx);
+                let Some(workspace) = shell.read(cx).workspace().cloned() else {
+                    return false;
+                };
+                let Some(panel) = workspace.read(cx).semantic_canvas_panel().cloned() else {
+                    return false;
+                };
+                let ids = snapshot_canvas_card_ids(shell, cx);
+                if ids.is_empty()
+                    || !ids.iter().any(|id| window.try_find(id.clone()).is_some())
+                {
+                    return false;
+                }
+                panel.read(cx).fit_to_view(window);
+                true
+            })
+            .map_err(|error| {
+                format!("window unavailable while fitting the snapshot canvas: {error}")
+            })?;
+        if ready {
+            fitted = true;
+            break;
+        }
+        cx.run_until_parked();
+    }
+    if !fitted {
+        return Err("semantic canvas panel never became ready for fitting".to_owned());
+    }
+    if !wait_for_snapshot_canvas_cards(window_handle, shell, cx)? {
+        return Err("semantic canvas cards did not settle after fitting".to_owned());
+    }
+    cx.update_window(window_handle, |_, window, cx| {
+        let Some(workspace) = shell.read(cx).workspace().cloned() else {
+            return;
+        };
+        let Some(panel) = workspace.read(cx).semantic_canvas_panel().cloned() else {
+            return;
+        };
+        panel.read(cx).fit_to_view(window);
+    })
+    .map_err(|error| format!("window unavailable while refitting the snapshot canvas: {error}"))?;
+    if !wait_for_snapshot_canvas_cards(window_handle, shell, cx)? {
+        return Err("semantic canvas cards did not settle after refitting".to_owned());
+    }
+    Ok(())
+}
+
+const SNAPSHOT_SCRATCH_CONTROLS: [&str; 5] = [
+    "scratch-generation-provider",
+    "scratch-generation-model",
+    "semantic-scratch-generation-params-freeform",
+    "scratch-generation-continue",
+    "scratch-generation-regenerate",
+];
+
+fn snapshot_scratch_control_rects(window: &Window) -> Option<Vec<(f32, f32, f32, f32)>> {
+    let mut rects = Vec::with_capacity(SNAPSHOT_SCRATCH_CONTROLS.len());
+    for id in SNAPSHOT_SCRATCH_CONTROLS {
+        rects.push(snapshot_rect(window.try_find(id)?.bounds()));
+    }
+    Some(rects)
+}
+
+fn snapshot_scratch_controls_visible(window: &Window) -> bool {
+    let Some(scroll) = window.try_find("semantic-inspector-scroll") else {
+        return false;
+    };
+    let Some(controls) = snapshot_scratch_control_rects(window) else {
+        return false;
+    };
+    let scroll = snapshot_rect(scroll.bounds());
+    let scroll_left = scroll.0;
+    let scroll_top = scroll.1;
+    let scroll_right = scroll.0 + scroll.2;
+    let scroll_bottom = scroll.1 + scroll.3;
+    controls.iter().all(|control| {
+        control.0 >= scroll_left - 0.5
+            && control.1 >= scroll_top - 0.5
+            && control.0 + control.2 <= scroll_right + 0.5
+            && control.1 + control.3 <= scroll_bottom + 0.5
+    })
+}
+
+fn snapshot_scratch_scroll_delta(
+    scroll_top: f32,
+    scroll_bottom: f32,
+    controls_top: f32,
+    controls_bottom: f32,
+) -> f32 {
+    if controls_bottom > scroll_bottom {
+        scroll_bottom - controls_bottom
+    } else if controls_top < scroll_top {
+        scroll_top - controls_top
+    } else {
+        0.0
+    }
+}
+
+fn scroll_snapshot_scratch_into_view(
+    window_handle: AnyWindowHandle,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    let mut visible = false;
+    for _ in 0..300 {
+        let done = cx
+            .update_window(window_handle, |_, window, cx| {
+                window.simulate_next_frame(cx);
+                window.render_frame(cx);
+                if snapshot_scratch_controls_visible(window) {
+                    return true;
+                }
+                let Some(scroll) = window
+                    .try_find("semantic-inspector-scroll")
+                    .filter(|element| element.visible())
+                else {
+                    return false;
+                };
+                let Some(controls) = snapshot_scratch_control_rects(window) else {
+                    return false;
+                };
+                let scroll = snapshot_rect(scroll.bounds());
+                let controls_top = controls
+                    .iter()
+                    .map(|control| control.1)
+                    .fold(f32::INFINITY, f32::min);
+                let controls_bottom = controls
+                    .iter()
+                    .map(|control| control.1 + control.3)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let delta = snapshot_scratch_scroll_delta(
+                    scroll.1,
+                    scroll.1 + scroll.3,
+                    controls_top,
+                    controls_bottom,
+                );
+                if delta.is_finite() && delta.abs() > 0.5 {
+                    window.scroll(
+                        "semantic-inspector-scroll",
+                        ScrollDelta::Pixels(point(px(0.0), px(delta))),
+                        cx,
+                    );
+                }
+                false
+            })
+            .map_err(|error| {
+                format!("window unavailable while scrolling the snapshot inspector: {error}")
+            })?;
+        if done {
+            visible = true;
+            break;
+        }
+        cx.run_until_parked();
+    }
+    if !visible {
+        return Err(
+            "semantic scratch generation controls did not become visible in the inspector"
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
 fn resync_snapshot_state(shell: &Entity<AppShell>, cx: &mut HeadlessAppContext) {
     cx.update(|cx| {
         shell.update(cx, |shell, cx| shell.snapshot_resync(cx));
@@ -3167,20 +3437,11 @@ fn capture_route_inner(
                 pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
             }
         }
+        if snapshot_fixture_fits_canvas(spec.fixture) {
+            fit_snapshot_canvas(window_handle, shell, cx)?;
+        }
         if spec.fixture == FixtureState::SemanticInspectorGeneration {
-            cx.update_window(window_handle, |_, window, cx| {
-                window.dispatch_event(
-                    PlatformInput::Scroll(ScrollEvent {
-                        position: point(px(1100.), px(500.)),
-                        delta: ScrollDelta::Pixels(point(px(0.), px(-320.))),
-                        modifiers: Modifiers::default(),
-                        touch_phase: TouchPhase::Moved,
-                        source: ScrollSource::Pointer,
-                    }),
-                    cx,
-                );
-            })
-            .map_err(|error| format!("window unavailable while scrolling inspector: {error}"))?;
+            scroll_snapshot_scratch_into_view(window_handle, cx)?;
         }
         settle(cx, ROUTE_SETTLE_DELAY);
         pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
@@ -4687,7 +4948,7 @@ mod tests {
         ResolvedMode, Route, SettingsSection, SnapshotOverlay, SnapshotPalette, WindowSize,
         default_galleries, default_modes, default_overlays, default_routes, overlay_output_path,
         parse_arguments, parse_overlays, parse_palette, parse_style, parse_window_size, route_slug,
-        snapshot_output_path,
+        snapshot_fixture_fits_canvas, snapshot_output_path, snapshot_scratch_scroll_delta,
     };
     use std::path::{Path, PathBuf};
     use theme::StyleTheme;
@@ -5016,6 +5277,44 @@ mod tests {
         assert_eq!(
             path,
             PathBuf::from("/tmp/snapshots/en/light/overlay-canvas-context-menu.png")
+        );
+    }
+
+    #[test]
+    fn snapshot_canvas_fit_targets_the_isolated_semantic_sample_routes() {
+        for fixture in [
+            FixtureState::SemanticLibrary,
+            FixtureState::SemanticInspector,
+            FixtureState::SemanticInspectorGeneration,
+            FixtureState::SemanticMediaInspector,
+            FixtureState::SemanticSceneInspector,
+            FixtureState::SemanticGeneration,
+        ] {
+            assert!(snapshot_fixture_fits_canvas(fixture));
+        }
+        for fixture in [
+            FixtureState::SemanticCanvas,
+            FixtureState::SemanticTitleCardInspector,
+            FixtureState::CanvasCandidateStrip,
+            FixtureState::WorkspaceSplitView,
+        ] {
+            assert!(!snapshot_fixture_fits_canvas(fixture));
+        }
+    }
+
+    #[test]
+    fn scratch_scroll_delta_brings_controls_into_the_scroll_region() {
+        assert_eq!(
+            snapshot_scratch_scroll_delta(100.0, 700.0, 640.0, 760.0),
+            -60.0
+        );
+        assert_eq!(
+            snapshot_scratch_scroll_delta(100.0, 700.0, 60.0, 640.0),
+            40.0
+        );
+        assert_eq!(
+            snapshot_scratch_scroll_delta(100.0, 700.0, 120.0, 640.0),
+            0.0
         );
     }
 }
