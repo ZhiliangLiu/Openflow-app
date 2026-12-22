@@ -1,0 +1,8 @@
+<entity id="linyue" kind="character" name="林月">
+  <alias>小月</alias>
+  <summary>三十一岁，铁路售票员。</summary>
+  <variant id="default" name="默认">
+    <desc>三十一岁女性，黑色长发扎成低马尾，灰色羊毛大衣，深蓝色长裤，黑色短靴。</desc>
+    <media id="portrait" src="media/imports/linyue.png" name="定妆照" />
+  </variant>
+</entity>

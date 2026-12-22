@@ -1,0 +1,4 @@
+<video-gen id="shot01" name="末班车驶离">
+  <params provider="studio" model="minimax-h3" aspect-ratio="16:9" duration="6" />
+  <prompt>@{platform#image} 雨后夜晚的站台，末班车向画面左侧深处驶离，尾灯在积水里拉出红色倒影。@{linyue#image} 扎低马尾的女人站在站台边，右手攥着一张车票，背对候车室，看着列车远去。镜头固定，中景。</prompt>
+</video-gen>

@@ -1,0 +1,7 @@
+<entity id="suqing" kind="character" name="苏晴">
+  <summary>二十九岁，林月的同事。</summary>
+  <variant id="default" name="默认">
+    <desc>二十九岁女性，棕色短卷发，米色风衣，白衬衫，黑色长裤。</desc>
+    <media id="portrait" src="media/imports/suqing.png" name="定妆照" />
+  </variant>
+</entity>

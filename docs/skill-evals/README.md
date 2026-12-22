@@ -9,6 +9,8 @@ This checklist checks a change to the built-in skills under [`resources/skills`]
 3. Compare the outputs and tool calls against the expected behaviour: what the agent read, what prompt or file it produced, whether the reference compiled, and whether it asked for compute confirmation instead of generating.
 4. Treat a regression on any fixed case or on those requests as a blocker. Fix the skill or revert the change and run the check again. Record what the model actually produced; do not accept a skill edit because the wording looks better, since a model-written skill shows no benefit until it is checked against real outcomes.
 
+`python3 scripts/skill-eval.py` does steps 2 and 3 for the requests in [`cases.toml`](cases.toml). It runs them on the project in [`fixture`](fixture) with the skills of an older commit and with the edited ones, three times each, and prints what can be measured: length, language, keys, frame line, held ending and names outside dialogue. Read the prompts and replies in `target/skill-eval` before judging a change, because these checks cannot tell whether a pose or a join is right. The runner uses opencode with the app's own system prompt and skill files, without write validation, pictures or canvas tools; check a change that depends on those in the app.
+
 ## Fixed cases
 
 Each case is one product rule. Run it with the steps above, with the listed fixture present in the project.

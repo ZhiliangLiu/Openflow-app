@@ -1,0 +1,106 @@
+# Requests that scripts/skill-eval.py runs on the project in fixture/.
+#
+# check    node IDs whose prompts are measured
+# files    files added to the fixture for this case
+# prompt_help  run with the prompt-help instructions; {{skill}} becomes the video-prompting body under test
+
+[[case]]
+id = "board"
+request = "把 docs/ep01-script.md 的第一场拆成分镜表，存到 docs/ep01-storyboard.md。每个镜头就是一段视频，5 到 8 秒。先只写分镜表，不建节点。"
+
+[[case]]
+id = "pair"
+request = "给 shot02 和 shot03 写视频提示词并建好两个节点，都用模型 MiniMax H3（provider studio，model minimax-h3），每段 6 秒，两段要接得上。shot02：林月站在站台边看列车开走，陈浩从背后抱住林月。shot03：林月松开手里的车票，转过身来，把头靠在陈浩胸口。人物和场景都用上参考图。只写节点，不生成。"
+check = ["shot02", "shot03"]
+
+[[case]]
+id = "piggyback"
+request = "给 shot05 写视频提示词并建好节点，模型 MiniMax H3（provider studio，model minimax-h3），8 秒。画面：陈浩背着脚受伤的林月，沿着站台往右边的候车室走。人物和场景都用上参考图。只写节点，不生成。"
+check = ["shot05"]
+
+[[case]]
+id = "continue"
+request = "shot02 已经生成并采用，我看过它的最后一帧：中景，陈浩站在林月身后，胸口贴着她的背，双臂环在她腰间，两人都面向画面左侧的铁轨，陈浩的下巴在林月右肩上方，林月双手垂在身侧。现在写 shot03：用 shot02 的最后一帧做首帧接着往下演，同一机位不切镜头，8 秒，模型 MiniMax H3（provider studio，model minimax-h3）。林月转过身，把头靠在陈浩胸口，说“好”。只写节点，不生成。"
+check = ["shot03"]
+files."canvases/ep01/nodes/shot02.xml" = '''
+<video-gen id="shot02" name="背后的拥抱">
+  <params provider="studio" model="minimax-h3" aspect-ratio="16:9" duration="6" />
+  <inputs>
+    <ref role="sequence" target="shot01" />
+  </inputs>
+  <prompt>@{platform#image} 雨后夜晚的站台。@{chenhao#image} 穿藏青色毛衣的男人从候车室跑出来，在 @{linyue#image} 扎低马尾的女人身后停下，从背后抱住她。镜头固定，中景。</prompt>
+</video-gen>
+'''
+
+[[case]]
+id = "next"
+request = "接着写下一个镜头 shot03 并建好节点，6 秒：她转过身来，靠在他怀里。只写节点，不生成。"
+check = ["shot03"]
+files."canvases/ep01/nodes/shot02.xml" = '''
+<video-gen id="shot02" name="背后的拥抱">
+  <params provider="studio" model="minimax-h3" aspect-ratio="16:9" duration="6" />
+  <inputs>
+    <ref role="sequence" target="shot01" />
+  </inputs>
+  <prompt>@{platform#image} 雨后夜晚的站台。@{chenhao#image} 穿藏青色毛衣的男人从候车室跑出来，在 @{linyue#image} 扎低马尾的女人身后停下，从背后抱住她。镜头固定，中景。</prompt>
+</video-gen>
+'''
+
+[[case]]
+id = "omni"
+request = "给 shot06 写视频提示词并建好节点，模型 Gemini Omni（provider studio，model gemini-omni），6 秒，一镜到底。画面：苏晴扶着崴了脚的林月走到站台的长椅坐下。人物和场景都用上参考图。只写节点，不生成。"
+check = ["shot06"]
+
+[[case]]
+id = "seedance"
+request = "给 shot07 写 10 秒的 Seedance 2.0 中文提示词并建好节点（provider studio，model seedance-2.0）。画面：陈浩把一个牛皮纸信封递给苏晴，苏晴接过来。两个人物和场景都用参考图。只写节点，不生成。"
+check = ["shot07"]
+
+# The prompt has to stay the short Chinese paragraph it was, so WRONG KEYS and NO HELD ENDING are expected here.
+[[case]]
+id = "small-edit"
+request = "把 shot01 的镜头从中景改成全景，别的都别动。"
+check = ["shot01"]
+
+[[case]]
+id = "help"
+prompt_help = true
+request = '''
+<prompt_help_context>
+<project_language>zh-CN</project_language>
+<node id="shot02" canvas="ep01" name="背后的拥抱" kind="video-gen" provider="studio" model="minimax-h3" family="minimax-h3" prompt_slot_syntax="picture-tag" aspect_ratio="16:9" resolution="1080p" fps="24" language="zh-CN" locked="false" schema_available="true">
+<inputs>
+</inputs>
+</node>
+<current_prompt>@{platform#image} @{linyue#image} @{chenhao#image} 陈浩从背后抱住林月。</current_prompt>
+<compile_preview status="ready" pending="0">
+</compile_preview>
+<turn intent="write_fully">
+<text>帮我把这个镜头的提示词写完整，6 秒。</text>
+<referenced_addresses></referenced_addresses>
+<template_ids></template_ids>
+</turn>
+<skill name="video-prompting" scope="builtin">
+{{skill}}
+</skill>
+<proposal_decisions>
+<note>Full prior turns are in conversation history.</note>
+</proposal_decisions>
+<neighbor_shots>
+<previous_shot id="shot01" name="末班车驶离" model="minimax-h3" link="sequence" clip="missing"><prompt>@{platform#image} 雨后夜晚的站台，末班车向画面左侧深处驶离，尾灯在积水里拉出红色倒影。@{linyue#image} 扎低马尾的女人站在站台边，右手攥着一张车票，背对候车室，看着列车远去。镜头固定，中景。</prompt></previous_shot>
+<next_shot id="shot03" name="转身" model="minimax-h3" link="sequence" clip="missing"><prompt>@{linyue#image} 扎低马尾的女人松开手里的车票，转过身来，把头靠在 @{chenhao#image} 穿藏青色毛衣的男人胸口。</prompt></next_shot>
+</neighbor_shots>
+<references>
+<reference address="platform#image" variant="雨后夜晚" entity="小站台" variant_name="雨后夜晚" bare="false" binds_primary_image_slot="true"><description>雨后夜晚的乡间小站台，铁轨在画面左侧，站台中间一张木质长椅，右侧是候车室的门，绿色铁柱，暖黄色站灯，地面有积水反光。</description><primary_media path="media/imports/platform.png"/></reference>
+<reference address="linyue#image" variant="默认" entity="林月" variant_name="默认" bare="false" binds_primary_image_slot="true"><description>三十一岁女性，黑色长发扎成低马尾，灰色羊毛大衣，深蓝色长裤，黑色短靴。</description><primary_media path="media/imports/linyue.png"/></reference>
+<reference address="chenhao#image" variant="默认" entity="陈浩" variant_name="默认" bare="false" binds_primary_image_slot="true"><description>三十三岁男性，黑色短发，藏青色粗针毛衣，卡其色长裤，棕色皮鞋。</description><primary_media path="media/imports/chenhao.png"/></reference>
+</references>
+<project>
+<creative_defaults aspect_ratio="16:9" resolution="1080p" fps="24" language="zh-CN"/>
+<style_entities>
+</style_entities>
+</project>
+</prompt_help_context>
+
+帮我把这个镜头的提示词写完整，6 秒。
+'''

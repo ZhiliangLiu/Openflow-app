@@ -1,0 +1,8 @@
+<entity id="chenhao" kind="character" name="陈浩">
+  <alias>老陈</alias>
+  <summary>三十三岁，铁路检修工。</summary>
+  <variant id="default" name="默认">
+    <desc>三十三岁男性，黑色短发，藏青色粗针毛衣，卡其色长裤，棕色皮鞋。</desc>
+    <media id="portrait" src="media/imports/chenhao.png" name="定妆照" />
+  </variant>
+</entity>

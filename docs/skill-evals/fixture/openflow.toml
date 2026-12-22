@@ -1,0 +1,18 @@
+schema_version = 3
+id = "01a25f49-c5c0-7012-8b56-4f90d9b941a2"
+name = "末班车"
+description = "雨夜小站台上的告别短片。"
+created_at = "2026-12-10T09:30:00Z"
+created_with = "0.1.0"
+
+[creative_defaults]
+aspect_ratio = "16:9"
+resolution = "1080p"
+fps = 24
+language = "zh-CN"
+
+[model_defaults]
+video_provider = "studio"
+video_model = "minimax-h3"
+image_provider = "studio"
+image_model = "poster-preview"

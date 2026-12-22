@@ -1,0 +1,7 @@
+<entity id="platform" kind="location" name="小站台">
+  <summary>单侧铁轨的乡间小站台。</summary>
+  <variant id="default" name="雨后夜晚">
+    <desc>雨后夜晚的乡间小站台，铁轨在画面左侧，站台中间一张木质长椅，右侧是候车室的门，绿色铁柱，暖黄色站灯，地面有积水反光。</desc>
+    <media id="wide" src="media/imports/platform.png" name="全景" />
+  </variant>
+</entity>

@@ -1,0 +1,8 @@
+{
+  "openflowCanvas": true,
+  "version": 3,
+  "id": "ep01",
+  "name": "第一集",
+  "layout": { "shot01": { "position": { "x": 0, "y": 0 } } },
+  "nodes": []
+}
