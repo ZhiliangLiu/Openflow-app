@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
@@ -6,16 +7,27 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
+use agent::SessionStore as _;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use crate::adapters::plugin_host::plugin_segment;
+use crate::adapters::run_admission::AgentManager;
+use crate::adapters::session_store::WorkspaceSessionStore;
 use crate::plugins_runtime::{
     ActivationBinding, BINDING_PUBLISHED, PluginCoordinator, plugin_error_to_app_error,
 };
 use crate::*;
 
-const ALL_CONTRIBUTIONS: [plugins::AssistantContribution; 8] = [
+const MAX_TRANSCRIPT_TEXT_BYTES: usize = 64 * 1024;
+const DEFAULT_TOOL_OUTPUT_BYTES: u64 = 64 * 1024;
+const HARD_TOOL_OUTPUT_BYTES: u64 = 512 * 1024;
+const DEFAULT_FILE_READ_BYTES: u64 = 64 * 1024;
+const HARD_FILE_READ_BYTES: u64 = 1024 * 1024;
+const DEFAULT_REQUEST_CONTEXT_CHARS: u32 = 8192;
+const HARD_REQUEST_CONTEXT_CHARS: u32 = 32768;
+
+const ALL_CONTRIBUTIONS: [plugins::AssistantContribution; 12] = [
     plugins::AssistantContribution::Skills,
     plugins::AssistantContribution::Teams,
     plugins::AssistantContribution::Sections,
@@ -24,6 +36,10 @@ const ALL_CONTRIBUTIONS: [plugins::AssistantContribution; 8] = [
     plugins::AssistantContribution::Commands,
     plugins::AssistantContribution::BeforeTurn,
     plugins::AssistantContribution::AfterAssistant,
+    plugins::AssistantContribution::Request,
+    plugins::AssistantContribution::StreamGate,
+    plugins::AssistantContribution::ToolResults,
+    plugins::AssistantContribution::Surfaces,
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +61,18 @@ pub(crate) struct RegistryAssistant {
     #[serde(default)]
     pub(crate) after_assistant: bool,
     #[serde(default)]
+    pub(crate) request: bool,
+    #[serde(default)]
+    pub(crate) stream_gate: bool,
+    #[serde(default)]
+    pub(crate) tool_results: bool,
+    #[serde(default)]
+    pub(crate) surfaces: bool,
+    #[serde(default)]
+    pub(crate) retry_enabled: bool,
+    #[serde(default)]
+    pub(crate) policy_enabled: bool,
+    #[serde(default)]
     pub(crate) order: u32,
 }
 
@@ -59,6 +87,10 @@ impl RegistryAssistant {
             plugins::AssistantContribution::Commands => self.commands,
             plugins::AssistantContribution::BeforeTurn => self.before_turn,
             plugins::AssistantContribution::AfterAssistant => self.after_assistant,
+            plugins::AssistantContribution::Request => self.request,
+            plugins::AssistantContribution::StreamGate => self.stream_gate,
+            plugins::AssistantContribution::ToolResults => self.tool_results,
+            plugins::AssistantContribution::Surfaces => self.surfaces,
         }
     }
 
@@ -72,6 +104,10 @@ impl RegistryAssistant {
             plugins::AssistantContribution::Commands => self.commands = enabled,
             plugins::AssistantContribution::BeforeTurn => self.before_turn = enabled,
             plugins::AssistantContribution::AfterAssistant => self.after_assistant = enabled,
+            plugins::AssistantContribution::Request => self.request = enabled,
+            plugins::AssistantContribution::StreamGate => self.stream_gate = enabled,
+            plugins::AssistantContribution::ToolResults => self.tool_results = enabled,
+            plugins::AssistantContribution::Surfaces => self.surfaces = enabled,
         }
     }
 
@@ -123,6 +159,11 @@ impl RegistryAssistant {
             };
             assistant.set(kind, value && authorized);
         }
+        if let Some(old) = old {
+            assistant.retry_enabled = old.retry_enabled;
+            assistant.policy_enabled = old.policy_enabled;
+        }
+        assistant.sanitize(new_contributions, new_grants);
         assistant
     }
 
@@ -137,6 +178,8 @@ impl RegistryAssistant {
                 && assistant_kind_authorized(contributions, grants, kind);
             self.set(kind, enabled);
         }
+        self.retry_enabled = self.retry_enabled && grants.assistant_retry();
+        self.policy_enabled = self.policy_enabled && grants.assistant_policy();
     }
 
     pub(crate) fn revoke_permissions(&mut self) {
@@ -146,12 +189,19 @@ impl RegistryAssistant {
         self.commands = false;
         self.before_turn = false;
         self.after_assistant = false;
+        self.request = false;
+        self.stream_gate = false;
+        self.tool_results = false;
+        self.surfaces = false;
+        self.retry_enabled = false;
+        self.policy_enabled = false;
     }
 }
 
 pub(crate) fn is_assistant_manifest(manifest: &plugins::PluginManifest) -> bool {
     manifest.world() == plugins::PluginWorld::Interactive
-        && manifest.wit_version() == &semver::Version::new(1, 4, 0)
+        && (*manifest.wit_version() == semver::Version::new(1, 4, 0)
+            || *manifest.wit_version() == semver::Version::new(1, 5, 0))
 }
 
 pub(crate) fn assistant_declares(
@@ -169,6 +219,10 @@ pub(crate) fn assistant_declares(
         plugins::AssistantContribution::Commands => !contributions.commands().is_empty(),
         plugins::AssistantContribution::BeforeTurn => contributions.before_turn().is_some(),
         plugins::AssistantContribution::AfterAssistant => contributions.after_assistant().is_some(),
+        plugins::AssistantContribution::Request => contributions.request().is_some(),
+        plugins::AssistantContribution::StreamGate => contributions.stream().is_some(),
+        plugins::AssistantContribution::ToolResults => contributions.tool_results().is_some(),
+        plugins::AssistantContribution::Surfaces => !contributions.surfaces().is_empty(),
     }
 }
 
@@ -188,6 +242,10 @@ pub(crate) fn assistant_kind_authorized(
         plugins::AssistantContribution::Commands => grants.assistant_commands(),
         plugins::AssistantContribution::BeforeTurn => grants.assistant_input(),
         plugins::AssistantContribution::AfterAssistant => grants.assistant_observe(),
+        plugins::AssistantContribution::Request => grants.assistant_step(),
+        plugins::AssistantContribution::StreamGate => grants.assistant_stream(),
+        plugins::AssistantContribution::ToolResults => grants.assistant_tool_results(),
+        plugins::AssistantContribution::Surfaces => grants.assistant_surface(),
     }
 }
 
@@ -206,6 +264,10 @@ pub(crate) struct AssistantSwitches {
     commands: bool,
     before_turn: bool,
     after_assistant: bool,
+    request: bool,
+    stream_gate: bool,
+    tool_results: bool,
+    surfaces: bool,
 }
 
 impl AssistantSwitches {
@@ -220,6 +282,10 @@ impl AssistantSwitches {
             plugins::AssistantContribution::Commands => self.commands,
             plugins::AssistantContribution::BeforeTurn => self.before_turn,
             plugins::AssistantContribution::AfterAssistant => self.after_assistant,
+            plugins::AssistantContribution::Request => self.request,
+            plugins::AssistantContribution::StreamGate => self.stream_gate,
+            plugins::AssistantContribution::ToolResults => self.tool_results,
+            plugins::AssistantContribution::Surfaces => self.surfaces,
         }
     }
 
@@ -233,12 +299,24 @@ impl AssistantSwitches {
             plugins::AssistantContribution::Commands => self.commands = enabled,
             plugins::AssistantContribution::BeforeTurn => self.before_turn = enabled,
             plugins::AssistantContribution::AfterAssistant => self.after_assistant = enabled,
+            plugins::AssistantContribution::Request => self.request = enabled,
+            plugins::AssistantContribution::StreamGate => self.stream_gate = enabled,
+            plugins::AssistantContribution::ToolResults => self.tool_results = enabled,
+            plugins::AssistantContribution::Surfaces => self.surfaces = enabled,
         }
     }
 
     /// Returns whether at least one hook-instance contribution is enabled.
     pub(crate) fn hook_required(&self) -> bool {
         self.sections || self.replace_all || self.before_turn || self.after_assistant
+    }
+
+    pub(crate) fn runtime_required(&self) -> bool {
+        self.sections
+            || self.replace_all
+            || self.request
+            || self.stream_gate
+            || self.tool_results
     }
 }
 
@@ -331,6 +409,38 @@ pub(crate) struct AssistantPluginSnapshot {
     pub(crate) unpacked_dir: Option<PathBuf>,
     /// Current hook instance state.
     pub(crate) hook_status: PluginAssistantHookStatus,
+    pub(crate) wit_version: semver::Version,
+    pub(crate) runtime_status: PluginAssistantHookStatus,
+    pub(crate) content_selection: Option<plugins::ContentSelection>,
+    pub(crate) policy_limits: Option<plugins::RuntimeLimits>,
+    pub(crate) retry_enabled: bool,
+    pub(crate) policy_enabled: bool,
+}
+
+impl AssistantPluginSnapshot {
+    pub(crate) fn content_allows_skill(&self, name: &str) -> bool {
+        self.content_selection
+            .as_ref()
+            .is_none_or(|selection| selection.skills.iter().any(|skill| skill == name))
+    }
+
+    pub(crate) fn content_allows_team(&self, name: &str) -> bool {
+        self.content_selection
+            .as_ref()
+            .is_none_or(|selection| selection.teams.iter().any(|team| team == name))
+    }
+
+    pub(crate) fn content_allows_tool(&self, name: &str) -> bool {
+        self.content_selection
+            .as_ref()
+            .is_none_or(|selection| selection.tools.iter().any(|tool| tool == name))
+    }
+
+    pub(crate) fn content_allows_command(&self, name: &str) -> bool {
+        self.content_selection
+            .as_ref()
+            .is_none_or(|selection| selection.commands.iter().any(|command| command == name))
+    }
 }
 
 pub(crate) struct PendingAssistantConfirmation {
@@ -399,6 +509,7 @@ pub(crate) fn emit_plugin_assistant_changed(
 enum AssistantInstance {
     Hook,
     Main,
+    Runtime,
 }
 
 impl PluginCoordinator {
@@ -472,6 +583,12 @@ impl PluginCoordinator {
                 switches_revision: record.assistant_revision,
                 unpacked_dir: record.unpacked_dir.clone(),
                 hook_status: record.hook_status.clone(),
+                wit_version: binding.manifest.wit_version().clone(),
+                runtime_status: record.runtime_status.clone(),
+                content_selection: record.content_selection.clone(),
+                policy_limits: record.policy_limits,
+                retry_enabled: assistant.retry_enabled,
+                policy_enabled: assistant.policy_enabled,
             };
             entries.push((assistant.order, record.plugin.clone(), snapshot));
         }
@@ -483,11 +600,34 @@ impl PluginCoordinator {
         entries.into_iter().map(|(_, _, snapshot)| snapshot).collect()
     }
 
-    fn assistant_instance(
+    async fn assistant_instance(
         &self,
         plugin: &plugins::PluginId,
         instance: AssistantInstance,
     ) -> Result<(plugins::PluginHandle, Arc<ActivationBinding>), plugins::PluginError> {
+        if matches!(instance, AssistantInstance::Runtime) {
+            let reconcile = {
+                let state = self.state();
+                let record = state.plugins.get(plugin).ok_or_else(stale_error)?;
+                if !record.enabled || !matches!(&record.status, PluginRuntimeStatus::Active) {
+                    return Err(stale_error());
+                }
+                let binding = record.binding.clone().ok_or_else(stale_error)?;
+                if binding.status.load(Ordering::SeqCst) != BINDING_PUBLISHED {
+                    return Err(stale_error());
+                }
+                let switches = effective_switches(
+                    record.assistant.as_ref(),
+                    binding.manifest.contributions().assistant(),
+                    &binding.effective_grants(),
+                );
+                matches!(&record.runtime_status, PluginAssistantHookStatus::Inactive)
+                    && switches.runtime_required()
+            };
+            if reconcile && let Ok(handle) = self.handle() {
+                self.reconcile_assistant_runtime(&handle, plugin).await;
+            }
+        }
         let state = self.state();
         let record = state.plugins.get(plugin).ok_or_else(stale_error)?;
         if !record.enabled || !matches!(&record.status, PluginRuntimeStatus::Active) {
@@ -521,6 +661,27 @@ impl PluginCoordinator {
             }
             AssistantInstance::Main => {
                 let handle = record.handle.clone().ok_or_else(stale_error)?;
+                Ok((handle, binding))
+            }
+            AssistantInstance::Runtime => {
+                let handle = match (&record.runtime_status, &record.runtime_handle) {
+                    (PluginAssistantHookStatus::ResourceLimited, _) => {
+                        return Err(plugins::PluginError::new(
+                            plugins::PluginErrorCode::ResourceLimit,
+                        ));
+                    }
+                    (PluginAssistantHookStatus::Active, Some(handle)) => handle.clone(),
+                    _ => return Err(stale_error()),
+                };
+                if binding
+                    .runtime_generation
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .as_ref()
+                    != Some(&handle.generation())
+                {
+                    return Err(stale_error());
+                }
                 Ok((handle, binding))
             }
         }
@@ -557,7 +718,7 @@ impl PluginCoordinator {
         request: plugins::PromptRequest,
         cancel: CancellationToken,
     ) -> Result<Vec<plugins::PromptSection>, plugins::PluginError> {
-        let (handle, binding) = self.assistant_instance(plugin, AssistantInstance::Hook)?;
+        let (handle, binding) = self.assistant_instance(plugin, AssistantInstance::Hook).await?;
         let timeout = binding
             .manifest
             .contributions()
@@ -578,7 +739,7 @@ impl PluginCoordinator {
         input: plugins::TurnInput,
         cancel: CancellationToken,
     ) -> Result<plugins::TurnDecision, plugins::PluginError> {
-        let (handle, binding) = self.assistant_instance(plugin, AssistantInstance::Hook)?;
+        let (handle, binding) = self.assistant_instance(plugin, AssistantInstance::Hook).await?;
         let timeout = binding
             .manifest
             .contributions()
@@ -599,7 +760,7 @@ impl PluginCoordinator {
         reply: plugins::AssistantReply,
         cancel: CancellationToken,
     ) -> Result<plugins::ReplyDecision, plugins::PluginError> {
-        let (handle, binding) = self.assistant_instance(plugin, AssistantInstance::Hook)?;
+        let (handle, binding) = self.assistant_instance(plugin, AssistantInstance::Hook).await?;
         let timeout = binding
             .manifest
             .contributions()
@@ -615,6 +776,128 @@ impl PluginCoordinator {
         result
     }
 
+    pub(crate) async fn assistant_prompt_layout(
+        &self,
+        plugin: &plugins::PluginId,
+        request: plugins::PromptRequestV15,
+        cancel: CancellationToken,
+    ) -> Result<plugins::PromptLayoutResult, plugins::PluginError> {
+        let (handle, binding) = self
+            .assistant_instance(plugin, AssistantInstance::Runtime)
+            .await?;
+        let timeout = binding
+            .manifest
+            .contributions()
+            .assistant()
+            .sections()
+            .and_then(|sections| sections.timeout_ms())
+            .map(|timeout_ms| Duration::from_millis(u64::from(timeout_ms)));
+        let result = handle.prompt_layout(request, cancel, timeout).await;
+        if let Err(error) = &result {
+            self.observe_assistant_error(&handle, error);
+        }
+        result
+    }
+
+    pub(crate) async fn assistant_before_model_request(
+        &self,
+        plugin: &plugins::PluginId,
+        request: plugins::ModelRequest,
+        cancel: CancellationToken,
+    ) -> Result<plugins::RequestExtension, plugins::PluginError> {
+        let (handle, binding) = self
+            .assistant_instance(plugin, AssistantInstance::Runtime)
+            .await?;
+        let timeout = binding
+            .manifest
+            .contributions()
+            .assistant()
+            .request()
+            .map(|request| Duration::from_millis(u64::from(request.timeout_ms())));
+        let result = handle.before_model_request(request, cancel, timeout).await;
+        if let Err(error) = &result {
+            self.observe_assistant_error(&handle, error);
+        }
+        result
+    }
+
+    pub(crate) async fn assistant_stream_gate(
+        &self,
+        plugin: &plugins::PluginId,
+        event: plugins::StreamEvent,
+        cancel: CancellationToken,
+    ) -> Result<plugins::StreamDecision, plugins::PluginError> {
+        let (handle, binding) = self
+            .assistant_instance(plugin, AssistantInstance::Runtime)
+            .await?;
+        let timeout = binding
+            .manifest
+            .contributions()
+            .assistant()
+            .stream()
+            .map(|stream| Duration::from_millis(u64::from(stream.call_timeout_ms())));
+        let result = handle.stream_gate(event, cancel, timeout).await;
+        if let Err(error) = &result {
+            self.observe_assistant_error(&handle, error);
+        }
+        result
+    }
+
+    pub(crate) async fn assistant_after_tool_result(
+        &self,
+        plugin: &plugins::PluginId,
+        value: plugins::ToolResultInput,
+        cancel: CancellationToken,
+    ) -> Result<plugins::ToolResultDecision, plugins::PluginError> {
+        let (handle, binding) = self
+            .assistant_instance(plugin, AssistantInstance::Runtime)
+            .await?;
+        let timeout = binding
+            .manifest
+            .contributions()
+            .assistant()
+            .tool_results()
+            .map(|tool_results| Duration::from_millis(u64::from(tool_results.timeout_ms())));
+        let result = handle.after_tool_result(value, cancel, timeout).await;
+        if let Err(error) = &result {
+            self.observe_assistant_error(&handle, error);
+        }
+        result
+    }
+
+    pub(crate) async fn assistant_render_surface(
+        &self,
+        plugin: &plugins::PluginId,
+        request: plugins::SurfaceRequest,
+        cancel: CancellationToken,
+    ) -> Result<String, plugins::PluginError> {
+        let (handle, _) = self.assistant_instance(plugin, AssistantInstance::Main).await?;
+        self.ensure_assistant_main_available(plugin, &handle)?;
+        let result = handle.render_assistant_surface(request, cancel).await;
+        if let Err(error) = &result {
+            self.observe_assistant_error(&handle, error);
+        }
+        result
+    }
+
+    pub(crate) async fn assistant_surface_event(
+        &self,
+        plugin: &plugins::PluginId,
+        surface_id: String,
+        event_json: String,
+        cancel: CancellationToken,
+    ) -> Result<String, plugins::PluginError> {
+        let (handle, _) = self.assistant_instance(plugin, AssistantInstance::Main).await?;
+        self.ensure_assistant_main_available(plugin, &handle)?;
+        let result = handle
+            .on_assistant_surface_event(surface_id, event_json, cancel)
+            .await;
+        if let Err(error) = &result {
+            self.observe_assistant_error(&handle, error);
+        }
+        result
+    }
+
     /// Calls `guest-assistant.invoke-tool` on the main instance.
     /// Fails fast with `plugins.plugin_busy` while the plugin runs a node action.
     pub(crate) async fn assistant_invoke_tool(
@@ -624,7 +907,7 @@ impl PluginCoordinator {
         arguments_json: &str,
         cancel: CancellationToken,
     ) -> Result<plugins::ToolOutput, plugins::PluginError> {
-        let (handle, binding) = self.assistant_instance(plugin, AssistantInstance::Main)?;
+        let (handle, binding) = self.assistant_instance(plugin, AssistantInstance::Main).await?;
         let timeout = binding
             .manifest
             .contributions()
@@ -654,7 +937,7 @@ impl PluginCoordinator {
         session_id: &str,
         cancel: CancellationToken,
     ) -> Result<plugins::CommandResult, plugins::PluginError> {
-        let (handle, binding) = self.assistant_instance(plugin, AssistantInstance::Main)?;
+        let (handle, binding) = self.assistant_instance(plugin, AssistantInstance::Main).await?;
         if !binding
             .manifest
             .contributions()
@@ -769,6 +1052,7 @@ impl PluginCoordinator {
                 .await?;
             if changed {
                 self.reconcile_assistant_hook(handle, &plugin).await;
+                self.reconcile_assistant_runtime(handle, &plugin).await;
             }
             return self.assistant_states_for_kinds(handle, &plugin, &kinds);
         }
@@ -848,9 +1132,217 @@ impl PluginCoordinator {
                 .await?;
             if changed {
                 self.reconcile_assistant_hook(handle, &plugin).await;
+                self.reconcile_assistant_runtime(handle, &plugin).await;
             }
         }
         self.assistant_states_for_kinds(handle, &plugin, &kinds)
+    }
+
+    pub(crate) async fn assistant_set_content_selection_for_call(
+        &self,
+        call: &plugins::CallContext,
+        selection: plugins::ContentSelection,
+    ) -> Result<plugins::ContentSelection, plugins::PluginError> {
+        let handle = self.handle().map_err(|_| cancelled_error())?;
+        ensure_available(&handle)?;
+        call.check()?;
+        let binding = self.binding_for_call(call)?;
+        if !call_is_main(&binding, call)
+            || !matches!(
+                call.purpose(),
+                plugins::CallPurpose::SettingsEvent | plugins::CallPurpose::AssistantCommand
+            )
+        {
+            return Err(permission_denied());
+        }
+        let (unpacked_dir, enabled) = {
+            let state = self.state();
+            let record = state.plugins.get(call.plugin()).ok_or_else(stale_error)?;
+            (record.unpacked_dir.clone(), record.enabled)
+        };
+        if !enabled {
+            return Err(stale_error());
+        }
+        let declared = declared_content_names(
+            unpacked_dir.as_deref(),
+            binding.manifest.contributions().assistant(),
+        );
+        validate_content_selection(&selection, &declared)?;
+        let cancel = CancellationToken::new();
+        let storage = self.storage()?;
+        let guard = self.registry_lock.lock().await;
+        let read = self.read_registry(&storage, &cancel).await?;
+        let mut registry = read.document;
+        let Some(entry) = registry.find_mut(call.plugin()) else {
+            return Err(stale_error());
+        };
+        entry.content_selection = Some(selection.clone());
+        self.write_registry(&storage, &registry, read.revision.as_deref(), &cancel)
+            .await
+            .map_err(|error| {
+                if error.code() == plugins::PluginErrorCode::StaleHandle {
+                    stale_error()
+                } else {
+                    error
+                }
+            })?;
+        drop(guard);
+        let changed = {
+            let mut state = self.state_mut();
+            if let Some(record) = state.plugins.get_mut(call.plugin()) {
+                record.content_selection = Some(selection.clone());
+                record.assistant_revision = record.assistant_revision.saturating_add(1);
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.bump_assistant_revision();
+            emit_plugin_assistant_changed(&handle, call.plugin().clone());
+        }
+        Ok(selection)
+    }
+
+    pub(crate) async fn assistant_surfaces_changed_for_call(
+        &self,
+        call: &plugins::CallContext,
+    ) -> Result<(), plugins::PluginError> {
+        let handle = self.handle().map_err(|_| cancelled_error())?;
+        ensure_available(&handle)?;
+        call.check()?;
+        let binding = self.binding_for_call(call)?;
+        if !call_is_main(&binding, call) {
+            return Err(permission_denied());
+        }
+        let changed = {
+            let mut state = self.state_mut();
+            match state.plugins.get_mut(call.plugin()) {
+                Some(record) if record.enabled => {
+                    record.assistant_revision = record.assistant_revision.saturating_add(1);
+                    true
+                }
+                _ => false,
+            }
+        };
+        if changed {
+            self.bump_assistant_revision();
+            emit_plugin_assistant_changed(&handle, call.plugin().clone());
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn assistant_request_policy_for_call(
+        &self,
+        call: &plugins::CallContext,
+        changes: Vec<plugins::PolicyChange>,
+    ) -> Result<plugins::RuntimeLimits, plugins::PluginError> {
+        let handle = self.handle().map_err(|_| cancelled_error())?;
+        ensure_available(&handle)?;
+        call.check()?;
+        let binding = self.binding_for_call(call)?;
+        if !call_is_main(&binding, call)
+            || !matches!(
+                call.purpose(),
+                plugins::CallPurpose::SettingsEvent | plugins::CallPurpose::AssistantCommand
+            )
+        {
+            return Err(permission_denied());
+        }
+        let grants = binding.effective_grants();
+        if !grants.assistant_policy() {
+            return Err(permission_denied());
+        }
+        let (policy_enabled, stored_limits) = {
+            let state = self.state();
+            let record = state.plugins.get(call.plugin()).ok_or_else(stale_error)?;
+            (
+                record
+                    .assistant
+                    .as_ref()
+                    .is_some_and(|assistant| assistant.policy_enabled),
+                record.policy_limits,
+            )
+        };
+        if !policy_enabled {
+            return Err(permission_denied());
+        }
+        let limits = stored_limits.unwrap_or_else(default_runtime_limits);
+        if changes.is_empty() {
+            return Ok(limits);
+        }
+        for change in &changes {
+            let hard = match change.key {
+                plugins::PolicyKey::ToolOutputBytes => HARD_TOOL_OUTPUT_BYTES,
+                plugins::PolicyKey::FileReadBytes => HARD_FILE_READ_BYTES,
+                plugins::PolicyKey::RequestContextChars => {
+                    u64::from(HARD_REQUEST_CONTEXT_CHARS)
+                }
+            };
+            if change.value == 0 || change.value > hard {
+                return Err(invalid_input());
+            }
+        }
+        Err(permission_denied())
+    }
+
+    pub(crate) async fn assistant_read_transcript_for_call(
+        &self,
+        call: &plugins::CallContext,
+        query: plugins::TranscriptQuery,
+    ) -> Result<plugins::TranscriptPage, plugins::PluginError> {
+        let handle = self.handle().map_err(|_| cancelled_error())?;
+        ensure_available(&handle)?;
+        call.check()?;
+        let binding = self.binding_for_call(call)?;
+        if !binding.effective_grants().assistant_history() {
+            return Err(permission_denied());
+        }
+        if query.session_id.is_empty()
+            || query.limit == 0
+            || query.limit > 100
+            || query
+                .before_entry_id
+                .as_deref()
+                .is_some_and(|cursor| cursor.is_empty())
+        {
+            return Err(invalid_input());
+        }
+        let session_id = SessionId::parse(&query.session_id).map_err(|_| invalid_input())?;
+        let manager = AgentManager::for_handle(&handle).map_err(|_| permission_denied())?;
+        let (_, _, workspace_id, _) = manager
+            .ensure_current_project()
+            .map_err(|_| permission_denied())?;
+        let summaries = manager
+            .runtime()
+            .list_sessions(&workspace_id)
+            .await
+            .map_err(|_| permission_denied())?;
+        let Some(summary) = summaries
+            .into_iter()
+            .find(|summary| summary.session_id == session_id)
+        else {
+            return Err(permission_denied());
+        };
+        let root = {
+            let state = handle.state();
+            state
+                .project()
+                .map_err(|_| permission_denied())?
+                .root
+                .clone()
+        };
+        let store = WorkspaceSessionStore::new(root, workspace_id.clone());
+        let stored = store
+            .load(workspace_id, summary.file)
+            .await
+            .map_err(|error| match error {
+                agent::AgentError::Cancelled => cancelled_error(),
+                _ => permission_denied(),
+            })?;
+        call.check()?;
+        let entries = transcript_entries_from_session(&stored.bytes, &query)?;
+        paginate_transcript(entries, query.limit as usize, query.before_entry_id.as_deref())
     }
 
     fn remove_pending_contribution_confirmation(&self, request_id: &str) {
@@ -1366,6 +1858,308 @@ impl PluginCoordinator {
         }
     }
 
+    pub(crate) async fn reconcile_assistant_runtime(
+        &self,
+        handle: &AppHandle,
+        plugin: &plugins::PluginId,
+    ) {
+        let _guard = self.assistant_runtime_lock.lock().await;
+        self.reconcile_assistant_runtime_locked(handle, plugin).await;
+    }
+
+    async fn reconcile_assistant_runtime_locked(
+        &self,
+        handle: &AppHandle,
+        plugin: &plugins::PluginId,
+    ) {
+        enum Action {
+            None,
+            Release {
+                main_generation: plugins::PluginGeneration,
+                keep_faulted: bool,
+            },
+            Create {
+                main_generation: plugins::PluginGeneration,
+                binding: Arc<ActivationBinding>,
+            },
+        }
+        loop {
+            let action = {
+                let state = self.state();
+                let Some(record) = state.plugins.get(plugin) else {
+                    return;
+                };
+                if !record.enabled || !matches!(&record.status, PluginRuntimeStatus::Active) {
+                    return;
+                }
+                let Some(binding) = record.binding.clone() else {
+                    return;
+                };
+                if binding.status.load(Ordering::SeqCst) != BINDING_PUBLISHED {
+                    return;
+                }
+                let Some(main_handle) = record.handle.clone() else {
+                    return;
+                };
+                let contributions = binding.manifest.contributions().assistant();
+                let grants = binding.effective_grants();
+                let switches =
+                    effective_switches(record.assistant.as_ref(), contributions, &grants);
+                let main_generation = main_handle.generation();
+                let existing_generation = *binding
+                    .runtime_generation
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if !switches.runtime_required() {
+                    if matches!(&record.runtime_status, PluginAssistantHookStatus::Faulted { .. }) {
+                        if record.runtime_handle.is_some() || existing_generation.is_some() {
+                            Action::Release {
+                                main_generation,
+                                keep_faulted: true,
+                            }
+                        } else {
+                            Action::None
+                        }
+                    } else if record.runtime_handle.is_some()
+                        || existing_generation.is_some()
+                        || !matches!(&record.runtime_status, PluginAssistantHookStatus::Inactive)
+                    {
+                        Action::Release {
+                            main_generation,
+                            keep_faulted: false,
+                        }
+                    } else {
+                        Action::None
+                    }
+                } else if matches!(&record.runtime_status, PluginAssistantHookStatus::Active)
+                    && record
+                        .runtime_handle
+                        .as_ref()
+                        .is_some_and(|runtime| existing_generation == Some(runtime.generation()))
+                {
+                    Action::None
+                } else if matches!(
+                    &record.runtime_status,
+                    PluginAssistantHookStatus::Faulted { .. }
+                ) {
+                    Action::None
+                } else if !main_handle.supports_v1_5_assistant_exports() {
+                    Action::None
+                } else {
+                    Action::Create {
+                        main_generation,
+                        binding,
+                    }
+                }
+            };
+            match action {
+                Action::None => return,
+                Action::Release {
+                    main_generation,
+                    keep_faulted,
+                } => {
+                    let (changed, should_release) = {
+                        let mut state = self.state_mut();
+                        let Some(record) = state.plugins.get_mut(plugin) else {
+                            return;
+                        };
+                        if record.handle.as_ref().map(plugins::PluginHandle::generation)
+                            != Some(main_generation)
+                        {
+                            continue;
+                        }
+                        let Some(binding) = record.binding.clone() else {
+                            return;
+                        };
+                        let contributions = binding.manifest.contributions().assistant();
+                        let grants = binding.effective_grants();
+                        let switches =
+                            effective_switches(record.assistant.as_ref(), contributions, &grants);
+                        if switches.runtime_required() {
+                            continue;
+                        }
+                        let had_runtime = record.runtime_handle.take().is_some();
+                        let had_generation = {
+                            let mut generation = binding
+                                .runtime_generation
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner());
+                            generation.take().is_some()
+                        };
+                        let preserve_fault = keep_faulted
+                            || matches!(
+                                &record.runtime_status,
+                                PluginAssistantHookStatus::Faulted { .. }
+                            );
+                        let status_changed = !preserve_fault
+                            && !matches!(
+                                &record.runtime_status,
+                                PluginAssistantHookStatus::Inactive
+                            );
+                        if !preserve_fault {
+                            record.runtime_status = PluginAssistantHookStatus::Inactive;
+                        }
+                        (
+                            had_runtime || had_generation || status_changed,
+                            had_runtime || had_generation,
+                        )
+                    };
+                    if changed {
+                        self.bump_assistant_revision();
+                        emit_plugin_assistant_changed(handle, plugin.clone());
+                    }
+                    if should_release {
+                        self.release_created_runtime(plugin, main_generation).await;
+                    }
+                    continue;
+                }
+                Action::Create {
+                    main_generation,
+                    binding,
+                } => {
+                    let created = match self.host() {
+                        Ok(host) => host.create_runtime_instance(plugin, main_generation).await,
+                        Err(_) => Err(plugins::PluginError::new(
+                            plugins::PluginErrorCode::CapabilityUnavailable,
+                        )),
+                    };
+                    match created {
+                        Ok(runtime) => {
+                            let outcome = {
+                                let mut state = self.state_mut();
+                                match state.plugins.get_mut(plugin) {
+                                    Some(record) => match record.binding.clone() {
+                                        Some(current_binding) => {
+                                            let contributions = current_binding
+                                                .manifest
+                                                .contributions()
+                                                .assistant();
+                                            let grants = current_binding.effective_grants();
+                                            let switches = effective_switches(
+                                                record.assistant.as_ref(),
+                                                contributions,
+                                                &grants,
+                                            );
+                                            let still_desired = record.enabled
+                                                && matches!(
+                                                    &record.status,
+                                                    PluginRuntimeStatus::Active
+                                                )
+                                                && record
+                                                    .handle
+                                                    .as_ref()
+                                                    .map(plugins::PluginHandle::generation)
+                                                    == Some(main_generation)
+                                                && current_binding.generation == binding.generation
+                                                && switches.runtime_required()
+                                                && !matches!(
+                                                    &record.runtime_status,
+                                                    PluginAssistantHookStatus::Faulted { .. }
+                                                );
+                                            if still_desired {
+                                                *current_binding
+                                                    .runtime_generation
+                                                    .lock()
+                                                    .unwrap_or_else(|error| error.into_inner()) =
+                                                    Some(runtime.generation());
+                                                let changed = record
+                                                    .runtime_handle
+                                                    .as_ref()
+                                                    .map(plugins::PluginHandle::generation)
+                                                    != Some(runtime.generation())
+                                                    || !matches!(
+                                                        &record.runtime_status,
+                                                        PluginAssistantHookStatus::Active
+                                                    );
+                                                record.runtime_handle = Some(runtime);
+                                                record.runtime_status =
+                                                    PluginAssistantHookStatus::Active;
+                                                Some(changed)
+                                            } else {
+                                                None
+                                            }
+                                        }
+                                        None => None,
+                                    },
+                                    None => None,
+                                }
+                            };
+                            match outcome {
+                                Some(changed) => {
+                                    if changed {
+                                        self.bump_assistant_revision();
+                                        emit_plugin_assistant_changed(handle, plugin.clone());
+                                    }
+                                    continue;
+                                }
+                                None => {
+                                    self.release_created_runtime(plugin, main_generation).await;
+                                    continue;
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            let next_status = hook_status_for_creation_error(&error);
+                            let changed = {
+                                let mut state = self.state_mut();
+                                let Some(record) = state.plugins.get_mut(plugin) else {
+                                    return;
+                                };
+                                if record.handle.as_ref().map(plugins::PluginHandle::generation)
+                                    != Some(main_generation)
+                                {
+                                    continue;
+                                }
+                                let runtime_required =
+                                    record.binding.as_ref().is_some_and(|binding| {
+                                        let contributions =
+                                            binding.manifest.contributions().assistant();
+                                        let grants = binding.effective_grants();
+                                        effective_switches(
+                                            record.assistant.as_ref(),
+                                            contributions,
+                                            &grants,
+                                        )
+                                        .runtime_required()
+                                    });
+                                let next_status = if runtime_required {
+                                    next_status
+                                } else {
+                                    PluginAssistantHookStatus::Inactive
+                                };
+                                let changed = !same_hook_status(&record.runtime_status, &next_status);
+                                record.runtime_handle = None;
+                                if let Some(current) = record.binding.as_ref() {
+                                    *current
+                                        .runtime_generation
+                                        .lock()
+                                        .unwrap_or_else(|error| error.into_inner()) = None;
+                                }
+                                record.runtime_status = next_status;
+                                changed
+                            };
+                            if changed {
+                                self.bump_assistant_revision();
+                                emit_plugin_assistant_changed(handle, plugin.clone());
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn release_created_runtime(
+        &self,
+        plugin: &plugins::PluginId,
+        main_generation: plugins::PluginGeneration,
+    ) {
+        if let Some(host) = self.host.get() {
+            host.release_runtime_instance(plugin, main_generation).await;
+        }
+    }
+
     pub(crate) fn check_install_collisions(
         &self,
         manifest: &plugins::PluginManifest,
@@ -1426,7 +2220,7 @@ impl PluginCoordinator {
     ) -> Result<(), AppError> {
         handle.state().available()?;
         let _guard = self.assistant_hook_lock.lock().await;
-        let (changed, release_generation) = {
+        let (changed, hook_release, runtime_release) = {
             let mut state = self.state_mut();
             let Some(record) = state.plugins.get_mut(plugin) else {
                 return Err(app_error("app.not_found"));
@@ -1445,32 +2239,60 @@ impl PluginCoordinator {
                 .hook_handle
                 .as_ref()
                 .map(plugins::PluginHandle::generation);
+            let runtime_generation = record.binding.as_ref().and_then(|binding| {
+                *binding
+                    .runtime_generation
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+            });
+            let runtime_handle_generation = record
+                .runtime_handle
+                .as_ref()
+                .map(plugins::PluginHandle::generation);
             let changed = record.hook_handle.is_some()
                 || hook_generation.is_some()
-                || !matches!(&record.hook_status, PluginAssistantHookStatus::Inactive);
+                || !matches!(&record.hook_status, PluginAssistantHookStatus::Inactive)
+                || record.runtime_handle.is_some()
+                || runtime_generation.is_some()
+                || !matches!(&record.runtime_status, PluginAssistantHookStatus::Inactive);
             record.hook_handle = None;
+            record.runtime_handle = None;
             if let Some(binding) = record.binding.as_ref() {
                 *binding
                     .hook_generation
                     .lock()
                     .unwrap_or_else(|error| error.into_inner()) = None;
+                *binding
+                    .runtime_generation
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = None;
             }
             record.hook_status = PluginAssistantHookStatus::Inactive;
-            let release = if record.handle.is_some() {
+            record.runtime_status = PluginAssistantHookStatus::Inactive;
+            let hook_release = if record.handle.is_some() {
                 main_generation
             } else {
                 hook_handle_generation.or(hook_generation)
             };
-            (changed, release)
+            let runtime_release = if record.handle.is_some() {
+                main_generation
+            } else {
+                runtime_handle_generation.or(runtime_generation)
+            };
+            (changed, hook_release, runtime_release)
         };
         if changed {
             self.bump_assistant_revision();
             emit_plugin_assistant_changed(handle, plugin.clone());
         }
-        if let Some(release_generation) = release_generation {
+        if let Some(release_generation) = hook_release {
             self.release_created_hook(plugin, release_generation).await;
         }
+        if let Some(release_generation) = runtime_release {
+            self.release_created_runtime(plugin, release_generation).await;
+        }
         self.reconcile_assistant_hook_locked(handle, plugin).await;
+        self.reconcile_assistant_runtime(handle, plugin).await;
         Ok(())
     }
 
@@ -1588,9 +2410,595 @@ impl PluginCoordinator {
             .await?;
         if changed {
             self.reconcile_assistant_hook(handle, plugin).await;
+            self.reconcile_assistant_runtime(handle, plugin).await;
         }
         Ok(())
     }
+}
+
+fn call_is_main(binding: &ActivationBinding, call: &plugins::CallContext) -> bool {
+    binding.main_generation.get().copied() == Some(call.generation())
+}
+
+struct DeclaredContent {
+    skills: HashSet<String>,
+    teams: HashSet<String>,
+    tools: HashSet<String>,
+    commands: HashSet<String>,
+}
+
+fn direct_subdirectory_names(path: &Path) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let Ok(entries) = fs::read_dir(path) else {
+        return names;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && let Ok(name) = entry.file_name().into_string()
+        {
+            names.insert(name);
+        }
+    }
+    names
+}
+
+fn declared_content_names(
+    unpacked_dir: Option<&Path>,
+    contributions: &plugins::AssistantContributions,
+) -> DeclaredContent {
+    let (skills, teams) = match unpacked_dir {
+        Some(root) => (
+            direct_subdirectory_names(&root.join("skills")),
+            direct_subdirectory_names(&root.join("teams")),
+        ),
+        None => (HashSet::new(), HashSet::new()),
+    };
+    DeclaredContent {
+        skills,
+        teams,
+        tools: contributions
+            .tools()
+            .iter()
+            .map(|tool| tool.name().to_owned())
+            .collect(),
+        commands: contributions
+            .commands()
+            .iter()
+            .map(|command| command.name().to_owned())
+            .collect(),
+    }
+}
+
+fn validate_content_selection(
+    selection: &plugins::ContentSelection,
+    declared: &DeclaredContent,
+) -> Result<(), plugins::PluginError> {
+    let mut seen = HashSet::new();
+    for (names, allowed) in [
+        (&selection.skills, &declared.skills),
+        (&selection.teams, &declared.teams),
+        (&selection.tools, &declared.tools),
+        (&selection.commands, &declared.commands),
+    ] {
+        for name in names {
+            if !seen.insert(name.as_str()) || !allowed.contains(name) {
+                return Err(invalid_input());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn default_runtime_limits() -> plugins::RuntimeLimits {
+    plugins::RuntimeLimits {
+        tool_output_bytes: DEFAULT_TOOL_OUTPUT_BYTES,
+        file_read_bytes: DEFAULT_FILE_READ_BYTES,
+        request_context_chars: DEFAULT_REQUEST_CONTEXT_CHARS,
+        hard_tool_output_bytes: HARD_TOOL_OUTPUT_BYTES,
+        hard_file_read_bytes: HARD_FILE_READ_BYTES,
+        hard_request_context_chars: HARD_REQUEST_CONTEXT_CHARS,
+    }
+}
+
+struct RawTranscriptEntry {
+    id: String,
+    raw: serde_json::Map<String, serde_json::Value>,
+    custom_type: Option<String>,
+    role: Option<String>,
+    is_compaction: bool,
+    known: bool,
+}
+
+fn parse_session_entries(
+    bytes: &[u8],
+    expected_session_id: &str,
+) -> Result<Vec<RawTranscriptEntry>, plugins::PluginError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| permission_denied())?;
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let header = lines.next().ok_or_else(permission_denied)?;
+    let header: serde_json::Value =
+        serde_json::from_str(header).map_err(|_| permission_denied())?;
+    let Some(header) = header.as_object() else {
+        return Err(permission_denied());
+    };
+    if header.get("format").and_then(serde_json::Value::as_str)
+        != Some("openflow-session")
+        || header
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            != Some(1)
+        || header
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            != Some(expected_session_id)
+    {
+        return Err(permission_denied());
+    }
+    let mut entries = Vec::new();
+    for line in lines {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            break;
+        };
+        let serde_json::Value::Object(raw) = value else {
+            break;
+        };
+        if raw.get("format").and_then(serde_json::Value::as_str) == Some("openflow-session") {
+            continue;
+        }
+        let Some(id) = raw
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+        else {
+            break;
+        };
+        let custom_type = raw
+            .get("customType")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let role = raw
+            .get("item")
+            .and_then(serde_json::Value::as_object)
+            .and_then(|item| item.get("role"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let is_compaction = raw
+            .get("replacement")
+            .is_some_and(serde_json::Value::is_array);
+        let known = raw.get("item").is_some_and(serde_json::Value::is_object)
+            || custom_type.is_some()
+            || is_compaction;
+        entries.push(RawTranscriptEntry {
+            id,
+            raw,
+            custom_type,
+            role,
+            is_compaction,
+            known,
+        });
+    }
+    Ok(entries)
+}
+
+fn session_deleted_ids(entry: &RawTranscriptEntry, include_self: bool) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    if include_self {
+        ids.insert(entry.id.clone());
+    }
+    if let Some(data) = entry.raw.get("data") {
+        if let Some(items) = data
+            .get("entryIds")
+            .and_then(serde_json::Value::as_array)
+        {
+            for item in items {
+                if let Some(id) = item.as_str() {
+                    ids.insert(id.to_owned());
+                }
+            }
+        }
+        for key in ["messageId", "entryId"] {
+            if let Some(id) = data.get(key).and_then(serde_json::Value::as_str) {
+                ids.insert(id.to_owned());
+            }
+        }
+    }
+    ids
+}
+
+fn project_session_branch(entries: &[RawTranscriptEntry]) -> Vec<usize> {
+    let mut effective: Vec<usize> = Vec::new();
+    for (position, entry) in entries.iter().enumerate() {
+        match entry.custom_type.as_deref() {
+            Some("openflowRewind") => {
+                let target = entry
+                    .raw
+                    .get("data")
+                    .and_then(|data| data.get("entryId"))
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                let keep = effective
+                    .iter()
+                    .position(|index| entries[*index].id == target)
+                    .map_or(0, |position| position + 1);
+                let pending: Vec<usize> = effective
+                    .iter()
+                    .skip(keep)
+                    .copied()
+                    .filter(|index| {
+                        let candidate = &entries[*index];
+                        if candidate.custom_type.as_deref() != Some("plugin_context") {
+                            return false;
+                        }
+                        let Some(data) = candidate.raw.get("data") else {
+                            return false;
+                        };
+                        let consumed = data
+                            .get("consumedBy")
+                            .and_then(serde_json::Value::as_str);
+                        consumed.is_none()
+                            || consumed.is_some_and(|consumer| {
+                                entries[position + 1..]
+                                    .iter()
+                                    .any(|later| later.id == consumer)
+                            })
+                    })
+                    .collect();
+                effective.truncate(keep);
+                effective.extend(pending);
+            }
+            Some("openflowDeleted") => {
+                let ids = session_deleted_ids(entry, false);
+                effective.retain(|index| !ids.contains(&entries[*index].id));
+                effective.push(position);
+            }
+            Some("openflowDeletedUser" | "openflowDeletedEntry") => {
+                let ids = session_deleted_ids(entry, true);
+                effective.retain(|index| !ids.contains(&entries[*index].id));
+                effective.push(position);
+            }
+            Some("openflowRetriedMessage") => {
+                if let Some(message_id) = entry
+                    .raw
+                    .get("data")
+                    .and_then(|data| data.get("messageId"))
+                    .and_then(serde_json::Value::as_str)
+                {
+                    effective.retain(|index| entries[*index].id != message_id);
+                }
+                effective.push(position);
+            }
+            _ => {
+                if entry.known {
+                    effective.push(position);
+                }
+            }
+        }
+    }
+    effective
+}
+
+fn active_session_branch(entries: &[RawTranscriptEntry], branch: &[usize]) -> Vec<usize> {
+    let Some(compaction_position) = branch
+        .iter()
+        .rposition(|index| entries[*index].is_compaction)
+    else {
+        return branch.to_vec();
+    };
+    let compaction = &entries[branch[compaction_position]];
+    let start = if let Some(first_kept) = compaction
+        .raw
+        .get("firstKeptEntryId")
+        .and_then(serde_json::Value::as_str)
+    {
+        if let Some(found) = branch.iter().position(|index| entries[*index].id == first_kept) {
+            found
+        } else if let Some(raw_position) = entries.iter().position(|entry| entry.id == first_kept) {
+            branch
+                .iter()
+                .position(|index| *index > raw_position)
+                .unwrap_or(branch.len())
+        } else {
+            (compaction_position + 1).min(branch.len())
+        }
+    } else {
+        (compaction_position + 1).min(branch.len())
+    };
+    branch[start..]
+        .iter()
+        .copied()
+        .filter(|index| !entries[*index].is_compaction)
+        .collect()
+}
+
+fn session_content_text(content: Option<&serde_json::Value>) -> String {
+    match content {
+        Some(serde_json::Value::String(text)) => text.clone(),
+        Some(serde_json::Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|part| {
+                let part = part.as_object()?;
+                if part.get("type").and_then(serde_json::Value::as_str) == Some("text") {
+                    part.get("text")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => String::new(),
+    }
+}
+
+fn assistant_content(content: Option<&serde_json::Value>) -> (String, Vec<String>) {
+    match content {
+        Some(serde_json::Value::String(text)) => (text.clone(), Vec::new()),
+        Some(serde_json::Value::Array(parts)) => {
+            let mut texts = Vec::new();
+            let mut tool_names = Vec::new();
+            for part in parts {
+                let Some(part) = part.as_object() else {
+                    continue;
+                };
+                match part.get("type").and_then(serde_json::Value::as_str) {
+                    Some("text") => {
+                        if let Some(text) = part.get("text").and_then(serde_json::Value::as_str)
+                            && !text.is_empty()
+                        {
+                            texts.push(text.to_owned());
+                        }
+                    }
+                    Some("toolCall") => {
+                        if let Some(name) =
+                            part.get("name").and_then(serde_json::Value::as_str)
+                                .filter(|name| !name.is_empty())
+                            && !tool_names.iter().any(|existing| existing == name)
+                        {
+                            tool_names.push(name.to_owned());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (texts.join("\n\n"), tool_names)
+        }
+        _ => (String::new(), Vec::new()),
+    }
+}
+
+fn session_timestamp_ms(raw: &serde_json::Map<String, serde_json::Value>) -> u64 {
+    raw.get("timestamp")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+        .map(|timestamp| u64::try_from(timestamp.timestamp_millis()).unwrap_or(0))
+        .unwrap_or(0)
+}
+
+fn transcript_entries_from_session(
+    bytes: &[u8],
+    query: &plugins::TranscriptQuery,
+) -> Result<Vec<plugins::TranscriptEntry>, plugins::PluginError> {
+    let entries = parse_session_entries(bytes, &query.session_id)?;
+    let branch = project_session_branch(&entries);
+    let active = active_session_branch(&entries, &branch);
+    let mut metadata: HashMap<String, String> = HashMap::new();
+    for index in &branch {
+        let entry = &entries[*index];
+        if entry.custom_type.as_deref() == Some("openflowUserMessage")
+            && let Some(data) = entry.raw.get("data")
+            && let Some(message_id) = data.get("messageId").and_then(serde_json::Value::as_str)
+            && let Some(content) = data.get("content").and_then(serde_json::Value::as_str)
+        {
+            metadata.insert(message_id.to_owned(), content.to_owned());
+        }
+    }
+    let retried: HashSet<String> = branch
+        .iter()
+        .filter_map(|index| {
+            let entry = &entries[*index];
+            if entry.custom_type.as_deref() != Some("openflowRetriedMessage") {
+                return None;
+            }
+            entry
+                .raw
+                .get("data")
+                .and_then(|data| data.get("messageId"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    let mut tool_call_names: HashMap<String, String> = HashMap::new();
+    for index in &branch {
+        let entry = &entries[*index];
+        let Some(item) = entry.raw.get("item").and_then(serde_json::Value::as_object) else {
+            continue;
+        };
+        let Some(parts) = item.get("content").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        for part in parts {
+            let Some(part) = part.as_object() else {
+                continue;
+            };
+            if part.get("type").and_then(serde_json::Value::as_str) != Some("toolCall") {
+                continue;
+            }
+            if let (Some(id), Some(name)) = (
+                part.get("id").and_then(serde_json::Value::as_str),
+                part.get("name").and_then(serde_json::Value::as_str),
+            ) {
+                tool_call_names.insert(id.to_owned(), name.to_owned());
+            }
+        }
+    }
+    let mut transcript = Vec::new();
+    for index in active {
+        let entry = &entries[index];
+        if let Some(custom_type) = entry.custom_type.as_deref() {
+            if custom_type == "plugin_context"
+                && query.include_plugin_context
+                && let Some(data) = entry.raw.get("data")
+            {
+                transcript.push(plugins::TranscriptEntry {
+                    id: entry.id.clone(),
+                    role: plugins::TranscriptRole::PluginContext,
+                    plugin_id: data
+                        .get("pluginId")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned),
+                    text: data
+                        .get("text")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    truncated: false,
+                    tool_names: Vec::new(),
+                    created_at_ms: session_timestamp_ms(&entry.raw),
+                });
+            }
+            continue;
+        }
+        let Some(item) = entry.raw.get("item").and_then(serde_json::Value::as_object) else {
+            continue;
+        };
+        match entry.role.as_deref() {
+            Some("user") => {
+                let text = metadata
+                    .get(&entry.id)
+                    .cloned()
+                    .unwrap_or_else(|| session_content_text(item.get("content")));
+                if text.is_empty() {
+                    continue;
+                }
+                transcript.push(plugins::TranscriptEntry {
+                    id: entry.id.clone(),
+                    role: plugins::TranscriptRole::User,
+                    plugin_id: None,
+                    text,
+                    truncated: false,
+                    tool_names: Vec::new(),
+                    created_at_ms: session_timestamp_ms(&entry.raw),
+                });
+            }
+            Some("assistant") => {
+                let stop_reason = item
+                    .get("stopReason")
+                    .and_then(serde_json::Value::as_str);
+                if stop_reason == Some("error") && retried.contains(&entry.id) {
+                    continue;
+                }
+                let (text, tool_names) = assistant_content(item.get("content"));
+                if text.is_empty() && tool_names.is_empty() {
+                    continue;
+                }
+                transcript.push(plugins::TranscriptEntry {
+                    id: entry.id.clone(),
+                    role: plugins::TranscriptRole::Assistant,
+                    plugin_id: None,
+                    text,
+                    truncated: false,
+                    tool_names,
+                    created_at_ms: session_timestamp_ms(&entry.raw),
+                });
+            }
+            Some("toolResult") => {
+                if !query.include_tool_results {
+                    continue;
+                }
+                let text = session_content_text(item.get("content"));
+                let mut tool_names = Vec::new();
+                if let Some(name) = item
+                    .get("toolName")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|name| !name.is_empty())
+                {
+                    tool_names.push(name.to_owned());
+                } else if let Some(id) = item
+                    .get("toolCallId")
+                    .and_then(serde_json::Value::as_str)
+                    && let Some(name) = tool_call_names.get(id)
+                {
+                    tool_names.push(name.clone());
+                }
+                transcript.push(plugins::TranscriptEntry {
+                    id: entry.id.clone(),
+                    role: plugins::TranscriptRole::Tool,
+                    plugin_id: None,
+                    text,
+                    truncated: false,
+                    tool_names,
+                    created_at_ms: session_timestamp_ms(&entry.raw),
+                });
+            }
+            _ => {}
+        }
+    }
+    Ok(transcript)
+}
+
+fn truncate_transcript_text(text: &mut String, max_bytes: usize) {
+    if text.len() <= max_bytes {
+        return;
+    }
+    let mut end = max_bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+}
+
+fn paginate_transcript(
+    entries: Vec<plugins::TranscriptEntry>,
+    limit: usize,
+    before_entry_id: Option<&str>,
+) -> Result<plugins::TranscriptPage, plugins::PluginError> {
+    let end = match before_entry_id {
+        Some(cursor) => entries
+            .iter()
+            .position(|entry| entry.id == cursor)
+            .ok_or_else(invalid_input)?,
+        None => entries.len(),
+    };
+    let mut selected: Vec<plugins::TranscriptEntry> = Vec::new();
+    let mut total_bytes = 0usize;
+    let mut index = end;
+    let mut capped_by_bytes = false;
+    let mut oldest_index = None;
+    while index > 0 && selected.len() < limit {
+        index -= 1;
+        let mut entry = entries[index].clone();
+        let entry_bytes = entry.text.len();
+        if total_bytes.saturating_add(entry_bytes) > MAX_TRANSCRIPT_TEXT_BYTES {
+            if selected.is_empty() {
+                let remaining = MAX_TRANSCRIPT_TEXT_BYTES.saturating_sub(total_bytes);
+                truncate_transcript_text(&mut entry.text, remaining);
+                entry.truncated = true;
+                total_bytes = total_bytes.saturating_add(entry.text.len());
+                selected.push(entry);
+                oldest_index = Some(index);
+            }
+            capped_by_bytes = true;
+            break;
+        }
+        total_bytes = total_bytes.saturating_add(entry_bytes);
+        selected.push(entry);
+        oldest_index = Some(index);
+    }
+    let older_exist = oldest_index.is_some_and(|index| index > 0);
+    let entry_truncated = selected.iter().any(|entry| entry.truncated);
+    selected.reverse();
+    let next_before_id = if older_exist {
+        selected.first().map(|entry| entry.id.clone())
+    } else {
+        None
+    };
+    Ok(plugins::TranscriptPage {
+        entries: selected,
+        next_before_id,
+        truncated: capped_by_bytes || entry_truncated,
+    })
 }
 
 fn record_assistant_missing(
