@@ -1057,7 +1057,7 @@ impl PluginCoordinator {
         }
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     fn reserve_running_action(
         &self,
         plugin: &plugins::PluginId,
@@ -6882,7 +6882,7 @@ mod prompt_tests {
                 .await
                 .expect("read input")
                 .prompt(),
-            "paint a doorway"
+            "paint a doorway\nLanguage: en"
         );
         let changed_other = other_node_source().replace("other prompt", "changed");
         replace_file(&handle, OTHER_PATH_TEXT, &changed_other).await;
@@ -6913,7 +6913,7 @@ mod prompt_tests {
                 .await
                 .expect("read input after other edit")
                 .prompt(),
-            "paint a doorway"
+            "paint a doorway\nLanguage: en"
         );
         let source = handle
             .0
@@ -6965,7 +6965,7 @@ mod prompt_tests {
                 .await
                 .expect("read input after write-back")
                 .prompt(),
-            new_prompt
+            format!("{new_prompt}\nLanguage: en")
         );
         let after_write_source = handle
             .0
