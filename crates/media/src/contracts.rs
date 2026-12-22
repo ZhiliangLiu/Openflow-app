@@ -757,8 +757,6 @@ pub struct ClipMaterializationRequest {
     content: ClipContent,
     clip_start: Duration,
     clip_end: Duration,
-    media_start: Duration,
-    media_end: Duration,
     last_frame_presentation: Duration,
 }
 
@@ -791,8 +789,6 @@ impl ClipMaterializationRequest {
             },
             clip_start: first.presentation_time(),
             clip_end: last.presentation_time().saturating_add(last.duration()),
-            media_start: first.media_time(),
-            media_end: last.media_time().saturating_add(last.duration()),
             last_frame_presentation: last.presentation_time(),
         })
     }
@@ -805,8 +801,6 @@ impl ClipMaterializationRequest {
             content: ClipContent::Audio,
             clip_start: range.start(),
             clip_end: range.end(),
-            media_start: range.start(),
-            media_end: range.end(),
             last_frame_presentation: range.end(),
         }
     }
@@ -837,14 +831,6 @@ impl ClipMaterializationRequest {
 
     pub fn clip_duration(&self) -> Duration {
         self.clip_end.saturating_sub(self.clip_start)
-    }
-
-    pub fn media_clip_start(&self) -> Duration {
-        self.media_start
-    }
-
-    pub fn media_clip_end(&self) -> Duration {
-        self.media_end
     }
 
     pub fn last_frame_presentation(&self) -> Duration {

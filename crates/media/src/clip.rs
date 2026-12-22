@@ -91,13 +91,14 @@ impl FfmpegClipMaterializer {
         if has_audio && !self.has_audio_stream(request.path(), cancel, started)? {
             return Err(ClipMaterializationError::MissingAudioTrack);
         }
-        let start = filter_time(request.media_clip_start());
-        let end = filter_time(request.media_clip_end());
         let video = format!(
             "[0:v:0]trim=start_frame={first_frame}:end_frame={end_frame},setpts=PTS-STARTPTS[video]"
         );
         let filter = if has_audio {
-            format!("{video};[0:a:0]atrim=start={start}:end={end},asetpts=PTS-STARTPTS[audio]")
+            let video_start = self.video_start(request.path(), cancel, started)?;
+            let start = video_start + request.clip_start().as_secs_f64();
+            let end = video_start + request.clip_end().as_secs_f64();
+            format!("{video};[0:a:0]atrim=start={start}:end={end},asetpts=PTS-({start})/TB[audio]")
         } else {
             video
         };
@@ -110,6 +111,7 @@ impl FfmpegClipMaterializer {
             "-loglevel",
             "error",
             "-n",
+            "-copyts",
             "-protocol_whitelist",
             "file",
             "-i",
@@ -142,7 +144,7 @@ impl FfmpegClipMaterializer {
             .arg("yuv420p")
             .arg("-movflags")
             .arg("+faststart")
-            .arg("-use_editlist")
+            .arg("-bf")
             .arg("0")
             .arg("-fps_mode")
             .arg("passthrough")
@@ -174,8 +176,8 @@ impl FfmpegClipMaterializer {
         if !self.has_audio_stream(request.path(), cancel, started)? {
             return Err(ClipMaterializationError::MissingAudioTrack);
         }
-        let start = filter_time(request.media_clip_start());
-        let end = filter_time(request.media_clip_end());
+        let start = filter_time(request.clip_start());
+        let end = filter_time(request.clip_end());
         let filter = format!("[0:a:0]atrim=start={start}:end={end},asetpts=PTS-STARTPTS[audio]");
         let output = self.staging_root.join(format!("{stem}.wav"));
         let log = self.staging_root.join(format!("{stem}.log"));
@@ -331,6 +333,26 @@ impl FfmpegClipMaterializer {
             return Err(ClipMaterializationError::ExactBoundaryUnavailable);
         }
         Ok(())
+    }
+
+    fn video_start(
+        &self,
+        path: &Path,
+        cancel: &CancellationToken,
+        started: Instant,
+    ) -> Result<f64, ClipMaterializationError> {
+        let arguments = [
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=start_time",
+            "-of",
+            "default=nokey=1:noprint_wrappers=1",
+        ];
+        let probed = self.run_ffprobe(&arguments, path, cancel, started)?;
+        first_seconds(&probed).ok_or(ClipMaterializationError::DecodeFailed)
     }
 
     fn has_audio_stream(

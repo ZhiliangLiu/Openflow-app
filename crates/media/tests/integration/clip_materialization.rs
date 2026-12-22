@@ -9,6 +9,7 @@ use std::time::Instant;
 use std::os::unix::fs::PermissionsExt;
 
 use media::clip::FfmpegClipMaterializer;
+use media::contracts::AudioFacts;
 use media::contracts::ClipContent;
 use media::contracts::ClipMaterializationError;
 use media::contracts::ClipMaterializationRequest;
@@ -60,6 +61,8 @@ fn frame_times(ffprobe: &Path, path: &Path) -> Vec<f64> {
         .args([
             "-v",
             "error",
+            "-ignore_editlist",
+            "1",
             "-select_streams",
             "v:0",
             "-show_entries",
@@ -78,15 +81,16 @@ fn frame_times(ffprobe: &Path, path: &Path) -> Vec<f64> {
         .collect()
 }
 
-fn pcm_bytes(ffmpeg: &Path, path: &Path) -> usize {
+fn decoded(ffmpeg: &Path, path: &Path, arguments: &[&str]) -> Vec<u8> {
     let output = Command::new(ffmpeg)
         .args(["-v", "error", "-i"])
         .arg(path)
-        .args(["-f", "s16le", "-"])
+        .args(arguments)
+        .arg("-")
         .output()
         .expect("ffmpeg decode");
     assert!(output.status.success(), "ffmpeg decode failed");
-    output.stdout.len()
+    output.stdout
 }
 
 #[test]
@@ -168,6 +172,70 @@ fn video_clip_starts_at_the_covering_display_frame() {
 }
 
 #[test]
+fn video_clip_with_late_sound_stays_in_sync() {
+    let staging = tempfile::tempdir().expect("staging");
+    let Some(materializer) = materializer(staging.path()) else {
+        return;
+    };
+    let duration = Duration::from_secs(2);
+    let times = (0..48).map(|index| duration * index / 48).collect();
+    let facts = MediaFacts::new()
+        .with_media_type(MediaType::Video)
+        .with_dimensions(PixelSize(64, 64))
+        .with_duration(duration)
+        .with_audio(AudioFacts::new())
+        .with_frame_schedule(
+            FrameSchedule::from_presentation_times(times, Some(duration)).expect("frame schedule"),
+        );
+    let range = MediaTimeRange::new(Duration::ZERO, Duration::from_millis(1500)).expect("range");
+    let request = ClipMaterializationRequest::video(
+        &facts,
+        fixture("flash_and_beep.mp4"),
+        "fixture-revision",
+        range,
+    )
+    .expect("request");
+
+    let clip = materializer
+        .materialize_clip(&request, &CancellationToken::new())
+        .expect("clip");
+
+    let output = staging.path().join("in_sync.mp4");
+    std::fs::write(&output, clip.bytes()).expect("write clip");
+    let times = frame_times(materializer.ffprobe_path(), &output);
+    assert_eq!(times.len(), 36);
+    assert!(times[0].abs() < 0.001);
+    assert!((times[35] - 35.0 / 24.0).abs() < 0.001);
+    let brightness = decoded(
+        materializer.ffmpeg_path(),
+        &output,
+        &["-vf", "scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo"],
+    );
+    let flash = brightness
+        .iter()
+        .position(|luma| *luma > 128)
+        .expect("flash");
+    assert_eq!(flash, 24);
+    let samples = decoded(
+        materializer.ffmpeg_path(),
+        &output,
+        &[
+            "-af",
+            "aresample=48000:async=1:first_pts=0",
+            "-ac",
+            "1",
+            "-f",
+            "u8",
+        ],
+    );
+    let beep = samples
+        .iter()
+        .position(|sample| sample.abs_diff(128) > 64)
+        .expect("beep");
+    assert!((beep as f64 / 48_000.0 - times[flash]).abs() < 0.005);
+}
+
+#[test]
 fn audio_clip_materializes_exact_half_open_range() {
     let staging = tempfile::tempdir().expect("staging");
     let Some(materializer) = materializer(staging.path()) else {
@@ -187,7 +255,8 @@ fn audio_clip_materializes_exact_half_open_range() {
     assert_eq!(clip.clip_end(), Duration::from_millis(150));
     let output = staging.path().join("materialized.wav");
     std::fs::write(&output, clip.bytes()).expect("write clip");
-    assert_eq!(pcm_bytes(materializer.ffmpeg_path(), &output), 1600);
+    let samples = decoded(materializer.ffmpeg_path(), &output, &["-f", "s16le"]);
+    assert_eq!(samples.len(), 1600);
 }
 
 #[test]

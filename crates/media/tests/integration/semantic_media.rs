@@ -815,11 +815,6 @@ fn clip_request_selects_displayed_frames_and_exact_boundaries() {
     .expect("shifted request");
     assert_eq!(shifted_request.clip_start(), Duration::from_millis(100));
     assert_eq!(shifted_request.clip_end(), Duration::from_millis(400));
-    assert_eq!(
-        shifted_request.media_clip_start(),
-        Duration::from_millis(600)
-    );
-    assert_eq!(shifted_request.media_clip_end(), Duration::from_millis(900));
 
     let audio_range =
         MediaTimeRange::new(Duration::from_millis(50), Duration::from_millis(150)).expect("range");
