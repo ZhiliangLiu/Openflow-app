@@ -3904,6 +3904,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn home_activity_populated_and_filtered_empty_states(cx: &mut TestAppContext) {
+        let _locale_guard =
+            crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

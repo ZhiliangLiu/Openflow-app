@@ -3509,6 +3509,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn canvas_perf_switch_persists_and_applies_live(cx: &mut TestAppContext) {
+        let _locale_guard =
+            crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         crate::canvas::perf::set_detailed(false);
         let (runtime, harness) = start_app();
         let handle = harness.handle();
