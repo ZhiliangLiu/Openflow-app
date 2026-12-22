@@ -10,7 +10,7 @@ use connectors::{FetchOptions, SearchOptions, WebClient};
 use futures::StreamExt;
 use media::contracts::{
     ClipMaterializationRequest, ClipMaterializer, FactRequirements, FrameExtractionRequest,
-    FrameLocation, FrameSelector, MediaFactRequest as MediaProbeRequest,
+    FrameLocation, FrameSelector, MAX_FRAME_EDGE, MediaFactRequest as MediaProbeRequest,
     MediaFacts as ProbedMediaFacts, MediaTimeRange,
 };
 use media::playback::PixelSize;
@@ -49,7 +49,7 @@ use crate::*;
 const MAX_FACT_CONCURRENCY: usize = 4;
 const MAX_FACT_ROUNDS: usize = 6;
 const MAX_FACT_PATHS: usize = 512;
-const MAX_FRAME_EXTRACTION_EDGE: u32 = 1024;
+const LANGUAGE_MODEL_FRAME_EDGE: u32 = 1024;
 const MAX_MATERIALIZED_MEDIA_BYTES: u64 = 512 * 1024 * 1024;
 
 static SLOW_LIST_WARN: AtomicU64 = AtomicU64::new(crate::perf::WARN_NEVER);
@@ -3514,8 +3514,6 @@ impl AppHandle {
             return Err(app_error("required_slot_unavailable"));
         }
         let (workspace, root) = self.current_project()?;
-        let backend = self.0.ports.semantic_media_facts().cloned();
-        let clip = self.0.ports.semantic_clip_materializer().cloned();
         let mut attachments = Vec::new();
         for (slot, source) in plan
             .slots()
@@ -3525,10 +3523,10 @@ impl AppHandle {
             let input = materialize_semantic_media_input(
                 &workspace,
                 &root,
-                backend.clone(),
-                clip.clone(),
+                &self.0.ports,
                 source,
                 slot,
+                MAX_FRAME_EDGE,
                 cancel,
             )
             .await?;
@@ -3621,17 +3619,15 @@ impl AppHandle {
                         return Err(app_error("required_slot_unavailable"));
                     };
                     let (workspace, root) = self.current_project()?;
-                    let backend = self.0.ports.semantic_media_facts().cloned();
-                    let clip = self.0.ports.semantic_clip_materializer().cloned();
                     let input = materialize_semantic_media_input(
                         &workspace,
                         &root,
-                        backend,
-                        clip,
+                        &self.0.ports,
                         source,
                         plan.slots()
                             .get(*index)
                             .ok_or_else(|| app_error("required_slot_unavailable"))?,
+                        LANGUAGE_MODEL_FRAME_EDGE,
                         cancel,
                     )
                     .await?;
@@ -3871,10 +3867,10 @@ fn build_semantic_price_request(
 async fn materialize_semantic_media_input(
     workspace: &Workspace,
     root: &WorkspaceRoot,
-    backend: Option<Arc<dyn media::contracts::MediaFactsBackend>>,
-    clip_materializer: Option<Arc<dyn ClipMaterializer>>,
+    ports: &PlatformPorts,
     source: &SemanticMediaSource,
     slot: &project_model::BoundSlot,
+    max_frame_edge: u32,
     cancel: &CancellationToken,
 ) -> Result<MediaInput, AppError> {
     if cancel.is_cancelled() {
@@ -3884,8 +3880,8 @@ async fn materialize_semantic_media_input(
         return materialize_semantic_clip(
             workspace,
             root,
-            backend,
-            clip_materializer,
+            ports.semantic_media_facts().cloned(),
+            ports.semantic_clip_materializer().cloned(),
             source,
             range,
             cancel,
@@ -3907,20 +3903,27 @@ async fn materialize_semantic_media_input(
         | SlotTransform::Frame
         | SlotTransform::Time
         | SlotTransform::Ratio => {
-            let Some(backend) = backend else {
+            let Some(backend) = ports.semantic_media_facts() else {
                 return Err(app_error("media.capability_unavailable"));
             };
             verify_source_digest(workspace, source, cancel).await?;
             let Some(digest) = source.digest() else {
                 return Err(app_error("project_model.stale_plan"));
             };
-            let (absolute, facts) = probe_frame_facts(&backend, root, path, digest, cancel).await?;
+            let (absolute, facts) = probe_frame_facts(backend, root, path, digest, cancel).await?;
             let selector = frame_selector(source.selector(), slot.transform())?;
             let location = facts
                 .select_frame(selector)
                 .map_err(|_| app_error("project_model.ref.selector_out_of_bounds"))?;
-            let bytes =
-                extract_probed_frame_png(&backend, absolute, digest, location, cancel).await?;
+            let bytes = extract_probed_frame_png(
+                backend,
+                absolute,
+                digest,
+                location,
+                max_frame_edge,
+                cancel,
+            )
+            .await?;
             Ok(MediaInput::bytes("image/png", bytes))
         }
         SlotTransform::Range => Err(app_error("media.clip_invalid_input")),
@@ -4046,7 +4049,15 @@ pub(crate) async fn extract_reference_video_frame(
         return Err(app_error("media.capability_unavailable"));
     };
     let absolute = absolute_path(root.path(), path);
-    let bytes = extract_probed_frame_png(&backend, absolute, digest, location, cancel).await?;
+    let bytes = extract_probed_frame_png(
+        &backend,
+        absolute,
+        digest,
+        location,
+        LANGUAGE_MODEL_FRAME_EDGE,
+        cancel,
+    )
+    .await?;
     if cancel.is_cancelled() {
         return Err(app_error("app.cancelled"));
     }
@@ -4058,15 +4069,12 @@ async fn extract_probed_frame_png(
     absolute: PathBuf,
     digest: &str,
     location: FrameLocation,
+    max_edge: u32,
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>, AppError> {
-    let extraction = FrameExtractionRequest::new(
-        absolute,
-        digest,
-        location,
-        PixelSize(MAX_FRAME_EXTRACTION_EDGE, MAX_FRAME_EXTRACTION_EDGE),
-    )
-    .map_err(playback_error)?;
+    let extraction =
+        FrameExtractionRequest::new(absolute, digest, location, PixelSize(max_edge, max_edge))
+            .map_err(playback_error)?;
     let encoded = {
         let backend = Arc::clone(backend);
         let cancel = cancel.clone();

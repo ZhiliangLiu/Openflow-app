@@ -17,9 +17,9 @@ use gstreamer_video as gst_video;
 use types::CancellationToken;
 
 use crate::contracts::{
-    AudioFacts, ExtractedFrame, FrameExtractionRequest, FrameSchedule, MediaFactRequest,
-    MediaFacts, MediaFactsBackend, MediaType, media_type_for_mime, mime_type_for_path,
-    trim_frame_times_to_display,
+    AudioFacts, ExtractedFrame, FrameExtractionRequest, FrameSchedule, MAX_FRAME_EDGE,
+    MediaFactRequest, MediaFacts, MediaFactsBackend, MediaType, media_type_for_mime,
+    mime_type_for_path, trim_frame_times_to_display,
 };
 
 use super::{
@@ -43,7 +43,7 @@ const DEFAULT_FRAME_PERIOD: Duration = Duration::from_millis(40);
 const STEP_SEARCH_WINDOW: Duration = Duration::from_secs(2);
 const MAX_FRAME_WIDTH: u32 = 1920;
 const MAX_FRAME_HEIGHT: u32 = 1080;
-const MAX_FRAME_BYTES: usize = (MAX_FRAME_WIDTH as usize) * (MAX_FRAME_HEIGHT as usize) * 4;
+const MAX_FRAME_BYTES: usize = (MAX_FRAME_EDGE as usize) * (MAX_FRAME_EDGE as usize) * 4;
 const EXTRACTION_WAITING: usize = 16;
 const MAX_AUDIO_CHANNELS: usize = 8;
 const AUDIO_SINK_ENV: &str = "GST_AUDIO_SINK";
@@ -132,15 +132,12 @@ impl MediaFactsBackend for GStreamerFactsBackend {
         cancel: &CancellationToken,
     ) -> Result<ExtractedFrame, PlaybackError> {
         let stamp = source_stamp(request.path())?;
-        if !super::valid_frame_size(request.max_size()) {
-            return Err(PlaybackError::InvalidRequest);
-        }
         let metadata = discover(request.path())?;
         let source = metadata.video.as_ref().and_then(|video| video.size);
         let session = DecodeSession::open(
             request.path(),
             DecodeKind::Video,
-            frame_caps(output_caps(source, Some(request.max_size())))?,
+            frame_caps(fitted_caps(source, request.max_size()))?,
         )?;
         let raw = frame_at(&session, request.presentation_time(), cancel)?;
         let (media_time, frame) = convert_frame(raw)?;
@@ -1633,23 +1630,23 @@ enum OutputCaps {
 }
 
 fn output_caps(source: Option<PixelSize>, target: Option<PixelSize>) -> OutputCaps {
-    match (source, target) {
-        (Some(source), Some(target)) => OutputCaps::Fixed(fitted_size(source, target)),
-        (Some(source), None) => OutputCaps::Fixed(fitted_size(
-            source,
-            PixelSize(MAX_FRAME_WIDTH, MAX_FRAME_HEIGHT),
-        )),
-        (None, Some(target)) => OutputCaps::Ranged(PixelSize(
-            target.0.clamp(1, MAX_FRAME_WIDTH),
-            target.1.clamp(1, MAX_FRAME_HEIGHT),
-        )),
-        (None, None) => OutputCaps::Ranged(PixelSize(MAX_FRAME_WIDTH, MAX_FRAME_HEIGHT)),
+    let PixelSize(width, height) = target.unwrap_or(PixelSize(MAX_FRAME_WIDTH, MAX_FRAME_HEIGHT));
+    fitted_caps(
+        source,
+        PixelSize(width.min(MAX_FRAME_WIDTH), height.min(MAX_FRAME_HEIGHT)),
+    )
+}
+
+fn fitted_caps(source: Option<PixelSize>, target: PixelSize) -> OutputCaps {
+    match source {
+        Some(source) => OutputCaps::Fixed(fitted_size(source, target)),
+        None => OutputCaps::Ranged(PixelSize(target.0.max(1), target.1.max(1))),
     }
 }
 
 fn fitted_size(source: PixelSize, target: PixelSize) -> PixelSize {
-    let max_width = target.0.clamp(1, MAX_FRAME_WIDTH);
-    let max_height = target.1.clamp(1, MAX_FRAME_HEIGHT);
+    let max_width = target.0.max(1);
+    let max_height = target.1.max(1);
     let width_scale = f64::from(max_width) / f64::from(source.0.max(1));
     let height_scale = f64::from(max_height) / f64::from(source.1.max(1));
     let scale = f64::min(width_scale, height_scale).min(1.0);
@@ -3772,17 +3769,17 @@ mod tests {
         }
         let caps = gst::Caps::builder("video/x-raw")
             .field("format", "BGRA")
-            .field("width", 1921i32)
-            .field("height", 1080i32)
+            .field("width", MAX_FRAME_EDGE as i32 + 1)
+            .field("height", MAX_FRAME_EDGE as i32)
             .build();
-        let mut buffer =
-            gst::Buffer::with_size(1).unwrap_or_else(|error| panic!("buffer: {error:?}"));
+        let row = (MAX_FRAME_EDGE as usize + 1) * 4;
+        let mut buffer = gst::Buffer::with_size(row * MAX_FRAME_EDGE as usize)
+            .unwrap_or_else(|error| panic!("buffer: {error:?}"));
         if let Some(buffer) = buffer.get_mut() {
             buffer.set_pts(gst::ClockTime::from_mseconds(1));
         }
         let sample = gst::Sample::builder().caps(&caps).buffer(&buffer).build();
         assert!(raw_frame(&sample).is_none());
-        assert_eq!(MAX_FRAME_BYTES, 1920 * 1080 * 4);
     }
 
     #[test]

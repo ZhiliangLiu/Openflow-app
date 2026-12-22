@@ -5,8 +5,8 @@ use media::contracts::{
     AudioFacts, ClipContent, ClipMaterializationError, ClipMaterializationRequest,
     ClipMaterializer, ExtractedFrame, FactRequirements, FakeClipMaterializer,
     FakeMediaFactsBackend, FrameExtractionRequest, FrameLocation, FrameSchedule,
-    FrameScheduleError, FrameSelectionError, FrameSelector, MaterializedClip, MediaFactRequest,
-    MediaFacts, MediaFactsBackend, MediaTimeRange, MediaType, ScheduledFrame,
+    FrameScheduleError, FrameSelectionError, FrameSelector, MAX_FRAME_EDGE, MaterializedClip,
+    MediaFactRequest, MediaFacts, MediaFactsBackend, MediaTimeRange, MediaType, ScheduledFrame,
 };
 use media::playback::{BgraFrame, PixelSize, PlaybackError};
 use types::CancellationToken;
@@ -411,13 +411,18 @@ mod real_backend {
         name: &str,
         location: FrameLocation,
     ) -> Option<ExtractedFrame> {
-        let request = FrameExtractionRequest::new(
-            fixture(name),
-            "fixture-revision",
-            location,
-            PixelSize(64, 64),
-        )
-        .expect("frame request");
+        extract_within(backend, name, location, PixelSize(64, 64))
+    }
+
+    fn extract_within(
+        backend: &dyn MediaFactsBackend,
+        name: &str,
+        location: FrameLocation,
+        max_size: PixelSize,
+    ) -> Option<ExtractedFrame> {
+        let request =
+            FrameExtractionRequest::new(fixture(name), "fixture-revision", location, max_size)
+                .expect("frame request");
         match backend.extract_frame(&request, &CancellationToken::new()) {
             Ok(frame) => Some(frame),
             Err(error) if capability_unavailable(&error) => {
@@ -668,6 +673,31 @@ mod real_backend {
             facts.select_frame(FrameSelector::At(Duration::from_millis(500))),
             Err(FrameSelectionError::OutOfBounds { .. })
         ));
+    }
+
+    #[test]
+    fn the_last_frame_of_a_large_video_keeps_its_size() {
+        let Some(backend) = backend() else {
+            return;
+        };
+        let Some(facts) = probe(
+            backend.as_ref(),
+            "large_frame.mp4",
+            FactRequirements::new().with_frame_schedule(),
+        ) else {
+            return;
+        };
+        assert_eq!(facts.dimensions(), Some(PixelSize(2000, 1200)));
+        let last = facts.select_frame(FrameSelector::Last).expect("last");
+        let Some(extracted) = extract_within(
+            backend.as_ref(),
+            "large_frame.mp4",
+            last,
+            PixelSize(MAX_FRAME_EDGE, MAX_FRAME_EDGE),
+        ) else {
+            return;
+        };
+        assert_eq!(extracted.frame().size(), PixelSize(2000, 1200));
     }
 
     #[test]

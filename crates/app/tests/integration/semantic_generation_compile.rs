@@ -1201,6 +1201,96 @@ async fn text_requests_use_the_configured_text_model() {
 }
 
 #[tokio::test]
+async fn video_frames_stay_full_size_for_media_models_and_small_for_text_models() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(FakeFacts::new());
+    facts.insert("source-1.mp4", video_facts());
+    let provider = Arc::new(FakeProvider::video(
+        "fake",
+        "video-model",
+        video_schema("fake", "video-model")
+            .with_input_role(InputRoleSpec::new(ReferenceRole::FirstFrame, 1)),
+    ));
+    let ports = PlatformPorts::default()
+        .with_semantic_media_facts(Arc::clone(&facts) as Arc<dyn MediaFactsBackend>)
+        .with_semantic_media_provider(provider);
+    let (mut app, handle) = start_with_ports(&temp, ports).await;
+    let settings = handle.settings().await.expect("settings");
+    let mut text_model = ModelConfig::new("text-model", "Text Model");
+    text_model
+        .extra
+        .insert("vision".to_owned(), Value::Bool(true));
+    let config = ProviderConfig::new(
+        "text-fake",
+        "https://example.com/v1".parse().expect("url"),
+        Protocol::OpenAiCompletions,
+    )
+    .with_models(vec![text_model]);
+    handle
+        .apply_text_provider_settings(
+            settings.revision().clone(),
+            TextProviderChange::Upsert {
+                config,
+                api_key: Some("test-key".to_owned()),
+            },
+        )
+        .await
+        .expect("provider settings");
+    create_video_project(&handle, &temp, "fake", "video-model").await;
+    for (id, node) in [
+        (
+            "next",
+            r#"<video-gen id="next" name="Next">
+  <params provider="fake" model="video-model" />
+  <inputs>
+    <ref role="first-frame" target="source#last" />
+  </inputs>
+  <prompt>Continue the shot.</prompt>
+</video-gen>
+"#,
+        ),
+        (
+            "review",
+            r#"<text-gen id="review" name="Review">
+  <params provider="text-fake" model="text-model" vision="true" />
+  <prompt>Describe @{source#last}</prompt>
+</text-gen>
+"#,
+        ),
+    ] {
+        let path = format!("canvases/main/nodes/{id}.xml");
+        handle
+            .write_project_file(&ParsedPath::parse(&path).expect("node path"), node, None)
+            .await
+            .expect("write node");
+    }
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    let scope = handle.capture_semantic_run_scope().expect("scope");
+    let cancel = CancellationToken::new();
+    for id in ["next", "review"] {
+        let prepared = handle
+            .prepare_semantic_generation(&scope, &node_key(id), &cancel)
+            .await
+            .expect("prepare");
+        handle
+            .materialize_semantic_request(&scope, &ready(prepared), &cancel)
+            .await
+            .expect("materialize");
+    }
+    let sizes = facts
+        .frames
+        .frame_requests()
+        .iter()
+        .map(|request| request.max_size())
+        .collect::<Vec<_>>();
+    assert_eq!(sizes, [PixelSize(4096, 4096), PixelSize(1024, 1024)]);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn audio_requests_carry_the_node_mode() {
     let temp = tempfile::tempdir().expect("temp");
     let provider = Arc::new(FakeProvider::audio(

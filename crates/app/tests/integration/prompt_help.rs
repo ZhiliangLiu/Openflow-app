@@ -16,6 +16,7 @@ use app::{
 use media::contracts::{
     FakeMediaFactsBackend, FrameSchedule, MediaFacts, MediaFactsBackend, MediaType,
 };
+use media::playback::PixelSize;
 use serde_json::{Value, json};
 use types::CancellationToken;
 
@@ -1238,14 +1239,16 @@ async fn prompt_help_gives_a_shot_the_real_frames_and_prompts_of_its_neighbors()
             (
                 request.path().file_stem().map(|stem| stem.to_string_lossy().into_owned()),
                 request.presentation_time(),
+                request.max_size(),
             )
         })
         .collect::<Vec<_>>();
+    let small = PixelSize(1024, 1024);
     assert_eq!(
         requested,
         vec![
-            (Some("opening".to_owned()), Duration::from_secs(2)),
-            (Some("closing".to_owned()), Duration::ZERO),
+            (Some("opening".to_owned()), Duration::from_secs(2), small),
+            (Some("closing".to_owned()), Duration::ZERO, small),
         ]
     );
 

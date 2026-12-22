@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use types::CancellationToken;
 
-use crate::playback::{BgraFrame, MAX_EXTRACTION_FRAME, PixelSize, PlaybackError};
+use crate::playback::{BgraFrame, PixelSize, PlaybackError};
+
+pub const MAX_FRAME_EDGE: u32 = 4096;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct FactRequirements {
@@ -605,8 +607,8 @@ impl FrameExtractionRequest {
     ) -> Result<Self, PlaybackError> {
         if max_size.0 == 0
             || max_size.1 == 0
-            || max_size.0 > MAX_EXTRACTION_FRAME
-            || max_size.1 > MAX_EXTRACTION_FRAME
+            || max_size.0 > MAX_FRAME_EDGE
+            || max_size.1 > MAX_FRAME_EDGE
         {
             return Err(PlaybackError::InvalidRequest);
         }
@@ -1084,7 +1086,8 @@ impl MediaFactsBackend for FakeMediaFactsBackend {
         {
             return Err(error.clone());
         }
-        let frame = fake_frame(request.max_size())?;
+        let PixelSize(width, height) = request.max_size();
+        let frame = fake_frame(PixelSize(width.min(64), height.min(64)))?;
         Ok(ExtractedFrame::new(
             request.presentation_time(),
             request.media_time(),

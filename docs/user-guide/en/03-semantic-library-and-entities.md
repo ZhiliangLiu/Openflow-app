@@ -170,7 +170,7 @@ Append a `#selector` to extract a specific text field, image, output artifact, o
 | `#f=<index>` | Image (Frame) | Extracts the video frame at a zero-based frame index (for example, `@{shot-01#f=24}`). |
 | `#at=<ratio>` | Image (Frame) | Extracts the video frame at a relative position from `0` to `1`, or as a percentage (for example `@{shot-01#at=0.5}` or `@{shot-01#at=50%}`). |
 
-When a video frame selector (`#first`, `#last`, `#t=`, `#f=`, or `#at=`) is compiled for the first time, Openflow probes the video's media metadata and extracts the frame automatically.
+When a video frame selector (`#first`, `#last`, `#t=`, `#f=`, or `#at=`) is compiled for the first time, Openflow probes the video's media metadata and extracts the frame automatically. Image and video models receive the frame at the size of the video, up to 4096 pixels on the longer side. Text models receive a copy of at most 1024 pixels on the longer side.
 
 ### Mention Picker and Refinement
 
