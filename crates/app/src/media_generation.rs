@@ -6676,6 +6676,7 @@ mod semantic_candidate_tests {
         assert_eq!(serialized["dismissed"], Value::Bool(false));
 }
 
+    #[test]
     fn semantic_task_record_reads_candidates_without_discarded_field() {
         let project = ProjectId::new();
         let task_id = TaskId::new();

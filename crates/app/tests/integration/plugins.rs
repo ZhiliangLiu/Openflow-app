@@ -1042,7 +1042,7 @@ async fn plugin_busy_settings_view_skips_guest_render_and_tracks_activity_events
         assert!(view.tree().is_none());
     }
     assert!(matches!(
-        installed(&inventory(&handle), "example.faults").status(),
+        self::installed(&inventory(&handle), "example.faults").status(),
         app::PluginRuntimeStatus::Active
     ));
     let event = plugins::UiEvent::new(

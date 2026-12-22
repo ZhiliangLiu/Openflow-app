@@ -290,7 +290,7 @@ impl ToolProvider for PluginToolProvider {
 #[cfg(all(test, feature = "test-support"))]
 mod tests {
     use agent::{
-        RunId, SessionHandle, ToolAccess, ToolInvocation, ToolProvider, ToolRequest, ToolScope,
+        SessionHandle, ToolAccess, ToolInvocation, ToolProvider, ToolRequest, ToolScope,
         WorkspaceId,
     };
     use serde_json::json;

@@ -2111,11 +2111,10 @@ teams = true
 pub(crate) mod app_tests {
     use std::time::{Duration, Instant};
 
-    use agent::{TeamCatalog, ToolProvider, ToolRequest, WorkspaceId};
+    use agent::{SkillCatalog, TeamCatalog, ToolProvider, ToolRequest, WorkspaceId};
     use workspace::WorkspaceRoot;
 
     use super::*;
-    use crate::*;
     use crate::test_support::TestAppHarness;
     use plugins::test_support::{
         INTERACTIVE_V1_4_LOCALE_EN, INTERACTIVE_V1_4_TOOL_SCHEMA,

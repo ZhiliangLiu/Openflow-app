@@ -12,6 +12,7 @@ mod model_resolver;
 #[expect(dead_code, reason = "AgentCoordinator is wired by the app assembly")]
 #[path = "../../src/adapters/session_store.rs"]
 mod session_store;
+#[expect(dead_code, reason = "plugin teams are wired by the app assembly")]
 #[path = "../../src/adapters/team_catalog.rs"]
 mod team_catalog;
 #[expect(dead_code, reason = "host ports are wired by the app assembly")]

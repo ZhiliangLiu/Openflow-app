@@ -430,7 +430,8 @@ async fn hook_instance_counts_against_max_live_stores() -> Result<(), Box<dyn Er
     let error = host
         .create_hook_instance(main.id(), main.generation())
         .await
-        .expect_err("quota exhausted");
+        .err()
+        .expect("quota exhausted");
     assert_eq!(error.code(), PluginErrorCode::ResourceLimit);
     assert_eq!(main.state(), PluginState::Active);
     host.unload_generation(main.id(), main.generation())
