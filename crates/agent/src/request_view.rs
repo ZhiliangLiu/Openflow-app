@@ -917,11 +917,14 @@ fn execute_overlay(
     let plugin_id = meta.plugin.id.as_str();
     let mut audit_edits = Vec::new();
     let mut inserted_audit = Vec::new();
+    let insert_prefix = format!("plugin:{plugin_id}:{build}:");
     let mut next_insert_index = working
         .messages
         .iter()
-        .filter(|message| message.id.starts_with(&format!("plugin:{plugin_id}:{build}:")))
-        .count();
+        .filter_map(|message| message.id.strip_prefix(insert_prefix.as_str()))
+        .filter_map(|suffix| suffix.parse::<usize>().ok())
+        .max()
+        .map_or(0, |index| index.saturating_add(1));
 
     for edit in &overlay.edits {
         match edit {
@@ -1045,8 +1048,8 @@ fn execute_overlay(
                         InsertRoleV15::Assistant => RequestRoleV15::Assistant,
                         InsertRoleV15::Context => RequestRoleV15::Context,
                     };
-                    let id = format!("plugin:{plugin_id}:{build}:{next_insert_index}");
-                    next_insert_index += 1;
+                    let id = format!("{insert_prefix}{next_insert_index}");
+                    next_insert_index = next_insert_index.saturating_add(1);
                     inserted_audit.push(AuditInsertedMessage {
                         id: id.clone(),
                         role: insert_role_name(message.role).to_owned(),
@@ -1531,7 +1534,7 @@ fn validate_and_apply_contexts(
             .get(&meta.plugin.id)
             .copied()
             .unwrap_or(0);
-        if existing_plugin_bytes.saturating_add(added_plugin_bytes) > max_per_plugin {
+        if existing_plugin_bytes.saturating_add(added_plugin_bytes) > limit {
             return Err(OverlayError::invalid("plugin_context_limit_exceeded"));
         }
         if total_existing.saturating_add(added_total_bytes) > MAX_TOTAL_CONTEXT_BYTES {
@@ -2862,6 +2865,60 @@ mod tests {
     }
 
     #[test]
+    fn insert_message_ids_skip_existing_build_indices() {
+        let mut view = RequestView::new(
+            vec![
+                user_message(
+                    "u1",
+                    vec![text_block(BlockOrigin::UserBody, "hello")],
+                ),
+                ViewMessage {
+                    id: "plugin:p:2:0".to_owned(),
+                    role: RequestRoleV15::User,
+                    origin: MessageOriginV15::PluginInserted,
+                    source_plugin: Some("p".to_owned()),
+                    plugin_context_sources: Vec::new(),
+                    blocks: vec![text_block(BlockOrigin::InsertedText, "existing zero")],
+                },
+                ViewMessage {
+                    id: "plugin:p:2:2".to_owned(),
+                    role: RequestRoleV15::User,
+                    origin: MessageOriginV15::PluginInserted,
+                    source_plugin: Some("p".to_owned()),
+                    plugin_context_sources: Vec::new(),
+                    blocks: vec![text_block(BlockOrigin::InsertedText, "existing two")],
+                },
+            ],
+            Vec::new(),
+        );
+        let ext = extension(Some(overlay(vec![RequestEditV15::InsertMessages(
+            RequestInsertV15 {
+                position: InsertPositionV15::End,
+                messages: vec![RequestMessageV15 {
+                    role: InsertRoleV15::User,
+                    text: "new".to_owned(),
+                }],
+            },
+        )])));
+        let outcome = apply_plugin_extension(
+            &mut view,
+            &plugin_meta("p"),
+            &ext,
+            2,
+            "model",
+            None,
+            &compat(false),
+        )
+        .expect("insert applies");
+        assert_eq!(outcome.overlay_audit.inserted_ids[0].id, "plugin:p:2:3");
+        let ids: Vec<&str> = view.messages.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["u1", "plugin:p:2:0", "plugin:p:2:2", "plugin:p:2:3"]
+        );
+    }
+
+    #[test]
     fn drop_tool_messages_strips_tool_calls_and_removes_thinking_only_assistant() {
         let mut view = RequestView::new(
             vec![
@@ -3461,6 +3518,45 @@ mod tests {
         .unwrap_err();
         assert!(matches!(error, OverlayError::Invalid(_)));
         assert_eq!(total_view, before);
+    }
+
+    #[test]
+    fn plugin_context_total_respects_global_plugin_byte_cap() {
+        let mut view = base_view();
+        let before = view.clone();
+        let mut meta = plugin_meta("p");
+        meta.max_context_chars = (MAX_PLUGIN_CONTEXT_BYTES as u32) * 2;
+        let half = "a".repeat(MAX_PLUGIN_CONTEXT_BYTES / 2 + 1);
+        let ext = RequestExtensionV15 {
+            contexts: vec![
+                ContextBlockV15 {
+                    id: "one".to_owned(),
+                    position: ContextPositionV15::SystemSuffix,
+                    label: "One".to_owned(),
+                    text: half.clone(),
+                },
+                ContextBlockV15 {
+                    id: "two".to_owned(),
+                    position: ContextPositionV15::PostMessages,
+                    label: "Two".to_owned(),
+                    text: half,
+                },
+            ],
+            parameters: Vec::new(),
+            overlay: None,
+        };
+        let error = apply_plugin_extension(
+            &mut view,
+            &meta,
+            &ext,
+            1,
+            "model",
+            None,
+            &compat(false),
+        )
+        .unwrap_err();
+        assert!(matches!(error, OverlayError::Invalid(_)));
+        assert_eq!(view, before);
     }
 
     #[test]
