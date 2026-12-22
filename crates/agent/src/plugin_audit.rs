@@ -527,7 +527,7 @@ impl PluginAuditStore {
             .inner
             .session_dir_unchecked(session_id)
             .join(EVENTS_FILE);
-        match fs::read_to_string(&events_path) {
+        match read_text_lossily(&events_path) {
             Ok(text) => parse_records(&text),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(_) => {
@@ -647,7 +647,17 @@ impl PluginAuditStore {
                 "fork target matches source",
             ));
         }
+        let source_state_arc = self.state_for(source_session_id);
         let target_state_arc = self.state_for(target_session_id);
+        let (mut target_state, _source_state) = if source_session_id < target_session_id {
+            let source_state = lock_session_state(&source_state_arc);
+            let target_state = lock_session_state(&target_state_arc);
+            (target_state, source_state)
+        } else {
+            let target_state = lock_session_state(&target_state_arc);
+            let source_state = lock_session_state(&source_state_arc);
+            (target_state, source_state)
+        };
         match self.fork_session_locked(
             source_session_id,
             target_session_id,
@@ -655,16 +665,14 @@ impl PluginAuditStore {
             retained_request_ids,
         ) {
             Ok(target_truncated) => {
-                let mut state = lock_session_state(&target_state_arc);
-                state.pending_gap = None;
-                state.truncated = target_truncated;
-                state.blob_tracking = None;
+                target_state.pending_gap = None;
+                target_state.truncated = target_truncated;
+                target_state.blob_tracking = None;
                 Ok(())
             }
             Err(error) => {
-                let mut state = lock_session_state(&target_state_arc);
-                state.pending_gap = Some(format!("fork failed: {error}"));
-                state.truncated = true;
+                target_state.pending_gap = Some(format!("fork failed: {error}"));
+                target_state.truncated = true;
                 log_unavailable("io_error");
                 Err(error)
             }
@@ -865,7 +873,7 @@ impl PluginAuditStore {
         retained_request_ids: Option<&HashSet<String>>,
     ) -> io::Result<bool> {
         let source_dir = self.inner.session_dir_unchecked(source_session_id);
-        let source_events = match fs::read_to_string(source_dir.join(EVENTS_FILE)) {
+        let source_events = match read_text_lossily(&source_dir.join(EVENTS_FILE)) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
             Err(error) => return Err(error),
@@ -944,13 +952,18 @@ impl PluginAuditStore {
             .session_dir_unchecked(session_id)
             .join(EVENTS_FILE);
         let mut tracking = BlobTracking::default();
-        let Ok(text) = fs::read_to_string(&events_path) else {
-            return tracking;
+        let text = match read_text_lossily(&events_path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return tracking,
+            Err(_) => {
+                log_unavailable("io_error");
+                return tracking;
+            }
         };
         let mut seen = HashSet::new();
         for record in parse_records(&text) {
             for sha256 in record.referenced_blobs() {
-                if !seen.insert(sha256.to_owned()) {
+                if !is_valid_sha256(sha256) || !seen.insert(sha256.to_owned()) {
                     continue;
                 }
                 let blob_path = self.inner.blobs_dir().join(sha256);
@@ -996,12 +1009,19 @@ impl PluginAuditStore {
                 continue;
             }
             let events_path = entry.path().join(EVENTS_FILE);
-            let Ok(text) = fs::read_to_string(&events_path) else {
-                continue;
+            let text = match read_text_lossily(&events_path) {
+                Ok(text) => text,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    log_unavailable("io_error");
+                    return Err(error);
+                }
             };
             for record in parse_records(&text) {
                 for sha256 in record.referenced_blobs() {
-                    live.insert(sha256.to_owned());
+                    if is_valid_sha256(sha256) {
+                        live.insert(sha256.to_owned());
+                    }
                 }
             }
         }
@@ -1169,6 +1189,11 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn read_text_lossily(path: &Path) -> io::Result<String> {
+    let bytes = fs::read(path)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn parse_records(text: &str) -> Vec<PluginAuditRecord> {
     text.lines()
         .filter_map(|line| {
@@ -1304,6 +1329,58 @@ mod tests {
             .expect("corrupt lines");
         let records = store.read_events(session_id);
         assert_eq!(records.len(), 2);
+    }
+
+    #[test]
+    fn read_events_keeps_valid_records_around_invalid_utf8_lines() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let store = PluginAuditStore::new(root.path());
+        store.append_event(
+            "session-utf8",
+            Some("utf8.jsonl"),
+            None,
+            &stream_decision("req-1", None),
+        );
+        let events_path = root
+            .path()
+            .join("plugin-audit")
+            .join("sessions")
+            .join("session-utf8")
+            .join("events.jsonl");
+        let mut file = OpenOptions::new()
+            .append(true)
+            .open(&events_path)
+            .expect("open events");
+        file.write_all(b"{\"truncated\":true,\"value\":\"\xff\xfe\"}\n")
+            .expect("invalid utf8 line");
+        let records = store.read_events("session-utf8");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].request_id(), Some("req-1"));
+    }
+
+    #[test]
+    fn gc_preserves_blobs_when_a_session_events_cannot_be_read() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let store = PluginAuditStore::new(root.path());
+        let payload = b"keep me";
+        let outcome = store.store_blob("session-live", payload).expect("blob");
+        store.append_event(
+            "session-live",
+            Some("live.jsonl"),
+            None,
+            &stream_decision("req-1", Some(&outcome.sha256)),
+        );
+        let broken_dir = root
+            .path()
+            .join("plugin-audit")
+            .join("sessions")
+            .join("session-broken");
+        fs::create_dir_all(broken_dir.join("events.jsonl")).expect("broken events directory");
+        assert!(store.delete_session("session-missing").is_err());
+        assert_eq!(
+            store.read_blob(&outcome.sha256).expect("read"),
+            Some(payload.to_vec())
+        );
     }
 
     #[test]
