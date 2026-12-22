@@ -909,7 +909,8 @@ mod tests {
         tiny.hold_chars = 10;
         tiny.batch_chars = 0;
         tiny.max_hold_ms = 20;
-        let config = SharedGateConfig::from_plugins(&[huge, tiny], 3_000).expect("gate config");
+        let config =
+            SharedGateConfig::from_plugins(&[huge.clone(), tiny], 3_000).expect("gate config");
         assert_eq!(
             config,
             SharedGateConfig {
