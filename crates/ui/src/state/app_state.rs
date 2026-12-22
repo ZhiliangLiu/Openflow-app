@@ -443,20 +443,19 @@ impl AppState {
                 false
             }
             AppEvent::PluginAssistantChanged { plugin } => {
-                cx.emit(AppStateEvent::PluginSettingsChanged { plugin });
+                cx.emit(AppStateEvent::PluginSettingsChanged {
+                    plugin: plugin.clone(),
+                });
+                cx.emit(AppStateEvent::PluginActivityChanged {
+                    plugin,
+                    reload_settings: false,
+                });
                 false
             }
             AppEvent::PluginActivityChanged { plugin } => {
                 cx.emit(AppStateEvent::PluginActivityChanged {
                     plugin,
                     reload_settings: true,
-                });
-                false
-            }
-            AppEvent::PluginAssistantChanged { plugin } => {
-                cx.emit(AppStateEvent::PluginActivityChanged {
-                    plugin,
-                    reload_settings: false,
                 });
                 false
             }
