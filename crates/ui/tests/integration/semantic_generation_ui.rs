@@ -16,6 +16,7 @@ use app::{
 };
 use gpui_kit::base::h_flex;
 use gpui_kit::base::test_support::texts;
+use gpui_kit::component::Root;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
@@ -1432,7 +1433,8 @@ fn inspector_generation_runs_with_elapsed_and_shows_result_without_reselection(
             cx.new(|cx| SemanticCanvasPanel::from_view(state_for_view.clone(), view.clone(), cx));
         *inspector_output.borrow_mut() = Some(inspector.clone());
         *canvas_output.borrow_mut() = Some(canvas.clone());
-        InspectorCanvasHost { inspector, canvas }
+        let host = cx.new(|_| InspectorCanvasHost { inspector, canvas });
+        Root::new(host, window, cx)
     });
     let inspector = inspector_slot.borrow_mut().take().expect("inspector view");
     let canvas = canvas_slot.borrow_mut().take().expect("canvas view");

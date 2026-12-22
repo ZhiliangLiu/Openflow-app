@@ -672,6 +672,9 @@ fn assemble_film_inserts_a_title_card_after_a_clip_and_focuses_its_text_field(
         assert!(window.try_find("assemble-film-clip-menu-shot_a").is_some());
         assert!(window.try_find("assemble-film-insert-after-shot_a").is_some());
         assert!(window.try_find("assemble-film-missing-render-shot_c").is_some());
+        window.hover("assemble-film-clip-shot_a", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
         window.click("assemble-film-insert-after-shot_a", cx);
     });
     let mut inserted_id = String::new();
