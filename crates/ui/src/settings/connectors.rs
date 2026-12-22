@@ -2422,7 +2422,7 @@ mod tests {
 
     use app::test_support::TestAppHarness;
     use gpui_kit::base::test_support::texts;
-    use gpui_kit::component::IndexPath;
+    use gpui_kit::component::{IndexPath, Root};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, ElementId, Role, ScrollDelta, TestAppContext, point, px, size,
@@ -2918,12 +2918,15 @@ mod tests {
                 cx,
             );
         });
-        let (page, window) = cx.add_window_view(|window, cx| {
+        let mut page_slot = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
             let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
-            let mut page = ConnectorsPage::new(app_state, window, cx);
-            page.snapshot = Some(snapshot);
-            page
+            let page = cx.new(|cx| ConnectorsPage::new(app_state, window, cx));
+            page.update(cx, |page, _| page.snapshot = Some(snapshot));
+            page_slot = Some(page.clone());
+            Root::new(page, window, cx)
         });
+        let page = page_slot.expect("connectors page");
         window.simulate_resize(size(px(960.), px(700.)));
         window.update(|window, cx| {
             window.render_frame(cx);

@@ -4098,7 +4098,11 @@ mod tests {
                     .try_find(format!("home-activity-dismiss-{}", unaccepted.id()))
                     .is_some()
             );
-            window.click(accepted_id.clone(), cx);
+            window.click_at(
+                accepted_id.clone(),
+                gpui_kit::point(px(6.), px(6.)),
+                cx,
+            );
             window.render_frame(cx);
             let state = view.read(cx).app_state.read(cx);
             let pending = state

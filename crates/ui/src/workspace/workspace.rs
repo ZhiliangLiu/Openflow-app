@@ -6757,8 +6757,13 @@ mod tests {
         assert!(source.contains(".h(layout.workspace_top_bar_height)"));
         assert!(source.contains(".px(layout.workspace_tab_strip_padding_x)"));
         assert!(source.contains(".gap(layout.workspace_tab_strip_gap)"));
-        assert_eq!(source.matches(".child(self.tab_bar(cx))").count(), 1);
-        assert!(!source.contains(".child(tab_bar)"));
+        assert_eq!(
+            source
+                .matches(concat!(".child(self.tab", "_bar(cx))"))
+                .count(),
+            1
+        );
+        assert!(!source.contains(concat!(".child(tab", "_bar)")));
         let helper = concat!("workspace_tab_", "title(");
         assert!(!source.contains(helper));
         let legacy = concat!("tab_", "style(");

@@ -10,8 +10,8 @@ use app::{
 };
 use gpui_kit::component::Root;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::test::{ClickOptions, TestWindowExt as _};
+use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, point, px, size};
 use theme::{ThemePreference, ThemeRegistry};
 
 use ui::state::{AppState, UiPreferences};
@@ -750,7 +750,7 @@ fn trash_panel_multi_select_supports_select_all_and_shift_range(cx: &mut TestApp
     let third = trash_row_id(&ids[2]);
     window.update(|window, cx| {
         window.render_frame(cx);
-        window.click(first.clone(), cx);
+        window.click_at(first.clone(), point(px(6.), px(6.)), cx);
     });
     window.update(|_, cx| {
         let panel = shell.read(cx).project_trash_panel().read(cx);
@@ -776,8 +776,17 @@ fn trash_panel_multi_select_supports_select_all_and_shift_range(cx: &mut TestApp
     };
     window.update(|window, cx| {
         window.render_frame(cx);
-        window.click(second.clone(), cx);
-        window.click_with_modifiers(third.clone(), shift, cx);
+        let offset = point(px(6.), px(6.));
+        window.click_with_options(
+            second.clone(),
+            ClickOptions::new().with_offset(offset),
+            cx,
+        );
+        window.click_with_options(
+            third.clone(),
+            ClickOptions::new().with_offset(offset).with_modifiers(shift),
+            cx,
+        );
     });
     window.update(|window, cx| {
         window.render_frame(cx);

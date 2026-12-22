@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::base::{ElementExt as _, Selectable as _, h_flex, v_flex};
+use gpui_kit::base::{ElementExt as _, Selectable as _, TestTextExt as _, h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::description_list::{DescriptionItem, DescriptionList};
 use gpui_kit::component::input::{Escape, InputEvent, InputState, TextareaState};
@@ -10735,6 +10735,7 @@ impl SemanticInspector {
                             .child(
                                 typography(div(), TypographyRole::Caption, Size::Small, cx)
                                     .text_color(theme.colors.text.secondary)
+                                    .test_text(status.banner_label())
                                     .child(status.banner_label()),
                             )
                             .when_some(status.detail(), |row, detail| {
@@ -10746,6 +10747,7 @@ impl SemanticInspector {
                                         cx,
                                     )
                                     .text_color(theme.colors.text.muted)
+                                    .test_text(detail.clone())
                                     .child(detail),
                                 )
                             })
@@ -14672,6 +14674,7 @@ impl SemanticInspector {
                                                     cx,
                                                 )
                                                 .text_color(theme.colors.text.primary)
+                                                .test_text(status.banner_label())
                                                 .child(status.banner_label()),
                                             )
                                             .when_some(detail, |column, detail| {
@@ -14683,6 +14686,7 @@ impl SemanticInspector {
                                                         cx,
                                                     )
                                                     .text_color(theme.colors.text.muted)
+                                                    .test_text(detail.clone())
                                                     .child(detail),
                                                 )
                                             }),
@@ -24555,6 +24559,17 @@ summary: First episode
         cx: &mut gpui_kit::TestAppContext,
     ) {
         let project = start_inspector_project(cx);
+        let mut descriptor = ProviderDescriptor::new("studio", "Studio", "1.0.0");
+        descriptor.requires_secret = false;
+        descriptor.models = vec![ProviderModel::new(
+            "image-preview",
+            "Image Preview",
+            ProviderModelType::Image,
+        )];
+        project.harness.install_media_provider(Arc::new(
+            ScriptedMediaProvider::new(descriptor)
+                .with_empty_schema("image-preview", MediaType::Image),
+        ));
         project.harness.seed_snapshot_tasks();
         cx.update(|cx| {
             project.state.update(cx, |state, cx| state.resync(cx));
@@ -24701,6 +24716,13 @@ summary: First episode
             assert!(window.try_find("title-card-text-field").is_some());
             assert!(window.try_find("title-card-param-text_color").is_some());
             assert!(window.try_find("title-card-param-look-segmented-control").is_some());
+        });
+        window.cx.run_until_parked();
+        window
+            .cx
+            .background_executor
+            .advance_clock(Duration::from_millis(400));
+        window.update(|window, cx| {
             let ids = [
                 "title-card-param-look-option-sepia",
                 "title-card-param-motion-option-push-in",
