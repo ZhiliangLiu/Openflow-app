@@ -1,7 +1,7 @@
 use std::f32::consts::FRAC_PI_2;
 use std::time::{Duration, Instant};
 
-use gpui_kit::base::MotionReveal;
+use gpui_kit::base::{MotionReveal, TestTextExt as _};
 use gpui_kit::base::motion::{Presence, Transition, transition};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{Icon, Sizable as _, Size};
@@ -92,6 +92,7 @@ impl RenderOnce for Field {
         let detail_gap = scaled(theme.style.space.field_detail_gap, cx);
         let label = typography(div(), TypographyRole::FieldLabel, size, cx)
             .text_color(theme.colors.text.primary)
+            .test_text(self.label.clone())
             .child(self.label);
         let mut labels = div()
             .flex()
@@ -112,6 +113,7 @@ impl RenderOnce for Field {
                 typography(div(), TypographyRole::Caption, size, cx)
                     .pt(detail_gap)
                     .text_color(theme.colors.text.secondary)
+                    .test_text(description.clone())
                     .child(description),
             );
         }
@@ -123,6 +125,7 @@ impl RenderOnce for Field {
                 .pt(detail_gap)
                 .text_color(theme.colors.status.danger)
                 .opacity(opacity)
+                .test_text(error.clone())
                 .child(error);
             details = details.child(match self.id.as_ref() {
                 Some(id) if height < 1. => {
@@ -489,19 +492,24 @@ impl RenderOnce for FormSection {
                                     typography(div(), TypographyRole::Control, size, cx)
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.colors.text.primary)
+                                        .test_text(title.clone())
                                         .child(title),
                                 ),
                         ),
                 );
             } else {
-                section = section
-                    .child(typography(div(), TypographyRole::SectionTitle, size, cx).child(title));
+                section = section.child(
+                    typography(div(), TypographyRole::SectionTitle, size, cx)
+                        .test_text(title.clone())
+                        .child(title),
+                );
             }
         }
         if let Some(description) = self.description {
             section = section.child(
                 typography(div(), TypographyRole::Caption, size, cx)
                     .text_color(description_color)
+                    .test_text(description.clone())
                     .child(description),
             );
         }

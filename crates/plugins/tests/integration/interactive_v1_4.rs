@@ -226,8 +226,12 @@ async fn a_1_4_interactive_package_loads_activates_and_answers_every_assistant_c
     assert!(handle.supports_assistant_exports());
     assert_eq!(handle.state(), PluginState::Active);
     assert_eq!(*lock(&services.kv_sets), vec!["activated".to_owned()]);
+    let hook = host
+        .create_hook_instance(handle.id(), handle.generation())
+        .await?;
+    assert_eq!(hook.role(), PluginInstanceRole::Hook);
 
-    let sections = handle
+    let sections = hook
         .prompt_sections(prompt_request(), CancellationToken::new(), None)
         .await?;
     assert_eq!(sections.len(), 1);
@@ -238,12 +242,12 @@ async fn a_1_4_interactive_package_loads_activates_and_answers_every_assistant_c
     assert!(sections[0].interpolate());
     assert!(!sections[0].dynamic());
 
-    let decision = handle
+    let decision = hook
         .before_turn(turn_input(), CancellationToken::new(), None)
         .await?;
     assert_eq!(decision, TurnDecision::Rewrite("rewritten text".to_owned()));
 
-    let decision = handle
+    let decision = hook
         .after_assistant(assistant_reply(), CancellationToken::new(), None)
         .await?;
     assert_eq!(
@@ -430,7 +434,8 @@ async fn hook_instance_counts_against_max_live_stores() -> Result<(), Box<dyn Er
     let error = host
         .create_hook_instance(main.id(), main.generation())
         .await
-        .expect_err("quota exhausted");
+        .err()
+        .expect("quota exhausted");
     assert_eq!(error.code(), PluginErrorCode::ResourceLimit);
     assert_eq!(main.state(), PluginState::Active);
     host.unload_generation(main.id(), main.generation())
@@ -591,25 +596,25 @@ async fn assistant_length_caps_reject_and_truncate_tool_output() -> Result<(), B
     let host = PluginHost::new(HostConfig::new(tokio::runtime::Handle::current()))?;
     let services = Arc::new(InteractiveV1_4Host::new());
     let handle = load_v1_4(&host, interactive_v1_4_caps(), services.clone()).await?;
+    let hook = host
+        .create_hook_instance(handle.id(), handle.generation())
+        .await?;
     assert_eq!(
-        handle
-            .prompt_sections(prompt_request(), CancellationToken::new(), None)
+        hook.prompt_sections(prompt_request(), CancellationToken::new(), None)
             .await
             .expect_err("long section name")
             .code(),
         PluginErrorCode::InvalidInput
     );
     assert_eq!(
-        handle
-            .before_turn(turn_input(), CancellationToken::new(), None)
+        hook.before_turn(turn_input(), CancellationToken::new(), None)
             .await
             .expect_err("long rewrite")
             .code(),
         PluginErrorCode::InvalidInput
     );
     assert_eq!(
-        handle
-            .after_assistant(assistant_reply(), CancellationToken::new(), None)
+        hook.after_assistant(assistant_reply(), CancellationToken::new(), None)
             .await
             .expect_err("long context")
             .code(),
@@ -633,14 +638,16 @@ async fn assistant_length_caps_reject_and_truncate_tool_output() -> Result<(), B
     );
 
     let handle = load_v1_4(&host, interactive_v1_4_caps_second(), services).await?;
-    let sections = handle
+    let hook = host
+        .create_hook_instance(handle.id(), handle.generation())
+        .await?;
+    let sections = hook
         .prompt_sections(prompt_request(), CancellationToken::new(), None)
         .await?;
     assert_eq!(sections.len(), 1);
     assert_eq!(sections[0].name(), "ok");
     assert_eq!(
-        handle
-            .before_turn(turn_input(), CancellationToken::new(), None)
+        hook.before_turn(turn_input(), CancellationToken::new(), None)
             .await
             .expect_err("long reject reason")
             .code(),

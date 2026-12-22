@@ -3318,7 +3318,7 @@ mod tests {
             "assistant_input = true\n",
             "[contributions.assistant.before_turn]\nscopes = [\"main\"]\non_failure = \"block\"\n",
         );
-        let package = package(&manifest, &interactive_v1_4_caps(), &[]);
+        let package = package(&manifest, &interactive_v1_4_caps(), &[("en", "{}")]);
         harness
             .install_plugin_package(package)
             .await

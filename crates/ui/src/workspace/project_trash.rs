@@ -2244,9 +2244,9 @@ mod tests {
     };
     use chrono::DateTime;
     use chrono::Duration;
-    use gpui_kit::component::{Root, WindowExt as _};
+    use gpui_kit::component::Root;
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-    use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext, size};
+    use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext, px, size};
     use rust_i18n::t;
     use theme::{ThemePreference, ThemeRegistry};
 

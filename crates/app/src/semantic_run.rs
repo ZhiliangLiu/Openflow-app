@@ -153,6 +153,10 @@ pub fn compiled_prompt(plan: &CompilePlan) -> CompiledPrompt {
             }
             PromptPart::Language(value) => {
                 if rendered.is_none() {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str("Language: ");
                     text.push_str(value);
                 }
                 parts.push(CompiledPromptPart::Language(value.clone()));

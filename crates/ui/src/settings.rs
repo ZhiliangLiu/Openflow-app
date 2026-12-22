@@ -5,7 +5,7 @@ pub mod models;
 pub mod plugins;
 pub mod shell_and_general;
 
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::{TestTextExt as _, h_flex, v_flex};
 use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::IndexPath;
 use gpui_kit::prelude::FluentBuilder;
@@ -91,7 +91,10 @@ pub fn field(
     Field::new(label).child(control)
 }
 
-pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
+pub fn caption(
+    text: impl Into<SharedString>,
+    cx: &App,
+) -> gpui_kit::base::ObservedTextElement<Div> {
     let text: SharedString = text.into();
     typography(
         div(),
@@ -100,6 +103,7 @@ pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
         cx,
     )
     .text_color(cx.global::<AppTheme>().colors.text.muted)
+    .test_text(text.clone())
     .child(text)
 }
 

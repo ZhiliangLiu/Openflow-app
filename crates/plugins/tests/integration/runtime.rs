@@ -1,6 +1,6 @@
 #![cfg(feature = "test-support")]
 
-mod support_runtime;
+pub(crate) mod support_runtime;
 
 use std::error::Error;
 use std::sync::{Arc, Mutex, MutexGuard};

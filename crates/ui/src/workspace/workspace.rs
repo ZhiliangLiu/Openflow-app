@@ -350,6 +350,7 @@ pub struct WorkspaceShell {
     template_preview: Entity<TemplatePreviewPanel>,
     history_open: bool,
     trash_open: bool,
+    trash_pressed_open: bool,
     template_preview_open: bool,
     compact_left_visible: bool,
     compact_left_overlay: bool,
@@ -459,6 +460,7 @@ impl WorkspaceShell {
             template_preview,
             history_open: false,
             trash_open: false,
+            trash_pressed_open: false,
             template_preview_open: false,
             compact_left_visible: true,
             compact_left_overlay: false,
@@ -5914,7 +5916,23 @@ impl Render for WorkspaceShell {
                 .when(self.trash_count > 0, |button| {
                     button.child(CountBadge::new(self.trash_count).id("workspace-trash-count"))
                 })
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_trash(window, cx))),
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _| {
+                        this.trash_pressed_open = this.trash_open;
+                    }),
+                )
+                .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                    let pressed_open = if matches!(event, ClickEvent::Keyboard(_)) {
+                        false
+                    } else {
+                        std::mem::take(&mut this.trash_pressed_open)
+                    };
+                    if pressed_open && !this.trash_open {
+                        return;
+                    }
+                    this.toggle_trash(window, cx);
+                })),
             self.trash_open,
             cx,
         )
@@ -6757,8 +6775,13 @@ mod tests {
         assert!(source.contains(".h(layout.workspace_top_bar_height)"));
         assert!(source.contains(".px(layout.workspace_tab_strip_padding_x)"));
         assert!(source.contains(".gap(layout.workspace_tab_strip_gap)"));
-        assert_eq!(source.matches(".child(self.tab_bar(cx))").count(), 1);
-        assert!(!source.contains(".child(tab_bar)"));
+        assert_eq!(
+            source
+                .matches(concat!(".child(self.tab", "_bar(cx))"))
+                .count(),
+            1
+        );
+        assert!(!source.contains(concat!(".child(tab", "_bar)")));
         let helper = concat!("workspace_tab_", "title(");
         assert!(!source.contains(helper));
         let legacy = concat!("tab_", "style(");

@@ -63,6 +63,7 @@ impl WorkspaceTeamCatalog {
         match self.workspace.stat(path).await {
             Ok(Some(_)) => Ok(true),
             Ok(None) => Ok(false),
+            Err(WorkspaceError::NotFound) => Ok(false),
             Err(error) => Err(team_error(error)),
         }
     }

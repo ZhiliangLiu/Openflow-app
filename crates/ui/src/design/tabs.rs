@@ -1120,12 +1120,12 @@ mod tests {
                                         .on_click(move |_, _, _| menus.borrow_mut().push(index)),
                                 )
                             })
-                            .item(TabItem::new("Tab").suffix(div().w(px(28.)).h(px(16.))))
-                            .item(TabItem::new("Tab").suffix(div().w(px(28.)).h(px(16.))))
-                            .item(TabItem::new("Tab").suffix(div().w(px(28.)).h(px(16.))))
-                            .item(TabItem::new("Tab").suffix(div().w(px(28.)).h(px(16.))))
-                            .item(TabItem::new("Tab").suffix(div().w(px(28.)).h(px(16.))))
-                            .item(TabItem::new("Tab").suffix(div().w(px(28.)).h(px(16.)))),
+                            .item(TabItem::new("Tab 0").suffix(div().w(px(28.)).h(px(16.))))
+                            .item(TabItem::new("Tab 1").suffix(div().w(px(28.)).h(px(16.))))
+                            .item(TabItem::new("Tab 2").suffix(div().w(px(28.)).h(px(16.))))
+                            .item(TabItem::new("Tab 3").suffix(div().w(px(28.)).h(px(16.))))
+                            .item(TabItem::new("Tab 4").suffix(div().w(px(28.)).h(px(16.))))
+                            .item(TabItem::new("Tab 5").suffix(div().w(px(28.)).h(px(16.)))),
                     ),
             )
         }
@@ -1149,12 +1149,23 @@ mod tests {
                 cx,
             )
         });
-        window.update(|window, cx| {
+        let first_visible_index = window.update(|window, cx| {
             window.render_frame(cx);
             window.render_frame(cx);
             window.render_frame(cx);
             assert!(window.try_find_by_label("All tabs").is_some());
+            let first = window.find(0usize);
+            let label = first.label().expect("first visible tab has a label");
+            let index = label
+                .strip_prefix("Tab ")
+                .and_then(|suffix| suffix.parse::<usize>().ok())
+                .expect("first visible tab label carries its original index");
+            assert!(
+                index > 0,
+                "tabs did not overflow: first visible tab is {label}"
+            );
             window.right_click(0usize, cx);
+            index
         });
         window.run_until_parked();
         window.update(|window, cx| {
@@ -1167,7 +1178,7 @@ mod tests {
             window.click(0usize, cx);
         });
         window.run_until_parked();
-        assert_eq!(menus.borrow().as_slice(), [4]);
-        assert_eq!(selections.borrow().as_slice(), [4]);
+        assert_eq!(menus.borrow().as_slice(), [first_visible_index]);
+        assert_eq!(selections.borrow().as_slice(), [first_visible_index]);
     }
 }

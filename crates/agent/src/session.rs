@@ -1686,8 +1686,15 @@ fn project_entries(entries: &[SessionEntry], hide_retried: bool) -> Vec<usize> {
                     .copied()
                     .filter(|index| {
                         entries.get(*index).is_some_and(|entry| {
-                            plugin_context_record(entry)
-                                .is_some_and(|record| record.consumed_by.is_none())
+                            plugin_context_record(entry).is_some_and(|record| {
+                                record.consumed_by.is_none()
+                                    || record.consumed_by.as_deref().is_some_and(|consumer| {
+                                        entries
+                                            .iter()
+                                            .skip(position + 1)
+                                            .any(|entry| entry.id == consumer)
+                                    })
+                            })
                         })
                     })
                     .collect::<Vec<_>>();

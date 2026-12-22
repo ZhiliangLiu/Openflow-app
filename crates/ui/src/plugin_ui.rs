@@ -1189,7 +1189,6 @@ pub fn show_plugin_contribution_confirmation(
     let answered = Rc::new(Cell::new(false));
     window.open_app_dialog(cx, move |_, cx| {
         let theme = cx.global::<AppTheme>();
-        let size = theme.style.default_size;
         let row_gap = theme.style.space.control_gap;
         let rows = kinds.iter().copied().map(|kind| {
             permission_style_row(

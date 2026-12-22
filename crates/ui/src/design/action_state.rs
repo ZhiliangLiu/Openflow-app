@@ -2,6 +2,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use gpui_kit::base::TestTextExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::{Disableable, Icon, Sizable, Size, h_flex};
@@ -352,6 +353,7 @@ impl RenderOnce for MultiStateButton {
 
         let label = role_text(div().flex_shrink_0(), TypographyRole::Button, size, cx)
             .whitespace_nowrap()
+            .test_text(current_label.clone())
             .child(current_label.clone());
 
         let content = h_flex()

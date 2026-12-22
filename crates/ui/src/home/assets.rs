@@ -5775,6 +5775,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn assets_select_filter_details_and_cancel_delete(cx: &mut TestAppContext) {
+        let _locale_guard =
+            crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -6006,6 +6008,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn delete_confirmation_keeps_the_identity_frozen_before_display(cx: &mut TestAppContext) {
+        let _locale_guard =
+            crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

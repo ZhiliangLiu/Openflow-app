@@ -2921,8 +2921,8 @@ mod tests {
         let mut page_slot = None;
         let (_, window) = cx.add_window_view(|window, cx| {
             let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
-            let mut page = ConnectorsPage::new(app_state, window, cx);
-            page.snapshot = Some(snapshot);
+            let page = cx.new(|cx| ConnectorsPage::new(app_state, window, cx));
+            page.update(cx, |page, _| page.snapshot = Some(snapshot));
             page_slot = Some(page.clone());
             Root::new(page, window, cx)
         });
@@ -2943,7 +2943,7 @@ mod tests {
             window.render_frame(cx);
             window.find("connectors-add-fields").bounds()
         });
-        let (gutter, padding) = cx.update(|cx| {
+        let (gutter, padding) = window.update(|_, cx| {
             (
                 gpui_kit::base::Scrollbar::width(),
                 cx.global::<AppTheme>().style.dialog.body_padding,

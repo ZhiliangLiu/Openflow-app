@@ -1,7 +1,6 @@
 #![cfg(feature = "test-support")]
 
-#[path = "runtime/support_runtime/wat.rs"]
-mod wat;
+use crate::runtime::support_runtime::wat;
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -243,7 +242,7 @@ async fn a_1_3_interactive_package_loads_activates_and_runs_a_node_action()
             CancellationToken::new(),
         )
         .await?;
-    assert_eq!(lock(&services.prompt_reads), 1);
+    assert_eq!(*lock(&services.prompt_reads), 1);
     assert_eq!(lock(&services.statuses).len(), 1);
     assert_eq!(lock(&services.statuses)[0].1, "example.running");
     assert!(*lock(&services.clears) == 1);

@@ -2558,8 +2558,8 @@ mod tests {
     use gpui_kit::component::Root;
     use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{
-        AppContext as _, Context, ElementId, IntoElement, Render, Role, TestAppContext,
-        VisualTestContext, Window, div, px,
+        Context, ElementId, IntoElement, Render, Role, TestAppContext, VisualTestContext, Window,
+        div, px,
     };
     use rust_i18n::t;
     use theme::{AppTheme, ThemePreference, ThemeRegistry};

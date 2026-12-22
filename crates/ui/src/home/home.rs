@@ -3904,6 +3904,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn home_activity_populated_and_filtered_empty_states(cx: &mut TestAppContext) {
+        let _locale_guard =
+            crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -4098,7 +4100,11 @@ mod tests {
                     .try_find(format!("home-activity-dismiss-{}", unaccepted.id()))
                     .is_some()
             );
-            window.click(accepted_id.as_str(), cx);
+            window.click_at(
+                accepted_id.clone(),
+                gpui_kit::point(px(6.), px(6.)),
+                cx,
+            );
             window.render_frame(cx);
             let state = view.read(cx).app_state.read(cx);
             let pending = state
@@ -4133,7 +4139,7 @@ mod tests {
         let row_id = format!("home-activity-task-{task_id}");
         window.update(|window, cx| {
             window.render_frame(cx);
-            assert!(window.try_find(row_id.as_str()).is_some());
+            assert!(window.try_find(row_id.clone()).is_some());
         });
         assert!(harness.remove_snapshot_task(task_id.clone()));
         let view_for_wait = view.clone();
@@ -4151,7 +4157,7 @@ mod tests {
         });
         window.update(|window, cx| {
             window.render_frame(cx);
-            assert!(window.try_find(row_id.as_str()).is_none());
+            assert!(window.try_find(row_id.clone()).is_none());
         });
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }

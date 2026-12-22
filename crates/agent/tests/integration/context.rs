@@ -2264,7 +2264,7 @@ fn seeded_image_tool_session(tool_name: &str, offloaded: Option<&str>) -> String
         })
         .to_string(),
     );
-    for (index, (id, reference)) in attachments.into_iter().enumerate() {
+    for (index, (_, reference)) in attachments.into_iter().enumerate() {
         lines.push(
             json!({
                 "id": format!("66000000-0000-4000-8000-00000000000{index}"),

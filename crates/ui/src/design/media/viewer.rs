@@ -131,6 +131,75 @@ pub enum ViewerOpenResult {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HoverRegion {
+    TopBand,
+    Previous,
+    Next,
+    Filmstrip,
+}
+
+impl HoverRegion {
+    fn available(self, filmstrip_visible: bool, nav_visible: bool) -> bool {
+        match self {
+            HoverRegion::TopBand => true,
+            HoverRegion::Previous | HoverRegion::Next => nav_visible,
+            HoverRegion::Filmstrip => filmstrip_visible,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HoverRegions {
+    top_band: bool,
+    previous: bool,
+    next: bool,
+    filmstrip: bool,
+}
+
+impl HoverRegions {
+    fn set(&mut self, region: HoverRegion, hovered: bool) {
+        match region {
+            HoverRegion::TopBand => self.top_band = hovered,
+            HoverRegion::Previous => self.previous = hovered,
+            HoverRegion::Next => self.next = hovered,
+            HoverRegion::Filmstrip => self.filmstrip = hovered,
+        }
+    }
+
+    fn any(self) -> bool {
+        self.top_band || self.previous || self.next || self.filmstrip
+    }
+
+    fn any_nav(self) -> bool {
+        self.previous || self.next
+    }
+
+    fn chrome_hovered(self, filmstrip_visible: bool, nav_visible: bool) -> bool {
+        self.top_band
+            || (nav_visible && self.any_nav())
+            || (filmstrip_visible && self.filmstrip)
+    }
+
+    fn nav_hovered(self, nav_visible: bool) -> bool {
+        nav_visible && self.any_nav()
+    }
+
+    fn clear_unavailable(&mut self, filmstrip_visible: bool, nav_visible: bool) -> bool {
+        let mut cleared = false;
+        if !filmstrip_visible && self.filmstrip {
+            self.filmstrip = false;
+            cleared = true;
+        }
+        if !nav_visible {
+            cleared |= self.previous || self.next;
+            self.previous = false;
+            self.next = false;
+        }
+        cleared
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum ViewerPhase {
     OpenPriming,
     Opening,
@@ -1083,8 +1152,7 @@ pub struct MediaViewer {
     backdrop: Option<MediaBackdrop>,
     backdrop_chosen: bool,
     info_preference: bool,
-    chrome_hovered: bool,
-    nav_hovered: bool,
+    hover: HoverRegions,
     chrome_task: Option<Task<()>>,
     filmstrip_scroll: VirtualListScrollHandle,
     generation: u64,
@@ -1124,8 +1192,7 @@ impl MediaViewer {
             backdrop: None,
             backdrop_chosen: false,
             info_preference: false,
-            chrome_hovered: false,
-            nav_hovered: false,
+            hover: HoverRegions::default(),
             chrome_task: None,
             filmstrip_scroll: VirtualListScrollHandle::new(),
             generation: 0,
@@ -1271,7 +1338,6 @@ impl MediaViewer {
         if self.compare_state.is_none() {
             self.compare_state = Some(cx.new(CompareState::new));
         }
-        self.nav_hovered = false;
         let restore_focus = window.focused(cx).map(|focus| focus.downgrade());
         let item = items.get(index).cloned();
         let sprite = item.as_ref().and_then(|item| {
@@ -1332,7 +1398,7 @@ impl MediaViewer {
             reveal_error: None,
             drag: None,
         });
-        self.chrome_hovered = false;
+        self.hover = HoverRegions::default();
         self.update_interest(window, cx);
         self.sync_player(window, cx);
         cx.notify();
@@ -1547,6 +1613,7 @@ impl MediaViewer {
                 state.clear_viewports(cx);
             });
         }
+        self.reconcile_hover_regions(window, cx);
         self.update_interest(window, cx);
         self.focus.focus(window, cx);
         cx.notify();
@@ -2037,6 +2104,7 @@ impl MediaViewer {
         if let Some(state) = self.compare_state.clone() {
             state.update(cx, |state, cx| state.end_drag(cx));
         }
+        self.reconcile_hover_regions(window, cx);
         self.cancel_chrome_timer();
         cx.notify();
     }
@@ -2049,8 +2117,7 @@ impl MediaViewer {
         self.clear_interest(window, cx);
         self.raster_fade
             .update(cx, |fade, cx| fade.clear(Some(&mut *window), cx));
-        self.chrome_hovered = false;
-        self.nav_hovered = false;
+        self.hover = HoverRegions::default();
         if let Some(origin) = session.origin {
             origin.restore_focus(window, cx);
         } else if let Some(focus) = session.restore_focus.and_then(|focus| focus.upgrade()) {
@@ -2125,6 +2192,7 @@ impl MediaViewer {
             session.filmstrip_centered = None;
             session.phase
         };
+        self.reconcile_hover_regions(window, cx);
         match phase {
             ViewerPhase::OpenPriming | ViewerPhase::Opening => {
                 self.advance_phase(generation, phase, ViewerPhase::Open, window, cx);
@@ -2187,7 +2255,11 @@ impl MediaViewer {
             .compare_state
             .as_ref()
             .is_some_and(|state| state.read(cx).is_dragging());
-        if self.chrome_hovered || session.drag.is_some() || compare_dragging || control_focused {
+        if self.chrome_hovered()
+            || session.drag.is_some()
+            || compare_dragging
+            || control_focused
+        {
             return;
         }
         self.chrome_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -2236,7 +2308,7 @@ impl MediaViewer {
             phase_open,
             visible,
             dragging,
-            self.chrome_hovered,
+            self.chrome_hovered(),
             control_focused,
         ) {
             return;
@@ -2247,20 +2319,78 @@ impl MediaViewer {
         cx.notify();
     }
 
-    fn set_nav_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        if self.nav_hovered == hovered {
-            return;
-        }
-        self.nav_hovered = hovered;
-        cx.notify();
+    fn filmstrip_visible(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| self.filmstrip_allowed(session))
     }
 
-    fn set_chrome_hovered(&mut self, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chrome_hovered == hovered {
+    fn nav_visible(&self) -> bool {
+        self.session.as_ref().is_some_and(|session| {
+            session.phase == ViewerPhase::Open
+                && session.compare.is_none()
+                && session.items.len() > 1
+        })
+    }
+
+    fn chrome_hovered(&self) -> bool {
+        self.hover
+            .chrome_hovered(self.filmstrip_visible(), self.nav_visible())
+    }
+
+    fn nav_hovered(&self) -> bool {
+        self.hover.nav_hovered(self.nav_visible())
+    }
+
+    fn set_hover_region(
+        &mut self,
+        region: HoverRegion,
+        hovered: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let filmstrip_visible = self.filmstrip_visible();
+        let nav_visible = self.nav_visible();
+        if hovered && !region.available(filmstrip_visible, nav_visible) {
             return;
         }
-        self.chrome_hovered = hovered;
-        if hovered {
+        let chrome_was = self.hover.chrome_hovered(filmstrip_visible, nav_visible);
+        let nav_was = self.hover.nav_hovered(nav_visible);
+        self.hover.set(region, hovered);
+        let chrome_is = self.hover.chrome_hovered(filmstrip_visible, nav_visible);
+        let nav_is = self.hover.nav_hovered(nav_visible);
+        self.apply_hover_transition(chrome_was, chrome_is, nav_was, nav_is, window, cx);
+    }
+
+    fn reconcile_hover_regions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let filmstrip_visible = self.filmstrip_visible();
+        let nav_visible = self.nav_visible();
+        let chrome_was = self.hover.any();
+        let nav_was = self.hover.any_nav();
+        if !self.hover.clear_unavailable(filmstrip_visible, nav_visible) {
+            return;
+        }
+        let chrome_is = self.hover.chrome_hovered(filmstrip_visible, nav_visible);
+        let nav_is = self.hover.nav_hovered(nav_visible);
+        self.apply_hover_transition(chrome_was, chrome_is, nav_was, nav_is, window, cx);
+    }
+
+    fn apply_hover_transition(
+        &mut self,
+        chrome_was: bool,
+        chrome_is: bool,
+        nav_was: bool,
+        nav_is: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if nav_was != nav_is {
+            cx.notify();
+        }
+        if chrome_was == chrome_is {
+            return;
+        }
+        if chrome_is {
             self.reveal_chrome(window, cx);
             self.cancel_chrome_timer();
         } else {
@@ -3434,7 +3564,7 @@ impl Render for MediaViewer {
             .border_color(theme.colors.border.default)
             .opacity(chrome_opacity)
             .on_hover(cx.listener(|this, hovered, window, cx| {
-                this.set_chrome_hovered(*hovered, window, cx);
+                this.set_hover_region(HoverRegion::TopBand, *hovered, window, cx);
             }))
             .child(
                 div()
@@ -3488,7 +3618,7 @@ impl Render for MediaViewer {
             t!("media.viewer.last").into_owned().into()
         };
         let nav_visible = opened && compare.is_none() && session.items.len() > 1;
-        let nav_revealed = self.nav_hovered;
+        let nav_revealed = self.nav_hovered();
         let nav_center = layout.center.origin.y.as_f32() + layout.center.size.height.as_f32() / 2.
             - NAV_HIT_SIZE / 2.;
         let nav_right = layout.stage.origin.x.as_f32() + layout.stage.size.width.as_f32();
@@ -3502,8 +3632,7 @@ impl Render for MediaViewer {
             .left(theme.style.layout.canvas_edge_margin)
             .top(px(nav_center))
             .on_hover(cx.listener(|this, hovered, window, cx| {
-                this.set_chrome_hovered(*hovered, window, cx);
-                this.set_nav_hovered(*hovered, cx);
+                this.set_hover_region(HoverRegion::Previous, *hovered, window, cx);
             }))
             .when(nav_visible, |slot| {
                 slot.child(
@@ -3538,8 +3667,7 @@ impl Render for MediaViewer {
                 - theme.style.layout.canvas_edge_margin.as_f32()))
             .top(px(nav_center))
             .on_hover(cx.listener(|this, hovered, window, cx| {
-                this.set_chrome_hovered(*hovered, window, cx);
-                this.set_nav_hovered(*hovered, cx);
+                this.set_hover_region(HoverRegion::Next, *hovered, window, cx);
             }))
             .when(nav_visible, |slot| {
                 slot.child(
@@ -3721,8 +3849,9 @@ impl Render for MediaViewer {
                     });
                 })
                 .id("media-viewer-strip")
+                .test_support()
                 .on_hover(cx.listener(|this, hovered, window, cx| {
-                    this.set_chrome_hovered(*hovered, window, cx);
+                    this.set_hover_region(HoverRegion::Filmstrip, *hovered, window, cx);
                 }))
                 .child(
                     h_virtual_list(
@@ -4004,7 +4133,7 @@ mod tests {
     use super::*;
     use gpui::TestAppContext;
     use gpui::test::TestWindowExt as _;
-    use gpui::{Modifiers, point};
+    use gpui::{Modifiers, point, size};
     use theme::{ThemePreference, ThemeRegistry};
 
     fn install_theme(cx: &mut App) {
@@ -4537,6 +4666,126 @@ mod tests {
         assert!(visible());
     }
 
+    #[gpui_kit::test]
+    fn filmstrip_hover_rearms_chrome_timeout_when_filmstrip_disappears(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(install_theme);
+        let app = cx.clone();
+        let (viewer, window) = cx.add_window_view(|window, cx| {
+            let mut viewer = MediaViewer::new(window, cx);
+            viewer.start_for_test(
+                vec![
+                    sized_image_item("hover-strip-a"),
+                    sized_image_item("hover-strip-b"),
+                ],
+                0,
+                None,
+                window,
+                cx,
+            );
+            viewer
+        });
+        window.simulate_resize(size(px(1600.), px(900.)));
+        for _ in 0..8 {
+            window.update(|window, cx| {
+                window.activate_window();
+                window.render_frame(cx);
+            });
+            window
+                .background_executor
+                .advance_clock(Duration::from_millis(100));
+            window.run_until_parked();
+        }
+        let visible = || {
+            app.update(|cx| {
+                viewer
+                    .read(cx)
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.chrome_visible)
+            })
+        };
+        assert!(visible());
+        window.update(|window, cx| {
+            assert!(window.try_find("media-viewer-strip").is_some());
+            window.hover("media-viewer-strip", cx);
+        });
+        assert!(app.update(|cx| viewer.read(cx).chrome_hovered()));
+        assert!(visible());
+        window.update(|window, cx| {
+            viewer.update(cx, |viewer, cx| viewer.enter_compare(window, cx));
+            window.render_frame(cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.render_frame(cx));
+        assert!(window.update(|window, _| window.try_find("media-viewer-strip").is_none()));
+        assert!(app.update(|cx| !viewer.read(cx).chrome_hovered()));
+        assert!(visible());
+        window
+            .background_executor
+            .advance_clock(Duration::from_millis(3000));
+        app.run_until_parked();
+        window.update(|window, cx| window.render_frame(cx));
+        assert!(!visible());
+    }
+
+    #[gpui_kit::test]
+    fn hover_regions_accept_region_moves_in_either_event_order(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let app = cx.clone();
+        let (viewer, window) = cx.add_window_view(|window, cx| {
+            let mut viewer = MediaViewer::new(window, cx);
+            viewer.start_for_test(
+                vec![image_item("hover-order-a"), image_item("hover-order-b")],
+                0,
+                None,
+                window,
+                cx,
+            );
+            viewer
+        });
+        for _ in 0..8 {
+            window.update(|window, cx| {
+                window.activate_window();
+                window.render_frame(cx);
+            });
+            window
+                .background_executor
+                .advance_clock(Duration::from_millis(100));
+            window.run_until_parked();
+        }
+        for (from, to) in [
+            (HoverRegion::TopBand, HoverRegion::Previous),
+            (HoverRegion::Previous, HoverRegion::Next),
+        ] {
+            for events in [
+                [(from, false), (to, true)],
+                [(to, true), (from, false)],
+            ] {
+                window.update(|window, cx| {
+                    viewer.update(cx, |viewer, cx| {
+                        viewer.hover = HoverRegions::default();
+                        viewer.set_hover_region(from, true, window, cx);
+                        for (region, hovered) in events {
+                            viewer.set_hover_region(region, hovered, window, cx);
+                        }
+                        assert!(viewer.chrome_hovered());
+                        assert!(viewer.nav_hovered());
+                        viewer.set_hover_region(to, true, window, cx);
+                        assert!(viewer.chrome_hovered());
+                        assert!(viewer.nav_hovered());
+                        viewer.set_hover_region(to, false, window, cx);
+                    });
+                });
+                assert!(app.update(|cx| {
+                    let viewer = viewer.read(cx);
+                    !viewer.chrome_hovered() && !viewer.nav_hovered()
+                }));
+            }
+        }
+    }
+
     struct ViewerBackground {
         clicks: Rc<Cell<usize>>,
     }
@@ -4704,7 +4953,10 @@ mod tests {
         let queue_next = window.update(|window, _| window.find("media-viewer-queue-next"));
         assert_ne!(queue_next.disabled(), Some(true));
         assert!(localized_label(queue_next.label(), "Next item", "下一项"));
-        window.update(|window, cx| window.click("media-viewer-prev", cx));
+        window.update(|window, cx| {
+            window.hover("media-viewer-prev-tooltip", cx);
+            window.click("media-viewer-prev", cx);
+        });
         window.update(|window, cx| window.render_frame(cx));
         assert_eq!(
             window.update(|_, cx| viewer
@@ -4714,6 +4966,7 @@ mod tests {
                 .map(|session| session.index)),
             Some(0)
         );
+        window.update(|window, cx| window.hover("media-viewer-next-tooltip", cx));
         for _ in 0..2 {
             window.update(|window, cx| window.click("media-viewer-next", cx));
             window.update(|window, cx| window.render_frame(cx));

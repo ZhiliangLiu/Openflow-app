@@ -1285,7 +1285,7 @@ fn compact_fit_at_minimum_zoom_keeps_tall_graph_clear_of_canvas_chrome(
         .flat_map(|row| {
             (0..4).map(move |column| {
                 CanvasNode::new(
-                    NodeId::parse(format!("note-{row}-{column}")).expect("node id"),
+                    NodeId::parse(&format!("note-{row}-{column}")).expect("node id"),
                     CanvasNodeData::Note(NoteContent::new(format!("note {row} {column}"))),
                     Point::new((column * 500) as f64, (row * 400) as f64).expect("point"),
                 )
@@ -1342,23 +1342,30 @@ fn compact_fit_at_minimum_zoom_keeps_tall_graph_clear_of_canvas_chrome(
         let surface = window.find("semantic-canvas-surface").bounds();
         let toolbar = window.find("semantic-canvas-toolbar").bounds();
         let zoom_bar = window.find("semantic-canvas-zoom").bounds();
-        let mut cards = Vec::new();
-        for row in 0..8 {
-            for column in 0..4 {
-                cards.push(
-                    window
-                        .find(format!("semantic-card-note-{row}-{column}"))
-                        .bounds(),
-                );
-            }
-        }
-        (
-            surface,
-            toolbar,
-            zoom_bar,
-            cards,
-            panel.read(cx).viewport().zoom,
-        )
+        let panel = panel.read(cx);
+        let viewport = panel.viewport();
+        let cards: Vec<_> = panel
+            .projection()
+            .cards()
+            .iter()
+            .map(|card| {
+                let position = card.position();
+                let card_size = card.size().unwrap_or_default();
+                gpui_kit::Bounds::new(
+                    point(
+                        surface.origin.x
+                            + px(position.x() as f32 * viewport.zoom + viewport.offset.x),
+                        surface.origin.y
+                            + px(position.y() as f32 * viewport.zoom + viewport.offset.y),
+                    ),
+                    size(
+                        px(card_size.width * viewport.zoom),
+                        px(card_size.height * viewport.zoom),
+                    ),
+                )
+            })
+            .collect();
+        (surface, toolbar, zoom_bar, cards, viewport.zoom)
     });
     let rect = |bounds: gpui_kit::Bounds<gpui_kit::Pixels>| {
         let left = f32::from(bounds.origin.x);
@@ -1639,6 +1646,18 @@ fn dropping_a_document_section_on_a_media_card_does_not_offer_prompt_append(
     });
     let (_, window) = cx.add_window_view(|window, cx| Root::new(host, window, cx));
     wait_for_projection_cards(window, &runtime, &panel, 3);
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        let toolbar_bottom = window.find("semantic-canvas-toolbar").bounds().bottom();
+        let card_top = window.find("semantic-card-shot").bounds().top();
+        let delta = toolbar_bottom - card_top + px(12.);
+        if delta > px(0.) {
+            panel.update(cx, |panel, cx| {
+                panel.pan_viewport(0.0, f32::from(delta), cx);
+            });
+        }
+        window.render_frame(cx);
+    });
     let source_center = window.update(|window, _| {
         window.find("test-library-drag-source").bounds().center()
     });

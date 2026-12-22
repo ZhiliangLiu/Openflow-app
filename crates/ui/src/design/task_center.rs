@@ -1612,7 +1612,8 @@ mod tests {
     };
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        App, Context, IntoElement, ParentElement as _, Render, Role, TestAppContext, px,
+        App, AppContext as _, Context, IntoElement, ParentElement as _, Render, Role,
+        TestAppContext, px,
     };
     use gpui_kit::{Window, div};
     use std::cell::Cell;

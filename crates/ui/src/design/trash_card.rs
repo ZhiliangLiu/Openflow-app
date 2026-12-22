@@ -694,8 +694,8 @@ mod tests {
     use gpui_kit::component::Selectable as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, IntoElement, ParentElement as _, Render, Styled as _,
-        TestAppContext, Window, div, px,
+        Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window, div,
+        px,
     };
     use theme::{ThemePreference, ThemeRegistry};
 
@@ -708,7 +708,7 @@ mod tests {
     }
 
     impl Render for CardHost {
-        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             let selected = self.selected;
             let clicks = self.clicks.clone();
             div().size(px(260.)).child(
@@ -762,9 +762,13 @@ mod tests {
                 Some("Rainy doorway · #2 · Discarded · Cleans in 3 days")
             );
             window.hover("test-trash-card", cx);
-            assert_eq!(cx.debug_state()["windows"][0]["cursor_style"], "Arrow");
-            window.click("test-trash-card", cx);
-            assert_eq!(clicks.get(), 1);
         });
+        window.cx.update(|cx| {
+            assert_eq!(cx.debug_state()["windows"][0]["cursor_style"], "Arrow");
+        });
+        window.update(|window, cx| {
+            window.click("test-trash-card", cx);
+        });
+        assert_eq!(clicks.get(), 1);
     }
 }

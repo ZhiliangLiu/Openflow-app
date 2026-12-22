@@ -64,12 +64,15 @@ async fn write(handle: &AppHandle, text: &str, contents: &str) {
 
 async fn write_bytes(handle: &AppHandle, text: &str, contents: Vec<u8>) {
     let epoch = handle.project_epoch().expect("project epoch");
+    let expected = handle
+        .semantic_source_revision(&path(text))
+        .expect("source revision");
     handle
         .commit_project_edit(
             ProjectTransaction::new(epoch).with_patch(ProjectPatch::write(
                 path(text),
                 contents,
-                None,
+                expected,
             )),
             CancellationToken::new(),
         )

@@ -13,7 +13,7 @@ use app::{
     NodeState, Point, ProjectPatch, ProjectTransaction, SemanticNodeRole, SemanticSnapshot,
     SymbolCategory, SymbolId, SymbolRow, SymbolScope, Target, ViewPatch, WorkspacePath,
 };
-use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
+use gpui_kit::base::{ElementExt as _, TestTextExt as _, h_flex, v_flex};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::ButtonVariants as _;
@@ -8770,6 +8770,7 @@ fn card_meta_row(
     .then(|| {
         let type_label = card_type_label(card);
         let type_tooltip = type_label.clone();
+        let type_text = type_label.clone();
         let mut row = h_flex()
             .flex_1()
             .min_w_0()
@@ -8787,10 +8788,12 @@ fn card_meta_row(
                 )
                 .text_color(theme.colors.text.secondary)
                 .tooltip(move |window, cx| Tooltip::new(type_tooltip.clone()).build(window, cx))
+                .test_text(type_text)
                 .child(type_label),
             );
         if let Some(address) = card.address() {
             let tooltip_address = SharedString::from(address.to_owned());
+            let address_text = SharedString::from(address.to_owned());
             row = row
                 .child(
                     card_typography(
@@ -8816,6 +8819,7 @@ fn card_meta_row(
                     .tooltip(move |window, cx| {
                         Tooltip::new(tooltip_address.clone()).build(window, cx)
                     })
+                    .test_text(address_text)
                     .child(address.to_owned()),
                 );
         }
@@ -8848,6 +8852,7 @@ fn card_meta_row(
         .text_color(color)
         .font_weight(FontWeight::MEDIUM)
         .tooltip(move |window, cx| Tooltip::new(tooltip_label.clone()).build(window, cx))
+        .test_text(label.clone())
         .child(label)
     });
     match (meta, status) {
@@ -8941,6 +8946,7 @@ fn card_title_row(
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.colors.text.primary)
         .tooltip(move |window, cx| Tooltip::new(tooltip_title.clone()).build(window, cx))
+        .test_text(title.clone())
         .child(title)
         .into_any_element()
     };
@@ -10581,9 +10587,9 @@ fn role_menu(panel: WeakEntity<SemanticCanvasPanel>, options: &[RoleOption]) -> 
 mod tests {
     use super::{
         ActiveGeneration, EMPTY_CANVAS_VARIANT, GenerationPreview, LoadSequence, PendingPromptDrop,
-        ProjectionLine, ProjectionPurpose, Selection, SemanticCanvasEvent, SemanticCanvasPanel,
+        ProjectionLine, ProjectionPurpose, Selection, SemanticCanvasPanel,
         SemanticCard, SemanticCardStatus, SemanticCardType, SemanticGenerationCategory,
-        SemanticInspectorTarget, SemanticProjection, accepted_media_paths, apply_output_revisions,
+        SemanticProjection, accepted_media_paths, apply_output_revisions,
         canvas_after_patches, card_category, card_concept, card_content, card_focus_visible,
         card_has_thumbnail, card_metrics, card_output_media_item, card_preview_media, card_size,
         card_size_signature, card_size_signature_with_aspect, card_status_display,
@@ -10591,7 +10597,7 @@ mod tests {
         editing_context_focused, generation_preview, locate_card, media_asset_type,
         media_format_label, media_preview_path, menu_anchor, preview_prompt_drop,
         project_semantic_canvas, projection_edge_label, projection_graph_edge,
-        reveal_target_bounds, selection_roots, stepped_zoom,
+        reveal_target_bounds, stepped_zoom,
     };
     use crate::canvas::nodes::card_layout::AUDIO_MEDIA_ASPECT;
     use crate::design::StatusTone;
@@ -10608,10 +10614,10 @@ mod tests {
     use gpui_kit::base::test_support::texts;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Bounds, Entity, TestAppContext, px};
+    use gpui_kit::{AppContext as _, Bounds, TestAppContext, px};
     use project_model::EntityKind;
     use rust_i18n::t;
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
     use std::collections::HashMap;
     use std::path::PathBuf;
     use std::rc::Rc;
@@ -12852,21 +12858,6 @@ mod tests {
         });
         assert_eq!(notes, 2, "the pasted note lost its text");
         runtime.block_on(harness.shutdown()).expect("test shutdown");
-    }
-
-    struct CanvasEventProbe {
-        events: Rc<RefCell<Vec<SemanticCanvasEvent>>>,
-        _subscription: gpui_kit::Subscription,
-    }
-
-    impl gpui_kit::Render for CanvasEventProbe {
-        fn render(
-            &mut self,
-            _: &mut gpui_kit::Window,
-            _: &mut gpui_kit::Context<Self>,
-        ) -> impl gpui_kit::IntoElement {
-            gpui_kit::div()
-        }
     }
 
     #[gpui_kit::test]

@@ -222,6 +222,16 @@ const ALLOW: &[Exception] = &[
     },
     Exception {
         check: CHECK_DURATION_CONST,
+        path: "src/design/second_ticker.rs",
+        reason: "The shared second ticker interval is a named display clock constant, not animation timing.",
+    },
+    Exception {
+        check: CHECK_DURATION,
+        path: "src/design/playground.rs",
+        reason: "Gallery trash-card stories display sample media durations, not UI timing.",
+    },
+    Exception {
+        check: CHECK_DURATION_CONST,
         path: "src/state/errors.rs",
         reason: "The repeated-error coalescing window is a named error-center policy constant.",
     },

@@ -153,7 +153,6 @@ impl AppHandle {
 mod tests {
     use super::*;
     use crate::test_support::TestAppHarness;
-    use crate::*;
     use plugins::test_support::{interactive_v1_4_minimal, interactive_v1_4_package};
 
     #[test]

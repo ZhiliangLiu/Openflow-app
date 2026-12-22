@@ -2058,7 +2058,7 @@ mod tests {
         );
         assert_eq!(
             windows_default,
-            Some(PathBuf::from(r"C:\Windows\Fonts\msyh.ttc"))
+            Some(windows.join("Fonts").join("msyh.ttc"))
         );
     }
 }
