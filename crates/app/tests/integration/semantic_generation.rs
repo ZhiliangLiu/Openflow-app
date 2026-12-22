@@ -857,7 +857,7 @@ async fn create_chain_project(handle: &AppHandle, directory: &Path) -> (ProjectS
             "canvases/main/nodes/c.xml",
             r#"<image-gen id="c" name="C">
   <params provider="studio" model="image-preview" />
-  <prompt>finish @{b} NODE_C</prompt>
+  <prompt>finish @{b#image} NODE_C</prompt>
 </image-gen>
 "#,
         ),

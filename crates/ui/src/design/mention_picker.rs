@@ -2794,11 +2794,14 @@ pub(crate) fn format_diagnostic_parts(
 ) -> String {
     let key = diagnostic_key(code);
     let explicit_label = label.filter(|value| !value.is_empty());
+    let role_name =
+        |value: &str| crate::i18n::input_role_label(value).unwrap_or_else(|| value.to_owned());
     let field = match explicit_label.or_else(|| field.filter(|value| !value.is_empty())) {
-        Some(value) if explicit_label.is_some() || !code.starts_with("providers.") => {
-            value.to_owned()
+        Some(value) if explicit_label.is_some() => value.to_owned(),
+        Some(value) if code.starts_with("providers.") => {
+            crate::i18n::parameter_label(value).unwrap_or_else(|| role_name(value))
         }
-        Some(value) => crate::i18n::parameter_label(value).unwrap_or_else(|| value.to_owned()),
+        Some(value) => role_name(value),
         None => "%{field}".to_owned(),
     };
     let value = value
@@ -2807,8 +2810,7 @@ pub(crate) fn format_diagnostic_parts(
         .to_owned();
     let expected = expected
         .filter(|value| !value.is_empty())
-        .unwrap_or("%{expected}")
-        .to_owned();
+        .map_or_else(|| "%{expected}".to_owned(), role_name);
     let message = t!(
         &key,
         field = field.as_str(),

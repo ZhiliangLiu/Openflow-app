@@ -1721,12 +1721,7 @@ fn resolve_file_usages(snapshot: &mut SemanticSnapshot, path: &str) {
     let mut unresolved_keys = BTreeSet::new();
     let mut diagnostics = Vec::new();
     for raw_usage in raw {
-        let resolution = if raw_usage.role.is_some() {
-            resolve_explicit_input_in_scope(snapshot, &source_scope, &raw_usage.target)
-        } else {
-            resolve_internal_in_scope(snapshot, &source_scope, &raw_usage.target)
-        };
-        match resolution {
+        match resolve_internal_in_scope(snapshot, &source_scope, &raw_usage.target) {
             Ok(target) => {
                 let usage = Usage {
                     target: raw_usage.target.clone(),
@@ -2760,29 +2755,15 @@ pub(crate) fn resolve_internal_in_scope(
                     media = Some(found);
                 }
             }
-            Some(SelectorValue::Image) => {
-                let found = output_media(row, snapshot).ok_or_else(|| {
-                    ResolutionFailure::new(
-                        ReferenceDiagnosticCode::MediaMissing,
-                        FailureSegment::Selector,
-                    )
-                })?;
-                media = Some(found.with_selector(Some(SelectorValue::Image)));
-            }
             Some(
-                SelectorValue::First
+                SelectorValue::Image
+                | SelectorValue::First
                 | SelectorValue::Last
                 | SelectorValue::Time(_)
                 | SelectorValue::Frame(_)
                 | SelectorValue::Ratio(_),
             ) => {
-                let found = output_media(row, snapshot).ok_or_else(|| {
-                    ResolutionFailure::new(
-                        ReferenceDiagnosticCode::MediaMissing,
-                        FailureSegment::Selector,
-                    )
-                })?;
-                media = Some(found.with_selector(selector));
+                media = output_media(row, snapshot).map(|found| found.with_selector(selector));
             }
             Some(
                 SelectorValue::Name
@@ -2862,7 +2843,10 @@ pub(crate) fn resolve_internal_in_scope(
         }
         SymbolCategory::Document | SymbolCategory::Section | SymbolCategory::Project => {}
     }
-    if selector == Some(SelectorValue::Image) && media.is_none() {
+    if selector == Some(SelectorValue::Image)
+        && media.is_none()
+        && row.category != SymbolCategory::GenerationNode
+    {
         return Err(ResolutionFailure::new(
             ReferenceDiagnosticCode::MediaMissing,
             FailureSegment::Selector,
@@ -4144,10 +4128,6 @@ fn marker_candidate(
     }
 }
 
-fn transform_for(selector: Option<SelectorValue>, media: &ResolvedMedia) -> SlotTransform {
-    transform_for_type(selector, media.media_type())
-}
-
 fn transform_for_type(selector: Option<SelectorValue>, media_type: MediaType) -> SlotTransform {
     match selector {
         Some(SelectorValue::First) => SlotTransform::FirstFrame,
@@ -4387,6 +4367,16 @@ fn pending_media_effect(
     kind: GenerationKind,
 ) -> bool {
     let candidates = pending_generation_candidates(target, consumer, model, kind);
+    push_pending_candidates(effect, target, model, mode, candidates)
+}
+
+fn push_pending_candidates(
+    effect: &mut ReferenceEffect,
+    target: &ResolvedTarget,
+    model: &ModelSchema,
+    mode: CompileMode,
+    candidates: Vec<CandidateSlot>,
+) -> bool {
     let Some(expected) = candidates
         .iter()
         .find(|candidate| role_capacity(model, candidate.role))
@@ -4932,30 +4922,37 @@ fn reference_effect_with_mode(
             return effect;
         }
         if selector == SelectorValue::Image || selector_is_frame(selector) {
-            match target.media() {
-                Some(media) => {
-                    if let Some(role) = role_for_media(&consumer, media, Some(selector), model) {
-                        effect.push_slot(media_candidate(
-                            role,
-                            media,
-                            transform_for(Some(selector), media),
-                            false,
-                            true,
-                            2,
-                        ));
-                    } else {
-                        effect.push_diagnostic(
-                            DiagnosticCode::new("project_model.ref.slot_unavailable"),
-                            Severity::Error,
-                            "a slot that accepts an extracted frame",
-                        );
-                    }
-                }
-                None => effect.push_diagnostic(
+            let media_type = match target.media() {
+                Some(media) => Some(media.media_type()),
+                None => target.generation_kind().and_then(generation_media_type),
+            };
+            let Some(media_type) = media_type else {
+                effect.push_diagnostic(
                     DiagnosticCode::new("project_model.ref.media_missing"),
                     Severity::Error,
                     "media for the selector",
-                ),
+                );
+                return effect;
+            };
+            let Some(role) = role_for_media_type(&consumer, media_type, Some(selector), model)
+            else {
+                effect.push_diagnostic(
+                    DiagnosticCode::new("project_model.ref.slot_unavailable"),
+                    Severity::Error,
+                    "a slot that accepts an extracted frame",
+                );
+                return effect;
+            };
+            let transform = transform_for_type(Some(selector), media_type);
+            match target.media() {
+                Some(media) => {
+                    effect.push_slot(media_candidate(role, media, transform, false, true, 2));
+                }
+                None => {
+                    let candidate = pending_candidate(role, target, transform, false, true, 2);
+                    let candidates = candidate.into_iter().collect();
+                    push_pending_candidates(&mut effect, target, model, mode, candidates);
+                }
             }
             return effect;
         }
@@ -6492,46 +6489,6 @@ fn record_explicit_visual_media(
     }
 }
 
-fn resolve_explicit_input(
-    snapshot: &SemanticSnapshot,
-    target: &Target,
-) -> Result<ResolvedTarget, ResolutionFailure> {
-    resolve_explicit_input_in_scope(snapshot, &SymbolScope::Global, target)
-}
-
-fn resolve_explicit_input_in_scope(
-    snapshot: &SemanticSnapshot,
-    scope: &SymbolScope,
-    target: &Target,
-) -> Result<ResolvedTarget, ResolutionFailure> {
-    match resolve_internal_in_scope(snapshot, scope, target) {
-        Ok(resolved) => Ok(resolved),
-        Err(failure) => {
-            let pending_video_frame = failure.code == ReferenceDiagnosticCode::MediaMissing
-                && target.selector().is_some_and(|selector| {
-                    selector == SelectorValue::Image || selector_is_frame(selector)
-                })
-                && target.root().is_some_and(|root| {
-                    root_row_in_allowed_scope(snapshot, scope, root).is_some_and(|row| {
-                        row.category == SymbolCategory::GenerationNode
-                            && row.generation_kind() == Some(GenerationKind::Video)
-                    })
-                });
-            if !pending_video_frame {
-                return Err(failure);
-            }
-            let Some(root) = target.root().cloned() else {
-                return Err(failure);
-            };
-            let base = Target::symbol(root, target.members().to_vec());
-            match resolve_internal_in_scope(snapshot, scope, &base) {
-                Ok(resolved) if resolved.media().is_none() => Ok(resolved),
-                _ => Err(failure),
-            }
-        }
-    }
-}
-
 pub fn compile_with_mode(
     snapshot: &SemanticSnapshot,
     node: &SymbolId,
@@ -6907,7 +6864,7 @@ fn compile_with_prompt(
             );
             continue;
         };
-        let resolved = match resolve_explicit_input(snapshot, &usage.target) {
+        let resolved = match resolve_internal(snapshot, &usage.target) {
             Ok(resolved) => resolved,
             Err(failure) => {
                 diagnostics.push(failure.diagnostic(&revision, &usage.segments));

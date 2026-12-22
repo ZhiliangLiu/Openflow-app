@@ -7241,29 +7241,9 @@ fn binding_target_is_video(
         .is_some_and(|asset| asset == app::AssetType::Video)
 }
 
-fn input_role_label_key(role: &str) -> &'static str {
-    match role {
-        "first-frame" => "canvas.semantic.role.first_frame",
-        "last-frame" => "canvas.semantic.role.last_frame",
-        "reference-image" => "canvas.semantic.role.reference_image",
-        "style-reference" => "canvas.semantic.role.style_reference",
-        "inpaint-mask" => "canvas.semantic.role.inpaint_mask",
-        "control-depth" => "canvas.semantic.role.control_depth",
-        "control-pose" => "canvas.semantic.role.control_pose",
-        "reference-video" => "canvas.semantic.role.reference_video",
-        "voice-reference" => "canvas.semantic.role.voice_reference",
-        "audio-reference" => "canvas.semantic.role.audio_reference",
-        "background-audio" => "canvas.semantic.role.background_audio",
-        "lip-sync-audio" => "canvas.semantic.role.lip_sync_audio",
-        "system-context" => "canvas.semantic.role.system_context",
-        "sequence" => "canvas.semantic.role.sequence",
-        "attachment" => "canvas.semantic.role.attachment",
-        _ => "canvas.semantic.role.attachment",
-    }
-}
-
 fn input_role_label(role: &str) -> String {
-    t!(input_role_label_key(role)).into_owned()
+    crate::i18n::input_role_label(role)
+        .unwrap_or_else(|| t!("canvas.semantic.role.attachment").into_owned())
 }
 
 fn time_editor_value(milliseconds: u64) -> String {
@@ -10617,24 +10597,19 @@ impl SemanticInspector {
             .as_ref()
             .is_some_and(|status| status.cancelling);
         let configured = self.generation_recipe_configured();
-        let selection_unavailable = self.saved_generation_selection_unavailable();
         let queued_count = self
             .generation_node_id()
             .map_or(0, |node| self.app_state.read(cx).queued_generation_count(&node));
         let direct_generation = active_generation.is_some()
             && self.generation_task_active(cx)
             && !self.run_bar_active(cx);
-        let can_generate = !self.saving
-            && !self.generation_busy
-            && !running
-            && configured
-            && !selection_unavailable;
+        let can_generate =
+            !self.saving && !self.generation_busy && !running && configured;
         let can_queue_again = direct_generation
             && !self.saving
             && !self.generation_busy
             && !cancelling
             && configured
-            && !selection_unavailable
             && queued_count < MAX_QUEUED_GENERATIONS;
         let has_image_output = has_output && row.generation_kind() == Some(GenerationKind::Image);
         let preview = action_button(
@@ -10693,20 +10668,11 @@ impl SemanticInspector {
                 generate.tooltip(t!("workspace.inspector.missing_default_model_body").into_owned());
         } else if self.saving || self.generation_busy {
             generate = generate.tooltip(t!("workspace.inspector.generation.saving").into_owned());
-        } else if selection_unavailable {
-            generate = generate.tooltip(
-                t!("semantic_diagnostics.project_model.model_unavailable").into_owned(),
-            );
         }
-        let queue_again_tooltip = if selection_unavailable {
-            t!("semantic_diagnostics.project_model.model_unavailable").into_owned()
-        } else {
-            t!("workspace.inspector.generation.queue_again_tooltip").into_owned()
-        };
         let queue_again = action_button("generation-queue-again", can_queue_again, cx)
             .outline()
             .label(t!("workspace.inspector.generation.queue_again"))
-            .tooltip(queue_again_tooltip)
+            .tooltip(t!("workspace.inspector.generation.queue_again_tooltip").into_owned())
             .on_click(cx.listener(|inspector, _, window, cx| {
                 inspector.queue_again_selected(window, cx);
             }));
@@ -12277,6 +12243,15 @@ impl SemanticInspector {
             })
     }
 
+    fn report_unavailable_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let message: SharedString = t!("semantic_diagnostics.project_model.model_unavailable")
+            .into_owned()
+            .into();
+        self.generation_error = Some(message.clone());
+        Toast::error(message).push(window, cx);
+        cx.notify();
+    }
+
     fn begin_generation_token(&mut self, node: &app::SymbolId) -> u64 {
         self.next_generation_token = self.next_generation_token.wrapping_add(1);
         let token = self.next_generation_token;
@@ -12354,12 +12329,7 @@ impl SemanticInspector {
             return;
         }
         if self.saved_generation_selection_unavailable() {
-            self.generation_error = Some(
-                t!("semantic_diagnostics.project_model.model_unavailable")
-                    .into_owned()
-                    .into(),
-            );
-            cx.notify();
+            self.report_unavailable_model(window, cx);
             return;
         }
         let Some(save) = self.pending_generation_recipe_save(&node, cx) else {
@@ -12424,12 +12394,7 @@ impl SemanticInspector {
             return;
         }
         if self.saved_generation_selection_unavailable() {
-            self.generation_error = Some(
-                t!("semantic_diagnostics.project_model.model_unavailable")
-                    .into_owned()
-                    .into(),
-            );
-            cx.notify();
+            self.report_unavailable_model(window, cx);
             return;
         }
         let Some(save) = self.pending_generation_recipe_save(&node, cx) else {
@@ -14800,12 +14765,8 @@ impl SemanticInspector {
         let configured = !state.recipe.provider().trim().is_empty()
             && !state.recipe.model().trim().is_empty();
         let schema_reset_pending = state.schema_reset_pending;
-        let selection_unavailable = self.scratch_generation_selection_unavailable();
-        let regenerate_enabled = !self.saving
-            && !active
-            && configured
-            && !schema_reset_pending
-            && !selection_unavailable;
+        let regenerate_enabled =
+            !self.saving && !active && configured && !schema_reset_pending;
         let busy_tooltip = SharedString::from(
             t!("workspace.inspector.scratch_generation.busy_tooltip").into_owned(),
         );
@@ -14818,10 +14779,6 @@ impl SemanticInspector {
         } else if !configured {
             Some(SharedString::from(
                 t!("workspace.inspector.missing_default_model_body").into_owned(),
-            ))
-        } else if selection_unavailable {
-            Some(SharedString::from(
-                t!("semantic_diagnostics.project_model.model_unavailable").into_owned(),
             ))
         } else {
             None
@@ -20492,7 +20449,10 @@ mod tests {
             )],
         )
         .expect("message");
-        assert_eq!(message.as_ref(), "The selected model is unavailable");
+        assert_eq!(
+            message.as_ref(),
+            "The selected model is unavailable; choose another model or check its provider in Settings"
+        );
         let message = generation_outcome_error(
             RunDisposition::Blocked,
             &[Diagnostic::new(
@@ -20503,7 +20463,10 @@ mod tests {
             )],
         )
         .expect("message");
-        assert_eq!(message.as_ref(), "The generated output is missing");
+        assert_eq!(
+            message.as_ref(),
+            "A referenced output has not been generated yet; generate it first"
+        );
         let message = generation_outcome_error(
             RunDisposition::Failed,
             &[Diagnostic::new(
@@ -24643,6 +24606,149 @@ summary: First episode
             .expect("test shutdown");
     }
 
+    fn error_after_clicking_generate(source: &str, cx: &mut gpui_kit::TestAppContext) -> String {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        let project = start_inspector_project(cx);
+        let imports = project._directory.path().join("media/imports");
+        std::fs::create_dir_all(&imports).expect("media directory");
+        for name in ["door.png", "coat.png"] {
+            image::RgbaImage::from_pixel(4, 4, image::Rgba([220, 40, 30, 255]))
+                .save(imports.join(name))
+                .expect("image file");
+        }
+        let mut descriptor = ProviderDescriptor::new("studio", "Studio", "1.0.0");
+        descriptor.requires_secret = false;
+        descriptor.models = vec![ProviderModel::new(
+            "video-preview",
+            "Video Preview",
+            ProviderModelType::Video,
+        )];
+        let provider = Arc::new(ScriptedMediaProvider::new(descriptor).with_input_roles(
+            "video-preview",
+            MediaType::Video,
+            &[
+                app::ReferenceRole::FirstFrame,
+                app::ReferenceRole::ReferenceImage,
+            ],
+        ));
+        project.harness.install_media_provider(provider.clone());
+        write_inspector_source(
+            &project,
+            "canvases/main/nodes/opening.xml",
+            r#"<video-gen id="opening" name="镜头一">
+  <params provider="studio" model="video-preview" />
+  <prompt>a door opens</prompt>
+</video-gen>
+"#,
+            cx,
+        );
+        write_inspector_source(&project, "canvases/main/nodes/walk.xml", source, cx);
+        let (inspector, window) = cx.add_window_view(|window, cx| {
+            SemanticInspector::new(project.state.clone(), window, cx)
+        });
+        window.simulate_resize(size(px(960.), px(1600.)));
+        window.update(|window, cx| {
+            inspector.update(cx, |inspector, cx| inspector.select("walk", window, cx));
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            inspector.media_generation_choices_loaded
+                && !inspector.generation_choices_loading
+                && !inspector.generation_choices_pending
+                && !inspector.generation_schema_loading
+                && !inspector.is_saving()
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.click("generation-generate", cx);
+        });
+        wait_for_inspector(window, &project.runtime, &inspector, |inspector| {
+            inspector.generation_error.is_some() && !inspector.generation_busy
+        });
+        let error = window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            assert_eq!(window.find("generation-generate").disabled(), None);
+            inspector.read(cx).generation_error.clone().expect("error")
+        });
+        assert!(provider.recorded_requests().is_empty());
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
+        error.to_string()
+    }
+
+    #[gpui_kit::test]
+    fn clicking_generate_reports_inputs_that_exclude_each_other(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let error = error_after_clicking_generate(
+            r#"<video-gen id="walk" name="Walk">
+  <params provider="studio" model="video-preview" />
+  <inputs>
+    <ref role="first-frame" target="media:imports/door.png" />
+  </inputs>
+  <prompt>someone in @{media:imports/coat.png} walks in</prompt>
+</video-gen>
+"#,
+            cx,
+        );
+        assert_eq!(
+            error,
+            "输入“首帧”不能与“参考图”在同一次生成中同时使用，请去掉其中一个（提示词里 @ 引用的素材也算）"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn clicking_generate_reports_a_first_frame_that_is_not_generated_yet(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let error = error_after_clicking_generate(
+            r#"<video-gen id="walk" name="Walk">
+  <params provider="studio" model="video-preview" />
+  <inputs>
+    <ref role="first-frame" target="opening#last" />
+  </inputs>
+  <prompt>someone walks in</prompt>
+</video-gen>
+"#,
+            cx,
+        );
+        assert_eq!(error, "引用的“镜头一”还没有生成，请先生成它");
+    }
+
+    #[gpui_kit::test]
+    fn clicking_generate_reports_a_prompt_frame_that_is_not_generated_yet(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let error = error_after_clicking_generate(
+            r#"<video-gen id="walk" name="Walk">
+  <params provider="studio" model="video-preview" />
+  <prompt>continue from @{opening#last}</prompt>
+</video-gen>
+"#,
+            cx,
+        );
+        assert_eq!(error, "引用的“镜头一”还没有生成，请先生成它");
+    }
+
+    #[gpui_kit::test]
+    fn clicking_generate_reports_a_model_that_is_not_available(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let error = error_after_clicking_generate(
+            r#"<video-gen id="walk" name="Walk">
+  <params provider="studio" model="retired-preview" />
+  <prompt>someone walks in</prompt>
+</video-gen>
+"#,
+            cx,
+        );
+        assert_eq!(
+            error,
+            "所选模型不可用，请选择其他模型，或在设置中检查它的供应商"
+        );
+    }
+
     #[gpui_kit::test]
     fn active_generation_elapsed_refreshes_in_inspector_without_input(
         cx: &mut gpui_kit::TestAppContext,
@@ -25090,7 +25196,7 @@ summary: First episode
     }
 
     #[gpui_kit::test]
-    fn scratch_generation_disables_regenerate_when_selection_is_unavailable(
+    fn scratch_generation_reports_an_unavailable_selection_on_regenerate(
         cx: &mut gpui_kit::TestAppContext,
     ) {
         let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
@@ -25109,10 +25215,7 @@ summary: First episode
                 inspector.snapshot_seed_scratch_generation(window, cx);
             });
             window.draw(cx).clear(cx);
-            assert_eq!(
-                window.find("scratch-generation-regenerate").disabled(),
-                Some(true)
-            );
+            assert!(inspector.read(cx).scratch_generation_selection_unavailable());
             assert_eq!(
                 window.find("scratch-generation-continue").disabled(),
                 None
@@ -25147,10 +25250,7 @@ summary: First episode
                 cx.notify();
             });
             window.draw(cx).clear(cx);
-            assert_eq!(
-                window.find("scratch-generation-regenerate").disabled(),
-                None
-            );
+            assert!(!inspector.read(cx).scratch_generation_selection_unavailable());
         });
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| {
@@ -25160,10 +25260,7 @@ summary: First episode
                 cx.notify();
             });
             window.draw(cx).clear(cx);
-            assert_eq!(
-                window.find("scratch-generation-regenerate").disabled(),
-                None
-            );
+            assert!(!inspector.read(cx).scratch_generation_selection_unavailable());
         });
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| {
@@ -25173,10 +25270,7 @@ summary: First episode
                 cx.notify();
             });
             window.draw(cx).clear(cx);
-            assert_eq!(
-                window.find("scratch-generation-regenerate").disabled(),
-                None
-            );
+            assert!(!inspector.read(cx).scratch_generation_selection_unavailable());
         });
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| {
@@ -25201,10 +25295,7 @@ summary: First episode
                 cx.notify();
             });
             window.draw(cx).clear(cx);
-            assert_eq!(
-                window.find("scratch-generation-regenerate").disabled(),
-                Some(true)
-            );
+            assert!(inspector.read(cx).scratch_generation_selection_unavailable());
             inspector.update(cx, |inspector, cx| {
                 inspector.generation_choices.push(model_choice(
                     "snapshot-media",
@@ -25214,10 +25305,7 @@ summary: First episode
                 cx.notify();
             });
             window.draw(cx).clear(cx);
-            assert_eq!(
-                window.find("scratch-generation-regenerate").disabled(),
-                None
-            );
+            assert!(!inspector.read(cx).scratch_generation_selection_unavailable());
             let inspector = inspector.read(cx);
             let state = inspector.scratch_generation.as_ref().expect("scratch");
             assert_eq!(state.recipe.provider(), "snapshot-media");
@@ -25229,20 +25317,12 @@ summary: First episode
                 cx.notify();
             });
             window.draw(cx).clear(cx);
-            assert_eq!(
-                window.find("scratch-generation-regenerate").disabled(),
-                Some(true)
-            );
-            inspector.update(cx, |inspector, cx| {
-                inspector.regenerate_scratch_generation(window, cx);
-            });
+            assert!(inspector.read(cx).scratch_generation_selection_unavailable());
+            window.click("scratch-generation-regenerate", cx);
         });
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
-            assert_eq!(
-                window.find("scratch-generation-retry").disabled(),
-                Some(true)
-            );
+            assert_eq!(window.find("scratch-generation-retry").disabled(), None);
             assert_eq!(
                 window.find("scratch-generation-continue").disabled(),
                 None
@@ -25250,7 +25330,10 @@ summary: First episode
             let inspector = inspector.read(cx);
             let state = inspector.scratch_generation.as_ref().expect("scratch");
             assert!(!state.busy);
-            assert_eq!(state.error.as_deref(), Some("所选模型不可用"));
+            assert_eq!(
+                state.error.as_deref(),
+                Some("所选模型不可用，请选择其他模型，或在设置中检查它的供应商")
+            );
             assert_eq!(state.recipe.provider(), "snapshot-media");
             assert_eq!(state.recipe.model(), "snapshot-image");
         });
@@ -25404,7 +25487,7 @@ summary: First episode
     }
 
     #[gpui_kit::test]
-    fn saved_generation_disables_generate_when_selection_is_unavailable(
+    fn saved_generation_reports_an_unavailable_selection_on_generate(
         cx: &mut gpui_kit::TestAppContext,
     ) {
         let _locale_guard =
@@ -25423,13 +25506,13 @@ summary: First episode
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| inspector.select("shot", window, cx));
             window.draw(cx).clear(cx);
-            assert_eq!(window.find("generation-generate").disabled(), Some(true));
             assert_eq!(
                 window.find("generation-apply-recipe").disabled(),
                 None
             );
             assert_eq!(window.find("generation-preview").disabled(), None);
             let inspector = inspector.read(cx);
+            assert!(inspector.saved_generation_selection_unavailable());
             let recipe = inspector.generation_recipe().expect("saved recipe");
             assert_eq!(recipe.provider(), "studio");
             assert_eq!(recipe.model(), "image-preview");
@@ -25451,19 +25534,19 @@ summary: First episode
             );
         });
         window.update(|window, cx| {
-            inspector.update(cx, |inspector, cx| {
-                inspector.render_selected_generation(window, cx);
-            });
+            window.click("generation-generate", cx);
         });
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
-            assert_eq!(window.find("generation-generate").disabled(), Some(true));
+            assert_eq!(window.find("generation-generate").disabled(), None);
             let inspector = inspector.read(cx);
             assert!(!inspector.is_saving());
             assert!(!inspector.generation_busy);
             assert_eq!(
                 inspector.generation_error.as_deref(),
-                Some("The selected model is unavailable")
+                Some(
+                    "The selected model is unavailable; choose another model or check its provider in Settings"
+                )
             );
             assert_eq!(
                 inspector.generation_recipe().map(|recipe| recipe.model()),
@@ -25479,7 +25562,7 @@ summary: First episode
                 cx.notify();
             });
             window.draw(cx).clear(cx);
-            assert_eq!(window.find("generation-generate").disabled(), None);
+            assert!(!inspector.read(cx).saved_generation_selection_unavailable());
         });
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| {
@@ -25489,7 +25572,7 @@ summary: First episode
                 cx.notify();
             });
             window.draw(cx).clear(cx);
-            assert_eq!(window.find("generation-generate").disabled(), None);
+            assert!(!inspector.read(cx).saved_generation_selection_unavailable());
         });
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| {
@@ -25499,7 +25582,7 @@ summary: First episode
                 cx.notify();
             });
             window.draw(cx).clear(cx);
-            assert_eq!(window.find("generation-generate").disabled(), None);
+            assert!(!inspector.read(cx).saved_generation_selection_unavailable());
         });
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| {
@@ -25524,7 +25607,7 @@ summary: First episode
                 cx.notify();
             });
             window.draw(cx).clear(cx);
-            assert_eq!(window.find("generation-generate").disabled(), Some(true));
+            assert!(inspector.read(cx).saved_generation_selection_unavailable());
             inspector.update(cx, |inspector, cx| {
                 inspector.generation_choices.push(model_choice(
                     "studio",
@@ -25534,13 +25617,13 @@ summary: First episode
                 cx.notify();
             });
             window.draw(cx).clear(cx);
-            assert_eq!(window.find("generation-generate").disabled(), None);
+            assert!(!inspector.read(cx).saved_generation_selection_unavailable());
             inspector.update(cx, |inspector, cx| {
                 inspector.generation_choices.clear();
                 cx.notify();
             });
             window.draw(cx).clear(cx);
-            assert_eq!(window.find("generation-generate").disabled(), Some(true));
+            assert!(inspector.read(cx).saved_generation_selection_unavailable());
         });
         project
             .runtime
@@ -25549,7 +25632,7 @@ summary: First episode
     }
 
     #[gpui_kit::test]
-    fn saved_text_generation_disables_generate_when_selection_is_unavailable(
+    fn saved_text_generation_checks_the_text_model_choices(
         cx: &mut gpui_kit::TestAppContext,
     ) {
         let project = start_inspector_project(cx);
@@ -25574,7 +25657,7 @@ summary: First episode
         });
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
-            assert_eq!(window.find("generation-generate").disabled(), Some(true));
+            assert!(inspector.read(cx).saved_generation_selection_unavailable());
         });
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| {
@@ -25582,7 +25665,7 @@ summary: First episode
                 cx.notify();
             });
             window.draw(cx).clear(cx);
-            assert_eq!(window.find("generation-generate").disabled(), None);
+            assert!(!inspector.read(cx).saved_generation_selection_unavailable());
         });
         window.update(|window, cx| {
             inspector.update(cx, |inspector, cx| {
@@ -25595,7 +25678,7 @@ summary: First episode
                 cx.notify();
             });
             window.draw(cx).clear(cx);
-            assert_eq!(window.find("generation-generate").disabled(), None);
+            assert!(!inspector.read(cx).saved_generation_selection_unavailable());
         });
         project
             .runtime

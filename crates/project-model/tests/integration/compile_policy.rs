@@ -2274,6 +2274,88 @@ fn pending_video_frame_inputs_bind_in_preview_and_require_upstream_in_execution(
 }
 
 #[test]
+fn frame_references_to_ungenerated_nodes_wait_for_execution_to_fail() {
+    let still = r#"<image-gen id="still" name="Still">
+  <params provider="studio" model="image-preview" />
+  <prompt>A still.</prompt>
+</image-gen>
+"#;
+    let first = r#"<video-gen id="shot_a" name="First">
+  <params provider="studio" model="video-preview" duration="5" />
+  <prompt>First shot.</prompt>
+</video-gen>
+"#;
+    let second = r#"<video-gen id="shot_b" name="Second">
+  <params provider="studio" model="video-preview" duration="5" />
+  <inputs>
+    <ref role="reference-image" target="still#image" />
+  </inputs>
+  <prompt>Continue from @{shot_a#last}.</prompt>
+</video-gen>
+"#;
+    let update = SemanticUpdate::new()
+        .with_file(file_delta("canvases/main/nodes/still.xml", still))
+        .with_file(file_delta("canvases/main/nodes/shot_a.xml", first))
+        .with_file(file_delta("canvases/main/nodes/shot_b.xml", second));
+    let snapshot = update_snapshot(None, update);
+    let diagnostics = snapshot.diagnostics("canvases/main/nodes/shot_b.xml");
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    assert_eq!(
+        snapshot.dependencies(&symbol("shot_b")),
+        [&symbol("shot_a"), &symbol("still")]
+    );
+    let plan = match compile_for_preview(
+        &snapshot,
+        &symbol("shot_b"),
+        &video_schema(),
+        &MediaFacts::new(),
+    ) {
+        CompileResult::Ready(plan) => plan,
+        other => panic!("preview should bind pending frames: {}", plan_text(&other)),
+    };
+    let slots = plan
+        .slots()
+        .iter()
+        .map(|slot| {
+            (
+                slot.role(),
+                slot.transform().as_str(),
+                slot.source().pending_upstream().map(|(node, _)| node.as_str()),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        slots,
+        [
+            (InputRole::ReferenceImage, "whole", Some("still")),
+            (InputRole::ReferenceImage, "last_frame", Some("shot_a")),
+        ]
+    );
+    let execution = compile(
+        &snapshot,
+        &symbol("shot_b"),
+        &video_schema(),
+        &MediaFacts::new(),
+    );
+    let CompileResult::Invalid(diagnostics) = execution else {
+        panic!("execution must wait for both nodes: {}", plan_text(&execution));
+    };
+    let errors = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.has_error())
+        .map(|diagnostic| (diagnostic.code(), diagnostic.field(), diagnostic.expected()))
+        .collect::<Vec<_>>();
+    let pending = DiagnosticCode::UPSTREAM_OUTPUT_PENDING;
+    assert_eq!(
+        errors,
+        [
+            (pending, Some("Still"), Some("reference-image")),
+            (pending, Some("First"), Some("reference-image")),
+        ]
+    );
+}
+
+#[test]
 fn reference_image_input_binds_the_previous_tail_frame_and_reports_missing_capacity() {
     let first = r#"<video-gen id="shot_a" name="First">
   <params provider="studio" model="video-preview" duration="5" />
@@ -2639,12 +2721,12 @@ fn removing_an_output_re_resolves_its_references() {
         Some(&snapshot),
         SemanticUpdate::new().remove_file("canvases/main/results/a.json"),
     );
-    assert!(
-        snapshot
-            .diagnostics("canvases/main/nodes/c.xml")
-            .iter()
-            .any(|diagnostic| diagnostic.code().as_str() == "project_model.ref.media_missing")
-    );
+    assert!(snapshot.diagnostics("canvases/main/nodes/c.xml").is_empty());
+    let result = compile(&snapshot, &symbol("c"), &image_schema(), &MediaFacts::new());
+    assert!(matches!(result, CompileResult::Invalid(diagnostics) if diagnostics.iter().any(|diagnostic| {
+        diagnostic.code() == DiagnosticCode::UPSTREAM_OUTPUT_PENDING
+            && diagnostic.severity() == Severity::Error
+    })));
 }
 
 #[test]

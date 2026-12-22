@@ -60,14 +60,14 @@ semantic_diagnostics.project_model.dependency_cycle:
   en: 'The dependency graph contains a cycle'
   zh-CN: '依赖图存在循环'
 semantic_diagnostics.project_model.missing_output:
-  en: 'The generated output is missing'
-  zh-CN: '缺少生成的输出'
+  en: 'A referenced output has not been generated yet; generate it first'
+  zh-CN: '引用的内容还没有生成，请先生成它'
 semantic_diagnostics.project_model.revision_conflict:
   en: 'The file changed on disk. Reload it or create a checkpoint first.'
   zh-CN: '文件已在磁盘上更改，请重新载入或先创建检查点。'
 semantic_diagnostics.project_model.model_unavailable:
-  en: 'The selected model is unavailable'
-  zh-CN: '所选模型不可用'
+  en: 'The selected model is unavailable; choose another model or check its provider in Settings'
+  zh-CN: '所选模型不可用，请选择其他模型，或在设置中检查它的供应商'
 semantic_diagnostics.project_model.invalid_parameter:
   en: 'Parameter "%{field}" is invalid'
   zh-CN: '参数“%{field}”无效'
@@ -87,14 +87,14 @@ semantic_diagnostics.project_model.incompatible_input_media_generic:
   en: 'The media type or frame selector does not match this input'
   zh-CN: '媒体类型或帧选择器与该输入不匹配'
 semantic_diagnostics.project_model.upstream_output_pending:
-  en: 'Upstream "%{field}" has no output for %{expected} yet; generate it first'
-  zh-CN: '上游“%{field}”尚未生成 %{expected} 所需的输出，请先生成上游节点'
+  en: '"%{field}" is referenced but has not been generated yet; generate it first'
+  zh-CN: '引用的“%{field}”还没有生成，请先生成它'
 semantic_diagnostics.project_model.upstream_output_pending_generic:
   en: 'An upstream generation node has no output yet; generate it first'
   zh-CN: '上游生成节点尚未生成输出，请先生成上游节点'
 semantic_diagnostics.project_model.mutually_exclusive_roles:
-  en: 'Input "%{field}" cannot be combined with "%{expected}" in one generation'
-  zh-CN: '输入“%{field}”不能与“%{expected}”在同一次生成中同时使用'
+  en: 'Input "%{field}" cannot be combined with "%{expected}" in one generation; remove one of them (media referenced with @ in the prompt counts too)'
+  zh-CN: '输入“%{field}”不能与“%{expected}”在同一次生成中同时使用，请去掉其中一个（提示词里 @ 引用的素材也算）'
 semantic_diagnostics.project_model.mutually_exclusive_roles_generic:
   en: 'These inputs cannot be combined in one generation'
   zh-CN: '这些输入不能在同一次生成中同时使用'
@@ -261,8 +261,8 @@ semantic_diagnostics.providers.unsupported_request:
   en: 'The selected model cannot handle this request'
   zh-CN: '所选模型无法处理此请求'
 semantic_diagnostics.providers.mutually_exclusive_roles:
-  en: 'Input "%{field}" cannot be combined with "%{expected}" in one generation'
-  zh-CN: '输入“%{field}”不能与“%{expected}”在同一次生成中同时使用'
+  en: 'Input "%{field}" cannot be combined with "%{expected}" in one generation; remove one of them (media referenced with @ in the prompt counts too)'
+  zh-CN: '输入“%{field}”不能与“%{expected}”在同一次生成中同时使用，请去掉其中一个（提示词里 @ 引用的素材也算）'
 semantic_diagnostics.providers.mutually_exclusive_roles_generic:
   en: 'These inputs cannot be combined in one generation'
   zh-CN: '这些输入不能在同一次生成中同时使用'

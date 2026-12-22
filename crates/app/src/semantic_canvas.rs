@@ -3034,31 +3034,9 @@ fn resolve_binding_target(
     scope: &SymbolScope,
     target: &Target,
 ) -> Result<project_model::ResolvedTarget, AppError> {
-    let failure = match resolve_in_scope(snapshot.core(), scope, target) {
-        Ok(resolved) => return Ok(resolved),
-        Err(diagnostic) => diagnostic,
-    };
-    let pending_video_frame = failure.code().as_str() == "project_model.ref.media_missing"
-        && selector_is_frame(target.selector())
-        && target.root().is_some_and(|root| {
-            snapshot
-                .core()
-                .row_in_scope(scope, root.as_str())
-                .is_some_and(|row| {
-                    row.category() == project_model::SymbolCategory::GenerationNode
-                        && row.generation_kind() == Some(project_model::GenerationKind::Video)
-                })
-        });
-    if pending_video_frame && let Some(root) = target.root().cloned() {
-        let base = Target::symbol(root, target.members().to_vec());
-        if let Ok(resolved) = resolve_in_scope(snapshot.core(), scope, &base)
-            && resolved.generation_kind() == Some(project_model::GenerationKind::Video)
-            && resolved.media().is_none()
-        {
-            return Ok(resolved);
-        }
-    }
-    Err(AppError::builder(types::ErrorCode::from_static(failure.code().as_str())).build())
+    resolve_in_scope(snapshot.core(), scope, target).map_err(|failure| {
+        AppError::builder(types::ErrorCode::from_static(failure.code().as_str())).build()
+    })
 }
 
 fn ensure_role_matches_target(

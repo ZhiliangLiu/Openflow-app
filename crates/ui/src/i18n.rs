@@ -147,14 +147,19 @@ pub fn model_display_name(provider_id: &str, model_id: &str, fallback: &str) -> 
 }
 
 pub fn parameter_label(key: &str) -> Option<String> {
+    group_label("workspace.inspector.generation.parameter", key)
+}
+
+pub fn input_role_label(role: &str) -> Option<String> {
+    group_label("canvas.semantic.role", role)
+}
+
+fn group_label(group: &str, key: &str) -> Option<String> {
     let key = key.trim();
     if key.is_empty() {
         return None;
     }
-    let lookup = format!(
-        "workspace.inspector.generation.parameter.{}",
-        key.replace('-', "_")
-    );
+    let lookup = format!("{group}.{}", key.replace('-', "_"));
     let label = rust_i18n::t!(&lookup).into_owned();
     (label != lookup && !label.contains("translation missing") && !label.trim().is_empty())
         .then_some(label)

@@ -1040,6 +1040,7 @@ The rich-text library provides generic inline decoration ranges and actions thro
 | `generation.invalid_creative_default` | An applicable project creative default fails parameter validation for the selected model and mode. |
 | `upstream_source_invalid` | A source file it depends on currently has a syntax error; the last valid version is used, and the node cannot compile or run. |
 | `duplicate_id`, `dependency_cycle`, `missing_output`, `output_owner_conflict` | Root or member conflict, generation cycle, no usable output, output ownership conflict. |
+| `upstream_output_pending` | A referenced generation node has no output yet, with or without an image or frame selector on the reference. A warning in a preview compile and an error when a generation starts; the reference itself stays valid. |
 | `model_unavailable`, `invalid_parameter`, `required_slot_unavailable`, `limit_exceeded` | A pre-run check failed. |
 | `implicit_slot_dropped`, `no_variant_media` | Warning for implicit slot fallback; notice that a variant has no media. |
 | `revision_conflict`, `recovery_required`, `stale_plan`, `cancelled` | Write conflict, recovery, superseded plan or quote conflict, or cancellation. |

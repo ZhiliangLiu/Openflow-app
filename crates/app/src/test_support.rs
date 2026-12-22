@@ -399,10 +399,24 @@ impl ScriptedMediaProvider {
     }
 
     pub fn with_empty_schema(self, model_id: &str, media_type: MediaType) -> Self {
+        self.with_input_roles(model_id, media_type, &[])
+    }
+
+    pub fn with_input_roles(
+        self,
+        model_id: &str,
+        media_type: MediaType,
+        roles: &[providers::ReferenceRole],
+    ) -> Self {
         let provider_id = self.descriptor.id.clone();
         let mut schema =
             providers::ModelParameterSchema::new(provider_id, model_id, "scripted", media_type);
         schema.allow_unknown_parameters = true;
+        schema.input_roles = roles
+            .iter()
+            .copied()
+            .map(providers::InputRoleSpec::single)
+            .collect();
         self.schemas
             .lock()
             .unwrap_or_else(|error| error.into_inner())
