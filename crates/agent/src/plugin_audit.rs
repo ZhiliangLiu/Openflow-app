@@ -846,7 +846,17 @@ impl PluginAuditStore {
         state: &mut SessionState,
     ) -> io::Result<()> {
         let session_dir = self.inner.session_dir_unchecked(session_id);
-        fs::create_dir_all(&session_dir)?;
+        match fs::metadata(&session_dir) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "plugin audit session path is not a directory",
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        }
         let index_path = session_dir.join(INDEX_FILE);
         let mut index = read_index(&index_path).unwrap_or(AuditSessionIndex {
             schema_version: PLUGIN_AUDIT_SCHEMA_VERSION,
@@ -1538,6 +1548,16 @@ mod tests {
             .expect("store result");
         assert!(outcome.truncated);
         assert_eq!(store.read_blob(&outcome.sha256).expect("read"), None);
+    }
+
+    #[test]
+    fn update_file_stem_does_not_create_an_audit_session_without_audit_data() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let store = PluginAuditStore::new(root.path());
+        store
+            .update_file_stem("session-1", "chat_new.jsonl")
+            .expect("no-op update");
+        assert!(!root.path().join("plugin-audit").exists());
     }
 
     #[test]

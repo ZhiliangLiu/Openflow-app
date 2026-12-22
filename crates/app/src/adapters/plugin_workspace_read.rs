@@ -75,7 +75,10 @@ pub(crate) fn read_workspace_text_checked(
     }
     let text = std::str::from_utf8(&bytes).map_err(|_| invalid_input())?;
     let total = bytes.len();
-    if offset >= total as u64 {
+    if offset > total as u64 {
+        return Err(invalid_input());
+    }
+    if offset == total as u64 {
         return Ok(WorkspaceTextChunk {
             text: String::new(),
             next_offset: None,
@@ -507,6 +510,14 @@ mod tests {
         assert_eq!(third.text, "bc");
         assert_eq!(third.next_offset, None);
         assert!(!third.truncated);
+        let at_end = read(root, &empty, &[], "notes.txt", 5, 2).expect("at end");
+        assert_eq!(at_end.text, "");
+        assert_eq!(at_end.next_offset, None);
+        assert!(!at_end.truncated);
+        let past_end = read(root, &empty, &[], "notes.txt", 6, 2).expect_err("past end");
+        assert_eq!(past_end.code(), PluginErrorCode::InvalidInput);
+        let mid_char = read(root, &empty, &[], "notes.txt", 2, 2).expect_err("mid char");
+        assert_eq!(mid_char.code(), PluginErrorCode::InvalidInput);
 
         let content = "aé😀bc".repeat(64);
         write_file(root, "long.txt", content.as_bytes());

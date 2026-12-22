@@ -3109,10 +3109,9 @@ fn session_header_id(bytes: &[u8]) -> Option<String> {
         .unwrap_or(bytes.len());
     let line = std::str::from_utf8(&bytes[..end]).ok()?;
     let header: Value = serde_json::from_str(line).ok()?;
-    header
-        .get("id")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
+    let id = header.get("id").and_then(Value::as_str)?;
+    types::SessionId::parse(id).ok()?;
+    Some(id.to_owned())
 }
 
 impl AppHandle {
@@ -4350,6 +4349,17 @@ mod tests {
         assert!(built.text.contains("<slots>"));
         assert!(built.text.contains("<omitted slot=") || built.text.contains("[truncated]"));
         assert!(built.text.contains("media/00.png"));
+    }
+
+    #[test]
+    fn session_header_id_ignores_invalid_or_missing_header_ids() {
+        assert_eq!(
+            session_header_id(b"{\"id\":\"chat-1\"}\n{\"id\":\"other\"}\n"),
+            Some("chat-1".to_owned())
+        );
+        assert_eq!(session_header_id(b"{\"id\":\"\"}\n"), None);
+        assert_eq!(session_header_id(b"{\"id\":\"bad/id\"}\n"), None);
+        assert_eq!(session_header_id(b"not-json\n"), None);
     }
 
     #[tokio::test]
