@@ -5,14 +5,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use app::test_support::TestAppHarness;
-use app::{AppHandle, Settings};
+use app::{AppHandle, AssistantContribution, Settings};
 use gpui_kit::component::Root;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::dialog::Cancel;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AppContext as _, Context, ElementId, Entity, IntoElement, ParentElement as _, Render,
-    Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div, px, size,
+    SharedString, Styled as _, Subscription, TestAppContext, VisualTestContext, Window, div, px,
+    size,
 };
 use theme::{ThemePreference, ThemeRegistry};
 use ui::home::plugins::{OpenPluginSettings, PluginsView};
@@ -726,5 +727,408 @@ fn locale_change_reloads_resolved_plugin_labels(cx: &mut TestAppContext) {
     state.update(cx, |_, cx| cx.emit(AppStateEvent::SettingsChanged));
     assert!(settings_ready(&runtime, &mut window, &shell));
     window.update(|window, cx| window.render_frame(cx));
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+fn assistant_switch_id(plugin: &str, kind: &str) -> ElementId {
+    ElementId::NamedChild(
+        Arc::new(ElementId::NamedChild(
+            Arc::new(ElementId::Name("settings-plugin-assistant".into())),
+            plugin.to_owned().into(),
+        )),
+        kind.to_owned().into(),
+    )
+}
+
+#[gpui_kit::test]
+fn assistant_section_shows_declared_switches_with_replace_all_off_and_hook_running(
+    cx: &mut TestAppContext,
+) {
+    install_theme(cx);
+    let _locale = scope_locale(LocalePreference::En, None);
+    let (runtime, harness) = start_app();
+    install_fixture(&runtime, &harness, "example.preferences");
+    install_fixture(&runtime, &harness, "example.assistant");
+    let handle = harness.handle();
+    let settings = runtime.block_on(handle.settings()).expect("settings");
+    let (shell, _state, mut window) =
+        open_settings_with_state(cx, handle, settings);
+    window.update(|window, cx| {
+        shell
+            .update(cx, |shell, cx| {
+                shell.snapshot_open_plugin_settings("example.assistant", window, cx)
+            })
+            .expect("open plugin settings");
+    });
+    assert!(settings_ready(&runtime, &mut window, &shell));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("settings-plugin-assistant").is_some());
+        assert!(window
+            .try_find("settings-plugin-assistant-hook-status-example.assistant")
+            .is_some());
+        for kind in [
+            "skills",
+            "teams",
+            "sections",
+            "replace-all",
+            "tools",
+            "commands",
+            "before-turn",
+            "after-assistant",
+        ] {
+            assert!(
+                window
+                    .try_find(assistant_switch_id("example.assistant", kind))
+                    .is_some(),
+                "missing assistant switch {kind}"
+            );
+        }
+        assert_eq!(
+            window
+                .try_find(assistant_switch_id("example.assistant", "replace-all"))
+                .and_then(|switch| switch.checked()),
+            Some(false)
+        );
+        assert_eq!(
+            window
+                .try_find(assistant_switch_id("example.assistant", "sections"))
+                .and_then(|switch| switch.checked()),
+            Some(true)
+        );
+    });
+    window.update(|window, cx| {
+        shell
+            .update(cx, |shell, cx| {
+                shell.snapshot_open_plugin_settings("example.preferences", window, cx)
+            })
+            .expect("open plugin settings");
+    });
+    assert!(settings_ready(&runtime, &mut window, &shell));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("settings-plugin-assistant").is_none());
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn replace_all_conflict_note_refreshes_when_assistant_state_changes(
+    cx: &mut TestAppContext,
+) {
+    install_theme(cx);
+    let _locale = scope_locale(LocalePreference::En, None);
+    let (runtime, harness) = start_app();
+    let first = install_fixture(&runtime, &harness, "example.assistant");
+    let second = install_fixture(&runtime, &harness, "example.assistant-two");
+    let handle = harness.handle();
+    runtime
+        .block_on(handle.set_plugin_assistant_contribution(
+            first.plugin(),
+            AssistantContribution::ReplaceAll,
+            true,
+        ))
+        .expect("enable first replace all");
+    runtime
+        .block_on(handle.set_plugin_assistant_contribution(
+            second.plugin(),
+            AssistantContribution::ReplaceAll,
+            true,
+        ))
+        .expect("enable second replace all");
+    let settings = runtime.block_on(handle.settings()).expect("settings");
+    let (shell, _state, mut window) =
+        open_settings_with_state(cx, handle.clone(), settings);
+    window.update(|window, cx| {
+        shell
+            .update(cx, |shell, cx| {
+                shell.snapshot_open_plugin_settings("example.assistant-two", window, cx)
+            })
+            .expect("open plugin settings");
+    });
+    assert!(settings_ready(&runtime, &mut window, &shell));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window
+            .try_find("settings-plugin-assistant-replace-conflict")
+            .is_some());
+    });
+    runtime
+        .block_on(handle.set_plugin_assistant_contribution(
+            first.plugin(),
+            AssistantContribution::ReplaceAll,
+            false,
+        ))
+        .expect("disable first replace all");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let cleared = window.update(|window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find("settings-plugin-assistant-replace-conflict")
+                .is_none()
+        });
+        if cleared {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "conflict note did not refresh after assistant state changed"
+        );
+        pump(&runtime, &mut window, 1);
+    }
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn assistant_order_moves_and_persists_through_the_host(cx: &mut TestAppContext) {
+    install_theme(cx);
+    let _locale = scope_locale(LocalePreference::En, None);
+    let (runtime, harness) = start_app();
+    let first = install_fixture(&runtime, &harness, "example.assistant");
+    let second = install_fixture(&runtime, &harness, "example.assistant-two");
+    let handle = harness.handle();
+    let settings = runtime.block_on(handle.settings()).expect("settings");
+    let (_shell, _state, mut window) =
+        open_settings_with_state(cx, handle.clone(), settings);
+    pump(&runtime, &mut window, 10);
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window
+            .try_find("settings-plugins-assistant-order")
+            .is_some());
+    });
+    assert_eq!(
+        handle.plugin_assistant_order().expect("order"),
+        vec![first.plugin().clone(), second.plugin().clone()]
+    );
+    let down_id = format!(
+        "settings-plugins-assistant-order-down-{}",
+        first.plugin().as_str()
+    );
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(down_id.clone(), cx);
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if handle.plugin_assistant_order().expect("order")
+            == vec![second.plugin().clone(), first.plugin().clone()]
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "assistant order did not persist"
+        );
+        pump(&runtime, &mut window, 1);
+    }
+    pump(&runtime, &mut window, 5);
+    let up_id = format!(
+        "settings-plugins-assistant-order-up-{}",
+        first.plugin().as_str()
+    );
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(up_id.clone(), cx);
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if handle.plugin_assistant_order().expect("order")
+            == vec![first.plugin().clone(), second.plugin().clone()]
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "assistant order did not move back"
+        );
+        pump(&runtime, &mut window, 1);
+    }
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn contribution_confirmation_answers_once_and_denies_on_close(cx: &mut TestAppContext) {
+    install_theme(cx);
+    let _locale = scope_locale(LocalePreference::En, None);
+    let (runtime, harness) = start_app();
+    let handle = harness.handle();
+    let (_view, mut window) = open_plugins_view(cx, handle);
+    pump(&runtime, &mut window, 5);
+    let answers: Rc<RefCell<Vec<bool>>> = Rc::new(RefCell::new(Vec::new()));
+    let recorded = answers.clone();
+    let on_answer: Rc<dyn Fn(bool, &mut Window, &mut gpui_kit::App)> = Rc::new(
+        move |approved: bool, _: &mut Window, _: &mut gpui_kit::App| {
+            recorded.borrow_mut().push(approved);
+        },
+    );
+    let kinds = vec![
+        AssistantContribution::ReplaceAll,
+        AssistantContribution::Tools,
+    ];
+    window.update(|window, cx| {
+        ui::plugin_ui::show_plugin_contribution_confirmation(
+            SharedString::from("Prompt Kit"),
+            kinds.clone(),
+            on_answer.clone(),
+            window,
+            cx,
+        );
+    });
+    assert!(wait_for_dialog(
+        &runtime,
+        &mut window,
+        "plugin-contribution-confirm"
+    ));
+    window.update(|window, cx| {
+        window.click("plugin-contribution-confirm-primary", cx);
+    });
+    pump(&runtime, &mut window, 10);
+    assert_eq!(*answers.borrow(), vec![true]);
+    assert!(wait_for_dialog_closed(
+        &runtime,
+        &mut window,
+        "plugin-contribution-confirm"
+    ));
+    assert_eq!(*answers.borrow(), vec![true]);
+    window.update(|window, cx| {
+        ui::plugin_ui::show_plugin_contribution_confirmation(
+            SharedString::from("Prompt Kit"),
+            kinds,
+            on_answer,
+            window,
+            cx,
+        );
+    });
+    assert!(wait_for_dialog(
+        &runtime,
+        &mut window,
+        "plugin-contribution-confirm"
+    ));
+    cancel_dialog(&mut window, "plugin-contribution-confirm");
+    pump(&runtime, &mut window, 10);
+    assert!(wait_for_dialog_closed(
+        &runtime,
+        &mut window,
+        "plugin-contribution-confirm"
+    ));
+    assert_eq!(*answers.borrow(), vec![true, false]);
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn enabling_replace_all_requires_permission_confirmation(cx: &mut TestAppContext) {
+    install_theme(cx);
+    let _locale = scope_locale(LocalePreference::En, None);
+    let (runtime, harness) = start_app();
+    let plugin = install_fixture(&runtime, &harness, "example.assistant");
+    let handle = harness.handle();
+    let settings = runtime.block_on(handle.settings()).expect("settings");
+    let (shell, _state, mut window) =
+        open_settings_with_state(cx, handle.clone(), settings);
+    window.update(|window, cx| {
+        shell
+            .update(cx, |shell, cx| {
+                shell.snapshot_open_plugin_settings("example.assistant", window, cx)
+            })
+            .expect("open plugin settings");
+    });
+    assert!(settings_ready(&runtime, &mut window, &shell));
+    let replace_all_enabled = || {
+        handle
+            .plugin_assistant_view(plugin.plugin())
+            .expect("assistant view")
+            .contributions()
+            .iter()
+            .any(|state| {
+                state.kind() == AssistantContribution::ReplaceAll && state.enabled()
+            })
+    };
+    let switch_id = assistant_switch_id("example.assistant", "replace-all");
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(switch_id.clone(), cx);
+    });
+    assert!(wait_for_dialog(
+        &runtime,
+        &mut window,
+        "plugin-assistant-replace-confirm"
+    ));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window
+            .try_find(permission_element_id("assistant_prompt_replace"))
+            .is_some());
+    });
+    assert!(!replace_all_enabled());
+    cancel_dialog(&mut window, "plugin-assistant-replace-confirm");
+    pump(&runtime, &mut window, 10);
+    assert!(wait_for_dialog_closed(
+        &runtime,
+        &mut window,
+        "plugin-assistant-replace-confirm"
+    ));
+    assert!(!replace_all_enabled());
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click(switch_id, cx);
+    });
+    assert!(wait_for_dialog(
+        &runtime,
+        &mut window,
+        "plugin-assistant-replace-confirm"
+    ));
+    window.update(|window, cx| {
+        window.click("plugin-assistant-replace-confirm-primary", cx);
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if replace_all_enabled() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "replace all did not turn on after confirmation"
+        );
+        pump(&runtime, &mut window, 1);
+    }
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
+fn assistant_install_confirmation_lists_permissions_skills_teams_and_network_notice(
+    cx: &mut TestAppContext,
+) {
+    install_theme(cx);
+    let _locale = scope_locale(LocalePreference::En, None);
+    let (runtime, harness) = start_app();
+    let bytes = TestAppHarness::plugin_fixture_package("example.assistant")
+        .expect("assistant package");
+    let path = harness.data_directory().join("assistant-install-test.ofplugin");
+    std::fs::write(&path, bytes).expect("write assistant package");
+    let handle = harness.handle();
+    let (view, mut window) = open_plugins_view(cx, handle);
+    pump(&runtime, &mut window, 2);
+    open_install_dialog(&runtime, &mut window, &view, path);
+    assert!(wait_for_dialog(&runtime, &mut window, "plugin-install"));
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("plugin-install-assistant-network").is_some());
+        assert!(window.try_find("plugin-install-skill-prompt-review").is_some());
+        assert!(window.try_find("plugin-install-team-rewrite-crew").is_some());
+        for permission in [
+            "assistant_prompt",
+            "assistant_prompt_replace",
+            "assistant_input",
+            "assistant_observe",
+            "assistant_tools",
+            "assistant_commands",
+        ] {
+            assert!(window
+                .try_find(permission_element_id(permission))
+                .is_some());
+        }
+    });
     runtime.block_on(harness.shutdown()).expect("test shutdown");
 }

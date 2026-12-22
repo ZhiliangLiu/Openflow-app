@@ -272,3 +272,150 @@ plugins.capture.dismiss:
 plugins.assistant.before_turn_failed:
   en: 'Plugin %{name} could not process this message'
   zh-CN: '插件 %{name} 未能处理这条消息'
+plugins.permission.assistant_network_notice:
+  en: 'This plugin can read your conversations and can access these addresses'
+  zh-CN: '这个插件能读到对话内容，并可以访问以下地址'
+plugins.permission.included:
+  en: 'Included with this plugin'
+  zh-CN: '随插件附带'
+plugins.permission.included_note:
+  en: 'These resources are read-only and need no extra permission.'
+  zh-CN: '这些资源为只读内容，无需额外权限。'
+plugins.permission.bundled_skill:
+  en: 'Skill: %{name}'
+  zh-CN: '技能：%{name}'
+plugins.permission.bundled_team:
+  en: 'Team: %{name}'
+  zh-CN: '团队：%{name}'
+plugins.permission.assistant_skills:
+  en: 'Use skills bundled with this plugin'
+  zh-CN: '使用此插件附带的技能'
+plugins.permission.assistant_teams:
+  en: 'Use team definitions bundled with this plugin'
+  zh-CN: '使用此插件附带的团队定义'
+plugins.assistant.section:
+  en: 'Assistant extensions'
+  zh-CN: '助手扩展'
+plugins.assistant.section_description:
+  en: 'Choose which parts of the assistant this plugin can extend. Changes apply immediately.'
+  zh-CN: '选择允许此插件扩展助手的哪些部分，更改会立即生效。'
+plugins.assistant.skills.label:
+  en: 'Skills'
+  zh-CN: '技能'
+plugins.assistant.skills.description:
+  en: 'Use the skills bundled with this plugin.'
+  zh-CN: '使用此插件附带的技能。'
+plugins.assistant.teams.label:
+  en: 'Teams'
+  zh-CN: '团队'
+plugins.assistant.teams.description:
+  en: 'Use the team definitions bundled with this plugin.'
+  zh-CN: '使用此插件附带的团队定义。'
+plugins.assistant.sections.label:
+  en: 'System prompt sections'
+  zh-CN: '系统提示段落'
+plugins.assistant.sections.description:
+  en: 'Add this plugin''s sections to the assistant''s system prompt.'
+  zh-CN: '向助手的系统提示添加此插件的段落。'
+plugins.assistant.replace_all.label:
+  en: 'Replace whole system prompt'
+  zh-CN: '替换整个系统提示'
+plugins.assistant.replace_all.description:
+  en: 'Use this plugin''s text instead of the assistant''s entire system prompt.'
+  zh-CN: '用此插件的文本替换助手的整个系统提示。'
+plugins.assistant.tools.label:
+  en: 'Tools'
+  zh-CN: '工具'
+plugins.assistant.tools.description:
+  en: 'Let the assistant call tools provided by this plugin.'
+  zh-CN: '让助手调用此插件提供的工具。'
+plugins.assistant.commands.label:
+  en: 'Slash commands'
+  zh-CN: '斜杠命令'
+plugins.assistant.commands.description:
+  en: 'Add this plugin''s commands to slash completion in the assistant.'
+  zh-CN: '在助手的斜杠补全中添加此插件的命令。'
+plugins.assistant.before_turn.label:
+  en: 'Before-send hook'
+  zh-CN: '发送前钩子'
+plugins.assistant.before_turn.description:
+  en: 'Let this plugin read, rewrite or reject messages before they are sent.'
+  zh-CN: '允许此插件在消息发送前读取、改写或拒绝消息。'
+plugins.assistant.after_assistant.label:
+  en: 'After-reply hook'
+  zh-CN: '回复后钩子'
+plugins.assistant.after_assistant.description:
+  en: 'Let this plugin read the assistant''s reply and add context to the next turn.'
+  zh-CN: '允许此插件读取助手回复，并给下一轮添加上下文。'
+plugins.assistant.permission_missing:
+  en: 'Permission not granted: %{permission}'
+  zh-CN: '未授予权限：%{permission}'
+plugins.assistant.permission_missing_generic:
+  en: 'Permission not granted'
+  zh-CN: '未授予权限'
+plugins.assistant.replace_conflict:
+  en: 'Another plugin earlier in the Assistant extension order also replaces the system prompt. Only the first enabled one takes effect.'
+  zh-CN: '助手扩展顺序中更靠前的插件也在替换系统提示，只有最靠前且开启替换的插件会生效。'
+plugins.assistant.replace_confirm.title:
+  en: 'Replace the system prompt with %{name}?'
+  zh-CN: '用 %{name} 替换系统提示吗？'
+plugins.assistant.replace_confirm.body:
+  en: 'This plugin will replace the assistant''s entire system prompt while enabled.'
+  zh-CN: '开启后，此插件会替换助手的整个系统提示。'
+plugins.assistant.replace_confirm.confirm:
+  en: 'Turn on'
+  zh-CN: '开启'
+plugins.assistant.hook.title:
+  en: 'Hook status'
+  zh-CN: '钩子状态'
+plugins.assistant.hook.active:
+  en: 'Running'
+  zh-CN: '运行中'
+plugins.assistant.hook.active_description:
+  en: 'Prompt and hook extensions run in an isolated assistant instance.'
+  zh-CN: '提示词与钩子扩展在独立的助手实例中运行。'
+plugins.assistant.hook.inactive:
+  en: 'Not enabled'
+  zh-CN: '未启用'
+plugins.assistant.hook.inactive_description:
+  en: 'Turn on a prompt or hook extension to start the assistant instance.'
+  zh-CN: '开启任意系统提示或钩子扩展后启动助手实例。'
+plugins.assistant.hook.faulted:
+  en: 'Stopped after errors'
+  zh-CN: '出错后已停止'
+plugins.assistant.hook.faulted_description:
+  en: 'The assistant extensions stopped after errors. Other plugin features keep working; re-enable them to try again.'
+  zh-CN: '助手扩展在多次出错后停止，插件的其他功能仍可使用。可以重新启用后再试。'
+plugins.assistant.hook.resource_limited:
+  en: 'Not enabled: insufficient resources'
+  zh-CN: '资源不足，未启用'
+plugins.assistant.hook.resource_limited_description:
+  en: 'Live plugin instances reached their limit, so the assistant instance could not start. Other plugin features keep working.'
+  zh-CN: '运行中的插件实例数已达上限，助手实例未能启动，插件的其他功能仍可使用。'
+plugins.assistant.hook.re_enable:
+  en: 'Re-enable assistant extensions'
+  zh-CN: '重新启用助手扩展'
+plugins.assistant.confirm.title:
+  en: 'Allow %{name} to change assistant extensions?'
+  zh-CN: '允许 %{name} 修改助手扩展吗？'
+plugins.assistant.confirm.body:
+  en: 'This plugin is asking to turn on these assistant extensions:'
+  zh-CN: '此插件请求开启以下助手扩展：'
+plugins.assistant.confirm.allow:
+  en: 'Allow'
+  zh-CN: '允许'
+plugins.assistant.confirm.deny:
+  en: 'Don''t allow'
+  zh-CN: '不允许'
+settings.plugins.assistant_order.title:
+  en: 'Assistant extension order'
+  zh-CN: '助手扩展顺序'
+settings.plugins.assistant_order.description:
+  en: 'Skills, teams, prompt sections and hooks follow this order. When several plugins replace the system prompt, only the first enabled one takes effect.'
+  zh-CN: '技能、团队、系统提示段落和钩子按此顺序生效。多个插件同时替换系统提示时，只有排在最前且开启的插件会生效。'
+settings.plugins.assistant_order.move_up:
+  en: 'Move %{name} up'
+  zh-CN: '上移 %{name}'
+settings.plugins.assistant_order.move_down:
+  en: 'Move %{name} down'
+  zh-CN: '下移 %{name}'

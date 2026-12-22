@@ -1,5 +1,6 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use app::{
@@ -7,6 +8,9 @@ use app::{
     PendingApproval, PendingQuestion, ProjectSummary, SemanticSnapshot, TaskSnapshot, UpdateStatus,
     WorkspacePath,
 };
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::{AppContext as _, SharedString};
+use theme::MotionTokens;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LocalModelSummary {
@@ -50,10 +54,62 @@ pub enum AppStateEvent {
     },
     PluginActivityChanged {
         plugin: app::PluginId,
+        reload_settings: bool,
     },
     PluginNodeStatusChanged {
         canvas: WorkspacePath,
     },
+}
+
+#[derive(Clone, Debug)]
+struct ContributionConfirmRequest {
+    request_id: String,
+    plugin_name: String,
+    kinds: Vec<app::AssistantContribution>,
+}
+
+#[derive(Default)]
+struct ContributionConfirmQueue {
+    pending: VecDeque<ContributionConfirmRequest>,
+    active: Option<String>,
+    waiting_for_modal: bool,
+}
+
+impl ContributionConfirmQueue {
+    fn enqueue(&mut self, request: ContributionConfirmRequest) {
+        self.pending.push_back(request);
+    }
+
+    fn take_next(&mut self) -> Option<ContributionConfirmRequest> {
+        if self.active.is_some() {
+            return None;
+        }
+        let request = self.pending.pop_front()?;
+        self.active = Some(request.request_id.clone());
+        Some(request)
+    }
+
+    fn requeue(&mut self, request: ContributionConfirmRequest) {
+        self.active = None;
+        self.pending.push_front(request);
+    }
+
+    fn finish(&mut self, request_id: &str) -> bool {
+        if self.active.as_deref() != Some(request_id) {
+            return false;
+        }
+        self.active = None;
+        true
+    }
+}
+
+fn deny_contribution_confirmation(handle: &AppHandle, request_id: &str) {
+    if let Err(error) = handle.answer_plugin_contribution_confirm(request_id, false) {
+        logging::debug!(
+            error.code = %error.code(),
+            "plugin contribution confirmation expired"
+        );
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -105,6 +161,7 @@ pub struct AppState {
     plugin_statuses: Vec<app::PluginNodeStatus>,
     plugin_captures: Vec<app::PluginCaptureConfirmation>,
     plugin_locale: String,
+    contribution_confirms: ContributionConfirmQueue,
     can_undo: bool,
     can_redo: bool,
 }
@@ -156,6 +213,7 @@ impl AppState {
             plugin_statuses: Vec::new(),
             plugin_captures: Vec::new(),
             plugin_locale: String::new(),
+            contribution_confirms: ContributionConfirmQueue::default(),
             can_undo,
             can_redo,
         };
@@ -385,7 +443,31 @@ impl AppState {
                 false
             }
             AppEvent::PluginActivityChanged { plugin } => {
-                cx.emit(AppStateEvent::PluginActivityChanged { plugin });
+                cx.emit(AppStateEvent::PluginActivityChanged {
+                    plugin,
+                    reload_settings: true,
+                });
+                false
+            }
+            AppEvent::PluginAssistantChanged { plugin } => {
+                cx.emit(AppStateEvent::PluginActivityChanged {
+                    plugin,
+                    reload_settings: false,
+                });
+                false
+            }
+            AppEvent::PluginContributionConfirmRequested {
+                request_id,
+                plugin_name,
+                kinds,
+                ..
+            } => {
+                self.contribution_confirms.enqueue(ContributionConfirmRequest {
+                    request_id,
+                    plugin_name,
+                    kinds,
+                });
+                self.schedule_contribution_confirmation(cx);
                 false
             }
             AppEvent::PluginNodeStatusChanged { canvas, .. } => {
@@ -908,6 +990,120 @@ impl AppState {
         }
     }
 
+    fn schedule_contribution_confirmation(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        if self.contribution_confirms.waiting_for_modal {
+            return;
+        }
+        let Some(next) = self.contribution_confirms.take_next() else {
+            return;
+        };
+        let weak = cx.weak_entity();
+        let handle = self.handle.clone();
+        cx.defer(move |cx| {
+            let request_id = next.request_id.clone();
+            let Some(window_handle) =
+                cx.active_window().or_else(|| cx.windows().first().copied())
+            else {
+                deny_contribution_confirmation(&handle, &request_id);
+                if let Some(state) = weak.upgrade() {
+                    state.update(cx, |state, cx| {
+                        state.finish_contribution_confirmation(&request_id, cx);
+                    });
+                }
+                return;
+            };
+            let answer_handle = handle.clone();
+            let answer_weak = weak.clone();
+            let answer_request_id = request_id.clone();
+            let on_answer: Rc<dyn Fn(bool, &mut gpui_kit::Window, &mut gpui_kit::App)> =
+                Rc::new(move |approved: bool, _: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+                    if let Err(error) = answer_handle
+                        .answer_plugin_contribution_confirm(&answer_request_id, approved)
+                    {
+                        logging::debug!(
+                            error.code = %error.code(),
+                            "plugin contribution confirmation expired"
+                        );
+                    }
+                    if let Some(state) = answer_weak.upgrade() {
+                        state.update(cx, |state, cx| {
+                            state.finish_contribution_confirmation(&answer_request_id, cx);
+                        });
+                    }
+                });
+            let plugin_name = SharedString::from(next.plugin_name.clone());
+            let kinds = next.kinds.clone();
+            let blocked = window_handle.update(cx, |_, window, cx| {
+                if window.has_active_dialog(cx) {
+                    return true;
+                }
+                crate::plugin_ui::show_plugin_contribution_confirmation(
+                    plugin_name,
+                    kinds,
+                    on_answer,
+                    window,
+                    cx,
+                );
+                false
+            });
+            match blocked {
+                Ok(false) => {}
+                Ok(true) => {
+                    if let Some(state) = weak.upgrade() {
+                        state.update(cx, |state, cx| {
+                            state.contribution_confirms.requeue(next);
+                            state.contribution_confirms.waiting_for_modal = true;
+                            let delay = MotionTokens::default().fast;
+                            cx.spawn(async move |this, cx| {
+                                loop {
+                                    cx.background_executor().timer(delay).await;
+                                    let Some(state) = this.upgrade() else {
+                                        break;
+                                    };
+                                    let ready = cx
+                                        .update_window(window_handle, |_, window, cx| {
+                                            !window.has_active_dialog(cx)
+                                        })
+                                        .unwrap_or(true);
+                                    if !ready {
+                                        continue;
+                                    }
+                                    state.update(cx, |state, cx| {
+                                        state.contribution_confirms.waiting_for_modal = false;
+                                        state.schedule_contribution_confirmation(cx);
+                                    });
+                                    break;
+                                }
+                            })
+                            .detach();
+                        });
+                    } else {
+                        deny_contribution_confirmation(&handle, &request_id);
+                    }
+                }
+                Err(error) => {
+                    logging::warn!(reason = ?error, "plugin contribution confirmation window unavailable");
+                    deny_contribution_confirmation(&handle, &request_id);
+                    if let Some(state) = weak.upgrade() {
+                        state.update(cx, |state, cx| {
+                            state.finish_contribution_confirmation(&request_id, cx);
+                        });
+                    }
+                }
+            }
+        });
+    }
+
+    fn finish_contribution_confirmation(
+        &mut self,
+        request_id: &str,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        if self.contribution_confirms.finish(request_id) {
+            self.schedule_contribution_confirmation(cx);
+        }
+    }
+
     pub fn resync(&mut self, cx: &mut gpui_kit::Context<Self>) {
         self.generation = self.generation.saturating_add(1);
         self.resync_count = self.resync_count.saturating_add(1);
@@ -1176,10 +1372,11 @@ mod tests {
     use std::collections::{HashMap, HashSet};
 
     use super::{
-        MAX_QUEUED_GENERATIONS, clear_queued_generation_entry, enqueue_queued_generation,
-        is_finished, is_template_path, prune_active_generation_tasks, prune_oldest_finished,
-        queued_generation_count, reset_project_generation_state, take_queued_generation_entry,
-        track_generation_task, untrack_generation_task,
+        ContributionConfirmQueue, ContributionConfirmRequest, MAX_QUEUED_GENERATIONS,
+        clear_queued_generation_entry, enqueue_queued_generation, is_finished, is_template_path,
+        prune_active_generation_tasks, prune_oldest_finished, queued_generation_count,
+        reset_project_generation_state, take_queued_generation_entry, track_generation_task,
+        untrack_generation_task,
     };
     use app::{AppError, ErrorCode, SymbolId, TaskId, TaskState, WorkspacePath};
 
@@ -1359,5 +1556,33 @@ mod tests {
         assert!(active.is_empty());
         assert!(starting.is_empty());
         assert!(queued.is_empty());
+    }
+
+    #[test]
+    fn contribution_confirmations_queue_and_finish_once() {
+        let mut queue = ContributionConfirmQueue::default();
+        queue.enqueue(ContributionConfirmRequest {
+            request_id: "first".to_owned(),
+            plugin_name: "First Plugin".to_owned(),
+            kinds: Vec::new(),
+        });
+        queue.enqueue(ContributionConfirmRequest {
+            request_id: "second".to_owned(),
+            plugin_name: "Second Plugin".to_owned(),
+            kinds: Vec::new(),
+        });
+        let first = queue.take_next().expect("first request");
+        assert_eq!(first.request_id, "first");
+        queue.requeue(first);
+        let first = queue.take_next().expect("requeued first request");
+        assert_eq!(first.request_id, "first");
+        assert!(queue.take_next().is_none());
+        assert!(!queue.finish("second"));
+        assert!(queue.finish("first"));
+        assert!(!queue.finish("first"));
+        let second = queue.take_next().expect("second request");
+        assert_eq!(second.request_id, "second");
+        assert!(queue.finish("second"));
+        assert!(queue.take_next().is_none());
     }
 }

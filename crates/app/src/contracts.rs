@@ -4696,6 +4696,8 @@ pub struct PluginInspection {
     wit_version: String,
     digest: plugins::PackageDigest,
     permissions: Vec<String>,
+    bundled_skills: Vec<String>,
+    bundled_teams: Vec<String>,
     settings_page: bool,
     node_actions: Vec<PluginNodeActionSummary>,
     retained_config: bool,
@@ -4718,6 +4720,8 @@ impl PluginInspection {
         wit_version: String,
         digest: plugins::PackageDigest,
         permissions: Vec<String>,
+        bundled_skills: Vec<String>,
+        bundled_teams: Vec<String>,
         settings_page: bool,
         node_actions: Vec<PluginNodeActionSummary>,
         retained_config: bool,
@@ -4734,6 +4738,8 @@ impl PluginInspection {
             wit_version,
             digest,
             permissions,
+            bundled_skills,
+            bundled_teams,
             settings_page,
             node_actions,
             retained_config,
@@ -4770,6 +4776,14 @@ impl PluginInspection {
 
     pub fn permissions(&self) -> &[String] {
         &self.permissions
+    }
+
+    pub fn bundled_skills(&self) -> &[String] {
+        &self.bundled_skills
+    }
+
+    pub fn bundled_teams(&self) -> &[String] {
+        &self.bundled_teams
     }
 
     pub fn settings_page(&self) -> bool {
