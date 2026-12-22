@@ -34,7 +34,7 @@ For chapter titles, time/place stamps, photo push-ins and freeze-frame captions 
 
 **Role exclusivity is schema-defined.** Check the active model schema, Inspector capability strip and compiler diagnostics; do not rely on a model name or remembered weight list. Some models reject combining `first-frame`/`last-frame` with `reference-image`/`reference-video`/`audio-reference` on one `<video-gen>` node.
 
-Where forbidden, never bind those roles on one node: pick one mode, or use a bridge `<image-gen>` node or separate segment when both continuity and reference conditioning are needed. Do not assume a drift amount; inspect actual frames.
+Where forbidden, never bind those roles on one node: pick one mode, or use a bridge `<image-gen>` node or separate segment when both continuity and reference conditioning are needed. Do not assume a drift amount; inspect actual frames. MiniMax H3 can also name a reference image as a shot's first or last frame, which guides that frame without locking it (`workflow` reference `references/methods/formatRules/minimaxH3.md` section 5).
 
 **Anti-patterns:** binding `shot01#last` as `first-frame` by default — especially across a cut or when a face identifiable later in the clip is absent, turned away, tiny or blurred there. Fixed frame 0 then forces the model to invent that face from text, accumulates blur/compression damage clip after clip, and locks the opening composition.
 

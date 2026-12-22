@@ -46,7 +46,7 @@ Match these visible facts across the cut:
 - Camera state: position, height, framing, shot size, lens result, axis, screen direction, and one primary move axis; a hard cut states a new setup rather than implying a continuous move, and the 180-degree line holds unless a visible move or re-establishing shot explains a crossing.
 - Wardrobe, prop condition, object counts, and relative scale.
 
-Record the sampled ending and planned next opening pose explicitly: position, facing, gaze, torso orientation, hands and contact, held objects, action progress, support foot when visible or marked uncertain, persistent state changes, camera state, and continuing sound. The next shot starts from the actual sampled ending, not an assumed intermediate pose or true final frame.
+Keep planned states in the storyboard's opening and ending state columns, and record the sampled ending and planned next opening pose explicitly: position, facing, gaze, torso orientation, hands and contact, held objects, action progress, support foot when visible or marked uncertain, persistent state changes, camera state, and continuing sound. The next shot starts from the actual sampled ending, not an assumed intermediate pose or true final frame.
 
 When using an earlier clean handover frame than the previous clip's true end, record whether to trim the outgoing clip at that handover point or keep an intentional overlap matching the same action time, so the next shot does not jump backward.
 

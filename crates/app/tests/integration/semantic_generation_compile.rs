@@ -868,6 +868,126 @@ async fn compiled_preview_renders_the_target_model_prompt_slot_syntax() {
     app.shutdown().await.expect("shutdown");
 }
 
+fn format_example(format_file: &str) -> String {
+    format_file
+        .split("```")
+        .find(|block| block.contains("@{linxiao#image}"))
+        .and_then(|block| block.split_once('\n'))
+        .map(|(_, example)| example.trim().to_owned())
+        .expect("format example")
+}
+
+#[tokio::test]
+async fn prompt_format_examples_compile_for_their_models() {
+    let minimax = include_str!(
+        "../../../../resources/skills/workflow/references/methods/formatRules/minimaxH3.md"
+    );
+    let omni = include_str!(
+        "../../../../resources/skills/workflow/references/methods/formatRules/geminiOmni.md"
+    );
+    let first_frame_line = minimax
+        .lines()
+        .find_map(|line| line.strip_prefix("- First frame: `")?.strip_suffix('`'))
+        .expect("first-frame line");
+    for (model, inputs, prompt, slots, expected) in [
+        (
+            "minimax-h3",
+            "",
+            format_example(minimax),
+            3,
+            "<Subject 2> is the man in <Picture 2>, with short black hair",
+        ),
+        (
+            "minimax-h3",
+            r#"<inputs><ref role="first-frame" target="platform/default" /></inputs>"#,
+            format!("{first_frame_line}\n\nintegrated_multimodal_description: [Shot 1] Rain."),
+            1,
+            "<Picture 1> (from [Shot 1]) is fully referenced.\n\nintegrated_multimodal",
+        ),
+        (
+            "gemini-omni",
+            "",
+            format_example(omni),
+            3,
+            "The second shows the man with short black hair",
+        ),
+    ] {
+        let temp = tempfile::tempdir().expect("temp");
+        let facts = Arc::new(FakeFacts::new());
+        let provider = Arc::new(FakeProvider::video(
+            "fake",
+            model,
+            ModelParameterSchema::new("fake", model, "fake", providers::MediaType::Video)
+                .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 9))
+                .with_input_role(InputRoleSpec::new(ReferenceRole::FirstFrame, 1)),
+        ));
+        let ports = PlatformPorts::default()
+            .with_semantic_media_facts(Arc::clone(&facts) as Arc<dyn MediaFactsBackend>)
+            .with_semantic_media_provider(provider);
+        let (mut app, handle) = start_with_ports(&temp, ports).await;
+        create_project(&handle, &temp, "fake", model).await;
+        let escaped = prompt.replace('&', "&amp;").replace('<', "&lt;");
+        let mut files = vec![(
+            "canvases/main/nodes/example.xml".to_owned(),
+            format!(
+                r#"<video-gen id="example" name="Example">
+  <params provider="fake" model="{model}" />
+  {inputs}
+  <prompt>{escaped}</prompt>
+</video-gen>
+"#
+            ),
+        )];
+        for (id, kind) in [
+            ("linxiao", "character"),
+            ("zhou", "character"),
+            ("platform", "location"),
+        ] {
+            facts.insert(&format!("{id}.png"), image_facts(16));
+            files.push((
+                format!("media/imports/{id}.png"),
+                "0123456789abcdef".to_owned(),
+            ));
+            files.push((
+                format!("entities/{id}.xml"),
+                format!(
+                    r#"<entity id="{id}" kind="{kind}" name="{id}">
+  <variant id="default" name="Default">
+    <desc>Library description.</desc>
+    <media id="front" src="media/imports/{id}.png" />
+  </variant>
+</entity>
+"#
+                ),
+            ));
+        }
+        for (path, content) in files {
+            handle
+                .write_project_file(&ParsedPath::parse(&path).expect("path"), &content, None)
+                .await
+                .expect("write project file");
+        }
+        handle
+            .refresh_semantic_snapshot()
+            .await
+            .expect("refresh snapshot");
+        let preview = handle
+            .preview_compilation(node_key("example"))
+            .expect("preview handle")
+            .result()
+            .await
+            .expect("preview");
+        let app::CompileResult::Ready(plan) = preview else {
+            panic!("the {model} example should compile");
+        };
+        let compiled = app::compiled_prompt(&plan);
+        assert_eq!(plan.slots().len(), slots);
+        assert!(compiled.text().contains(expected), "{}", compiled.text());
+        assert!(!compiled.text().contains("Library description"));
+        app.shutdown().await.expect("shutdown");
+    }
+}
+
 #[tokio::test]
 async fn preview_compilation_binds_pending_upstream_and_execution_rejects_it() {
     let temp = tempfile::tempdir().expect("temp");

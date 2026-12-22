@@ -7,7 +7,7 @@ metadata:
 
 Write the storyboard in the user's language, preserving source dialogue and any agreed template. First identify the story source, characters, scenes, target duration and explicit limitations. When key conditions are missing, record the problems and hand them to the director; do not write guesses as established facts.
 
-Organize the shots by plot beats. Give each shot a story purpose, subject, visible action, composition or shot size, necessary camera movement and sound, and estimated duration. Use as many shots as the story needs. Each shot should advance the story and contain actions that can be performed continuously.
+Organize the shots by plot beats. Give each shot a story purpose, subject, opening state, visible action, ending state, composition or shot size, necessary camera movement and sound, and estimated duration. The opening and ending state say where each person is, which way they face, and what they hold or touch; each shot opens in the state the previous one ended in unless it names a skip in time or place. Use as many shots as the story needs. Each shot should advance the story and contain actions that can be performed continuously.
 
 Before handing off adjacent shots or revising a sequence, read [continuity](../../knowledge/continuity.md) for character, action, spatial, and sound checks.
 

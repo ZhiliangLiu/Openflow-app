@@ -22,6 +22,7 @@ Before changing anything, pin the symptom to one layer and check its usual cause
 | Shot slides toward medium shot, compression absent, face deforms | Optics | One shot locks one viewpoint? Viewpoint, distance, and result written? Wrote "ultra-wide" for the face? |
 | Image flat, face brightened, no true black | Light | Exposure priority, allowed highlights, contrast ratio, light direction written? |
 | Action floats, props have no weight, looks like a game engine | Motion and physics | Contact points, weight transfer, in-transit states written? Total action beyond duration? |
+| Two people touch the wrong way, turn round, or let go at the end | Contact and ending | Front and behind, facing, arm path, and held last second written? If they were, fix the pose with a still first (skill `video-prompting`) |
 | Space falls apart when camera moves, axis crossed, teleporting, prop duplicated | Space and scale | One unchanging spatial map per scene? Axis, landmark distances, object counts written? |
 | Face acts while body rests, dead eyes, extras synchronized | Performance | Goals and tactics? Reaction before line ends? Visible micro-event in each still stretch? |
 | Dialogue, lip sync, timbre drift across shots | Dialogue and sound | Timbre block identical word for word? Non-speaking characters have still lips? |
@@ -43,7 +44,7 @@ A low-resolution selection is not a final shot: record parameters → rerun at h
 
 ## 4. Model priors: current observations to recheck
 
-The table records current observed model priors, not timeless laws; recheck them against the active model, its schema, and its active format file (`references/methods/formatRules/seedance.md` or `references/methods/formatRules/minimaxH3.md`) before relying on a workaround. If two versions in a row have the same symptom, rule here first; if it hits, change structure rather than adding description.
+The table records current observed model priors, not timeless laws; recheck them against the active model, its schema, and its active format file under `references/methods/formatRules/` before relying on a workaround. If two versions in a row have the same symptom, rule here first; if it hits, change structure rather than adding description.
 
 | What you see | Observed prior | What to do |
 |---|---|---|

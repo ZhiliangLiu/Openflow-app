@@ -9,67 +9,74 @@ metadata:
 
 # Video Prompting
 
+## Settle these before writing
+
+The video model sees only this prompt and the bound media, and fills whatever is left open with the most common reading. Settle each item, then write it into the format's own blocks or keys:
+
+1. **Opening, second 0**: where each person is in the frame, which way torso and face point, what each hand holds or touches. Copy it from the bound first frame or the previous shot's actual last frame when there is one, because that is what the viewer sees.
+2. **Contact**: for a hug, hold, lean, carry or handover, who is in front and who is behind, which way both keep facing, which surfaces touch and where the arms go. One or two sentences for the touches that make the pose; leave out hands that change nothing.
+3. **Action**: one main change that fits the duration, as visible steps in order.
+4. **Ending, last second**: the pose held to the final frame, or the exact phase of a movement the next shot continues, in the same terms as the opening. The next shot opens from it.
+5. **Who is who**: the same visual role every time (`the woman in the grey coat`, `红衣女子`), repeated wherever a pronoun could mean two people in the shot.
+6. **Camera**: where it stands relative to the people, what it sees of each (profile, back, face), fixed or one move.
+7. **Count and place**: number of people and key props, the landmark each person stands by, light direction.
+8. **Sound**: the line this shot has in the script, who says it while other lips stay closed, and the ambient sound.
+
+Contact written out, because a bare `hugs` tends to be filmed face to face:
+
+> Side-on medium shot, both people face frame left. The woman in the grey coat stands at the center with her back to the man in the navy sweater. He stands directly behind her, his chest against her upper back; both his arms reach around her waist from the sides and his hands cross over her stomach. Her back stays against his chest and both keep facing frame left, held through the last second.
+
+When the story depends on a pose, offer to fix it with a picture first, because rewording alone rarely corrects facing or who is in front: compose a still of that pose (`image-prompting`), check it with `view_reference`, then bind it as `last-frame` where the model takes one, as a reference the prompt names as the shot's last frame (MiniMax H3 with character references), or as `first-frame` so the clip starts in the pose.
+
 ## Rule sources
 
-The format rules have one owner each. Read the matching workflow-owned file before writing (load `workflow` with its relative `reference`, for example `references/methods/formatRules/seedance.md`) and do not keep a second summary here:
+Read the format file that matches the node's model before writing (load `workflow` with the relative `reference`):
 
-| Model | Rule source | Covers |
-|---|---|---|
-| Seedance | `workflow` reference `references/methods/formatRules/seedance.md` | 13-block order, reference binding, shot markers, lens locks, capacity, multi-segment joining |
-| MiniMax H3 | `workflow` reference `references/methods/formatRules/minimaxH3.md` | Three-key and six-key structures, shot markers, tags, dialogue and lip sync, retention words, fixed sentences |
+| Model | `workflow` reference |
+|---|---|
+| Seedance | `references/methods/formatRules/seedance.md` |
+| MiniMax H3 | `references/methods/formatRules/minimaxH3.md` |
+| Gemini Omni | `references/methods/formatRules/geminiOmni.md` |
 
-Use one format per film; read the matching rule file before writing. The H3 conversion table (`workflow` reference `references/methods/formatRules/minimaxH3.md`, section "When to choose H3") covers what a switch loses.
+Each node follows its own model's format, so one film may mix them. A new prompt uses the full format even when the neighboring prompts are shorter or in another language: take people, place and state from them, not their style. Write in the language the format file sets (English for MiniMax H3 and Gemini Omni), otherwise in the project content language; spoken lines and on-screen text keep their original language, and a small edit keeps the language the prompt already has.
 
 ## Writing a prompt for a dependent shot
 
-Craft decisions for camera, framing, lighting, blocking, performance and motion belong to `shot-craft`. Prompt syntax is the last step. Do the few reads and visual checks the shot depends on, then write the sealed prompt:
+Camera, lighting, blocking, performance and motion belong to `shot-craft`; prompt syntax is the last step.
 
-1. **Recover the story the shot depends on.** Find prior story, current and next beats, and the last relevant appearance even when nonadjacent, using `getCanvas` for same-canvas nodes, `semantic_query` for script/storyboard/entity/node IDs, and `read` for files.
-   - When persistent or temporary states, flashbacks or approved changes affect the shot, use `continuity` for S4–S5 drafting too, not only final review.
-2. **Inspect the actual visual state.** Look at selected frames from relevant adopted clips plus the actual adopted opening still with `view_reference`, as `visual-review` describes. Reuse labeled images already current in context and request only missing, stale or ambiguous frames; never claim inspection from text or metadata.
-   - Match visible contacts/grip, direction/velocity, camera framing/axis/move, gaze/emotion, and the ending state the next shot or continuation assumes.
-3. **Reconcile intent with actual footage.** Write from a valid realized state; if adopted footage differs from storyboard, record the actual-versus-intent conflict and decide with the user whether to match it or repair with approved compute. Do not auto-adopt a clear identity drift, extra prop or plot mistake as canon; flag it and choose a clean handover frame or approved repair per `continuity`.
-4. **Write the sealed prompt in the active format.** Restate needed state, action, contacts, camera, light and sound; never point at documents or sections, and never use "continue from previous clip" or "same as above" (video models have no prior prompt context). Follow the matching format file for block/key order, limits and fixed sentences.
+1. **Recover the story.** Read the storyboard row with its opening and ending state, the neighboring beats, and the last relevant appearance of each character and prop even when nonadjacent (`getCanvas` for same-canvas nodes, `semantic_query` for script, storyboard, entity and node IDs, `read` for files). Use `continuity` while drafting when lasting states, flashbacks or approved changes affect the shot.
+2. **Look at the actual frames.** View the relevant adopted clips and the adopted opening still with `view_reference`, as `visual-review` describes; never claim inspection from text or metadata. Match contacts and grip, direction and velocity, camera framing and axis, gaze, and the ending the next shot assumes.
+3. **Reconcile intent with footage.** Write from what was actually filmed when it is valid. When it differs from the storyboard, let the user choose between matching it and an approved repair; an identity drift, extra prop or plot mistake never becomes canon by itself (`continuity`).
+4. **Write a sealed prompt.** Restate state, action, contacts, camera, light and sound in full; "continue from the previous clip" and "same as above" mean nothing to a model that sees one prompt.
 
-Before writing, classify the shot's relationship to its predecessor — uninterrupted same-camera continuation, cut/reverse angle, or intended time skip — because they take different opening inputs. Use `continuity` for adjacent-state matching when in scope, and `long-video-chaining` for the per-clip opening-role decision (`first-frame` versus ordinary `reference-image`) and handover wiring.
+Decide first how the shot follows the one before it: an uninterrupted same-camera continuation opens on its exact ending, a cut or reverse angle shows the same positions from the new side, and an intended time skip states its own opening. `continuity` covers adjacent-state matching; `long-video-chaining` covers the opening role per clip (`first-frame` or `reference-image`) and same-camera handover. If the node's opening input is missing or mismatched, flag it without overriding an approved input.
 
-If the node's actual opening input is missing or mismatched, flag the discrepancy and propose the specific correction without silently overriding an approved input.
+Mechanical edits (a typo, spacing, a label, block order) skip these reads; any change to state, action, contact, camera or shot meaning does them.
 
-For an uninterrupted same-camera continuation of any duration, read `long-video-chaining` on demand; a cut, reverse angle or intended time skip does not require same-camera handover wiring.
-
-Mechanical edits — a typo, spacing, label, or reordering a required block without changing content — skip story recovery and frame inspection; any change to state, action, contact, camera or shot meaning does the reads above.
-
-Prompt-only edits and prompt-help proposals change only prompt text: they may flag an input mismatch or advise the specific correction in the allowed response or proposal summary, but they never rewrite the storyboard, mutate `<inputs>` wiring, adopt an input, launch compute, create a new node, generate media, retry a generation or promise continuity. Saving a node, generating and retrying remain separate actions under explicit compute authorization.
+Prompt-only edits and prompt-help proposals change only prompt text. They may flag an input mismatch in the reply or summary, but never rewrite the storyboard, change `<inputs>`, adopt an input, create a node, spend compute, retry or promise continuity; those need their own authorization.
 
 ## Source versus compiled examples
 
-Inside a generation node XML file under `canvases/<canvas>/nodes/<id>.xml`, write semantic `@{...}` references in `<prompt>`, and plain **unbraced** semantic addresses in `<inputs>` `target` attributes (for example `<ref role="first-frame" target="shot01#t=4.2s" />`). Never put `@{...}` braces inside a `<inputs>` target and never hand-write model-native markers such as Seedance `{{ref N}}` or MiniMax H3 `<Picture N>` / `<Video N>` / `<Audio N>` in source.
+In a node XML file write semantic `@{...}` references in `<prompt>` and plain **unbraced** addresses in `<inputs>` targets (for example `<ref role="first-frame" target="shot01#t=4.2s" />`). `protocol/mentions` owns the syntax; `image-prompting` covers choosing references, selectors and input roles.
 
-The protocol owns exact target syntax; see `protocol/mentions` and `image-prompting` for choosing references, selectors and input roles.
+The compiler renders each reference as the model's own marker (Seedance `{{ref N}}`, MiniMax H3 `<Picture N>` / `<Video N>` / `<Audio N>`, Kling `<<<image_N>>>`, nothing for Gemini Omni and Veo); Preview compile in the Inspector shows the result. Never hand-write markers or copy compiled prose into XML, except a literal tag the format file tells you to type, such as MiniMax H3's frame line.
 
-The compiler translates source `@{...}` automatically: Seedance `{{ref N}}`, MiniMax H3 `<Picture N>` / `<Video N>` / `<Audio N>`, Qwen Image `<imageN>`, Kling `<<<image_N>>>`, Nano Banana `Image N`, and clean semantic text for Gemini Omni / Veo. Preview compile in the Inspector shows the exact translated prompt.
+Give each character one fixed visual anchor phrase (hair, outfit, build), repeat it verbatim across shots, then use the visual role from item 5. Names appear only inside quoted dialogue, because media models draw bare names and literal-meaning nicknames (`小X`) as text or objects; `#name` warns outside quotes. Sentence wording belongs to `workflow` reference `references/methods/promptWriting.md`.
 
-Never copy compiled native markers or prose back into XML source. In video prompts a bare character reference compiles to the marker plus visual description with no name; describe a character by one fixed visual anchor phrase for hair, outfit and build, reuse it verbatim across shots, then refer by pronoun or visual role (`她`, `红衣女子`), never by name.
-
-Media models read bare names as drawable text or visual cues, so names appear only inside quoted spoken dialogue; literal-meaning nicknames or diminutives (`小X`) never appear outside dialogue, and `#name` warns outside quotes. See `workflow` reference `references/methods/promptWriting.md` and the matching format file for sentence wording.
-
-Image, video and audio generation prompts never reference documents or sections; write needed script/storyboard content directly into the prompt. Document references belong in text generation nodes only. For previous-clip handover/continuity use `continuity` or `visual-review` when in scope; for reviewing generated frames against intended facts use `visual-review`. These are direct conditional pointers, not prerequisites.
+Image, video and audio prompts never reference documents or sections; write the needed script and storyboard content into the prompt.
 
 ## Literal visual language
 
-Prompts describe only what the camera can see — shape, proportion, color, material, texture, light, pose and motion. Never write metaphors, similes, idioms, chengyu or literary epithets; a noun appears only when that object should actually be in the frame; replace abstract quality words (`高级感`, `cinematic`, `beautiful`) with the concrete light, lens, material and framing they stand for. Quoted spoken dialogue is exempt.
-
-Text encoders render figurative words literally and let associations leak into nearby subjects. See `image-prompting` section "Literal visual language" for common figurative phrases and literal rewrites.
+Describe only what the camera can see: shape, proportion, color, material, texture, light, pose and motion. Text encoders draw metaphors, similes, idioms, chengyu and literary epithets literally, so rewrite them as visible facts. Name a thing only when it should be in the frame, and replace abstract quality words (`高级感`, `cinematic`, `beautiful`) with the light, lens, material and framing they stand for. Quoted dialogue is exempt. `image-prompting` section "Literal visual language" lists common rewrites.
 
 ## Local title cards
 
-The free local `openflow-local` / `title-card` model renders a still (or a solid color) plus optional overlay text into a silent-AAC MP4 via FFmpeg, with an optional single `first-frame` background; use it for intertitles, chapter titles, time/place stamps, freeze-frame captions, photo memory shots, logo/end cards and title cards between shots in Assemble film.
-
-`<prompt>` is the literal on-screen text with no `@{...}` references (an empty prompt draws no text). See `video-prompting` reference `references/title-card.md` for the full specification, 16-parameter table, XML example, and FFmpeg/Inspector notes.
+The free local `openflow-local` / `title-card` model renders a still or solid color plus optional text into a silent MP4. Use it for intertitles, chapter titles, time or place stamps, freeze-frame captions, photo memory shots and end cards. `<prompt>` is the literal on-screen text with no `@{...}` references (an empty prompt draws none). Parameters, XML example and FFmpeg/Inspector notes: `video-prompting` reference `references/title-card.md`.
 
 ## Delivery check
 
-1. Save the complete prompt in its semantic file — `canvases/<canvas>/nodes/<id>.xml` for a generation recipe, or `docs/<id>.md` for a standalone prompt. Writing the node XML creates its generation card; add a `note` with the same text in `data.text` via `addCanvasNode` only when a readable canvas card is needed. The semantic file stays the source of truth.
-2. Run the self-check owned by the chosen format and report it line by line with a basis: `workflow` reference `references/methods/formatRules/seedance.md` (section "Pre-handoff self-check") and `references/methods/formatRules/minimaxH3.md` (section "Pre-handoff self-check"). Write "unchecked" for anything not verified; never write a vague "all passed".
-   - Confirm block/key order, reference numbering, duration limits and fixed sentences, and that no analysis, revision notes or self-check lines leaked into the prompt body.
-3. This prompt self-check is not a visual review of generated media: after an authorized generation run, inspect actual frames with `visual-review`, record what passed or failed, and never claim visual inspection from the prompt or metadata.
+1. Reread the prompt as the video model does, without knowing the story. If a person, a facing, a contact or the ending can be pictured two ways, fix that sentence. Then go through the request and the shot's script or storyboard row: every action, line, prop and state is in the prompt or is left out on purpose.
+2. Save the complete prompt in its semantic file: `canvases/<canvas>/nodes/<id>.xml`, which creates the card, or `docs/<id>.md` for a standalone prompt. Add a canvas `note` with `addCanvasNode` only when a readable copy is needed.
+3. Run the format file's "Pre-handoff self-check" and report it line by line with a basis. Write "unchecked" for anything not verified, never a vague "all passed", and keep analysis, revision notes and self-check lines out of the prompt body.
+4. Reply in this order: the opening, action and ending in the user's language, so the user can check the picture without reading the prompt; what you left out on purpose; the self-check; and, for a hug, a carry or another pose the story depends on, the offer of a still first.
+5. This is not a visual review: after an authorized generation run, inspect actual frames with `visual-review`, the last second included, and never claim visual inspection from the prompt or metadata.

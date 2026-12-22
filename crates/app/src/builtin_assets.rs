@@ -289,6 +289,7 @@ const BUILTIN_SKILL_REFERENCES: &[BuiltinReference] = &[
     builtin_reference!("workflow", "references/methods/assetDesign.md"),
     builtin_reference!("workflow", "references/methods/canvasAndDelivery.md"),
     builtin_reference!("workflow", "references/methods/formatRules/assets.md"),
+    builtin_reference!("workflow", "references/methods/formatRules/geminiOmni.md"),
     builtin_reference!("workflow", "references/methods/formatRules/minimaxH3.md"),
     builtin_reference!("workflow", "references/methods/formatRules/script.md"),
     builtin_reference!("workflow", "references/methods/formatRules/seedance.md"),

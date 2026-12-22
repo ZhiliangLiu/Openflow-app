@@ -27,7 +27,7 @@ Read [SOP routing](references/sopRouting.md) first to distinguish production fro
 |---|---|
 | Executing a stage in the selected SOP | Only the methods the selected SOP links for that stage; each method stands on its own |
 | Writing a script | [Script format](references/methods/formatRules/script.md), even if the SOP does not list it |
-| Writing any generation prompt | [Prompt writing](references/methods/promptWriting.md), then the matching format rules for [asset images](references/methods/formatRules/assets.md), [Seedance](references/methods/formatRules/seedance.md), or [MiniMax H3](references/methods/formatRules/minimaxH3.md). Preserve required model syntax. |
+| Writing any generation prompt | [Prompt writing](references/methods/promptWriting.md), then the matching format rules for [asset images](references/methods/formatRules/assets.md), [Seedance](references/methods/formatRules/seedance.md), [MiniMax H3](references/methods/formatRules/minimaxH3.md), or [Gemini Omni](references/methods/formatRules/geminiOmni.md). Preserve required model syntax. |
 | Finalizing a script, asset table, storyboard, or prompt | [Saving finalized work](references/methods/canvasAndDelivery.md) section 6 |
 | Preparing to generate, checking status, or accepting output | [Canvas and delivery](references/methods/canvasAndDelivery.md) for authorization, status checks, and delivery evidence. Start generation only after explicit authorization because it consumes compute. |
 
@@ -68,7 +68,7 @@ Workflow-owned methods are not standalone skills and keep one owner under this s
 
 - `storyDevelopment` (`references/methods/storyDevelopment.md`), `scriptsAndNarration` (`references/methods/scriptsAndNarration.md`), `assetDesign` (`references/methods/assetDesign.md`), `lightingAndColor` (`references/methods/lightingAndColor.md`), `shotDesign` (`references/methods/shotDesign.md`), `segmentationAndAssembly` (`references/methods/segmentationAndAssembly.md`), `actingAndMovement` (`references/methods/actingAndMovement.md`), `sound` (`references/methods/sound.md`), `promptWriting` (`references/methods/promptWriting.md`), `generationAndRevision` (`references/methods/generationAndRevision.md`), `canvasAndDelivery` (`references/methods/canvasAndDelivery.md`).
 - Project and routing references: `globalStyle` (`references/globalStyle.md`), `preferences` (`references/preferences.md`), `responseStyle` (`references/responseStyle.md`), `sopRouting` (`references/sopRouting.md`), and the SOP files under `references/sop/`.
-- Model-specific format files stay under `references/methods/formatRules/`: `script` (`references/methods/formatRules/script.md`), `assets` (`references/methods/formatRules/assets.md`), `seedance` (`references/methods/formatRules/seedance.md`), `minimaxH3` (`references/methods/formatRules/minimaxH3.md`).
+- Model-specific format files stay under `references/methods/formatRules/`: `script` (`references/methods/formatRules/script.md`), `assets` (`references/methods/formatRules/assets.md`), `seedance` (`references/methods/formatRules/seedance.md`), `minimaxH3` (`references/methods/formatRules/minimaxH3.md`), `geminiOmni` (`references/methods/formatRules/geminiOmni.md`).
 
 The standalone skills and workflow methods never replace the user's language, content confirmation, generation authorization, or result adoption. Any generation batch or retry still requires the explicit authorization and six-item plan in `canvasAndDelivery` (`references/methods/canvasAndDelivery.md`), including a plain-language statement that it will use compute.
 

@@ -15,7 +15,7 @@ Write or minimally edit the prompt of one generation node. The node kind, provid
 
 - In prompt-help, call `propose_prompt` once per turn with the complete proposed prompt and a one-sentence summary; it validates and returns a proposal. In ordinary chat prompt-only requests, return text without calling `propose_prompt` (available only in prompt-help) or mutating anything; other node edits keep their own flow, and questions are answered conversationally.
 - In prompt-help and prompt-only work, use read-only context and visual lookup; never write files, call mutation tools, generate or auto-adopt. Only the user's Accept writes the prompt; only the user adopts a result; the model proposes.
-- Write in the project content language, or the node's `language` parameter when set; keep `@{...}` addresses and reference text in the prompt's language.
+- Write in the project content language, the node's `language` parameter when set, or the language a video format file sets; keep `@{...}` addresses and reference text in the prompt's language.
 - Inspect attached or named references: reuse a visible unambiguous image (`image_id` in prompt-help); else call read-only `view_reference` with unbraced semantic addresses for the selected variant, media or frame, including missing `image_id` or `lookup="view_reference"`.
 - Viewing never binds slots, generates or authorizes retries; a filename or description never proves what an image shows. Never claim inspection from names/metadata/unviewed candidates; re-inspect only if changed/ambiguous; check selectors/variants before requesting a missing picture.
 
@@ -38,7 +38,7 @@ References resolve in canvas scope; only text nodes may reference documents/sect
 - Bare refs bind media; `#desc` drops the slot, `#image` keeps it without text. When writing fully or for faces/likeness/identity, use `#image` as the only face source; in a small Refine keep each ref's form and never drop it on selector change.
 - Never repeat an inline ref in `<inputs>`; structured inputs cover non-inline roles (first frame, control map, audio) with an unbraced `target`. Prefer style refs to pasted style text. Slot order: structured inputs first, then inline refs in first-appearance order.
 - Keep character names only inside quoted dialogue: media models read bare names and literal-meaning nicknames (`小X`) outside quotes as drawable text or visual cues.
-- First appearance: `@{id#image}` (or bare `@{id}`) plus one fixed visual anchor phrase for hair, outfit and build, reused verbatim across shots, then pronoun or visual role (`她`, `红衣女子`), never the name. `#name` on Character is for text prompts and quoted dialogue only and warns outside quotes.
+- First appearance: `@{id#image}` (or bare `@{id}`) plus one fixed visual anchor phrase for hair, outfit and build, reused verbatim across shots, then the same visual role (`红衣女子`), never the name; repeat the role wherever a pronoun could mean two people. `#name` on Character is for text prompts and quoted dialogue only and warns outside quotes.
 
 ## Model-specific phrasing
 
@@ -80,7 +80,7 @@ Applies when a prompt combines two or more references (characters, location, pro
 - **Space and scale:** the location reference supplies space, not camera. State camera position, height and direction against landmarks; with a spatial map restate each person's position, facing, gaze, depth, landmarks and left/right placement keeping the 180-degree line; light follows windows and practicals.
 - State the people count because extra figures otherwise appear; for a crowd over 15 people, treat it as one asset, place a few foreground extras and write bodies at frame edges rather than a headcount.
 - **Opening still:** compose every opener (person and prop) in opening pose/state; a previous tail frame is not such a still and is an ordinary reference by default (see `long-video-chaining`). Describe the opening pose, not the following action; keep faces visible, unobstructed and not tiny (identity comes from faces in frame 0); leave room to move.
-- State hand contacts/support, one light direction, and no unexplained extra people, duplicated props or cropped hands.
+- State hand contacts/support, one light direction, and no unexplained extra people, duplicated props or cropped hands. For bodies in contact state who is in front or behind, which way each torso faces, which surfaces touch and where the hands end, because a bare `hug` renders face to face.
 - **Role limits are schema-declared:** check the active model schema and Inspector capability strip. If a first-frame mode rejects reference roles, the node cannot bind refs for anyone missing from the still — not a claim a later entrance is impossible.
 - Keep every opener whose likeness/state must stay consistent in frame; describe a scripted later entrance in the prompt or its own segment with a reference.
 - **Inspect and reconcile:** inspect the actual opening still with `view_reference` for identity, pose, scale, light, cleanliness and framing; reconcile written start pose to visible; repair a failed dimension per `visual-review` and `workflow` reference `references/methods/shotDesign.md` (section "First frames").
@@ -116,7 +116,7 @@ The editing intent is in the turn block of the context pack.
 
 - References: `@{...}` only in source; existing refs kept; no invented IDs, docs in media prompts, inline/`<inputs>` duplicates, native markers or placeholders.
 - Literal language: visible shape, proportion, color, material, texture, light, pose and motion only; no metaphors, idioms, literary epithets or abstract quality words; nouns belong in frame; quoted dialogue exempt.
-- Naming: character names and literal-meaning nicknames (`小X`) stay in quoted dialogue; first appearance pairs the reference with one fixed anchor phrase reused verbatim, then pronoun or visual role; no `@{character#name}` outside dialogue.
+- Naming: character names and literal-meaning nicknames (`小X`) stay in quoted dialogue; first appearance pairs the reference with one fixed anchor phrase reused verbatim, then the same visual role; no `@{character#name}` outside dialogue.
 - Multi-reference: one `@{character#image}` per face plus two to four anchors; role sentence and owner per ref; positions, count, facing, gaze, depth, landmarks, 180-degree line, scale trio, one light direction; location gives space not camera; schema exclusive roles and capacity checked.
 - Still: every opener in opening pose/state, faces visible/unobstructed/not tiny, room to move; inspect chosen images and actual still with `view_reference`, exclude sheet artifacts, reconcile start pose; viewing read-only and separate from binding/generation/adoption.
 - Contract: requested intent only; schema parameters, language, negative fields and placeholders respected; prompt-help ends with valid `propose_prompt` call and repaired diagnostics; ordinary chat never calls it, writes, generates or auto-adopts.

@@ -2,7 +2,7 @@
 
 For S0 duration estimation and S4 shot splitting: how many generations a story needs, how many shots each holds, at which second it cuts, and how the pieces join across clips. How each shot's picture is decided and how blocks are ordered are not covered here.
 
-This method owns form, duration and clip count, segment and shot boundaries, shot cards, single-versus-multiple-shot decisions, cut-point discipline, planned start states, assembly structure, and constants. Continuity owners: skill `continuity` (story events, states, flashbacks, approved changes, actual-versus-intent conflicts; adjacent pose, contact, camera motion, handover state, next opening pose) and skill `visual-review` (inspecting actual frames and sampled clips); skill `long-video-chaining` owns multi-segment tail-frame and first-frame decisions. Load them directly when their dimension is in scope; pointers are conditional.
+This method owns form, duration and clip count, segment and shot boundaries, shot cards, single-versus-multiple-shot decisions, cut-point discipline, planned start and end states, assembly structure, and constants. Continuity owners: skill `continuity` (story events, states, flashbacks, approved changes, actual-versus-intent conflicts; adjacent pose, contact, camera motion, handover state, next opening pose) and skill `visual-review` (inspecting actual frames and sampled clips); skill `long-video-chaining` owns multi-segment tail-frame and first-frame decisions. Load them directly when their dimension is in scope; pointers are conditional.
 
 ## 1. Decide the form first
 
@@ -45,7 +45,7 @@ A scene carries continuous drama; a segment is one generation; a shot is the vie
 
 A shot fills four columns: **Material** (location, interior/exterior, time, everyone in frame and state, props, action in 1–3 sentences, original dialogue, seconds); **Direction** (goal in one sentence; task—what the character does to get what they want, one verb: interrogate, expose, humiliate; change—what changes from start to end; blocking; performance); **Camera** (shot size, focal length, camera position, movement); **Editing** (cut-point seconds, relationship to preceding and following shots).
 
-Material and camera can be filled from the material; **an incomplete direction column is the real problem**—without a goal or task, this prompt cannot be written. **Every shot must answer "what changed"**: one sentence for start, one for end; if the same, cut the shot. **One speaker, one split point**: one person speaks one line per shot and the answer goes into the next shot. Two-person exchanges use shot–reverse-shot: put both camera positions in the same clip's cut-point table instead of squeezing two lines into one shot.
+Material and camera can be filled from the material; **an incomplete direction column is the real problem**—without a goal or task, this prompt cannot be written. **Every shot must answer "what changed"**: one sentence for start, one for end (the storyboard's opening and ending state); if the same, cut the shot. **One speaker, one split point**: one person speaks one line per shot and the answer goes into the next shot. Two-person exchanges use shot–reverse-shot: put both camera positions in the same clip's cut-point table instead of squeezing two lines into one shot.
 
 ## 5. Some things need a content change, not a prompt change
 
@@ -62,9 +62,11 @@ First ask "can one camera position shoot it?". If yes and none of the reasons be
 - **Leave 0.5 seconds at the head and tail of each clip**: action starts after 0.5 seconds and completes 0.5 seconds before the end.
 - Do not describe cut points with "then / next / afterwards"; write no fades, dissolves, or transition effects, only hard cuts.
 
-## 8. Start state: the first second must be full
+## 8. Start and end state: the first second full, the ending fixed
 
 Without a fixed start state, the model spends budget on a pretty empty shot and brings characters in late and randomly placed. Every clip needs an **opening state** paragraph: everyone already present and in position, who is where, facing what, what is in their hands, what is already moving, followed by the lock sentence "all subjects are in position; no one else enters frame afterwards." (When the plot requires an entrance, state the second and direction.)
+
+Every clip also needs an **ending state**, written in the same terms as the opening: who is where, facing what, what is in their hands, who touches whom and where. The action completes before the tail margin of section 7 and that pose is held to the final frame; when the next clip cuts on the action, state the phase the movement has reached instead. The next clip opens from this frame, and an unstated ending lets the model turn people, let go, or start something new.
 
 - When an adopted opening image or previous clip exists, inspect the actual frame first with skill `visual-review` (reuse visible correctly mapped images; request only missing or ambiguous frames) and skill `continuity` for state matching, then write opening pose and state from that visible state; if no real media exists, write the planned state and mark it planned.
 - The first shot of a multi-shot clip may use 0.5–1 second of settling: wider shot, everyone in position, no dialogue, no action.

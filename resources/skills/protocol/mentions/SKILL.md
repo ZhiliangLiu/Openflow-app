@@ -65,6 +65,6 @@ Examples: `@{linxiao}` (default variant), `@{linxiao/elder#desc}`, `@{shot01#las
 
 ## Authoring
 
-- Write semantic `@{...}` references in XML and Markdown source. Never hand-write model-native markers such as `{{ref 1}}`, `<Picture 1>`, `<Video 1>`, `<image1>`, `<<<image_1>>>`, or `Image 1`; the compiler renders the model's syntax automatically.
+- Write semantic `@{...}` references in XML and Markdown source. Never hand-write model-native markers such as `{{ref 1}}`, `<Picture 1>`, `<Video 1>`, `<image1>`, `<<<image_1>>>`, or `Image 1`; the compiler renders the model's syntax automatically. The only exception is a literal tag that the model's format file tells you to type.
 - `<inputs>` targets use the same address grammar without `@{...}`; see `protocol/gen-node`.
 - For multi-segment chaining and handover frames, read `long-video-chaining`.
