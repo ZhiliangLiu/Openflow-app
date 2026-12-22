@@ -357,7 +357,7 @@ pub(crate) fn parse_plugin_command(
     None
 }
 
-pub(crate) fn apply_plugin_command_text(
+fn apply_plugin_command_text(
     current: &str,
     pending: &PendingCommand,
     replacement: &str,

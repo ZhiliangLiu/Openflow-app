@@ -1103,6 +1103,7 @@ impl QuestionDraft {
         }
     }
 
+    #[cfg(test)]
     fn answer(
         &self,
         request: &app::QuestionRequest,

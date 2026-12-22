@@ -403,6 +403,7 @@ enum AssistantInstance {
 
 impl PluginCoordinator {
     /// Monotonic counter bumped on any assistant-visible state change.
+    #[cfg(test)]
     pub(crate) fn assistant_revision(&self) -> u64 {
         self.assistant_revision.load(Ordering::SeqCst)
     }
@@ -1363,12 +1364,6 @@ impl PluginCoordinator {
                 }
             }
         }
-    }
-
-    pub(crate) fn assistant_hook_status_for_creation_error(
-        error: &plugins::PluginError,
-    ) -> PluginAssistantHookStatus {
-        hook_status_for_creation_error(error)
     }
 
     pub(crate) fn check_install_collisions(
@@ -2886,15 +2881,15 @@ pub(crate) mod app_tests {
         assert!(record.hook_handle.is_none());
         drop(state);
         assert!(matches!(
-            PluginCoordinator::assistant_hook_status_for_creation_error(
-                &plugins::PluginError::new(plugins::PluginErrorCode::ResourceLimit)
-            ),
+            hook_status_for_creation_error(&plugins::PluginError::new(
+                plugins::PluginErrorCode::ResourceLimit
+            )),
             PluginAssistantHookStatus::ResourceLimited
         ));
         assert!(matches!(
-            PluginCoordinator::assistant_hook_status_for_creation_error(
-                &plugins::PluginError::new(plugins::PluginErrorCode::CapabilityUnavailable)
-            ),
+            hook_status_for_creation_error(&plugins::PluginError::new(
+                plugins::PluginErrorCode::CapabilityUnavailable
+            )),
             PluginAssistantHookStatus::Inactive
         ));
         harness.shutdown().await.expect("shutdown");
