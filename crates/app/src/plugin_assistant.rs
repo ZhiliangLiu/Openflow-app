@@ -1653,14 +1653,14 @@ fn unpack_io_error(error: std::io::Error) -> AppError {
         .build()
 }
 
-fn protect_readonly_tree(path: &Path) -> std::io::Result<()> {
+fn protect_tree_entries(path: &Path) -> std::io::Result<()> {
     let entries = fs::read_dir(path)?;
     for entry in entries {
         let entry = entry?;
         let entry_path = entry.path();
         let metadata = fs::symlink_metadata(&entry_path)?;
         if metadata.is_dir() {
-            protect_readonly_tree(&entry_path)?;
+            protect_tree_entries(&entry_path)?;
             #[cfg(unix)]
             fs::set_permissions(&entry_path, fs::Permissions::from_mode(0o555))?;
         } else {
@@ -1668,8 +1668,6 @@ fn protect_readonly_tree(path: &Path) -> std::io::Result<()> {
             fs::set_permissions(&entry_path, fs::Permissions::from_mode(0o444))?;
         }
     }
-    #[cfg(unix)]
-    fs::set_permissions(path, fs::Permissions::from_mode(0o555))?;
     Ok(())
 }
 
@@ -1719,7 +1717,7 @@ fn write_unpacked_tree(temp: &Path, verified: &plugins::VerifiedPackage) -> Resu
     if !wrote_any {
         return Ok(());
     }
-    protect_readonly_tree(temp).map_err(unpack_io_error)
+    protect_tree_entries(temp).map_err(unpack_io_error)
 }
 
 pub(crate) fn ensure_unpacked_resources(
@@ -1753,7 +1751,13 @@ pub(crate) fn ensure_unpacked_resources(
         return Err(error);
     }
     match fs::rename(&temp, &target) {
-        Ok(()) => Ok(Some(target)),
+        Ok(()) => {
+            // macOS refuses to rename a read-only directory, so the root is protected last.
+            #[cfg(unix)]
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o555))
+                .map_err(unpack_io_error)?;
+            Ok(Some(target))
+        }
         Err(_) if target.is_dir() => {
             if let Err(cleanup_error) = remove_readonly_tree(&temp) {
                 logging::warn!(
