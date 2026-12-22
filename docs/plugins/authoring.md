@@ -31,16 +31,39 @@ Inside the sandbox a plugin has no filesystem, no clock, no threads, no randomne
 | Rust | 1.85 or newer, edition 2024 |
 | Rust target | `wasm32-unknown-unknown` |
 | `wit-bindgen` | `=0.60.0` |
-| `wasm-tools` | A release from the 1.254 line for 1.0.0 packages, or the 1.264 line for 1.1.0 packages |
+| `wasm-tools` | A release from the 1.254 line for 1.0.0 packages, or the 1.264 line for 1.1.0 through 1.4.0 packages |
 | `zip` or Python | Info-ZIP `zip` 3.0 or a compatible implementation with `-X`, `-D`, `-9`, and `-r`, or Python 3 with the standard `zipfile` module |
 
-The host compiles components with Wasmtime 51.0.1 and parses WIT with `wit-component` and `wit-parser` pinned to `=0.264.0` in the workspace `Cargo.toml`. Guest bindings from `wit-bindgen` 0.60.0 are built on the `wit-*` 0.254 line; the component binary format is versioned and validated by the host, so the 1.0.0 examples built with that line keep loading. For 1.1.0 media packages and 1.3.0/1.4.0 interactive packages use a `wasm-tools` release from the 1.264 line so the guest bindings and the host parse the same WIT line. `wit-bindgen` 0.57.1 is built on 0.247 and 0.61 on 0.258; those are different lines and are not the tested pairing. Confirm the resolved line with:
+The host compiles components with Wasmtime 51.0.1 and parses WIT with `wit-component` and `wit-parser` pinned to `=0.264.0` in the workspace `Cargo.toml`. Guest bindings from `wit-bindgen` 0.60.0 are built on the `wit-*` 0.254 line; the component binary format is versioned and validated by the host, so the 1.0.0 examples built with that line keep loading. For 1.1.0 and 1.2.0 media packages and 1.3.0 and 1.4.0 interactive packages use a `wasm-tools` release from the 1.264 line, whose component encoding matches the host's 0.264 WIT line. `wit-bindgen` 0.57.1 is built on 0.247 and 0.61 on 0.258; those are different lines and are not the tested pairing. Confirm the resolved line with:
 
 ```sh
 cargo tree -p example-settings-page -i wit-parser
 ```
 
 The host rejects a component whose binary encoding version is not 13. `wasm-tools` releases that emit encoding version 13 produce valid input; the package validator checks the first eight bytes of `plugin.wasm` (`\0asm` followed by `0d 00 01 00`).
+
+## Plugin SDK
+
+The repository provides `openflow-plugin-sdk` in `crates/plugin-sdk` for `interactive-plugin` packages targeting WIT 1.4.0. It generates the bindings from the host's WIT 1.4.0 contract, provides defaults for every `Plugin` trait method, and re-exports the host interfaces as `host::core`, `host::node`, `host::kv`, `host::http`, and `host::assistant`. A plugin built with the SDK does not copy the WIT contract or depend on `wit-bindgen` itself.
+
+A minimal plugin has a `Cargo.toml` dependency and a `src/lib.rs` that implements `Plugin` and invokes `export_plugin!`:
+
+```toml
+[dependencies]
+openflow-plugin-sdk = { path = "../Openflow-app/crates/plugin-sdk" }
+```
+
+```rust
+use openflow_plugin_sdk::{Plugin, export_plugin};
+
+struct MyPlugin;
+
+impl Plugin for MyPlugin {}
+
+export_plugin!(MyPlugin);
+```
+
+The empty implementation succeeds for `activate` and `on_host_event`, does nothing for `deactivate`, returns no sections from `prompt_sections`, returns `Continue` from `before_turn` and `after_assistant`, and returns `plugins.capability_unavailable` from `render_settings`, `on_settings_event`, `invoke_node_action`, `invoke_tool`, and `run_command`. A standalone repository can instead pin the SDK to a revision of `https://github.com/ZhiliangLiu/Openflow-app` in its dependency table.
 
 ## Project Layout
 
@@ -61,7 +84,7 @@ my-plugin/
     └── lookup.schema.json
 ```
 
-`wit/plugin.wit` is a copy of the host contract for the package's `wit_version`: the 1.0.0 contract printed in [The WIT Contract](#the-wit-contract), `crates/plugins/wit/v1_3/plugin.wit`, or `crates/plugins/wit/v1_4/plugin.wit`. Copy it verbatim; the 1.0.0 file includes all three worlds even when the package targets only one of them. `i18n/en.json` is mandatory. `i18n/<locale>.json` files for other locales are optional. Cargo build output, `src/`, `Cargo.toml`, and the WIT file are build inputs and must never appear inside the `.ofplugin` archive. The optional `skills/`, `teams/`, and `tools/` directories are 1.4.0 assistant package resources described in [Assistant Package Layout and Limits](#assistant-package-layout-and-limits).
+`wit/plugin.wit` is a copy of the host contract for the package's `wit_version`: the 1.0.0 contract printed in [The WIT Contract](#the-wit-contract), `crates/plugins/wit/v1_3/plugin.wit`, or `crates/plugins/wit/v1_4/plugin.wit`. Copy it verbatim; the 1.0.0 file includes all three worlds even when the package targets only one of them. A plugin built with `openflow-plugin-sdk` does not carry `wit/plugin.wit`; the SDK generates the bindings from the host crate. `i18n/en.json` is mandatory. `i18n/<locale>.json` files for other locales are optional. Cargo build output, `src/`, `Cargo.toml`, and the WIT file are build inputs and must never appear inside the `.ofplugin` archive. The optional `skills/`, `teams/`, and `tools/` directories are 1.4.0 assistant package resources described in [Assistant Package Layout and Limits](#assistant-package-layout-and-limits).
 
 ## The WIT Contract
 
@@ -835,11 +858,11 @@ Every assistant capability is controlled in two layers: the host filters by the 
 
 Use `wit_version = "1.3.0"` when the package only contributes settings pages, node actions, KV storage, or node prompt editing. A 1.3.0 package needs no `guest-assistant` export and no assistant code, and every 1.3.0 permission and host call keeps working unchanged.
 
-Use `wit_version = "1.4.0"` only when the package needs at least one assistant capability. A 1.4.0 package must export every function in `guest-assistant` even when it only uses one capability, must copy `crates/plugins/wit/v1_4/plugin.wit`, and can still use every 1.3.0 host call and permission. A 1.3.0 component cannot load under a 1.4.0 manifest, and a 1.4.0 component cannot load under a 1.3.0 manifest.
+Use `wit_version = "1.4.0"` only when the package needs at least one assistant capability. A 1.4.0 package must export every function in `guest-assistant` even when it only uses one capability, implements the 1.4.0 contract by copying `crates/plugins/wit/v1_4/plugin.wit` or by depending on `openflow-plugin-sdk`, and can still use every 1.3.0 host call and permission. A 1.3.0 component cannot load under a 1.4.0 manifest, and a 1.4.0 component cannot load under a 1.3.0 manifest.
 
 ### The Required `guest-assistant` Export
 
-The component model requires every export of the world, so every 1.4.0 package exports all five `guest-assistant` functions. A plugin SDK generated from this WIT provides these defaults; a plugin using `wit-bindgen` directly implements the generated `Guest` trait with the same defaults and overrides only the functions it uses:
+The component model requires every export of the world, so every 1.4.0 package exports all five `guest-assistant` functions. The plugin SDK in this repository is `openflow-plugin-sdk` in `crates/plugin-sdk`; it provides these defaults through its `Plugin` trait (see [Plugin SDK](#plugin-sdk)). A plugin using `wit-bindgen` directly implements the generated `Guest` trait with the same defaults and overrides only the functions it uses:
 
 ```rust
 use exports::openflow::plugin::guest_assistant::{
@@ -1399,7 +1422,7 @@ Field names are camelCase. A field that is not listed for a component in this ta
 | `select.options` | non-empty array of at most 100 objects; each has `value` (1–256 characters, unique) and exactly one of `labelKey` / `text` | required |
 | `progress.value` | `null` or a finite number in `0.0..=1.0` | `null` |
 
-`labelKey`, `a11yKey`, `placeholderKey`, and dynamic `text` are non-empty strings of at most 4096 characters. `labelKey` and `text` are mutually exclusive; text-bearing nodes (`heading`, `text`, `badge`, `callout`, and `select` options) require exactly one of them. Dynamic `text` renders as plain text only, without HTML or Markdown. `placeholderKey` is displayed as the multiline placeholder; single-line placeholders are not shown in this release. The host resolves each key against the package localization for the interface locale, then the base language, then `en`. An unresolved key is displayed as literal text only when it contains a space or starts with an uppercase letter; any other unresolved `labelKey` or `a11yKey` prevents the settings page from displaying. A literal fallback is not localized, as described in [Localization](#localization). Add every label and accessibility key to `i18n/en.json`. `button`, `switch` and `textInput` labels still accept only `labelKey`. All interactive components (`button`, `switch`, `textInput`, `select`) require `a11yKey`. `column`, `row`, `divider`, `list` and `progress` do not require either key.
+`labelKey`, `a11yKey`, `placeholderKey`, and dynamic `text` are non-empty strings of at most 4096 characters. `labelKey` and `text` are mutually exclusive; nodes that accept dynamic text (`heading`, `text`, `badge`, `callout`, and `select` options) require exactly one of them. Dynamic `text` renders as plain text only, without HTML or Markdown. `placeholderKey` is displayed as the multiline placeholder; single-line placeholders are not shown in this release. The host resolves each key against the package localization for the interface locale, then the base language, then `en`. An unresolved key is displayed as literal text only when it contains a space or starts with an uppercase letter; any other unresolved `labelKey` or `a11yKey` prevents the settings page from displaying. A literal fallback is not localized, as described in [Localization](#localization). Add every label and accessibility key to `i18n/en.json`. `button`, `switch` and `textInput` labels still accept only `labelKey`. All interactive components (`button`, `switch`, `textInput`, `select`) require `a11yKey`. `column`, `row`, `divider`, `list` and `progress` do not require either key.
 
 ### Tree Limits
 
@@ -1468,7 +1491,7 @@ All stable plugin codes start with `plugins.`. They are the only plugin error co
 | `plugins.timeout` | A call exceeded its deadline: 10 seconds for general calls, 120 seconds for a node action, 5 seconds for activation, 1–15 seconds (default 5) for `prompt-sections`/`before-turn`/`after-assistant`, 10–120 seconds (default 60) for `invoke-tool`, or 10 seconds for `run-command`. Timeout runs from when the call is enqueued. A timed-out call discards that instance's store and counts as a fault |
 | `plugins.cancelled` | The host cancelled the call, for example because the plugin was disabled, uninstalled, replaced, or the node action was cancelled. A cancelled call does not count as a fault |
 | `plugins.legacy_unsupported` | Openflow reports it for legacy JavaScript plugin inventory entries, which are listed read-only; it never loads or runs them |
-| `plugins.invalid_ui` | A UI tree exceeds a limit, contains an unknown component, key, or enumeration value, has duplicate ids or two primary buttons, has `labelKey` and `text` together or neither on a text-bearing node, has invalid `select` options or `rows`, or an event value does not match the node |
+| `plugins.invalid_ui` | A UI tree exceeds a limit, contains an unknown component, key, or enumeration value, has duplicate ids or two primary buttons, has `labelKey` and `text` together or neither where dynamic text is allowed, has invalid `select` options or `rows`, or an event value does not match the node |
 | `plugins.stale_handle` | A call targets a generation that is no longer active, a UI event uses an old revision, a node or media lease is no longer valid, an assistant hook instance is missing or faulted, or a node action id is no longer declared. In 1.3.0 and 1.4.0 a missing node lease returns `plugins.lease_expired` instead |
 | `plugins.config_conflict` | `set-config` used an `expected-revision` that is not the current configuration revision |
 | `plugins.node_conflict` | `write-prompt` used a stale `expected-revision` or the source prompt slice changed. The user's edit is kept |
