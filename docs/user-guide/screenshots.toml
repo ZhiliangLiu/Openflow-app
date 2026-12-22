@@ -11,7 +11,7 @@
 locales = ["en", "zh-CN"]
 mode = "light"
 # Routes with their own window height (settings-appearance-full,
-# assistant-thinking-tools)
+# assistant-thinking-tools, settings-plugin-assistant)
 # override the height.
 size = "1280x800"
 
@@ -244,6 +244,30 @@ chapter = "06-ai-assistant-skills-and-templates.md"
 shows = "AI Assistant 审批与交互确认视图：单行顶部栏；运行中的交互确认提示卡（方案说明、Look/Details 分段、选项、推荐徽标、细分隔线下方固定的 Skip/Next 操作，溢出时静止显示的细垂直滚动条与预留间距）；运行中 Stop 输入框、提及托盘、模型与思考选择器。"
 
 [[screenshot]]
+id = "assistant-plugin-commands"
+route = "assistant-plugin-commands"
+chapter = "06-ai-assistant-skills-and-templates.md"
+shows = "AI 助手输入框已输入 `/` 的补全：标题`技能与命令`；技能分组显示`分镜写作`、`连贯性检查`，`插件命令`分组显示 `Prompt Kit` 的`切换模式`（`/prompt-kit:mode`）与`改写分镜`（`/prompt-kit:rewrite`）及插件名徽标；下方显示当前选中候选的预览区。"
+
+[[screenshot]]
+id = "assistant-plugin-processing"
+route = "assistant-plugin-processing"
+chapter = "06-ai-assistant-skills-and-templates.md"
+shows = "AI 助手显示已填入的示例对话，输入框发送控件在插件处理消息期间显示禁用的`插件处理中…`按钮与`取消`按钮。"
+
+[[screenshot]]
+id = "assistant-plugin-transcript"
+route = "assistant-plugin-transcript"
+chapter = "06-ai-assistant-skills-and-templates.md"
+shows = "包含插件贡献的会话：顶部`参与本会话的插件`行显示 `Prompt Kit` 与 `Scene Notes`；提示条`系统提示由 Prompt Kit 提供`及`关闭`按钮；展开的被改写用户消息显示`已由 Prompt Kit 改写`与`原始消息`（`把雨夜客栈门口改成分镜。`）；`来自插件 Prompt Kit 的上下文`条目带`待使用`徽标与正文`上一轮确认：保持青色与暖黄灯笼的对比。`；以及警告`Style Guard 的系统提示内容因超出长度上限未生效`。"
+
+[[screenshot]]
+id = "assistant-plugin-tool-approval"
+overlay = "assistant-plugin-tool-approval"
+chapter = "06-ai-assistant-skills-and-templates.md"
+shows = "覆盖在对话上的`插件工具`审批卡片：`Prompt Kit`与`写入`徽标、`工具：update_storyboard_notes`、`来源：example.assistant`、格式化后的 JSON 参数预览（`scene`、`beats`、`style`），以及固定操作区的`批准`、`拒绝`、`中止`操作。"
+
+[[screenshot]]
 id = "assistant-history"
 route = "assistant-history"
 chapter = "06-ai-assistant-skills-and-templates.md"
@@ -374,6 +398,30 @@ id = "plugin-delete-data"
 overlay = "plugin-delete-data"
 chapter = "10-models-connectors-and-plugins.md"
 shows = "插件删除本地数据确认对话框：显示插件 `id · version`，说明将删除已安装的安装包副本、配置、凭据和插件数据，保留项目内容与已发布的媒体且无法撤销，提供取消与 Delete data。"
+
+[[screenshot]]
+id = "plugin-install-assistant"
+overlay = "plugin-install-assistant"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "`Prompt Kit` 1.4.0（`example.assistant`）的安装权限审查对话框：安装包与摘要信息；`权限`列表列出`连接 https://prompts.example.com`与六项助手权限；警告`这个插件能读到对话内容，并可以访问以下地址`及 `https://prompts.example.com`；以及`随插件附带`区块列出的`技能：prompt-review`、`团队：rewrite-crew`和`这些资源为只读内容，无需额外权限。`"
+
+[[screenshot]]
+id = "settings-plugin-assistant"
+route = "settings-plugin-assistant"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "`设置 > 插件`中 `Prompt Kit`（`example.assistant · 1.4.0`）的宿主插件页面及`助手扩展`区块：技能、团队、系统提示段落、替换整个系统提示、工具、斜杠命令、发送前钩子、回复后钩子各自的开关，其中替换整个系统提示关闭、其余开启；下方`钩子状态`行显示`运行中`。"
+
+[[screenshot]]
+id = "plugin-contribution-confirm"
+overlay = "plugin-contribution-confirm"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "为 `Prompt Kit` 打开的插件发起确认对话框：标题`允许 Prompt Kit 修改助手扩展吗？`，正文`此插件请求开启以下助手扩展：`，列表为`可替换助手的整个系统提示（需要你在确认或设置中开启）`、`可为助手提供工具`与`可读取并修改你发给助手的消息`，操作按钮为`不允许`与`允许`。"
+
+[[screenshot]]
+id = "settings-plugins-assistant-order"
+route = "settings-plugins-assistant-order"
+chapter = "10-models-connectors-and-plugins.md"
+shows = "`设置 > 插件`已安装插件列表中的`助手扩展顺序`区块：按执行顺序显示 `Prompt Kit`（`example.assistant · 1.4.0`）与 `Style Notes`（`example.assistant-two · 1.4.0`）两行，每行带上移/下移箭头按钮（第一行上移与第二行下移禁用），并显示说明`技能、团队、系统提示段落和钩子按此顺序生效。多个插件同时替换系统提示时，只有排在最前且开启的插件会生效。`"
 
 [[screenshot]]
 id = "settings-general"
