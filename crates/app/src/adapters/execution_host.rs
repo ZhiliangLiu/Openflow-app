@@ -927,8 +927,7 @@ impl ProjectExecutionHost {
         if cancel.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
-        let (handle, root, case_insensitive_root, workspace) =
-            self.resolve_project(&workspace_id)?;
+        let (_, root, case_insensitive_root, workspace) = self.resolve_project(&workspace_id)?;
         let protected_canvases = collect_canvas_paths(&workspace, &cancel).await?;
         Ok(Arc::new(AppWorkspaceFiles {
             root,
