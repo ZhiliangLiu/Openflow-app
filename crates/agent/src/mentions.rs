@@ -300,7 +300,7 @@ fn validate_value_shape(
     Ok(())
 }
 
-fn extract_marker_ids(content: &str) -> Result<Vec<String>, AgentError> {
+pub(crate) fn extract_marker_ids(content: &str) -> Result<Vec<String>, AgentError> {
     let mut ids = Vec::new();
     let mut seen = HashSet::new();
     let mut rest = content;

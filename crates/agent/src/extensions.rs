@@ -5,9 +5,7 @@ use futures::future::BoxFuture;
 use types::{CancellationToken, RunId};
 
 use crate::contracts::{AgentError, RunSource, ToolScope};
-
-const MENTION_PREFIX: &str = "{{mention:";
-const MENTION_SUFFIX: &str = "}}";
+use crate::mentions::extract_marker_ids;
 
 /// Identifies the plugin package that contributed something the model sees.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -177,31 +175,12 @@ pub trait AgentExtensions: Send + Sync {
 pub struct NoExtensions;
 impl AgentExtensions for NoExtensions {}
 
-fn mention_marker_ids(text: &str) -> Option<Vec<String>> {
-    let mut ids = Vec::new();
-    let mut seen = HashSet::new();
-    let mut rest = text;
-    while let Some(start) = rest.find(MENTION_PREFIX) {
-        let after_prefix = &rest[start + MENTION_PREFIX.len()..];
-        let end = after_prefix.find(MENTION_SUFFIX)?;
-        let id = &after_prefix[..end];
-        if id.is_empty() || uuid::Uuid::parse_str(id).is_err() {
-            return None;
-        }
-        if !seen.insert(id.to_owned()) {
-            return None;
-        }
-        ids.push(id.to_owned());
-        rest = &after_prefix[end + MENTION_SUFFIX.len()..];
-    }
-    Some(ids)
-}
-
 /// Design 3.7: true when every `{{mention:<uuid>}}` marker of `original` appears exactly once in `rewritten` and `rewritten` has no other marker. Use the same marker parser as `mentions.rs`.
 pub fn mention_markers_preserved(original: &str, rewritten: &str) -> bool {
-    let (Some(original_ids), Some(rewritten_ids)) =
-        (mention_marker_ids(original), mention_marker_ids(rewritten))
-    else {
+    let (Ok(original_ids), Ok(rewritten_ids)) = (
+        extract_marker_ids(original),
+        extract_marker_ids(rewritten),
+    ) else {
         return false;
     };
     if original_ids.len() != rewritten_ids.len() {
