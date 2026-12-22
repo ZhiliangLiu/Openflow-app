@@ -442,6 +442,10 @@ impl AppState {
                 cx.emit(AppStateEvent::PluginSettingsChanged { plugin });
                 false
             }
+            AppEvent::PluginAssistantChanged { plugin } => {
+                cx.emit(AppStateEvent::PluginSettingsChanged { plugin });
+                false
+            }
             AppEvent::PluginActivityChanged { plugin } => {
                 cx.emit(AppStateEvent::PluginActivityChanged {
                     plugin,

@@ -799,6 +799,7 @@ impl AgentManager {
         session: SessionHandle,
         run_handle: RunHandle,
         prompt_help: Option<PromptHelpRunContext>,
+        send_cancel: Option<CancellationToken>,
     ) -> Result<TaskHandle<AgentOutput>, AppError> {
         let handle = self.app_handle()?;
         let run_id = run_handle.id().clone();
@@ -862,6 +863,12 @@ impl AgentManager {
         } else {
             None
         };
+        if send_cancel
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            registration.cancel.cancel();
+        }
         if registration.cancel.is_cancelled() {
             if let Some(task) = watcher {
                 task.abort();
@@ -1356,8 +1363,20 @@ impl AppHandle {
         &self,
         request: AgentMessage,
     ) -> Result<TaskHandle<AgentOutput>, AppError> {
+        self.send_agent_message_cancellable(request, CancellationToken::new())
+            .await
+    }
+
+    pub async fn send_agent_message_cancellable(
+        &self,
+        request: AgentMessage,
+        cancel: CancellationToken,
+    ) -> Result<TaskHandle<AgentOutput>, AppError> {
         let handle = self.clone();
         self.on_runtime(async move {
+            if cancel.is_cancelled() {
+                return Err(AppError::from(AgentError::Cancelled));
+            }
             let manager = AgentManager::for_handle(&handle)?;
             let (project_id, project_summary, workspace) =
                 manager.verify_session_project(request.session())?;
@@ -1422,26 +1441,36 @@ impl AppHandle {
                 (None, None)
             };
             let outcome = manager
-                .runtime
-                .send_with_context(
+                .runtime()
+                .send_with_context_cancellable(
                     request.session(),
                     message,
                     request.options().clone(),
                     context,
+                    cancel.clone(),
                 )
                 .await
                 .map_err(AppError::from)?;
+            if cancel.is_cancelled() {
+                return Err(AppError::from(AgentError::Cancelled));
+            }
             match outcome {
                 SendOutcome::Prepared(run_handle) => {
-                    manager
+                    let task = manager
                         .bind_and_start_run(
                             project_id,
                             project_summary,
                             request.session().clone(),
                             run_handle,
                             run_prompt_help,
+                            Some(cancel.clone()),
                         )
-                        .await
+                        .await?;
+                    if cancel.is_cancelled() {
+                        task.cancel();
+                        return Err(AppError::from(AgentError::Cancelled));
+                    }
+                    Ok(task)
                 }
                 SendOutcome::Queued { run_id, .. } => {
                     let descriptor = TaskDescriptor::new(TaskType::AgentRun).with_source(
@@ -1494,7 +1523,14 @@ impl AppHandle {
                 }
                 CommandOutcome::Prepared(run_handle) => {
                     let task = manager
-                        .bind_and_start_run(project_id, project_summary, session, run_handle, None)
+                        .bind_and_start_run(
+                            project_id,
+                            project_summary,
+                            session,
+                            run_handle,
+                            None,
+                            None,
+                        )
                         .await?;
                     Ok(AgentCommandResult::Started(task))
                 }

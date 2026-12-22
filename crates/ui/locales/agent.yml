@@ -749,3 +749,66 @@ agent.mention.scope_hint.assets:
 agent.mention.remove:
   en: 'Remove %{label}'
   zh-CN: '移除 %{label}'
+agent.mention.group.plugin_commands:
+  en: 'Plugin commands'
+  zh-CN: '插件命令'
+agent.mention.scope.skills_and_commands:
+  en: 'Skills and commands'
+  zh-CN: '技能与命令'
+agent.composer.plugin_processing:
+  en: 'Processing with plugins…'
+  zh-CN: '插件处理中…'
+agent.plugin.busy:
+  en: 'Plugin is busy'
+  zh-CN: '插件正忙'
+agent.plugin.command_unavailable:
+  en: 'This plugin command is unavailable.'
+  zh-CN: '此插件命令不可用。'
+agent.plugin.participants:
+  en: 'Plugins in this session'
+  zh-CN: '参与本会话的插件'
+agent.plugin.turn_off:
+  en: 'Turn off'
+  zh-CN: '关闭'
+agent.plugin.undo:
+  en: 'Undo'
+  zh-CN: '撤销'
+agent.plugin.replace_all_banner:
+  en: 'System prompt provided by %{plugin}'
+  zh-CN: '系统提示由 %{plugin} 提供'
+agent.plugin.replace_all_turned_off:
+  en: 'Turned off the system prompt provided by %{plugin}'
+  zh-CN: '已关闭 %{plugin} 提供的系统提示'
+agent.plugin.prompt_dropped:
+  en: "%{plugin}'s system prompt content was not applied because it exceeded the length limit"
+  zh-CN: '%{plugin} 的系统提示内容因超出长度上限未生效'
+agent.plugin.prompt_dropped_failed:
+  en: "%{plugin}'s system prompt content could not be produced and was not applied"
+  zh-CN: '%{plugin} 的系统提示内容未能生成，本次未生效'
+agent.plugin.rewritten_by:
+  en: 'Rewritten by %{plugin}'
+  zh-CN: '已由 %{plugin} 改写'
+agent.plugin.original:
+  en: 'Original message'
+  zh-CN: '原始消息'
+agent.plugin.context.source:
+  en: 'Context from %{plugin}'
+  zh-CN: '来自插件 %{plugin} 的上下文'
+agent.plugin.context.pending:
+  en: 'Pending'
+  zh-CN: '待使用'
+agent.approval.plugin_tool:
+  en: 'Plugin tool'
+  zh-CN: '插件工具'
+agent.approval.plugin_tool.read:
+  en: 'Read'
+  zh-CN: '只读'
+agent.approval.plugin_tool.write:
+  en: 'Write'
+  zh-CN: '写入'
+agent.approval.plugin_tool.tool:
+  en: 'Tool: %{tool}'
+  zh-CN: '工具：%{tool}'
+agent.approval.plugin_tool.source:
+  en: 'Source: %{plugin_id}'
+  zh-CN: '来源：%{plugin_id}'

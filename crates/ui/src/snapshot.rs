@@ -61,6 +61,9 @@ pub enum SnapshotFixture {
     AssistantApprovalQuestion,
     AssistantPatchApproval,
     AssistantStructuredQuestion,
+    AssistantPluginCommands,
+    AssistantPluginProcessing,
+    AssistantPluginTranscript,
     TemplatesPreview,
     WorkspaceSplitView,
     WorkspaceSearch,
@@ -81,6 +84,9 @@ impl SnapshotFixture {
             SnapshotFixture::AssistantApprovalQuestion => "assistant-approval-question",
             SnapshotFixture::AssistantPatchApproval => "assistant-patch-approval",
             SnapshotFixture::AssistantStructuredQuestion => "assistant-structured-question",
+            SnapshotFixture::AssistantPluginCommands => "assistant-plugin-commands",
+            SnapshotFixture::AssistantPluginProcessing => "assistant-plugin-processing",
+            SnapshotFixture::AssistantPluginTranscript => "assistant-plugin-transcript",
             SnapshotFixture::TemplatesPreview => "templates-tab-preview",
             SnapshotFixture::WorkspaceSplitView => "workspace-split-view",
             SnapshotFixture::WorkspaceSearch => "workspace-search",
@@ -126,10 +132,11 @@ pub enum SnapshotOverlay {
     PluginDeleteData,
     PluginActionPermission,
     CanvasPluginNodeMenu,
+    AssistantPluginToolApproval,
 }
 
 impl SnapshotOverlay {
-    pub const ALL: [SnapshotOverlay; 31] = [
+    pub const ALL: [SnapshotOverlay; 32] = [
         SnapshotOverlay::CanvasContextMenu,
         SnapshotOverlay::CanvasNodeContextMenu,
         SnapshotOverlay::CanvasAddNodeMenu,
@@ -161,6 +168,7 @@ impl SnapshotOverlay {
         SnapshotOverlay::PluginDeleteData,
         SnapshotOverlay::PluginActionPermission,
         SnapshotOverlay::CanvasPluginNodeMenu,
+        SnapshotOverlay::AssistantPluginToolApproval,
     ];
 
     pub fn slug(self) -> &'static str {
@@ -196,6 +204,7 @@ impl SnapshotOverlay {
             SnapshotOverlay::PluginDeleteData => "plugin-delete-data",
             SnapshotOverlay::PluginActionPermission => "plugin-action-permission",
             SnapshotOverlay::CanvasPluginNodeMenu => "canvas-plugin-node-menu",
+            SnapshotOverlay::AssistantPluginToolApproval => "assistant-plugin-tool-approval",
         }
     }
 
@@ -242,7 +251,8 @@ impl SnapshotOverlay {
             | SnapshotOverlay::WorkspaceVersionHistory
             | SnapshotOverlay::WorkspaceTrash
             | SnapshotOverlay::PluginActionPermission
-            | SnapshotOverlay::CanvasPluginNodeMenu => Route::Workspace,
+            | SnapshotOverlay::CanvasPluginNodeMenu
+            | SnapshotOverlay::AssistantPluginToolApproval => Route::Workspace,
         }
     }
 }

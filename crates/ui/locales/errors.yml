@@ -657,8 +657,8 @@ error.agent.approval_invalid:
   en: 'This approval request is no longer valid.'
   zh-CN: '此审批请求已失效。'
 error.agent.plugin_rejected:
-  en: 'A plugin rejected sending this message.'
-  zh-CN: '插件拒绝了这条消息。'
+  en: '%{plugin_name} declined to send: %{reason}'
+  zh-CN: '%{plugin_name} 拒绝发送：%{reason}'
 error.agent.plugin_blocked:
   en: 'A plugin could not prepare the assistant request.'
   zh-CN: '插件未能准备助手请求。'

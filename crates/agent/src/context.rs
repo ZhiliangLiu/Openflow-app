@@ -614,6 +614,7 @@ impl RuntimeInner {
             let sha256 = sha256_hex(part.text.as_bytes());
             contribution_records.push(PluginContributionRecord {
                 plugin_id: part.plugin.id.clone(),
+                plugin_name: part.plugin.name.clone(),
                 plugin_version: part.plugin.version.clone(),
                 package_digest: part.plugin.package_digest.clone(),
                 kind: part.kind.to_owned(),
@@ -631,6 +632,7 @@ impl RuntimeInner {
                 let sha256 = sha256_hex(canonical_json(&definition.parameters).as_bytes());
                 contribution_records.push(PluginContributionRecord {
                     plugin_id: plugin.id.clone(),
+                    plugin_name: plugin.name.clone(),
                     plugin_version: plugin.version.clone(),
                     package_digest: plugin.package_digest.clone(),
                     kind: "tool".to_owned(),

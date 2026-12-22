@@ -4,7 +4,8 @@ use serde_json::{Map, Value};
 
 use crate::contracts::{
     AgentError, ContextLimit, ForkPoint, PluginContributionRecord, PluginPromptDropRecord,
-    PluginPromptSnapshotRecord, PromptDecision, PromptDecisionView,
+    PluginPromptDropView, PluginPromptSnapshotRecord, PluginSessionParticipant, PluginSessionView,
+    PromptDecision, PromptDecisionView,
 };
 
 pub(crate) const SESSION_VERSION: u32 = 1;
@@ -837,6 +838,88 @@ impl SessionDocument {
         })
     }
 
+    pub(crate) fn plugin_contributions_history(&self) -> Vec<Vec<PluginContributionRecord>> {
+        self.branch()
+            .into_iter()
+            .filter(|entry| entry.custom_type() == Some(PLUGIN_CONTRIBUTIONS_ENTRY))
+            .filter_map(|entry| serde_json::from_value(entry.data()?.clone()).ok())
+            .collect()
+    }
+
+    pub(crate) fn plugin_session_view(&self) -> PluginSessionView {
+        let contributions = self.plugin_contributions_history();
+        let drops = self.plugin_prompt_drops();
+        let contexts = self.plugin_contexts();
+        let rewrites = self
+            .branch()
+            .into_iter()
+            .flat_map(plugin_rewrite_refs)
+            .collect::<Vec<_>>();
+        let mut participants = Vec::new();
+        let mut indices = HashMap::new();
+        for group in &contributions {
+            for record in group {
+                push_plugin_participant(
+                    &mut participants,
+                    &mut indices,
+                    &record.plugin_id,
+                    &record.plugin_name,
+                );
+            }
+        }
+        for context in &contexts {
+            push_plugin_participant(
+                &mut participants,
+                &mut indices,
+                &context.plugin_id,
+                &context.plugin_name,
+            );
+        }
+        for drop in &drops {
+            push_plugin_participant(
+                &mut participants,
+                &mut indices,
+                &drop.plugin_id,
+                &drop.plugin_name,
+            );
+        }
+        for (plugin_id, plugin_name) in &rewrites {
+            push_plugin_participant(&mut participants, &mut indices, plugin_id, plugin_name);
+        }
+        let replace_all = contributions
+            .last()
+            .and_then(|group| {
+                group
+                    .iter()
+                    .find(|record| record.kind == "replace_all")
+            })
+            .map(|record| PluginSessionParticipant {
+                plugin_id: record.plugin_id.clone(),
+                plugin_name: resolved_plugin_name(
+                    &participants,
+                    &record.plugin_id,
+                    &record.plugin_name,
+                ),
+            });
+        let mut dropped = Vec::new();
+        let mut seen = HashSet::new();
+        for drop in drops {
+            if !seen.insert((drop.plugin_id.clone(), drop.reason.clone())) {
+                continue;
+            }
+            dropped.push(PluginPromptDropView {
+                plugin_name: resolved_plugin_name(&participants, &drop.plugin_id, &drop.plugin_name),
+                plugin_id: drop.plugin_id,
+                reason: drop.reason,
+            });
+        }
+        PluginSessionView {
+            participants,
+            replace_all,
+            dropped,
+        }
+    }
+
     pub(crate) fn append_plugin_contributions(
         &mut self,
         contributions: &[PluginContributionRecord],
@@ -1486,6 +1569,78 @@ enum HeaderOutcome {
     Unsupported(Map<String, Value>, u32),
     Foreign,
     Invalid,
+}
+
+fn push_plugin_participant(
+    participants: &mut Vec<PluginSessionParticipant>,
+    indices: &mut HashMap<String, usize>,
+    plugin_id: &str,
+    plugin_name: &str,
+) {
+    if plugin_id.is_empty() {
+        return;
+    }
+    let name = if plugin_name.trim().is_empty() {
+        plugin_id.to_owned()
+    } else {
+        plugin_name.to_owned()
+    };
+    if let Some(index) = indices.get(plugin_id).copied() {
+        if let Some(existing) = participants.get_mut(index)
+            && existing.plugin_name == existing.plugin_id
+            && name != existing.plugin_name
+        {
+            existing.plugin_name = name;
+        }
+        return;
+    }
+    let index = participants.len();
+    participants.push(PluginSessionParticipant {
+        plugin_id: plugin_id.to_owned(),
+        plugin_name: name,
+    });
+    indices.insert(plugin_id.to_owned(), index);
+}
+
+fn resolved_plugin_name(
+    participants: &[PluginSessionParticipant],
+    plugin_id: &str,
+    plugin_name: &str,
+) -> String {
+    if !plugin_name.trim().is_empty() {
+        return plugin_name.to_owned();
+    }
+    participants
+        .iter()
+        .find(|participant| participant.plugin_id == plugin_id)
+        .map(|participant| participant.plugin_name.clone())
+        .unwrap_or_else(|| plugin_id.to_owned())
+}
+
+fn plugin_rewrite_refs(entry: &SessionEntry) -> Vec<(String, String)> {
+    if entry.custom_type() != Some("openflowUserMessage") {
+        return Vec::new();
+    }
+    entry
+        .data()
+        .and_then(|data| data.get("pluginRewrites"))
+        .and_then(Value::as_array)
+        .map(|rewrites| {
+            rewrites
+                .iter()
+                .filter_map(|rewrite| {
+                    let plugin = rewrite.get("plugin")?;
+                    let id = plugin.get("id")?.as_str()?.to_owned();
+                    let name = plugin
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    Some((id, name))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn classify_record(raw: &Map<String, Value>) -> &'static str {
@@ -2837,5 +2992,94 @@ mod tests {
         assert_eq!(reopened_entries.len(), 1);
         assert_eq!(reopened_entries[0].entry_type, "custom_message");
         assert_eq!(reopened_entries[0].text_content(), "continue task");
+    }
+
+    #[test]
+    fn plugin_session_view_lists_participants_replace_all_and_unique_drops() {
+        let mut document = document();
+        document
+            .append_plugin_contributions(
+                &[PluginContributionRecord {
+                    plugin_id: "example.assistant".to_owned(),
+                    plugin_name: "Prompt Kit".to_owned(),
+                    plugin_version: "1.4.0".to_owned(),
+                    package_digest: "digest".to_owned(),
+                    kind: "replace_all".to_owned(),
+                    name: "main".to_owned(),
+                    sha256: "a".repeat(64),
+                }],
+                TS1,
+            )
+            .unwrap();
+        document
+            .append_plugin_prompt_dropped(
+                &PluginPromptDropRecord {
+                    plugin_id: "example.style-guard".to_owned(),
+                    plugin_name: "Style Guard".to_owned(),
+                    reason: "budget".to_owned(),
+                },
+                TS2,
+            )
+            .unwrap();
+        document
+            .append_plugin_prompt_dropped(
+                &PluginPromptDropRecord {
+                    plugin_id: "example.style-guard".to_owned(),
+                    plugin_name: "Style Guard".to_owned(),
+                    reason: "budget".to_owned(),
+                },
+                TS3,
+            )
+            .unwrap();
+        document
+            .append_plugin_context(
+                "example.notes",
+                "Scene Notes",
+                "1.0.0",
+                "Keep the rain motif.",
+                TS4,
+            )
+            .unwrap();
+        let view = document.plugin_session_view();
+        assert_eq!(
+            view.participants
+                .iter()
+                .map(|participant| participant.plugin_name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Prompt Kit", "Scene Notes", "Style Guard"]
+        );
+        assert_eq!(
+            view.replace_all
+                .as_ref()
+                .map(|participant| participant.plugin_name.as_str()),
+            Some("Prompt Kit")
+        );
+        assert_eq!(view.dropped.len(), 1);
+        assert_eq!(view.dropped[0].plugin_name, "Style Guard");
+        assert_eq!(view.dropped[0].reason, "budget");
+    }
+
+    #[test]
+    fn plugin_session_view_loads_old_contributions_without_plugin_name() {
+        let mut document = document();
+        document
+            .append_custom(
+                PLUGIN_CONTRIBUTIONS_ENTRY,
+                json!([{
+                    "plugin_id": "example.old",
+                    "plugin_version": "1.0.0",
+                    "package_digest": "digest",
+                    "kind": "prefix",
+                    "name": "style",
+                    "sha256": "a".repeat(64)
+                }]),
+                TS1,
+            )
+            .unwrap();
+        let view = document.plugin_session_view();
+        assert_eq!(view.participants.len(), 1);
+        assert_eq!(view.participants[0].plugin_id, "example.old");
+        assert_eq!(view.participants[0].plugin_name, "example.old");
+        assert!(view.replace_all.is_none());
     }
 }

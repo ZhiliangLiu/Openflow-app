@@ -1142,7 +1142,8 @@ impl SettingsShell {
             | SnapshotOverlay::PluginUninstall
             | SnapshotOverlay::PluginDeleteData
             | SnapshotOverlay::PluginActionPermission
-            | SnapshotOverlay::CanvasPluginNodeMenu => {
+            | SnapshotOverlay::CanvasPluginNodeMenu
+            | SnapshotOverlay::AssistantPluginToolApproval => {
                 Err(format!("{} is not a settings overlay", overlay.slug()))
             }
         }

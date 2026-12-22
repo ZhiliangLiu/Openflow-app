@@ -3624,6 +3624,8 @@ mod tests {
             report: None,
             peer_message: None,
             plugin_context: None,
+            rewritten_by: Vec::new(),
+            original: None,
         }
     }
 
