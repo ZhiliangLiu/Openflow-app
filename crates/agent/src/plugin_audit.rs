@@ -1173,9 +1173,9 @@ fn is_valid_sha256(value: &str) -> bool {
 
 fn sha256_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let digest = Sha256::digest(bytes);
-    let mut text = String::with_capacity(digest.as_ref().len() * 2);
-    for byte in digest.as_ref().iter().copied() {
+    let digest: [u8; 32] = Sha256::digest(bytes).into();
+    let mut text = String::with_capacity(digest.len() * 2);
+    for byte in digest {
         text.push(HEX[usize::from(byte >> 4)] as char);
         text.push(HEX[usize::from(byte & 0x0f)] as char);
     }
