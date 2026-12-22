@@ -1652,6 +1652,10 @@ impl AppShell {
         let collapsed = self.sidebar_collapsed;
         let settings_label = t!("shell.sidebar.settings").into_owned();
         let name = t!("shell.sidebar.local_workspace").into_owned();
+        let avatar_name = match name.chars().next() {
+            Some(first) if !first.is_ascii() => first.to_string(),
+            _ => name.clone(),
+        };
         let has_tasks = !self.app_state.read(cx).tasks().is_empty();
         let task_center = if collapsed {
             self.tasks_rail.clone()
@@ -1686,7 +1690,7 @@ impl AppShell {
                             .min_w_0()
                             .gap_2()
                             .items_center()
-                            .child(Avatar::new().name(name.clone()).small())
+                            .child(Avatar::new().name(avatar_name).small())
                             .when(!collapsed, |row| {
                                 row.child(
                                     typography(

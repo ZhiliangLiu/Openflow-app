@@ -69,8 +69,6 @@ pub enum DialogSize {
     Preview,
 }
 
-const AFTER_PRIMARY_TAB_INDEX: isize = 1;
-
 #[derive(Default)]
 pub struct DialogActions {
     cancel: Option<SharedString>,
@@ -137,7 +135,6 @@ impl DialogActions {
             .clone();
         let cancel = super::action_button(format!("{id}-cancel"), true, cx)
             .label(self.cancel_label())
-            .when(!destructive, |button| button.tab_index(AFTER_PRIMARY_TAB_INDEX))
             .child(div().absolute().size_0().track_focus(&cancel_anchor))
             .on_click(move |_, window, cx| {
                 cancel_anchor.dispatch_action(&Cancel, window, cx);
@@ -188,11 +185,10 @@ impl DialogActions {
             if destructive {
                 button.outline().danger()
             } else {
-                button.tab_index(AFTER_PRIMARY_TAB_INDEX)
+                button
             }
         });
         let mut footer = h_flex()
-            .tab_group()
             .flex_none()
             .flex_wrap()
             .items_center()
@@ -236,8 +232,13 @@ impl DialogActions {
                 h_flex()
                     .gap(dialog.action_gap)
                     .flex_wrap()
-                    .child(cancel)
-                    .when_some(primary, |actions, primary| actions.child(primary)),
+                    .map(|actions| {
+                        if destructive {
+                            actions.child(cancel).children(primary)
+                        } else {
+                            actions.flex_row_reverse().children(primary).child(cancel)
+                        }
+                    }),
             )
     }
 }

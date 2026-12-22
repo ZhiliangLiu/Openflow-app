@@ -390,10 +390,11 @@ impl RenderOnce for Tabs {
             (None, Some(available)) if menu && available > Pixels::ZERO => Some(available),
             _ => None,
         };
-        let border_x = match tab_variant {
-            TabsVariant::Solid => theme.style.border.width * 2.,
-            TabsVariant::Underline => Pixels::ZERO,
+        let (border_x, tab_height) = match tab_variant {
+            TabsVariant::Solid => (theme.style.border.width * 2., metrics.tab_height),
+            TabsVariant::Underline => (Pixels::ZERO, metrics.tab_underline_height),
         };
+        let tab_height = scaled(tab_height, cx);
         let menu_tabs = self
             .items
             .iter()
@@ -441,6 +442,7 @@ impl RenderOnce for Tabs {
                 let mut tab = Tab::new()
                     .aria_label(label)
                     .disabled(disabled)
+                    .min_h(tab_height)
                     .child(content)
                     .when_some(suffix, |tab, suffix| tab.suffix(suffix));
                 let selected = selected_index == Some(index);
