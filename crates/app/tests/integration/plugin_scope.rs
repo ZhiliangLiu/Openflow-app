@@ -301,9 +301,12 @@ async fn v1_3_node_action_uses_source_prompt_host_services() {
     let task = handle
         .invoke_plugin_node_action(request, CancellationToken::new())
         .expect("invoke");
-    let error = task
-        .result()
+    // The UI awaits the task on its own executor, where no Tokio runtime is entered.
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || sender.send(futures::executor::block_on(task.result())));
+    let error = receiver
         .await
+        .expect("action finishes outside the runtime")
         .expect_err("fixture writes a stale revision");
     assert_eq!(error.code().as_str(), "plugins.node_conflict");
     app.shutdown().await.expect("shutdown");

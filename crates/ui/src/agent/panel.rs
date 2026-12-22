@@ -2987,7 +2987,7 @@ impl AgentPanel {
         });
         self.error = None;
         self.composer.update(cx, |composer, cx| {
-            composer.replace_draft(request.text, mentions, window, cx);
+            composer.replace_draft(&request.text, mentions, window, cx);
         });
         cx.notify();
     }
