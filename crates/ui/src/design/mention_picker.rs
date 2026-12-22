@@ -4427,6 +4427,16 @@ mod tests {
         .with_field("aspect_ratio");
         let message = format_diagnostic(&diagnostic);
         assert_eq!(message, "Parameter \"aspect_ratio\" is invalid");
+
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        let missing_prompt = Diagnostic::new(
+            DiagnosticCode::new("providers.parameter_missing"),
+            Severity::Error,
+            0..0,
+            String::new(),
+        )
+        .with_field("prompt");
+        assert_eq!(format_diagnostic(&missing_prompt), "缺少必填参数“提示词”");
     }
 
     #[test]

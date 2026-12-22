@@ -3536,23 +3536,13 @@ impl AppHandle {
             ));
         }
         let mut parts = Vec::new();
-        let mut has_prompt_part = false;
         for part in plan.prompt() {
             match part {
                 PromptPart::Text(text) => {
                     parts.push(providers::PromptPart::text(text.clone()));
-                    has_prompt_part = true;
-                }
-                PromptPart::Language(language) => {
-                    let prefix = if has_prompt_part { "\n" } else { "" };
-                    parts.push(providers::PromptPart::text(format!(
-                        "{prefix}Language: {language}"
-                    )));
-                    has_prompt_part = true;
                 }
                 PromptPart::Slot(index) => {
                     parts.push(providers::PromptPart::slot(*index));
-                    has_prompt_part = true;
                 }
                 _ => {}
             }

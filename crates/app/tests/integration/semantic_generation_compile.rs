@@ -811,7 +811,7 @@ async fn compiled_preview_exposes_text_slot_markers_and_resolved_sources() {
         _ => panic!("preview should be ready"),
     };
     let compiled = app::compiled_prompt(&plan);
-    assert_eq!(compiled.text(), "Draw Image 1 and Image 1\nLanguage: en");
+    assert_eq!(compiled.text(), "Draw Image 1 and Image 1");
     let slots = compiled
         .parts()
         .iter()
@@ -853,10 +853,7 @@ async fn compiled_preview_renders_the_target_model_prompt_slot_syntax() {
         }
         _ => panic!("preview should be ready"),
     };
-    assert_eq!(
-        app::compiled_prompt(&plan).text(),
-        "Draw <image1> and <image1>\nLanguage: en"
-    );
+    assert_eq!(app::compiled_prompt(&plan).text(), "Draw <image1> and <image1>");
     let schema = handle
         .semantic_model_schema(node)
         .await
@@ -983,6 +980,7 @@ async fn prompt_format_examples_compile_for_their_models() {
         let compiled = app::compiled_prompt(&plan);
         assert_eq!(plan.slots().len(), slots);
         assert!(compiled.text().contains(expected), "{}", compiled.text());
+        assert_eq!(compiled.text().lines().last(), prompt.lines().last());
         assert!(!compiled.text().contains("Library description"));
         app.shutdown().await.expect("shutdown");
     }
@@ -1266,6 +1264,47 @@ async fn interval_markers_materialize_video_clips_through_the_clip_port() {
 }
 
 #[tokio::test]
+async fn media_requests_without_a_prompt_are_refused() {
+    let temp = tempfile::tempdir().expect("temp");
+    let provider = Arc::new(FakeProvider::image(
+        "fake",
+        "image-model",
+        image_schema("fake", "image-model"),
+    ));
+    let ports = PlatformPorts::default().with_semantic_media_provider(provider);
+    let (mut app, handle) = start_with_ports(&temp, ports).await;
+    create_project(&handle, &temp, "fake", "image-model").await;
+    handle
+        .write_project_file(
+            &ParsedPath::parse("canvases/main/nodes/blank.xml").expect("node path"),
+            r#"<image-gen id="blank" name="Blank">
+  <params provider="fake" model="image-model" quality="high" />
+  <prompt />
+</image-gen>
+"#,
+            None,
+        )
+        .await
+        .expect("write node");
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    let scope = handle.capture_semantic_run_scope().expect("scope");
+    let cancel = CancellationToken::new();
+    let prepared = handle
+        .prepare_semantic_generation(&scope, &node_key("blank"), &cancel)
+        .await
+        .expect("prepare");
+    let error = handle
+        .materialize_semantic_request(&scope, &ready(prepared), &cancel)
+        .await
+        .expect_err("an empty prompt must not be sent");
+    assert_eq!(error.code().as_str(), "providers.parameter_missing");
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn text_requests_use_the_configured_text_model() {
     let temp = tempfile::tempdir().expect("temp");
     let ports = PlatformPorts::default();
@@ -1449,9 +1488,7 @@ async fn audio_requests_carry_the_node_mode() {
         SemanticProviderRequest::Text { .. } => panic!("expected a media request"),
         _ => panic!("expected a media request"),
     };
-    let text = audio.text.as_deref().expect("speech text");
-    assert!(text.starts_with("Speak this."));
-    assert!(text.contains("Language: "));
+    assert_eq!(audio.text.as_deref(), Some("Speak this."));
     assert_eq!(audio.prompt, None);
     assert_eq!(
         audio.selection.other.get("mode").and_then(Value::as_str),

@@ -6887,7 +6887,7 @@ mod prompt_tests {
                 .await
                 .expect("read input")
                 .prompt(),
-            "paint a doorway\nLanguage: en"
+            "paint a doorway"
         );
         let changed_other = other_node_source().replace("other prompt", "changed");
         replace_file(&handle, OTHER_PATH_TEXT, &changed_other).await;
@@ -6918,7 +6918,7 @@ mod prompt_tests {
                 .await
                 .expect("read input after other edit")
                 .prompt(),
-            "paint a doorway\nLanguage: en"
+            "paint a doorway"
         );
         let source = handle
             .0
@@ -6970,7 +6970,7 @@ mod prompt_tests {
                 .await
                 .expect("read input after write-back")
                 .prompt(),
-            format!("{new_prompt}\nLanguage: en")
+            new_prompt
         );
         let after_write_source = handle
             .0

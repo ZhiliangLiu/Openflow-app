@@ -49,7 +49,7 @@ Click `New project…` (`Cmd/Ctrl+N`) to configure:
   - `Aspect ratio`: Choose `16:9`, `9:16`, or `1:1`.
   - `Resolution`: Choose `720p`, `1080p`, or `2160p`.
   - `Frame rate`: Choose `24 fps`, `30 fps`, or `60 fps`.
-  - `Content language`: Choose `简体中文`, `English`, `日本語`, `한국어`, or `Custom…`; `Custom…` reveals a field for a BCP 47 language tag (for example, `en` or `zh-CN`) used for names and prompts.
+  - `Content language`: Choose `简体中文`, `English`, `日本語`, `한국어`, or `Custom…`; `Custom…` reveals a field for a BCP 47 language tag (for example, `en` or `zh-CN`) used for names and prompts. Text generation nodes are told to write in this language; nothing is added to image, video, or audio prompts.
 - **Default models (optional)**: Expand this collapsed section to set one dropdown each for `Text`, `Image`, `Video`, and `Audio` tasks. Each lists the configured models that can perform that task as `provider · model`; leave a task at `Not set` to keep its default unassigned. A task with no configured models stays disabled with a hint to add models in `Settings`.
 - **Initial instruction (optional)**: Optional opening brief sent to the AI Assistant immediately after creation. It is not sent when you choose `Open without prompt` for a non-empty existing folder.
 

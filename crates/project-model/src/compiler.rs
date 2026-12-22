@@ -7213,9 +7213,8 @@ fn compile_with_prompt(
         fragments.push(CompiledFragment::Text(glossary_text));
     }
     let language_name = schema.language_parameter().unwrap_or("language");
-    let language_required = schema.parameter(language_name).is_none();
-    if !title_card_literal
-        && language_required
+    if kind == GenerationKind::Text
+        && schema.parameter(language_name).is_none()
         && let Some(language) = values.get("language").cloned()
     {
         fragments.push(CompiledFragment::Language(language));

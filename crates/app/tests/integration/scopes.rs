@@ -732,7 +732,7 @@ async fn scratch_generation_saves_into_the_entity_without_touching_the_canvas() 
         .create_generation_node(
             SemanticGenerationNodeRequest::new(epoch.clone(), "林霄 定妆", GenerationKind::Image)
                 .with_model(SemanticGenerationModel::explicit(PROVIDER, MODEL))
-                .with_prompt(format!("@{{{}/default#desc}}", entity.id().as_str()))
+                .with_prompt(format!("@{{{}/default#desc}} portrait", entity.id().as_str()))
                 .with_source_entity(entity.id().clone(), symbol("default")),
             SemanticNodeTarget::scratch("inspector"),
             None,

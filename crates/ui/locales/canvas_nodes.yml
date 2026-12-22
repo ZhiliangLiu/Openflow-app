@@ -263,6 +263,9 @@ workspace.inspector.id_details:
 workspace.inspector.generation.params:
   en: 'Parameters'
   zh-CN: '参数'
+workspace.inspector.generation.parameter.prompt:
+  en: 'Prompt'
+  zh-CN: '提示词'
 workspace.inspector.generation.parameter.resolution:
   en: 'Resolution'
   zh-CN: '分辨率'
