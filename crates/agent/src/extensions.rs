@@ -191,17 +191,17 @@ impl HostPromptBlockV15 {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Base => "base",
-            Self::ReplyLanguage => "reply_language",
-            Self::PromptHelp => "prompt_help",
-            Self::GlobalInstructions => "global_instructions",
-            Self::ProjectInstructions => "project_instructions",
+            Self::ReplyLanguage => "reply-language",
+            Self::PromptHelp => "prompt-help",
+            Self::GlobalInstructions => "global-instructions",
+            Self::ProjectInstructions => "project-instructions",
             Self::Skills => "skills",
-            Self::MemoryIndex => "memory_index",
-            Self::GlobalMemory => "global_memory",
-            Self::CheatSheet => "cheat_sheet",
+            Self::MemoryIndex => "memory-index",
+            Self::GlobalMemory => "global-memory",
+            Self::CheatSheet => "cheat-sheet",
             Self::Plan => "plan",
             Self::Scheduled => "scheduled",
-            Self::SubAgent => "sub_agent",
+            Self::SubAgent => "sub-agent",
         }
     }
 
@@ -706,10 +706,40 @@ pub fn mention_markers_preserved(original: &str, rewritten: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::mention_markers_preserved;
+    use super::{HostPromptBlockV15, mention_markers_preserved};
 
     const MENTION_A: &str = "{{mention:11111111-1111-4111-8111-111111111111}}";
     const MENTION_B: &str = "{{mention:22222222-2222-4222-8222-222222222222}}";
+
+    #[test]
+    fn host_prompt_block_v15_uses_wit_names_and_optionality() {
+        let cases = [
+            (HostPromptBlockV15::Base, "base", false),
+            (HostPromptBlockV15::ReplyLanguage, "reply-language", true),
+            (HostPromptBlockV15::PromptHelp, "prompt-help", true),
+            (
+                HostPromptBlockV15::GlobalInstructions,
+                "global-instructions",
+                false,
+            ),
+            (
+                HostPromptBlockV15::ProjectInstructions,
+                "project-instructions",
+                false,
+            ),
+            (HostPromptBlockV15::Skills, "skills", false),
+            (HostPromptBlockV15::MemoryIndex, "memory-index", false),
+            (HostPromptBlockV15::GlobalMemory, "global-memory", false),
+            (HostPromptBlockV15::CheatSheet, "cheat-sheet", true),
+            (HostPromptBlockV15::Plan, "plan", false),
+            (HostPromptBlockV15::Scheduled, "scheduled", false),
+            (HostPromptBlockV15::SubAgent, "sub-agent", false),
+        ];
+        for (block, name, optional) in cases {
+            assert_eq!(block.as_str(), name);
+            assert_eq!(block.is_optional(), optional);
+        }
+    }
 
     #[test]
     fn mention_markers_are_preserved_when_unchanged_or_reordered() {
