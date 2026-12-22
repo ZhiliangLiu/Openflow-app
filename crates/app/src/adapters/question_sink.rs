@@ -460,9 +460,11 @@ mod tests {
     fn entity_snapshot() -> CoreSemanticSnapshot {
         let source = r#"<entity id="linxiao" kind="character" name="林霄">
   <variant id="default" name="少年">
+    <desc>黑发微乱。</desc>
     <media id="front" src="media/imports/young.png" name="正面照" />
   </variant>
   <variant id="elder" name="长者">
+    <desc>须发花白。</desc>
     <media id="front" src="media/imports/elder.png" name="老年照" />
   </variant>
 </entity>
