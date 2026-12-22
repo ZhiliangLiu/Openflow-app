@@ -216,7 +216,6 @@ pub struct SemanticRunScope {
     workspace: Workspace,
     read_token: SemanticReadToken,
     snapshot: Arc<SemanticSnapshot>,
-    flattened: Arc<StdMutex<BTreeMap<SymbolScope, Arc<project_model::SemanticSnapshot>>>>,
 }
 
 impl SemanticRunScope {
@@ -233,7 +232,6 @@ impl SemanticRunScope {
             workspace,
             read_token,
             snapshot,
-            flattened: Arc::default(),
         }
     }
 
@@ -255,27 +253,6 @@ impl SemanticRunScope {
 
     pub(crate) fn snapshot(&self) -> &Arc<SemanticSnapshot> {
         &self.snapshot
-    }
-
-    pub(crate) fn flattened_core(
-        &self,
-        semantic: &crate::semantic::SemanticProject,
-        scope: &SymbolScope,
-    ) -> Result<Arc<project_model::SemanticSnapshot>, AppError> {
-        let mut flattened = self
-            .flattened
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(core) = flattened.get(scope) {
-            return Ok(Arc::clone(core));
-        }
-        let core = Arc::new(crate::semantic::flattened_scope_snapshot(
-            semantic,
-            &self.snapshot,
-            scope,
-        )?);
-        flattened.insert(scope.clone(), Arc::clone(&core));
-        Ok(core)
     }
 }
 

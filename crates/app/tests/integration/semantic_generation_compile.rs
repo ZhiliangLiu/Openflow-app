@@ -145,7 +145,7 @@ impl MediaFactsBackend for FakeFacts {
     }
 }
 
-pub(crate) struct FakeProvider {
+struct FakeProvider {
     descriptor: ProviderDescriptor,
     schema: Option<ModelParameterSchema>,
     adapter: String,
@@ -156,7 +156,7 @@ impl FakeProvider {
         Self::provider(id, model, ProviderModelType::Image, schema)
     }
 
-    pub(crate) fn video(id: &str, model: &str, schema: ModelParameterSchema) -> Self {
+    fn video(id: &str, model: &str, schema: ModelParameterSchema) -> Self {
         Self::provider(id, model, ProviderModelType::Video, schema)
     }
 

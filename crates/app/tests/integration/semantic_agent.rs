@@ -1,5 +1,4 @@
 use crate::common;
-use crate::semantic_generation_compile::FakeProvider;
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -12,13 +11,13 @@ use std::time::Duration;
 
 use app::{
     AgentCommand, AgentCommandResult, AgentMessage, AgentTurnKey, AppHandle, CreativeDefaults,
-    FileRevision, ModelSelection, NewSemanticProject, PlatformPorts, ProjectLocation,
-    ProjectPatch, ProjectTransaction, RunOptions, RunOutcome, SessionDelivery, SessionMessageRole,
-    UserMessage, WorkspacePath,
+    FileRevision, ModelSelection, NewSemanticProject, ProjectLocation, ProjectPatch,
+    ProjectTransaction, RunOptions, RunOutcome, SessionDelivery, SessionMessageRole, UserMessage,
+    WorkspacePath,
 };
 #[cfg(target_os = "macos")]
 use app::{ApprovalDecision, TaskState};
-use providers::{InputRoleSpec, ModelParameterSchema, Protocol, ReferenceRole};
+use providers::Protocol;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use types::CancellationToken;
@@ -2001,127 +2000,5 @@ async fn cross_canvas_write_returns_scope_violation_with_fix_hint() {
         recorded[1]
     );
     assert!(directory.join("canvases/main/nodes/probe.xml").is_file());
-    app.shutdown().await.expect("shutdown");
-}
-
-fn tool_result(requests: &[String], call_id: &str) -> String {
-    requests
-        .iter()
-        .find_map(|body| {
-            let request: Value = serde_json::from_str(body).ok()?;
-            request["messages"]
-                .as_array()?
-                .iter()
-                .find(|message| message["tool_call_id"] == call_id)
-                .map(|message| message["content"].to_string())
-        })
-        .expect("tool result")
-}
-
-#[tokio::test]
-async fn writing_a_generation_node_reports_what_generation_would_reject() {
-    let temp = tempfile::tempdir().expect("temp");
-    let node = |id: &str, body: &str| {
-        (
-            format!("call-{id}"),
-            json!({
-                "path": format!("canvases/main/nodes/{id}.xml"),
-                "content": format!("<video-gen id=\"{id}\" name=\"Shot {id}\">{body}</video-gen>"),
-                "expectedRevision": null
-            }),
-        )
-    };
-    let clip = "<params provider=\"studio\" model=\"clip\" />";
-    let writes = [
-        node(
-            "named",
-            &format!("{clip}<prompt>Mia walks to the window.</prompt>"),
-        ),
-        node(
-            "mixed",
-            &format!(
-                "{clip}<inputs><ref role=\"first-frame\" target=\"room#image\" /></inputs><prompt>@{{mia#image}} waits by the door.</prompt>"
-            ),
-        ),
-        node(
-            "gone",
-            "<params provider=\"studio\" model=\"gone\" /><prompt>Mia waves.</prompt>",
-        ),
-        node("bare", "<params /><prompt>Mia waves.</prompt>"),
-        node(
-            "next",
-            &format!(
-                "{clip}<inputs><ref role=\"first-frame\" target=\"named#last\" /></inputs><prompt>The door opens.</prompt>"
-            ),
-        ),
-        node(
-            "later",
-            &format!("{clip}<prompt>The room looks like @{{named#last}}.</prompt>"),
-        ),
-    ];
-    let mut responses = writes
-        .iter()
-        .map(|(call, arguments)| sse_tool_call_response(call, "write", arguments.clone()))
-        .collect::<Vec<_>>();
-    responses.push(sse_tool_call_response(
-        "call-query",
-        "semantic_query",
-        json!({"diagnosticsPath": "canvases/main/nodes/named.xml"}),
-    ));
-    responses.push(sse_text_response("done"));
-    let server = FakeProviderServer::start(responses);
-    let provider = FakeProvider::video(
-        "studio",
-        "clip",
-        ModelParameterSchema::new("studio", "clip", "fake", providers::MediaType::Video)
-            .with_input_role(InputRoleSpec::new(ReferenceRole::FirstFrame, 1))
-            .with_input_role(InputRoleSpec::new(ReferenceRole::ReferenceImage, 4)),
-    );
-    let (mut app, handle) = common::start_app_with_ports(
-        &temp,
-        PlatformPorts::default().with_semantic_media_provider(Arc::new(provider)),
-    )
-    .await;
-    let selection = configure_provider(&handle, &server.base_url).await;
-    create_semantic_project(&handle, &temp, "write-check").await;
-    for (id, kind, name) in [("mia", "character", "Mia"), ("room", "location", "Room")] {
-        seed_file(&handle, &format!("media/imports/{id}.png"), id).await;
-        seed_file(
-            &handle,
-            &format!("entities/{id}.xml"),
-            &format!("<entity id=\"{id}\" kind=\"{kind}\" name=\"{name}\"><variant id=\"default\" name=\"Base\"><desc /><media id=\"front\" src=\"media/imports/{id}.png\" /></variant></entity>"),
-        )
-        .await;
-    }
-
-    run_agent(&handle, selection).await;
-
-    let requests = server.recorded_requests();
-    let name_problem = "the prompt uses the character name";
-    let guidance = "Problems in the files you just wrote";
-    let named = tool_result(&requests, "call-named");
-    assert!(named.contains("project_model.prompt.character_name"), "{named}");
-    assert!(named.contains(name_problem) && named.contains("Mia"), "{named}");
-    assert!(named.contains(guidance), "{named}");
-    let mixed = tool_result(&requests, "call-mixed");
-    assert!(
-        mixed.contains("the model cannot take first-frame and reference-image in one generation"),
-        "{mixed}"
-    );
-    let gone = tool_result(&requests, "call-gone");
-    assert!(gone.contains("model_unavailable"), "{gone}");
-    assert!(gone.contains("keep it and tell the user"), "{gone}");
-    assert!(gone.contains(name_problem), "{gone}");
-    let bare = tool_result(&requests, "call-bare");
-    assert!(bare.contains(name_problem), "{bare}");
-    assert!(!bare.contains("model_unavailable"), "{bare}");
-    let next = tool_result(&requests, "call-next");
-    assert!(next.contains("Wrote 1 file(s)"), "{next}");
-    assert!(!next.contains(guidance), "{next}");
-    let later = tool_result(&requests, "call-later");
-    assert!(later.contains("keep the reference"), "{later}");
-    assert!(!later.contains(guidance), "{later}");
-    let query = tool_result(&requests, "call-query");
-    assert!(query.contains(name_problem), "{query}");
     app.shutdown().await.expect("shutdown");
 }

@@ -27,7 +27,6 @@ use workspace::{
     EntryType, FileContent, FileRevision, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot,
 };
 
-use crate::agent_queries::diagnostic_message;
 use crate::platform_entry::{
     extract_reference_video_frame, probe_reference_video_facts, select_reference_video_frame,
 };
@@ -1583,19 +1582,7 @@ impl Tool for SemanticQueryTool {
             let snapshot = self.run.snapshot()?;
             let offset = query_offset(&arguments, &snapshot, &self.run.epoch)?;
             let value = if let Some(path) = &arguments.diagnostics_path {
-                let findings = self
-                    .run
-                    .app_handle()?
-                    .generation_findings(&BTreeSet::from([path.clone()]), &context.cancel)
-                    .await;
-                diagnostics_query(
-                    &snapshot,
-                    &self.run.epoch,
-                    path,
-                    findings,
-                    &arguments,
-                    offset,
-                )?
+                diagnostics_query(&snapshot, &self.run.epoch, path, &arguments, offset)?
             } else if let Some(target) = &arguments.target {
                 target_query(&snapshot, target, arguments.scope().as_ref())?
             } else if let Some(name) = &arguments.suggest_id_for {
@@ -3400,12 +3387,10 @@ fn diagnostics_query(
     snapshot: &SemanticSnapshot,
     epoch: &ProjectEpoch,
     path: &str,
-    findings: Vec<(String, Diagnostic)>,
     arguments: &QueryArguments,
     offset: usize,
 ) -> Result<Value, ToolError> {
     let mut source = snapshot.diagnostics(path).to_vec();
-    source.extend(findings.into_iter().map(|(_, diagnostic)| diagnostic));
     source.sort_by(|left, right| {
         left.range()
             .start
@@ -3528,6 +3513,15 @@ fn convert_diagnostic(
         ));
     }
     converted
+}
+
+fn diagnostic_message(diagnostic: &Diagnostic) -> String {
+    match (diagnostic.field(), diagnostic.expected()) {
+        (Some(field), Some(expected)) => format!("field {field}: expected {expected}"),
+        (Some(field), None) => format!("field {field}"),
+        (None, Some(expected)) => format!("expected {expected}"),
+        (None, None) => diagnostic.code().as_str().to_owned(),
+    }
 }
 
 fn converted_diagnostics_value(diagnostics: &[SemanticAgentDiagnostic]) -> Value {

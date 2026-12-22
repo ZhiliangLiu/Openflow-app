@@ -1597,12 +1597,6 @@ fn compile_with_mode_and_prompt(
     }
 }
 
-fn awaits_upstream(diagnostic: &Diagnostic) -> bool {
-    diagnostic.severity() == Severity::Info
-        || diagnostic.code() == DiagnosticCode::UPSTREAM_OUTPUT_PENDING
-        || (diagnostic.code() == DiagnosticCode::MISSING_OUTPUT && diagnostic.field().is_none())
-}
-
 fn model_warning(diagnostic: &Diagnostic) -> Diagnostic {
     let mut warning = Diagnostic::new(
         diagnostic.code(),
@@ -2687,87 +2681,6 @@ impl AppHandle {
         .await
     }
 
-    pub(crate) async fn generation_findings(
-        &self,
-        paths: &BTreeSet<String>,
-        cancel: &CancellationToken,
-    ) -> Vec<(String, Diagnostic)> {
-        let Ok(scope) = self.capture_semantic_run_scope() else {
-            return Vec::new();
-        };
-        let snapshot = scope.snapshot();
-        let mut findings = Vec::new();
-        for row in snapshot.symbols().filter(|row| {
-            row.category() == project_model::SymbolCategory::GenerationNode
-                && row.members().is_empty()
-                && paths.contains(row.file())
-                && !snapshot
-                    .diagnostics(row.file())
-                    .iter()
-                    .any(Diagnostic::has_error)
-        }) {
-            let node = NodeKey::new(row.scope().clone(), row.root().clone());
-            let names_model = row.generation_params().is_some_and(|parameters| {
-                parameters.provider().is_some() || parameters.model().is_some()
-            });
-            match self
-                .preview_generation_findings(&scope, &node, names_model, cancel)
-                .await
-            {
-                Ok(diagnostics) => findings.extend(
-                    diagnostics
-                        .into_iter()
-                        .map(|diagnostic| (row.file().to_owned(), diagnostic)),
-                ),
-                Err(_) if cancel.is_cancelled() => break,
-                Err(error) => logging::warn!(
-                    error.code = %error.code(),
-                    "app.generation_findings_unavailable"
-                ),
-            }
-        }
-        findings
-    }
-
-    async fn preview_generation_findings(
-        &self,
-        scope: &SemanticRunScope,
-        node: &NodeKey,
-        names_model: bool,
-        cancel: &CancellationToken,
-    ) -> Result<Vec<Diagnostic>, AppError> {
-        let (resolved, mut diagnostics) = match self
-            .resolve_semantic_node_schema(scope, node, cancel)
-            .await?
-        {
-            Ok(resolved) => (resolved, Vec::new()),
-            Err(diagnostics) => match resolve_neutral_semantic_node_schema(scope, node) {
-                Ok(resolved) if names_model => (resolved, diagnostics),
-                Ok(resolved) => (resolved, Vec::new()),
-                Err(diagnostics) => return Ok(diagnostics),
-            },
-        };
-        match self
-            .prepare_semantic_generation_with_resolved(
-                scope,
-                node,
-                resolved,
-                cancel,
-                CompileMode::Preview,
-                None,
-                Vec::new(),
-            )
-            .await?
-        {
-            PreparedSemanticGeneration::Invalid(found) => diagnostics.extend(found),
-            PreparedSemanticGeneration::Ready(prepared) => {
-                diagnostics.extend(prepared.plan().diagnostics().iter().cloned());
-            }
-        }
-        diagnostics.retain(|diagnostic| !awaits_upstream(diagnostic));
-        Ok(diagnostics)
-    }
-
     pub(crate) async fn prepare_semantic_generation_neutral(
         &self,
         scope: &SemanticRunScope,
@@ -2808,9 +2721,10 @@ impl AppHandle {
         prompt_override: Option<&str>,
         extra_diagnostics: Vec<Diagnostic>,
     ) -> Result<PreparedSemanticGeneration, AppError> {
+        let snapshot = scope.snapshot();
         let semantic = self.semantic_project()?;
-        let flat_core = scope.flattened_core(&semantic, node.scope())?;
-        let core = flat_core.as_ref();
+        let flat_core = crate::semantic::flattened_scope_snapshot(&semantic, snapshot, node.scope())?;
+        let core = &flat_core;
         let mut facts = SemanticMediaFacts::new();
         let mut collected: BTreeMap<String, MediaFactEntry> = BTreeMap::new();
         for (path, entry) in core.facts().iter() {

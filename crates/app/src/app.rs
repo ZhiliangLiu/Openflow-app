@@ -158,7 +158,6 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "app.film_preview_cache_entry_metadata_failed",
     "app.film_preview_cache_entry_removal_failed",
     "app.film_preview_cache_eviction_failed",
-    "app.generation_findings_unavailable",
     "app.idle_checkpoint_failed",
     "app.initial_semantic_snapshot_watch_refresh_failed",
     "app.instructions_file_read_failed",

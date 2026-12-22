@@ -26,7 +26,6 @@ use workspace::{PrivateTemporaryRoot, WriteMode, WriteOptions};
 use crate::PortFuture;
 use crate::adapters::run_admission::RunRegistry;
 use crate::adapters::semantic_tools::{AGENT_PATH_HINT, normalize_agent_path, scope_violation_hint};
-use crate::agent_queries::{awaits_media, diagnostic_explanation};
 use crate::project_transaction::{
     AgentEditConflict, AgentEditError, AgentTurnKey, ProjectEpoch, ProjectPatch, ProjectTransaction,
 };
@@ -34,7 +33,6 @@ use crate::{AppError, AppHandle, Shared, StateMutex};
 
 const MAX_CANVAS_SCAN_BYTES: u64 = 20 * 1024 * 1024;
 const MAXIMUM_AGENT_DIAGNOSTICS: usize = 20;
-const AGENT_DIAGNOSTICS_GUIDANCE: &str = "Problems in the files you just wrote: fix the ones your change caused and tell the user about the rest before you report the work as done.";
 const MAXIMUM_CONFLICT_FRAGMENT_BYTES: usize = 4_000;
 const MAXIMUM_FIX_TEXT_BYTES: usize = 1_000;
 
@@ -111,12 +109,9 @@ impl AppHandle {
             .map(|(workspace, _)| workspace)
             .map_err(|error| agent_tool_error(&error))?;
         let transaction = ProjectTransaction::new(epoch).with_patches(patches);
-        match self
-            .commit_agent_edit(turn, transaction, cancel.clone())
-            .await
-        {
+        match self.commit_agent_edit(turn, transaction, cancel).await {
             Ok((receipt, snapshot)) => {
-                self.agent_batch_output(&workspace, &receipt, &snapshot, &cancel)
+                self.agent_batch_output(&workspace, &receipt, &snapshot)
                     .await
             }
             Err(AgentEditError::Conflict(conflict)) => Ok(agent_conflict_output(&conflict)),
@@ -136,7 +131,6 @@ impl AppHandle {
         workspace: &Workspace,
         receipt: &crate::project_transaction::TransactionReceipt,
         snapshot: &Arc<crate::semantic::SemanticSnapshot>,
-        turn_cancel: &CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
         if receipt.paths().is_empty() {
             return Ok(agent_unchanged_output(snapshot));
@@ -176,8 +170,7 @@ impl AppHandle {
                 }
             }
         }
-        let findings = self.generation_findings(&changed, turn_cancel).await;
-        let entries = collect_agent_diagnostics(snapshot, &changed, findings);
+        let entries = collect_agent_diagnostics(snapshot, &changed);
         let omitted = entries.len().saturating_sub(MAXIMUM_AGENT_DIAGNOSTICS);
         let selected = &entries[..entries.len().min(MAXIMUM_AGENT_DIAGNOSTICS)];
         let mut diagnostic_bytes: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
@@ -201,12 +194,6 @@ impl AppHandle {
             text.push(format!(
                 "{omitted} more diagnostics; run semantic_query with diagnosticsPath to list them"
             ));
-        }
-        if entries
-            .iter()
-            .any(|entry| changed.contains(&entry.path) && !awaits_media(&entry.diagnostic))
-        {
-            text.push(AGENT_DIAGNOSTICS_GUIDANCE.to_owned());
         }
         let details = json!({
             "status": "committed",
@@ -459,7 +446,6 @@ struct AgentDiagnosticEntry {
 fn collect_agent_diagnostics(
     snapshot: &crate::semantic::SemanticSnapshot,
     changed: &BTreeSet<String>,
-    findings: Vec<(String, Diagnostic)>,
 ) -> Vec<AgentDiagnosticEntry> {
     let mut candidates: BTreeSet<String> = changed.clone();
     for row in snapshot.symbols() {
@@ -474,10 +460,7 @@ fn collect_agent_diagnostics(
             }
         }
     }
-    let mut entries: Vec<AgentDiagnosticEntry> = findings
-        .into_iter()
-        .map(|(path, diagnostic)| AgentDiagnosticEntry { path, diagnostic })
-        .collect();
+    let mut entries = Vec::new();
     for path in candidates {
         for diagnostic in snapshot.diagnostics(&path) {
             entries.push(AgentDiagnosticEntry {
@@ -584,9 +567,6 @@ fn agent_diagnostic_line(path: &str, diagnostic: &Diagnostic, bytes: Option<&[u8
 }
 
 fn agent_diagnostic_message(diagnostic: &Diagnostic) -> String {
-    if let Some(explanation) = diagnostic_explanation(diagnostic) {
-        return explanation;
-    }
     match (diagnostic.field(), diagnostic.expected()) {
         (Some(field), Some(expected)) => format!("{field} expects {expected}"),
         (Some(field), None) => format!("field {field}"),
