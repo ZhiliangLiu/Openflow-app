@@ -102,6 +102,7 @@ impl AppHandle {
         if sessions.len() <= 1 {
             return Err(app_error("app.last_session"));
         }
+        let session_id = session.session_id.clone();
         let (current_id, file_ops) = {
             let state = self.state();
             let project = state.project()?;
@@ -123,6 +124,8 @@ impl AppHandle {
         let path = WorkspacePath::parse(&format!(".openflow/sessions/{}", file.as_str()))?;
         let target = workspace.prepare_deletion(&path, false).await?;
         workspace.remove(target.confirmed_by_user()).await?;
+        let _ = agent::plugin_audit::PluginAuditStore::new(self.0.data_directory.clone())
+            .delete_session(session_id.as_str());
         logging::info!(project_id = %project_id, "app.agent_session_deleted");
         Ok(())
     }

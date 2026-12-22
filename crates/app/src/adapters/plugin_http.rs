@@ -132,7 +132,10 @@ impl HttpLimits {
             | CallPurpose::AssistantBeforeTurn
             | CallPurpose::AssistantAfterReply
             | CallPurpose::AssistantTool
-            | CallPurpose::AssistantCommand => {
+            | CallPurpose::AssistantCommand
+            | CallPurpose::AssistantPromptLayout
+            | CallPurpose::AssistantHook
+            | CallPurpose::AssistantRuntime => {
                 if mode == ResponseMode::Staged {
                     return Err(plugin_error(PluginErrorCode::CapabilityUnavailable));
                 }

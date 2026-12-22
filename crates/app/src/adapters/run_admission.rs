@@ -652,7 +652,8 @@ impl AgentManager {
                 platform: std::env::consts::OS.to_owned(),
                 time_zone: "UTC".to_owned(),
                 system_prompt: agent_system_prompt(handle),
-            });
+            })
+            .with_audit_root(handle.0.data_directory.clone());
             if let Some(host) = build_execution_host(
                 Weak::clone(&weak),
                 Arc::clone(&runs),
