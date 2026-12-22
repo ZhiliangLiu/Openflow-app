@@ -3547,11 +3547,34 @@ mod tests {
 
     #[gpui_kit::test]
     fn streaming_partial_mention_stays_plain_until_closing_brace(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        crate::state::runtime::install(runtime.handle().clone());
+        let harness = runtime
+            .block_on(app::test_support::TestAppHarness::start())
+            .expect("test app");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("project directory");
+        runtime
+            .block_on(handle.create_semantic_project(app::NewSemanticProject::new(
+                directory.path().to_path_buf(),
+                "Transcript",
+            )))
+            .expect("project created");
+        let path = app::WorkspacePath::parse("entities/linxiao.xml").expect("entity path");
+        runtime
+            .block_on(handle.write_project_file(&path, LINXIAO, None))
+            .expect("entity written");
+        runtime
+            .block_on(handle.refresh_semantic_snapshot())
+            .expect("snapshot refreshed");
+        let snapshot = handle.semantic_snapshot().expect("snapshot");
         cx.update(|cx| {
             let model = cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx));
-            let snapshot = reference_snapshot();
             model.update(cx, |model, cx| {
-                model.set_semantic_snapshot(Some(Arc::new(snapshot)), cx);
+                model.set_semantic_snapshot(Some(snapshot), cx);
                 let scope = project_model::SymbolScope::Global;
                 model.append_active_text("见 @{linx", cx);
                 let partial = model
@@ -3566,9 +3589,11 @@ mod tests {
                     .unwrap_or_default();
                 assert_eq!(partial, "见 @{linx");
                 assert!(!crate::design::mention_picker::has_inline_reference(&partial));
-                assert!(model.inline_references_for_scope(&scope).is_some_and(|references| {
-                    !references.contains_key("@{linxiao}")
-                }));
+                assert!(
+                    model
+                        .inline_references_for_scope(&scope)
+                        .is_some_and(|references| !references.contains_key("@{linxiao}"))
+                );
                 model.append_active_text("iao}", cx);
                 let complete = model
                     .rows()
@@ -3582,17 +3607,24 @@ mod tests {
                     .unwrap_or_default();
                 assert_eq!(complete, "见 @{linxiao}");
                 assert!(crate::design::mention_picker::has_inline_reference(&complete));
-                assert!(model.inline_references_for_scope(&scope).is_some_and(|references| {
-                    references
-                        .get("@{linxiao}")
-                        .is_some_and(|chip| chip.label() == "林霄")
-                }));
+                assert!(
+                    model
+                        .inline_references_for_scope(&scope)
+                        .is_some_and(|references| {
+                            references
+                                .get("@{linxiao}")
+                                .is_some_and(|chip| chip.label() == "林霄")
+                        })
+                );
                 model.seal_active_text(cx);
-                assert!(model.inline_references_for_scope(&scope).is_some_and(|references| {
-                    references.contains_key("@{linxiao}")
-                }));
+                assert!(
+                    model
+                        .inline_references_for_scope(&scope)
+                        .is_some_and(|references| references.contains_key("@{linxiao}"))
+                );
             });
         });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
     #[gpui_kit::test]

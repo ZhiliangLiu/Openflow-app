@@ -242,7 +242,7 @@ impl AssembleFilmState {
 #[cfg(test)]
 mod tests {
     use super::AssembleFilmState;
-    use project_model::{FilmClip, FilmTimeline, MissingVideoShot};
+    use project_model::{FilmClip, FilmTimeline, MissingVideoShot, SymbolId};
 
     #[test]
     fn selected_timeline_filters_excluded_clips_and_recomputes_duration() {

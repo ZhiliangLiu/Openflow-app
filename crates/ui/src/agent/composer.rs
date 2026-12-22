@@ -3723,14 +3723,15 @@ mod tests {
 
     use super::{
         AtTrigger, AtTriggerKind, COMPOSER_MAX_ROWS, Composer, ComposerEvent, ComposerModel,
-        EnterAction, MentionContext, PendingMention, RemoteMentionRequest, SendButtonStyle,
-        auto_context_limit_checked, composer_usage_percent_visible, context_limit_in_range,
-        context_limit_presets, context_usage_summary, context_warning,
+        EnterAction, MentionContext, PendingCommand, PendingMention, PluginCommand,
+        PluginCommandEffect, RemoteMentionRequest, SendButtonStyle, MentionSurface,
+        apply_plugin_command_text, auto_context_limit_checked, composer_usage_percent_visible,
+        context_limit_in_range, context_limit_presets, context_usage_summary, context_warning,
         custom_context_limit_value, enter_action, ghost_select_trigger_width, has_real_input,
-        matches_skill, model_max_context_available, outgoing_text, parse_at_trigger,
-        parse_context_limit_input, parse_slash_trigger, permission_color, permission_icon_concept,
-        push_pending_mention, refinement_acceptance, send_button_style, unified_candidates,
-        MentionSurface,
+        matches_plugin_command, matches_skill, model_max_context_available, outgoing_text,
+        parse_at_trigger, parse_context_limit_input, parse_plugin_command, parse_slash_trigger,
+        permission_color, permission_icon_concept, plugin_command_effect, push_pending_mention,
+        refinement_acceptance, send_button_style, unified_candidates,
     };
 
     fn usage(tokens: u64, context_window: u64, compact_at: u64, percent: f64) -> app::ContextUsage {

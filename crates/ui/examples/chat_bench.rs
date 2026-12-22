@@ -328,6 +328,7 @@ fn transcript_row(
         }
         TranscriptRow::Welcome
         | TranscriptRow::UserMessage { .. }
+        | TranscriptRow::PluginContext { .. }
         | TranscriptRow::BrowserTurn { .. }
         | TranscriptRow::CommandCall { .. }
         | TranscriptRow::PlanChecklist { .. }

@@ -693,8 +693,10 @@ fn trash_panel_filter_counts_and_rows_follow_the_selected_filter(cx: &mut TestAp
         })
     });
     window.update(|window, cx| {
-        shell.project_trash_panel().update(cx, |panel, cx| {
-            panel.set_filter(TrashFilter::Media, cx);
+        shell.update(cx, |shell, cx| {
+            shell.project_trash_panel().update(cx, |panel, cx| {
+                panel.set_filter(TrashFilter::Media, cx);
+            });
         });
         window.render_frame(cx);
         assert_eq!(

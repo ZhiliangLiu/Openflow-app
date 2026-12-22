@@ -1417,8 +1417,8 @@ fn inspector_generation_runs_with_elapsed_and_shows_result_without_reselection(
         .expect("canvas view");
     let state = app_state(&handle, cx);
     cx.update(|cx| {
-        state.update(cx, |state, _| {
-            state.set_active_canvas(Some(canvas_path.clone()));
+        state.update(cx, |state, cx| {
+            state.set_active_canvas(Some(canvas_path.clone()), cx);
         });
     });
     let inspector_slot = Rc::new(RefCell::new(None));

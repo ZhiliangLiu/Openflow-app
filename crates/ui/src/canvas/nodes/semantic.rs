@@ -10581,9 +10581,9 @@ fn role_menu(panel: WeakEntity<SemanticCanvasPanel>, options: &[RoleOption]) -> 
 mod tests {
     use super::{
         ActiveGeneration, EMPTY_CANVAS_VARIANT, GenerationPreview, LoadSequence, PendingPromptDrop,
-        ProjectionLine, ProjectionPurpose, Selection, SemanticCanvasEvent, SemanticCanvasPanel,
+        ProjectionLine, ProjectionPurpose, Selection, SemanticCanvasPanel,
         SemanticCard, SemanticCardStatus, SemanticCardType, SemanticGenerationCategory,
-        SemanticInspectorTarget, SemanticProjection, accepted_media_paths, apply_output_revisions,
+        SemanticProjection, accepted_media_paths, apply_output_revisions,
         canvas_after_patches, card_category, card_concept, card_content, card_focus_visible,
         card_has_thumbnail, card_metrics, card_output_media_item, card_preview_media, card_size,
         card_size_signature, card_size_signature_with_aspect, card_status_display,
@@ -10591,7 +10591,7 @@ mod tests {
         editing_context_focused, generation_preview, locate_card, media_asset_type,
         media_format_label, media_preview_path, menu_anchor, preview_prompt_drop,
         project_semantic_canvas, projection_edge_label, projection_graph_edge,
-        reveal_target_bounds, selection_roots, stepped_zoom,
+        reveal_target_bounds, stepped_zoom,
     };
     use crate::canvas::nodes::card_layout::AUDIO_MEDIA_ASPECT;
     use crate::design::StatusTone;
@@ -10608,7 +10608,7 @@ mod tests {
     use gpui_kit::base::test_support::texts;
     use gpui_kit::component::WindowExt as _;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AppContext as _, Bounds, Entity, TestAppContext, px};
+    use gpui_kit::{AppContext as _, Bounds, TestAppContext, px};
     use project_model::EntityKind;
     use rust_i18n::t;
     use std::cell::{Cell, RefCell};
@@ -12852,21 +12852,6 @@ mod tests {
         });
         assert_eq!(notes, 2, "the pasted note lost its text");
         runtime.block_on(harness.shutdown()).expect("test shutdown");
-    }
-
-    struct CanvasEventProbe {
-        events: Rc<RefCell<Vec<SemanticCanvasEvent>>>,
-        _subscription: gpui_kit::Subscription,
-    }
-
-    impl gpui_kit::Render for CanvasEventProbe {
-        fn render(
-            &mut self,
-            _: &mut gpui_kit::Window,
-            _: &mut gpui_kit::Context<Self>,
-        ) -> impl gpui_kit::IntoElement {
-            gpui_kit::div()
-        }
     }
 
     #[gpui_kit::test]

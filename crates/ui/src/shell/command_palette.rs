@@ -2282,7 +2282,7 @@ mod tests {
             match_ranges("abcdef", &search_terms("abc bcd")),
             vec![0..4]
         );
-        assert_eq!(match_ranges("Home", &search_terms("")), Vec::new());
+        assert!(match_ranges("Home", &search_terms("")).is_empty());
     }
 
     #[test]

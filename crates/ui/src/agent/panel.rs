@@ -12628,7 +12628,10 @@ mod tests {
             header_title(Some(&name), false, false, false),
             Some(name.clone())
         );
-        assert_eq!(header_title(Some(&name), false, true, false), Some(name));
+        assert_eq!(
+            header_title(Some(&name), false, true, false),
+            Some(name.clone())
+        );
         assert_eq!(header_title(Some(&name), false, false, true), None);
         drop(english);
         let chinese = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
@@ -13073,7 +13076,7 @@ mod tests {
         } = environment;
         let handle = harness.handle();
         let (panel, window) = start_panel(cx, &handle);
-        cx.update(|cx| {
+        window.update(|_, cx| {
             let mut preference = ThemePreference::default();
             preference.style = StyleTheme::Tactile;
             theme::install(
@@ -13425,7 +13428,7 @@ mod tests {
         });
         let canvas_path =
             app::WorkspacePath::parse("canvases/scene01/canvas.json").expect("canvas path");
-        cx.update(|cx| {
+        window.update(|_, cx| {
             app_state.update(cx, |state, cx| {
                 state.set_active_canvas(Some(canvas_path), cx);
             });

@@ -1285,7 +1285,7 @@ fn compact_fit_at_minimum_zoom_keeps_tall_graph_clear_of_canvas_chrome(
         .flat_map(|row| {
             (0..4).map(move |column| {
                 CanvasNode::new(
-                    NodeId::parse(format!("note-{row}-{column}")).expect("node id"),
+                    NodeId::parse(&format!("note-{row}-{column}")).expect("node id"),
                     CanvasNodeData::Note(NoteContent::new(format!("note {row} {column}"))),
                     Point::new((column * 500) as f64, (row * 400) as f64).expect("point"),
                 )

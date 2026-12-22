@@ -12,7 +12,7 @@ use app::{
     AppError, AppHandle, CancellationToken, CreativeDefaults, ErrorCode, FilmPreviewFile,
     NewSemanticProject, NodeId, NodeLayout, Point, SemanticCanvasEdit, ViewPatch, WorkspacePath,
 };
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, px, size};
 use project_model::{FilmClip, FilmTimeline};
 use theme::{ThemePreference, ThemeRegistry};
@@ -472,8 +472,10 @@ fn assemble_film_preview_cancel_returns_to_idle(cx: &mut TestAppContext) {
     });
     draw_window(&mut window);
     wait_until(&runtime, &mut window, "preparing preview", |window| {
-        window.try_find("assemble-film-preview-cancel").is_some()
-            && window.try_find("assemble-film-preview-progress").is_some()
+        window.update(|window, _| {
+            window.try_find("assemble-film-preview-cancel").is_some()
+                && window.try_find("assemble-film-preview-progress").is_some()
+        })
     });
     window.update(|window, _| {
         assert!(window.try_find("assemble-film-preview-preparing").is_some());
@@ -506,7 +508,7 @@ fn assemble_film_preview_selection_change_while_preparing_cancels_render(
     });
     draw_window(&mut window);
     wait_until(&runtime, &mut window, "preparing preview", |window| {
-        window.try_find("assemble-film-preview-cancel").is_some()
+        window.update(|window, _| window.try_find("assemble-film-preview-cancel").is_some())
     });
     window.update(|window, cx| {
         window.click("assemble-film-clip-check-shot_b", cx);
@@ -551,10 +553,8 @@ fn assemble_film_preview_capability_unavailable_falls_back_to_clip_preview(
     wait_until(&runtime, &mut window, "fallback preview", |window| {
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
-        });
-        window
-            .try_find("assemble-film-preview-ffmpeg-fallback")
-            .is_some()
+            window.try_find("assemble-film-preview-ffmpeg-fallback").is_some()
+        })
     });
     window.update(|window, _| {
         assert!(
@@ -589,8 +589,8 @@ fn assemble_film_preview_render_error_shows_retry(cx: &mut TestAppContext) {
     wait_until(&runtime, &mut window, "preview error", |window| {
         window.update(|window, cx| {
             window.draw(cx).clear(cx);
-        });
-        window.try_find("assemble-film-preview-error").is_some()
+            window.try_find("assemble-film-preview-error").is_some()
+        })
     });
     window.update(|window, _| {
         assert!(window.try_find("assemble-film-preview-error").is_some());

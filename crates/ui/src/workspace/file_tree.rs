@@ -3294,8 +3294,8 @@ mod tests {
         DirectoryListing, DirectoryTree, FileTreeEmptyState, LeftSidebarPanel, LoadOutcome,
         REFRESH_FEEDBACK_MINIMUM, TreeEntry, TreeRow, chevron_angle, file_tree_empty_state,
         flatten_visible_rows, is_canvas_path, is_hidden_path, refresh_feedback_active,
-        replace_path_prefix, sort_entries, template_icon, template_scope_tag, unique_name,
-        visible_rows,
+        replace_path_prefix, skill_icon, sort_entries, template_icon, template_scope_tag,
+        unique_name, visible_rows,
     };
     use crate::design::dialog::AppDialogWindowExt;
     use crate::design::icons::Concept;

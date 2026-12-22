@@ -25178,7 +25178,7 @@ summary: First episode
             MediaSource::Bytes(b"image".to_vec()),
             "image/png",
         )]));
-        project.harness.install_media_provider(provider);
+        project.harness.install_media_provider(provider.clone());
         let (inspector, window) = cx.add_window_view(|window, cx| {
             SemanticInspector::new(project.state.clone(), window, cx)
         });
