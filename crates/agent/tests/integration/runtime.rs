@@ -4767,6 +4767,95 @@ async fn after_assistant_does_not_delay_completion_and_cancels_on_session_close(
 }
 
 #[tokio::test]
+async fn late_plugin_context_publishes_event_after_persisting() {
+    let extensions = Arc::new(TestExtensions::default());
+    let hook_started = Arc::new(tokio::sync::Notify::new());
+    let hook_release = Arc::new(tokio::sync::Notify::new());
+    extensions.push_after_assistant(AfterAssistantBehavior::BlockUntilRelease {
+        started: hook_started.clone(),
+        release: hook_release.clone(),
+        contexts: vec![ContributedContext {
+            plugin: plugin("p1", "Plugin One"),
+            text: "late event context".to_owned(),
+        }],
+    });
+    let model = Arc::new(RecordingModel::new(vec![reply_events("t1", "first reply")]));
+    let runtime = AgentRuntime::new(test_dependencies(
+        model,
+        Vec::new(),
+        Arc::new(MemorySessions::new()),
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let (_, mut events) = runtime.subscribe(&session).await.unwrap();
+    let handle = start_send(&runtime, &session, "first").await;
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    tokio::time::timeout(Duration::from_secs(1), hook_started.notified())
+        .await
+        .unwrap();
+    hook_release.notify_one();
+    let changed = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(delivery) = events.next().await {
+            if let SessionDelivery::Event {
+                event: AgentEvent::PluginContextsChanged,
+                ..
+            } = delivery
+            {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .expect("plugin contexts changed event");
+    assert!(changed);
+    let snapshot = runtime.subscribe(&session).await.unwrap().0;
+    let context = snapshot
+        .messages
+        .iter()
+        .find_map(|message| message.plugin_context.as_ref())
+        .expect("persisted plugin context");
+    assert_eq!(context.text, "late event context");
+    assert_eq!(context.consumed_by, None);
+}
+
+#[tokio::test]
+async fn empty_after_assistant_does_not_publish_plugin_contexts_changed() {
+    let extensions = Arc::new(TestExtensions::default());
+    let model = Arc::new(RecordingModel::new(vec![reply_events("t1", "reply")]));
+    let runtime = AgentRuntime::new(test_dependencies(
+        model,
+        Vec::new(),
+        Arc::new(MemorySessions::new()),
+        &extensions,
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let (_, mut events) = runtime.subscribe(&session).await.unwrap();
+    let handle = start_send(&runtime, &session, "hello").await;
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    wait_for_after_assistant(&extensions, 1).await;
+    let mut done = false;
+    let mut changed = false;
+    let drained = tokio::time::timeout(Duration::from_millis(100), async {
+        while let Some(delivery) = events.next().await {
+            if let SessionDelivery::Event { event, .. } = delivery {
+                match event {
+                    AgentEvent::Done { .. } => done = true,
+                    AgentEvent::PluginContextsChanged => changed = true,
+                    _ => {}
+                }
+            }
+        }
+    })
+    .await;
+    assert!(drained.is_err(), "event stream closed before draining");
+    assert!(done);
+    assert!(!changed);
+}
+
+#[tokio::test]
 async fn plugin_context_is_persisted_replaced_consumed_once_and_rendered_after_reload() {
     let extensions = Arc::new(TestExtensions::default());
     extensions.push_after_assistant(AfterAssistantBehavior::Immediate(vec![

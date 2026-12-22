@@ -520,6 +520,34 @@ pub(crate) fn readable_references_text(
     readable_references(trim_blank_lines(source), snapshot, false)
 }
 
+fn row_matches_message(row: &TranscriptRow, message: &SessionMessage) -> bool {
+    match row {
+        TranscriptRow::UserMessage { entry_id, .. }
+        | TranscriptRow::PluginContext { entry_id, .. }
+        | TranscriptRow::AssistantChunk { entry_id, .. }
+        | TranscriptRow::ToolCall { entry_id, .. } => {
+            entry_id.as_ref() == message.entry_id.as_str()
+                || entry_id.as_ref() == message.id.as_str()
+        }
+        TranscriptRow::AssistantReferences { message_id, .. } => {
+            message_id.as_ref() == message.id.as_str()
+                || message_id.as_ref() == message.entry_id.as_str()
+        }
+        TranscriptRow::ThinkingCard { entry_id, .. } => {
+            [message.entry_id.as_str(), message.id.as_str()]
+                .into_iter()
+                .any(|prefix| {
+                    entry_id.as_ref() == prefix
+                        || entry_id
+                            .as_ref()
+                            .strip_prefix(prefix)
+                            .is_some_and(|rest| rest.starts_with("#thinking-"))
+                })
+        }
+        _ => false,
+    }
+}
+
 fn prepare_rows(messages: Vec<SessionMessage>) -> Vec<PreparedRow> {
     let mut prepared = Vec::new();
     for message in messages {
@@ -1190,10 +1218,9 @@ impl TranscriptModel {
 
     pub fn sync_plugin_contexts(&mut self, snapshot: &SessionSnapshot, cx: &mut Context<Self>) {
         let mut changed = false;
-        let mut appended = false;
         let mut updated = Vec::new();
         let mut missing = Vec::new();
-        for message in &snapshot.messages {
+        for (message_index, message) in snapshot.messages.iter().enumerate() {
             if message.role != SessionMessageRole::PluginContext {
                 continue;
             }
@@ -1220,25 +1247,62 @@ impl TranscriptModel {
                     }
                 }
                 None => {
-                    missing.push((message.entry_id.clone(), view.clone()));
+                    missing.push((message_index, message.entry_id.clone(), view.clone()));
                 }
             }
         }
-        for (entry_id, view) in missing {
-            self.rows.push(TranscriptRow::PluginContext {
-                entry_id: SharedString::from(entry_id),
-                view,
+        for (message_index, entry_id, view) in missing {
+            let mut insert_at = None;
+            for previous in snapshot.messages[..message_index].iter().rev() {
+                if let Some(index) = self
+                    .rows
+                    .iter()
+                    .rposition(|row| row_matches_message(row, previous))
+                {
+                    insert_at = Some(index + 1);
+                    break;
+                }
+            }
+            if insert_at.is_none() {
+                for next in &snapshot.messages[message_index + 1..] {
+                    if let Some(index) = self
+                        .rows
+                        .iter()
+                        .position(|row| row_matches_message(row, next))
+                    {
+                        insert_at = Some(index);
+                        break;
+                    }
+                }
+            }
+            let insert_at = insert_at.unwrap_or(self.rows.len());
+            self.rows.insert(
+                insert_at,
+                TranscriptRow::PluginContext {
+                    entry_id: SharedString::from(entry_id),
+                    view,
+                },
+            );
+            for active in [&mut self.active_text_row, &mut self.active_thinking_row]
+                .into_iter()
+                .flatten()
+            {
+                if *active >= insert_at {
+                    *active = active.saturating_add(1);
+                }
+            }
+            for index in &mut updated {
+                if *index >= insert_at {
+                    *index = index.saturating_add(1);
+                }
+            }
+            self.rebuild_indices();
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.splice(insert_at..insert_at, 1, cx);
             });
             changed = true;
-            appended = true;
         }
-        if appended {
-            self.rebuild_indices();
-            let count = self.rows.len();
-            self.scroller.update(cx, |scroller, cx| {
-                scroller.reset(count, cx);
-            });
-        } else if !updated.is_empty() {
+        if !updated.is_empty() {
             self.scroller.update(cx, |scroller, cx| {
                 for index in updated {
                     scroller.remeasure_items(index..index.saturating_add(1), cx);
@@ -2901,8 +2965,8 @@ mod tests {
     };
 
     use super::{
-        FlushGate, PreparedContent, PreparedRow, TextStream, TranscriptModel, TranscriptRow,
-        build_prepared_row, escape_markdown, markdown_seal_offset, prepare_rows,
+        FlushGate, LIVE_ENTRY_ID, PreparedContent, PreparedRow, TextStream, TranscriptModel,
+        TranscriptRow, build_prepared_row, escape_markdown, markdown_seal_offset, prepare_rows,
         readable_references_markdown, readable_references_question_markdown,
         readable_references_text, split_markdown_chunks,
     };
@@ -4250,5 +4314,213 @@ mod tests {
             }
             _ => panic!("expected a plugin context row"),
         }
+    }
+
+    fn snapshot_user(entry_id: &str, content: &str) -> SessionMessage {
+        SessionMessage {
+            id: entry_id.to_owned(),
+            entry_id: entry_id.to_owned(),
+            role: SessionMessageRole::User,
+            content: content.to_owned(),
+            parts: Vec::new(),
+            reply_to: None,
+            error: None,
+            streaming: false,
+            attachments: Vec::new(),
+            mentions: Vec::new(),
+            automation: None,
+            queue_id: None,
+            delivery: None,
+            report: None,
+            peer_message: None,
+            plugin_context: None,
+            rewritten_by: Vec::new(),
+            original: None,
+        }
+    }
+
+    fn snapshot_assistant(entry_id: &str, content: &str, streaming: bool) -> SessionMessage {
+        SessionMessage {
+            id: entry_id.to_owned(),
+            entry_id: entry_id.to_owned(),
+            role: SessionMessageRole::Assistant,
+            content: content.to_owned(),
+            parts: Vec::new(),
+            reply_to: None,
+            error: None,
+            streaming,
+            attachments: Vec::new(),
+            mentions: Vec::new(),
+            automation: None,
+            queue_id: None,
+            delivery: None,
+            report: None,
+            peer_message: None,
+            plugin_context: None,
+            rewritten_by: Vec::new(),
+            original: None,
+        }
+    }
+
+    #[gpui_kit::test]
+    fn late_plugin_context_inserts_before_streaming_rows(cx: &mut TestAppContext) {
+        let model = cx.update(|cx| {
+            cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx))
+        });
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                let first_user = app::UserMessageView {
+                    id: "user-1".to_owned(),
+                    queue_id: None,
+                    content: "first".to_owned(),
+                    attachments: Vec::new(),
+                    mentions: Vec::new(),
+                    delivery: None,
+                    automation: None,
+                    rewritten_by: Vec::new(),
+                    original: None,
+                };
+                model.install_prepared(
+                    vec![
+                        PreparedRow {
+                            entry_id: SharedString::from("user-1"),
+                            chunk_ix: 0,
+                            content: PreparedContent::User {
+                                view: first_user,
+                                from_automation: false,
+                            },
+                        },
+                        PreparedRow {
+                            entry_id: SharedString::from("assistant-1"),
+                            chunk_ix: 0,
+                            content: PreparedContent::Text("first reply".to_owned()),
+                        },
+                    ],
+                    Vec::new(),
+                    Vec::new(),
+                    0,
+                    cx,
+                );
+                model.push_stream_event(
+                    AgentEvent::UserMessage(app::UserMessageView {
+                        id: "user-2".to_owned(),
+                        queue_id: None,
+                        content: "second".to_owned(),
+                        attachments: Vec::new(),
+                        mentions: Vec::new(),
+                        delivery: None,
+                        automation: None,
+                        rewritten_by: Vec::new(),
+                        original: None,
+                    }),
+                    cx,
+                );
+                model.push_stream_event(
+                    AgentEvent::Text {
+                        block_id: "t2".to_owned(),
+                        delta: Some("streaming ".to_owned()),
+                        content: None,
+                        done: false,
+                    },
+                    cx,
+                );
+                model.flush_frame(cx);
+                let snapshot = app::test_support::session_snapshot(vec![
+                    snapshot_user("user-1", "first"),
+                    snapshot_assistant("assistant-1", "first reply", false),
+                    snapshot_user("user-2", "second"),
+                    SessionMessage {
+                        id: "ctx-late".to_owned(),
+                        entry_id: "ctx-late".to_owned(),
+                        role: SessionMessageRole::PluginContext,
+                        content: "late context".to_owned(),
+                        parts: Vec::new(),
+                        reply_to: None,
+                        error: None,
+                        streaming: false,
+                        attachments: Vec::new(),
+                        mentions: Vec::new(),
+                        automation: None,
+                        queue_id: None,
+                        delivery: None,
+                        report: None,
+                        peer_message: None,
+                        plugin_context: Some(app::PluginContextView {
+                            id: "ctx-late".to_owned(),
+                            plugin_id: "example.assistant".to_owned(),
+                            plugin_name: "Prompt Kit".to_owned(),
+                            plugin_version: "1.4.0".to_owned(),
+                            text: "late context".to_owned(),
+                            consumed_by: None,
+                        }),
+                        rewritten_by: Vec::new(),
+                        original: None,
+                    },
+                    snapshot_assistant("streaming-run", "streaming ", true),
+                ]);
+                model.sync_plugin_contexts(&snapshot, cx);
+                assert_eq!(model.rows.len(), 5);
+                assert!(matches!(
+                    &model.rows[0],
+                    TranscriptRow::UserMessage { entry_id, .. } if entry_id.as_ref() == "user-1"
+                ));
+                assert!(matches!(
+                    &model.rows[1],
+                    TranscriptRow::AssistantChunk { entry_id, .. }
+                        if entry_id.as_ref() == "assistant-1"
+                ));
+                assert!(matches!(
+                    &model.rows[2],
+                    TranscriptRow::UserMessage { entry_id, .. } if entry_id.as_ref() == "user-2"
+                ));
+                match &model.rows[3] {
+                    TranscriptRow::PluginContext { entry_id, view } => {
+                        assert_eq!(entry_id.as_ref(), "ctx-late");
+                        assert_eq!(view.text, "late context");
+                    }
+                    _ => panic!("late plugin context inserted at the wrong position"),
+                }
+                match &model.rows[4] {
+                    TranscriptRow::AssistantChunk {
+                        entry_id,
+                        sealed,
+                        ..
+                    } => {
+                        assert_eq!(entry_id.as_ref(), LIVE_ENTRY_ID);
+                        assert!(!sealed);
+                    }
+                    _ => panic!("streaming row moved"),
+                }
+                assert_eq!(model.active_text_row, Some(4));
+                assert_eq!(model.active_text, "streaming ");
+                model.push_stream_event(
+                    AgentEvent::Text {
+                        block_id: "t2".to_owned(),
+                        delta: Some("continued".to_owned()),
+                        content: None,
+                        done: false,
+                    },
+                    cx,
+                );
+                model.flush_frame(cx);
+                assert_eq!(model.active_text_row, Some(4));
+                assert_eq!(model.active_text, "streaming continued");
+                match &model.rows[4] {
+                    TranscriptRow::AssistantChunk {
+                        entry_id,
+                        sealed,
+                        ..
+                    } => {
+                        assert_eq!(entry_id.as_ref(), LIVE_ENTRY_ID);
+                        assert!(!sealed);
+                    }
+                    _ => panic!("streaming row replaced"),
+                }
+            });
+        });
+        cx.update(|cx| {
+            let model = model.read(cx);
+            assert_eq!(model.scroller.read(cx).item_count(), model.rows.len());
+        });
     }
 }

@@ -15,6 +15,10 @@ use crate::*;
 
 pub use providers::{ProviderError, TextEvent, TextRequest};
 
+pub fn session_snapshot(messages: Vec<SessionMessage>) -> SessionSnapshot {
+    agent::test_support::session_snapshot(messages)
+}
+
 #[derive(Default)]
 struct Recorder {
     directory: Option<PathBuf>,

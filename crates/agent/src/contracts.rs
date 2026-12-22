@@ -2407,6 +2407,7 @@ pub enum AgentEvent {
         run_id: RunId,
         outcome: RunOutcome,
     },
+    PluginContextsChanged,
 }
 
 #[derive(Clone, Debug)]

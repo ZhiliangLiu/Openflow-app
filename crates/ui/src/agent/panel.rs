@@ -2705,6 +2705,8 @@ impl AgentPanel {
                 match delivery {
                     app::SessionDelivery::Event { event, .. } => {
                         let done = matches!(&event, app::AgentEvent::Done { .. });
+                        let plugin_contexts_changed =
+                            matches!(&event, app::AgentEvent::PluginContextsChanged);
                         let outcome = match &event {
                             app::AgentEvent::Done { outcome, .. } => Some(outcome.clone()),
                             _ => None,
@@ -2842,7 +2844,7 @@ impl AgentPanel {
                                 return;
                             }
                         }
-                        if done {
+                        if done || plugin_contexts_changed {
                             match handle.subscribe_agent_session(&session).await {
                                 Ok((snapshot, _stream)) => {
                                     if let Err(error) = this.update(cx, |panel, cx| {
@@ -2855,19 +2857,21 @@ impl AgentPanel {
                                             active_plugin_session(&handle, &snapshot.plugin_session);
                                         panel.transcript.update(cx, |model, cx| {
                                             model.sync_plugin_contexts(&snapshot, cx);
-                                            model.rebind_fork_entry_ids(&snapshot, cx);
+                                            if done {
+                                                model.rebind_fork_entry_ids(&snapshot, cx);
+                                            }
                                         });
                                         cx.notify();
                                     }) {
                                         logging::warn!(
                                             reason = ?error,
-                                            "agent panel released before fork ids rebind"
+                                            "agent panel released before session sync"
                                         );
                                     }
                                 }
                                 Err(error) => logging::warn!(
                                     code = error.code().as_str(),
-                                    "session snapshot unavailable after run"
+                                    "session snapshot unavailable"
                                 ),
                             }
                         }

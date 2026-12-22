@@ -3133,8 +3133,11 @@ impl RuntimeInner {
                     Ok(())
                 }) => result,
             };
-            if let Err(error) = persisted {
-                logging::warn!(error.code = error.code(), "agent.stop_not_recorded");
+            match persisted {
+                Ok(()) => state.publish(AgentEvent::PluginContextsChanged),
+                Err(error) => {
+                    logging::warn!(error.code = error.code(), "agent.plugin_context_not_recorded");
+                }
             }
         });
     }

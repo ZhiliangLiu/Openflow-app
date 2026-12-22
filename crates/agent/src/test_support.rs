@@ -14,14 +14,43 @@ use crate::contracts::{
     PluginContributionRecord, PluginPromptDropRecord, PluginPromptSnapshotRecord, PromptResources,
     QuestionAnswer, QuestionRequest, QuestionSink, RemoteTeamPort, RemoteTeamReply,
     RemoteTeamRequest, RunAdmission, RunCompletion, RunOptions, RunSource, SessionFile,
-    SessionListing, SessionRevision, SessionStore, SkillCatalog, StoredSession, TeamCatalog,
-    TeamDefinition, TeamSummary, Tool, ToolProvider, ToolRequest, UserMessage, WorkspaceFiles,
-    WorkspaceId,
+    SessionListing, SessionMessage, SessionRevision, SessionSnapshot, SessionStore, SkillCatalog,
+    StoredSession, TeamCatalog, TeamDefinition, TeamSummary, Tool, ToolProvider, ToolRequest,
+    UserMessage, WorkspaceFiles, WorkspaceId,
 };
 use crate::execution::SandboxedFiles;
 use crate::runtime::{RunAdmissionMode, RunKind, RuntimeInner, SessionOpenRequest};
 use crate::sandbox::{CommandRequest, SandboxPolicy};
 use crate::session::SubAgentRecord;
+
+pub fn session_snapshot(messages: Vec<SessionMessage>) -> SessionSnapshot {
+    SessionSnapshot {
+        sequence: 0,
+        file: SessionFile::new(),
+        session_id: types::SessionId::new(),
+        name: None,
+        messages,
+        plan: crate::contracts::PlanState::default(),
+        goal: None,
+        sub_agents: Vec::new(),
+        provider_id: None,
+        model_id: None,
+        thinking_level: None,
+        session_context_limit: crate::contracts::ContextLimit::default(),
+        parent_file: None,
+        running: false,
+        scheduled: false,
+        run_id: None,
+        queue: crate::contracts::AgentQueue::default(),
+        stats: crate::contracts::AgentStats::default(),
+        context_usage: None,
+        checklist: None,
+        readonly: false,
+        terminal: None,
+        prompt_decisions: Vec::new(),
+        plugin_session: crate::contracts::PluginSessionView::default(),
+    }
+}
 
 pub fn is_session_title_request(request: &providers::TextRequest) -> bool {
     request.system.as_deref() == Some(crate::runtime::SESSION_TITLE_SYSTEM_PROMPT)

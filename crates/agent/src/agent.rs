@@ -65,6 +65,7 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "agent.no_agent_session_subscribers",
     "agent.no_temporary_event_subscriber",
     "agent.peer_message_denied",
+    "agent.plugin_context_not_recorded",
     "agent.plugin_prompt_truncated",
     "agent.plugin_prompt_unavailable",
     "agent.plugin_teams_unavailable",
