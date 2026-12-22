@@ -1267,7 +1267,10 @@ impl PluginCoordinator {
         if !policy_enabled {
             return Err(permission_denied());
         }
-        let limits = stored_limits.unwrap_or_else(default_runtime_limits);
+        let mut limits = stored_limits.unwrap_or_else(default_runtime_limits);
+        limits.hard_tool_output_bytes = HARD_TOOL_OUTPUT_BYTES;
+        limits.hard_file_read_bytes = HARD_FILE_READ_BYTES;
+        limits.hard_request_context_chars = HARD_REQUEST_CONTEXT_CHARS;
         if changes.is_empty() {
             return Ok(limits);
         }
@@ -1283,7 +1286,54 @@ impl PluginCoordinator {
                 return Err(invalid_input());
             }
         }
-        Err(permission_denied())
+        for change in &changes {
+            match change.key {
+                plugins::PolicyKey::ToolOutputBytes => {
+                    limits.tool_output_bytes = change.value;
+                }
+                plugins::PolicyKey::FileReadBytes => {
+                    limits.file_read_bytes = change.value;
+                }
+                plugins::PolicyKey::RequestContextChars => {
+                    limits.request_context_chars =
+                        u32::try_from(change.value).map_err(|_| invalid_input())?;
+                }
+            }
+        }
+        let cancel = CancellationToken::new();
+        let storage = self.storage()?;
+        let guard = self.registry_lock.lock().await;
+        let read = self.read_registry(&storage, &cancel).await?;
+        let mut registry = read.document;
+        let Some(entry) = registry.find_mut(call.plugin()) else {
+            return Err(stale_error());
+        };
+        entry.policy_limits = Some(limits);
+        self.write_registry(&storage, &registry, read.revision.as_deref(), &cancel)
+            .await
+            .map_err(|error| {
+                if error.code() == plugins::PluginErrorCode::StaleHandle {
+                    stale_error()
+                } else {
+                    error
+                }
+            })?;
+        drop(guard);
+        let changed = {
+            let mut state = self.state_mut();
+            if let Some(record) = state.plugins.get_mut(call.plugin()) {
+                record.policy_limits = Some(limits);
+                record.assistant_revision = record.assistant_revision.saturating_add(1);
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.bump_assistant_revision();
+            emit_plugin_assistant_changed(&handle, call.plugin().clone());
+        }
+        Ok(limits)
     }
 
     pub(crate) async fn assistant_read_transcript_for_call(
@@ -2473,13 +2523,13 @@ fn validate_content_selection(
     selection: &plugins::ContentSelection,
     declared: &DeclaredContent,
 ) -> Result<(), plugins::PluginError> {
-    let mut seen = HashSet::new();
     for (names, allowed) in [
         (&selection.skills, &declared.skills),
         (&selection.teams, &declared.teams),
         (&selection.tools, &declared.tools),
         (&selection.commands, &declared.commands),
     ] {
+        let mut seen = HashSet::new();
         for name in names {
             if !seen.insert(name.as_str()) || !allowed.contains(name) {
                 return Err(invalid_input());

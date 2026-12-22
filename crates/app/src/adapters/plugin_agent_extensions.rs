@@ -1216,6 +1216,12 @@ mod tests {
             switches_revision,
             unpacked_dir: None,
             hook_status,
+            wit_version: manifest.wit_version().clone(),
+            runtime_status: PluginAssistantHookStatus::Inactive,
+            content_selection: None,
+            policy_limits: None,
+            retry_enabled: false,
+            policy_enabled: false,
         }
     }
 
