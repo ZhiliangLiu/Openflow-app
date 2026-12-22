@@ -464,6 +464,7 @@ impl Element for PanelDismissArea {
                 return;
             }
             dismiss(handler.as_ref(), restore.as_ref(), window, cx);
+            cx.stop_propagation();
         });
     }
 }

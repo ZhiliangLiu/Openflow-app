@@ -164,7 +164,6 @@ pub struct ActionButton {
     font_weight: FontWeight,
     has_label: bool,
     has_children: bool,
-    kit_size: Option<Size>,
     style: StyleRefinement,
 }
 
@@ -177,7 +176,6 @@ impl ActionButton {
             font_weight,
             has_label: false,
             has_children: false,
-            kit_size: None,
             style: StyleRefinement::default(),
         }
     }
@@ -286,7 +284,7 @@ impl Disableable for ActionButton {
 
 impl Sizable for ActionButton {
     fn with_size(mut self, size: impl Into<Size>) -> Self {
-        self.kit_size = Some(size.into());
+        self.size = size.into();
         self
     }
 }
@@ -309,18 +307,12 @@ impl RenderOnce for ActionButton {
             font_weight,
             has_label,
             has_children,
-            kit_size,
             style,
         } = self;
         let icon_only = with_box && !has_label && !has_children;
-        let mut button =
-            project_action_button_metrics(button, size, cx, with_box, icon_only)
-                .font_weight(font_weight)
-                .refine_style(&style);
-        if let Some(kit_size) = kit_size {
-            button = button.with_size(kit_size);
-        }
-        button
+        project_action_button_metrics(button, size, cx, with_box, icon_only)
+            .font_weight(font_weight)
+            .refine_style(&style)
     }
 }
 

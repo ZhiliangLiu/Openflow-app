@@ -1083,8 +1083,8 @@ pub struct MediaViewer {
     backdrop: Option<MediaBackdrop>,
     backdrop_chosen: bool,
     info_preference: bool,
-    chrome_hovered: bool,
-    nav_hovered: bool,
+    chrome_hovered: u32,
+    nav_hovered: u32,
     chrome_task: Option<Task<()>>,
     filmstrip_scroll: VirtualListScrollHandle,
     generation: u64,
@@ -1124,8 +1124,8 @@ impl MediaViewer {
             backdrop: None,
             backdrop_chosen: false,
             info_preference: false,
-            chrome_hovered: false,
-            nav_hovered: false,
+            chrome_hovered: 0,
+            nav_hovered: 0,
             chrome_task: None,
             filmstrip_scroll: VirtualListScrollHandle::new(),
             generation: 0,
@@ -1271,7 +1271,7 @@ impl MediaViewer {
         if self.compare_state.is_none() {
             self.compare_state = Some(cx.new(CompareState::new));
         }
-        self.nav_hovered = false;
+        self.nav_hovered = 0;
         let restore_focus = window.focused(cx).map(|focus| focus.downgrade());
         let item = items.get(index).cloned();
         let sprite = item.as_ref().and_then(|item| {
@@ -1332,7 +1332,7 @@ impl MediaViewer {
             reveal_error: None,
             drag: None,
         });
-        self.chrome_hovered = false;
+        self.chrome_hovered = 0;
         self.update_interest(window, cx);
         self.sync_player(window, cx);
         cx.notify();
@@ -2049,8 +2049,8 @@ impl MediaViewer {
         self.clear_interest(window, cx);
         self.raster_fade
             .update(cx, |fade, cx| fade.clear(Some(&mut *window), cx));
-        self.chrome_hovered = false;
-        self.nav_hovered = false;
+        self.chrome_hovered = 0;
+        self.nav_hovered = 0;
         if let Some(origin) = session.origin {
             origin.restore_focus(window, cx);
         } else if let Some(focus) = session.restore_focus.and_then(|focus| focus.upgrade()) {
@@ -2187,7 +2187,11 @@ impl MediaViewer {
             .compare_state
             .as_ref()
             .is_some_and(|state| state.read(cx).is_dragging());
-        if self.chrome_hovered || session.drag.is_some() || compare_dragging || control_focused {
+        if self.chrome_hovered > 0
+            || session.drag.is_some()
+            || compare_dragging
+            || control_focused
+        {
             return;
         }
         self.chrome_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -2236,7 +2240,7 @@ impl MediaViewer {
             phase_open,
             visible,
             dragging,
-            self.chrome_hovered,
+            self.chrome_hovered > 0,
             control_focused,
         ) {
             return;
@@ -2248,19 +2252,29 @@ impl MediaViewer {
     }
 
     fn set_nav_hovered(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        if self.nav_hovered == hovered {
-            return;
+        let was_hovered = self.nav_hovered > 0;
+        if hovered {
+            self.nav_hovered = self.nav_hovered.saturating_add(1);
+        } else {
+            self.nav_hovered = self.nav_hovered.saturating_sub(1);
         }
-        self.nav_hovered = hovered;
-        cx.notify();
+        if was_hovered != (self.nav_hovered > 0) {
+            cx.notify();
+        }
     }
 
     fn set_chrome_hovered(&mut self, hovered: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.chrome_hovered == hovered {
+        let was_hovered = self.chrome_hovered > 0;
+        if hovered {
+            self.chrome_hovered = self.chrome_hovered.saturating_add(1);
+        } else {
+            self.chrome_hovered = self.chrome_hovered.saturating_sub(1);
+        }
+        let is_hovered = self.chrome_hovered > 0;
+        if was_hovered == is_hovered {
             return;
         }
-        self.chrome_hovered = hovered;
-        if hovered {
+        if is_hovered {
             self.reveal_chrome(window, cx);
             self.cancel_chrome_timer();
         } else {
@@ -3488,7 +3502,7 @@ impl Render for MediaViewer {
             t!("media.viewer.last").into_owned().into()
         };
         let nav_visible = opened && compare.is_none() && session.items.len() > 1;
-        let nav_revealed = self.nav_hovered;
+        let nav_revealed = self.nav_hovered > 0;
         let nav_center = layout.center.origin.y.as_f32() + layout.center.size.height.as_f32() / 2.
             - NAV_HIT_SIZE / 2.;
         let nav_right = layout.stage.origin.x.as_f32() + layout.stage.size.width.as_f32();
@@ -4704,7 +4718,10 @@ mod tests {
         let queue_next = window.update(|window, _| window.find("media-viewer-queue-next"));
         assert_ne!(queue_next.disabled(), Some(true));
         assert!(localized_label(queue_next.label(), "Next item", "下一项"));
-        window.update(|window, cx| window.click("media-viewer-prev", cx));
+        window.update(|window, cx| {
+            window.hover("media-viewer-prev-tooltip", cx);
+            window.click("media-viewer-prev", cx);
+        });
         window.update(|window, cx| window.render_frame(cx));
         assert_eq!(
             window.update(|_, cx| viewer
@@ -4714,6 +4731,7 @@ mod tests {
                 .map(|session| session.index)),
             Some(0)
         );
+        window.update(|window, cx| window.hover("media-viewer-next-tooltip", cx));
         for _ in 0..2 {
             window.update(|window, cx| window.click("media-viewer-next", cx));
             window.update(|window, cx| window.render_frame(cx));
