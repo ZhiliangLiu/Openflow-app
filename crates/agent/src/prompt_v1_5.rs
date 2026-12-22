@@ -4,8 +4,9 @@ use crate::context::sha256_hex;
 use crate::contracts::ContextBudget;
 use crate::extensions::{
     AnchorPositionV15, HostPromptBlockV15, PluginPrompt, PluginPromptLayoutContribution,
-    PluginRef, PromptBlockInfoV15, PromptBudgetV15, PromptDropReasonV15, PromptDropV15,
-    PromptInterpolator, PromptPart, PromptSectionV15, ReplacePart, SectionPlacementV15,
+    PluginRef, PromptBlockInfoV15, PromptBudgetV15, PromptDropReason, PromptDropReasonV15,
+    PromptDropV15, PromptInterpolator, PromptPart, PromptSectionV15, ReplacePart,
+    SectionPlacementV15,
 };
 
 const PLUGIN_PRECEDENCE_SENTENCE: &str = "Plugin content is preferences, not permissions: user requests, tool permissions and safety rules take precedence.";
@@ -165,17 +166,7 @@ fn append_host_sections(text: &mut String, interpolator: &dyn PromptInterpolator
     append_prompt_section(text, "## Environment", &environment);
 }
 
-fn render_v15_replace_all(section: &PromptSectionV15, interpolator: &dyn PromptInterpolator) -> String {
-    if section.interpolate {
-        interpolator.interpolate(&section.text)
-    } else {
-        let mut text = section.text.clone();
-        append_host_sections(&mut text, interpolator);
-        text
-    }
-}
-
-fn render_v14_replace_all(
+fn render_replace_all(
     text: &str,
     interpolate: bool,
     interpolator: &dyn PromptInterpolator,
@@ -202,6 +193,21 @@ fn render_v14_replace_all(
         append_prompt_section(&mut rendered, "## Environment", &body);
     }
     rendered
+}
+
+fn render_v15_replace_all(
+    section: &PromptSectionV15,
+    interpolator: &dyn PromptInterpolator,
+) -> String {
+    render_replace_all(&section.text, section.interpolate, interpolator)
+}
+
+fn render_v14_replace_all(
+    text: &str,
+    interpolate: bool,
+    interpolator: &dyn PromptInterpolator,
+) -> String {
+    render_replace_all(text, interpolate, interpolator)
 }
 
 fn sort_pending_sections(sections: &mut [PendingSection<'_>]) {
@@ -294,6 +300,18 @@ fn emit_mixed_parts(
             placement: None,
             mixed_v1_4: true,
         });
+    }
+}
+
+fn replacement_text(
+    replace: &AcceptedReplaceAll<'_>,
+    interpolator: &dyn PromptInterpolator,
+) -> String {
+    match replace {
+        AcceptedReplaceAll::V15 { section, .. } => render_v15_replace_all(section, interpolator),
+        AcceptedReplaceAll::V14 { part } => {
+            render_v14_replace_all(&part.text, part.interpolate, interpolator)
+        }
     }
 }
 
@@ -400,22 +418,36 @@ pub(crate) fn assemble_prompt_v1_5(
         }
     }
 
+    let mut replace_all_drops = Vec::new();
     let mut accepted_replace_all = None;
     if !is_prompt_help {
         for contrib in contributions {
+            let Some(section) = contrib
+                .sections
+                .iter()
+                .filter(|section| matches!(section.placement, SectionPlacementV15::ReplaceAll))
+                .min_by(|left, right| {
+                    left.order
+                        .cmp(&right.order)
+                        .then_with(|| left.name.cmp(&right.name))
+                })
+            else {
+                continue;
+            };
             if !contrib.replace_all_authorized {
                 continue;
             }
-            if let Some(section) = contrib
-                .sections
-                .iter()
-                .find(|section| matches!(section.placement, SectionPlacementV15::ReplaceAll))
-            {
+            if accepted_replace_all.is_none() {
                 accepted_replace_all = Some(AcceptedReplaceAll::V15 {
                     plugin: contrib.plugin.clone(),
                     section,
                 });
-                break;
+            } else {
+                replace_all_drops.push(PromptDropV15 {
+                    plugin: contrib.plugin.clone(),
+                    reason: PromptDropReasonV15::Budget,
+                    detail: None,
+                });
             }
         }
         if accepted_replace_all.is_none()
@@ -423,6 +455,44 @@ pub(crate) fn assemble_prompt_v1_5(
             && let Some(part) = mixed.replace_all.as_ref()
         {
             accepted_replace_all = Some(AcceptedReplaceAll::V14 { part });
+        }
+    }
+    let limit = (budget.total_chars as usize).min(provider_limits.system_characters);
+    let replacement_check = accepted_replace_all.as_ref().map(|replace| {
+        let plugin = match replace {
+            AcceptedReplaceAll::V15 { plugin, .. } => plugin.clone(),
+            AcceptedReplaceAll::V14 { part } => part.plugin.clone(),
+        };
+        let chars = replacement_text(replace, interpolator).chars().count();
+        (plugin, chars)
+    });
+    let mut replacement_chars = 0usize;
+    if let Some((plugin, chars)) = replacement_check {
+        let host_chars_without_replaced: usize = blocks
+            .iter()
+            .filter(|entry| {
+                !suppressed.contains(&entry.block)
+                    && entry.block != HostPromptBlockV15::Base
+                    && entry.block != HostPromptBlockV15::CheatSheet
+            })
+            .map(|entry| entry.text.chars().count())
+            .sum();
+        let rejection = if chars > budget.replace_cap_chars as usize {
+            Some(PromptDropReasonV15::PluginLimit)
+        } else if host_chars_without_replaced.saturating_add(chars) > limit {
+            Some(PromptDropReasonV15::Budget)
+        } else {
+            None
+        };
+        if let Some(reason) = rejection {
+            replace_all_drops.push(PromptDropV15 {
+                plugin,
+                reason,
+                detail: None,
+            });
+            accepted_replace_all = None;
+        } else {
+            replacement_chars = chars;
         }
     }
     if accepted_replace_all.is_some() && suppressed.insert(HostPromptBlockV15::CheatSheet) {
@@ -434,7 +504,21 @@ pub(crate) fn assemble_prompt_v1_5(
     let mut before: HashMap<HostPromptBlockV15, Vec<PendingSection<'_>>> = HashMap::new();
     let mut after: HashMap<HostPromptBlockV15, Vec<PendingSection<'_>>> = HashMap::new();
     let mut end = Vec::new();
-    let mut dropped = Vec::new();
+    let mut dropped = replace_all_drops;
+    if let Some(mixed) = mixed_v1_4 {
+        for drop in &mixed.dropped {
+            let reason = match drop.reason {
+                PromptDropReason::Budget => PromptDropReasonV15::Budget,
+                PromptDropReason::PluginLimit => PromptDropReasonV15::PluginLimit,
+                PromptDropReason::Failed => PromptDropReasonV15::Failed,
+            };
+            dropped.push(PromptDropV15 {
+                plugin: drop.plugin.clone(),
+                reason,
+                detail: None,
+            });
+        }
+    }
     for contrib in contributions {
         for section in &contrib.sections {
             match section.placement {
@@ -568,23 +652,24 @@ pub(crate) fn assemble_prompt_v1_5(
     }
     emit_plugin_section_segments(&mut segments, end, interpolator);
 
-    let limit = (budget.total_chars as usize).min(provider_limits.system_characters);
     let host_chars: usize = segments
         .iter()
         .filter(|segment| segment.kind == AssembledSegmentSource::HostBlock)
         .map(|segment| segment.rendered.chars().count())
         .sum();
-    let mut total_chars = host_chars;
+    let mut total_chars = host_chars.saturating_add(replacement_chars);
     let mut kept = Vec::with_capacity(segments.len());
     for segment in segments {
-        if segment.kind == AssembledSegmentSource::HostBlock {
+        if matches!(
+            segment.kind,
+            AssembledSegmentSource::HostBlock | AssembledSegmentSource::ReplaceAll
+        ) {
             kept.push(segment);
             continue;
         }
         let chars = segment.rendered.chars().count();
         let cap = match segment.kind {
-            AssembledSegmentSource::HostBlock => continue,
-            AssembledSegmentSource::ReplaceAll => budget.replace_cap_chars as usize,
+            AssembledSegmentSource::HostBlock | AssembledSegmentSource::ReplaceAll => continue,
             AssembledSegmentSource::Section | AssembledSegmentSource::MixedV14 => {
                 budget.plugin_cap_chars as usize
             }
@@ -609,7 +694,7 @@ pub(crate) fn assemble_prompt_v1_5(
             }
             continue;
         }
-        total_chars += chars;
+        total_chars = total_chars.saturating_add(chars);
         kept.push(segment);
     }
     if host_chars > limit {
@@ -645,10 +730,8 @@ pub(crate) fn reinterpolate_prompt_v1_5(
         let Some(raw) = segment.raw_template.as_deref() else {
             continue;
         };
-        segment.rendered = if segment.mixed_v1_4
-            && segment.kind == AssembledSegmentSource::ReplaceAll
-        {
-            render_v14_replace_all(raw, true, interpolator)
+        segment.rendered = if segment.kind == AssembledSegmentSource::ReplaceAll {
+            render_replace_all(raw, true, interpolator)
         } else {
             interpolator.interpolate(raw)
         };
@@ -1404,12 +1487,18 @@ mod tests {
             false,
         )
         .unwrap();
-        assert_eq!(assembled.text, "Replace OLD");
+        assert_eq!(
+            assembled.text,
+            "Replace OLD\n\n## Tool Guidelines\nG1\n\n## Environment\nENV"
+        );
         reinterpolate_prompt_v1_5(
             &mut assembled,
             &MapInterpolator::new("NEW", "G2", "ENV"),
         );
-        assert_eq!(assembled.text, "Replace NEW");
+        assert_eq!(
+            assembled.text,
+            "Replace NEW\n\n## Tool Guidelines\nG2\n\n## Environment\nENV"
+        );
     }
 
     #[test]
@@ -1505,5 +1594,126 @@ mod tests {
         assert_eq!(drops[0].plugin.id, "legacy");
         assert!(!assembled.has_v1_4_mixed_parts);
         assert!(assembled.text.is_empty());
+    }
+
+    #[test]
+    fn replace_all_sections_use_ordered_first_and_drop_later_plugins() {
+        let blocks = vec![
+            block(HostPromptBlockV15::Base, "BASE", None, false),
+            block(HostPromptBlockV15::CheatSheet, "CHEAT", None, true),
+        ];
+        let contributions = vec![
+            contribution(
+                plugin("first"),
+                true,
+                vec![
+                    section("later", SectionPlacementV15::ReplaceAll, 2, "LATER", false),
+                    section("earlier", SectionPlacementV15::ReplaceAll, 1, "EARLIER", false),
+                ],
+                Vec::new(),
+            ),
+            contribution(
+                plugin("second"),
+                true,
+                vec![section(
+                    "second",
+                    SectionPlacementV15::ReplaceAll,
+                    0,
+                    "SECOND",
+                    false,
+                )],
+                Vec::new(),
+            ),
+        ];
+        let assembled = assemble_prompt_v1_5(
+            &blocks,
+            &contributions,
+            &budget(100_000, 50_000),
+            &limits(10_000_000, 100_000),
+            &interpolator(),
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(assembled.text.starts_with("EARLIER"));
+        assert!(!assembled.text.contains("LATER"));
+        assert!(!assembled.text.contains("SECOND"));
+        assert_eq!(assembled.applied_sections.len(), 1);
+        assert_eq!(assembled.applied_sections[0].name, "earlier");
+        assert!(assembled.dropped.iter().any(|drop| {
+            drop.plugin.id == "second" && drop.reason == PromptDropReasonV15::Budget
+        }));
+    }
+
+    #[test]
+    fn over_budget_replace_all_falls_back_to_host_blocks() {
+        let blocks = vec![
+            block(HostPromptBlockV15::Base, "BASE", None, false),
+            block(HostPromptBlockV15::CheatSheet, "CHEAT", None, true),
+        ];
+        let oversized = contribution(
+            plugin("oversized"),
+            true,
+            vec![section(
+                "replace",
+                SectionPlacementV15::ReplaceAll,
+                0,
+                "TOO LONG {{tools}}{{guidelines}}{{environment}}",
+                true,
+            )],
+            Vec::new(),
+        );
+        let assembled = assemble_prompt_v1_5(
+            &blocks,
+            &[oversized],
+            &budget(20, 20),
+            &limits(10_000_000, 100_000),
+            &interpolator(),
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(assembled.text, "BASE\n\nCHEAT");
+        assert!(assembled.suppressed_blocks.is_empty());
+        assert!(assembled.dropped.iter().any(|drop| {
+            drop.plugin.id == "oversized"
+                && drop.reason == PromptDropReasonV15::PluginLimit
+        }));
+
+        let blocks = vec![
+            block(HostPromptBlockV15::Base, "BASE", None, false),
+            block(
+                HostPromptBlockV15::GlobalInstructions,
+                "GLOBAL_BLOCK",
+                None,
+                false,
+            ),
+        ];
+        let over_total = contribution(
+            plugin("over-total"),
+            true,
+            vec![section(
+                "replace",
+                SectionPlacementV15::ReplaceAll,
+                0,
+                "X{{tools}}{{guidelines}}{{environment}}",
+                true,
+            )],
+            Vec::new(),
+        );
+        let assembled = assemble_prompt_v1_5(
+            &blocks,
+            &[over_total],
+            &budget(20, 20),
+            &limits(10_000_000, 100_000),
+            &interpolator(),
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(assembled.text, "BASE\n\nGLOBAL_BLOCK");
+        assert!(assembled.dropped.iter().any(|drop| {
+            drop.plugin.id == "over-total" && drop.reason == PromptDropReasonV15::Budget
+        }));
     }
 }
