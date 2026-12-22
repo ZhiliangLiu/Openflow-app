@@ -365,7 +365,16 @@ pub enum ResourceSource {
     Builtin,
     User,
     Project,
-    Plugin { id: String, name: String },
+    Plugin {
+        id: String,
+        name: String,
+        #[serde(default)]
+        version: String,
+        #[serde(default)]
+        package_digest: String,
+        #[serde(default)]
+        sha256: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

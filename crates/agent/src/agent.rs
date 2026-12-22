@@ -67,6 +67,7 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "agent.peer_message_denied",
     "agent.plugin_prompt_truncated",
     "agent.plugin_prompt_unavailable",
+    "agent.plugin_teams_unavailable",
     "agent.project_turn_finalization_failed",
     "agent.reply_diagnosis_failed",
     "agent.report_authorization_denied",

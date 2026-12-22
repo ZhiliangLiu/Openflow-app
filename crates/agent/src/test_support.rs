@@ -408,6 +408,7 @@ impl ToolProvider for PromptNoTools {
 pub struct PromptSessionRecords {
     pub snapshots: Vec<PluginPromptSnapshotRecord>,
     pub contributions: Vec<PluginContributionRecord>,
+    pub contributions_history: Vec<Vec<PluginContributionRecord>>,
     pub drops: Vec<PluginPromptDropRecord>,
 }
 
@@ -457,6 +458,39 @@ pub async fn build_prompt_request_with_extensions(
     repetitions: usize,
     extensions: Arc<dyn crate::extensions::AgentExtensions>,
 ) -> Result<(providers::TextRequest, PromptSessionRecords), AgentError> {
+    build_prompt_request_with_teams(
+        resources,
+        environment,
+        now_ms,
+        plan_active,
+        tools,
+        scheduled,
+        subagent,
+        cheat_sheet,
+        repetitions,
+        extensions,
+        Arc::new(PromptNoTeams),
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "system prompt test helper mirrors build_system_prompt inputs"
+)]
+pub async fn build_prompt_request_with_teams(
+    resources: &PromptResources,
+    environment: HostEnvironment,
+    now_ms: i64,
+    plan_active: bool,
+    tools: &[Arc<dyn Tool>],
+    scheduled: bool,
+    subagent: bool,
+    cheat_sheet: Option<&str>,
+    repetitions: usize,
+    extensions: Arc<dyn crate::extensions::AgentExtensions>,
+    teams: Arc<dyn TeamCatalog>,
+) -> Result<(providers::TextRequest, PromptSessionRecords), AgentError> {
     let dependencies = AgentDependencies::new(
         Arc::new(PromptNoModel),
         Arc::new(PromptNoResolver),
@@ -464,7 +498,7 @@ pub async fn build_prompt_request_with_extensions(
         Arc::new(PromptNoAttachments),
         Arc::new(PromptNoQuestions),
         Arc::new(PromptFixedSkills(resources.clone())),
-        Arc::new(PromptNoTeams),
+        teams,
         Arc::new(PromptNoRemoteTeams),
         Arc::new(PromptNoAdmission),
         Arc::new(PromptNoAutomations),
@@ -579,6 +613,7 @@ pub async fn build_prompt_request_with_extensions(
                 .document
                 .last_plugin_contributions()
                 .unwrap_or_default(),
+            contributions_history: loaded.document.plugin_contributions_history(),
             drops: loaded.document.plugin_prompt_drops(),
         }
     };

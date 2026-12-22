@@ -2,14 +2,16 @@ use std::sync::{Arc, Mutex};
 
 use agent::contracts::{
     AgentError, HostEnvironment, MAX_SYSTEM_PROMPT_LENGTH, PromptResources, ResourceSource,
-    RunSource, SkillEntry, Tool, ToolContext, ToolDefinition, ToolError, ToolInvocation,
-    ToolOutput, ToolScope,
+    RunSource, SkillEntry, TeamCatalog, TeamDefinition, TeamSummary, Tool, ToolContext,
+    ToolDefinition, ToolError, ToolInvocation, ToolOutput, ToolScope, WorkspaceId,
 };
 use agent::extensions::{
     AgentExtensions, PluginPrompt, PluginRef, PromptDrop, PromptDropReason, PromptPart,
     PromptSectionRequest,
 };
-use agent::test_support::{build_prompt_request_with_extensions, build_system_prompt};
+use agent::test_support::{
+    build_prompt_request_with_extensions, build_prompt_request_with_teams, build_system_prompt,
+};
 use serde_json::json;
 
 const FIXED_NOW_MS: i64 = 1_767_225_600_000;
@@ -738,4 +740,234 @@ async fn dropped_plugin_prompt_sections_are_recorded_in_the_session() {
     assert_eq!(records.drops[0].reason, "budget");
     assert!(records.snapshots.is_empty());
     assert!(records.contributions.is_empty());
+}
+
+fn plugin_resource_source(plugin: &PluginRef, sha256: &str) -> ResourceSource {
+    ResourceSource::Plugin {
+        id: plugin.id.clone(),
+        name: plugin.name.clone(),
+        version: plugin.version.clone(),
+        package_digest: plugin.package_digest.clone(),
+        sha256: sha256.to_owned(),
+    }
+}
+
+fn plugin_skill_entry(
+    name: &str,
+    plugin: &PluginRef,
+    sha256: &str,
+    disable_model_invocation: bool,
+) -> SkillEntry {
+    SkillEntry {
+        name: name.to_owned(),
+        display_name: name.to_owned(),
+        description: format!("{name} description"),
+        location: format!("plugin://{}/skills/{name}/SKILL.md", plugin.id),
+        disable_model_invocation,
+        source: plugin_resource_source(plugin, sha256),
+    }
+}
+
+#[tokio::test]
+async fn plugin_skills_and_teams_are_recorded_with_identity_and_not_duplicated() {
+    let plugin = test_plugin();
+    let skill_sha256 = "1".repeat(64);
+    let team_sha256 = "2".repeat(64);
+    let resources = PromptResources {
+        system_prompt: Some("BASE".to_owned()),
+        skills: vec![
+            plugin_skill_entry("plugin-skill", &plugin, &skill_sha256, false),
+            plugin_skill_entry("plugin-hidden", &plugin, &skill_sha256, true),
+        ],
+        ..PromptResources::default()
+    };
+    let teams = TestTeams {
+        list_result: Ok(vec![
+            TeamSummary::new("plugin-team", "Plugin Team", "Enabled plugin team")
+                .with_source(plugin_resource_source(&plugin, &team_sha256)),
+            TeamSummary::new("plugin-disabled-team", "Disabled Team", "Disabled plugin team")
+                .with_enabled(false)
+                .with_source(plugin_resource_source(&plugin, &team_sha256)),
+            TeamSummary::new("project-team", "Project Team", "Project team")
+                .with_source(ResourceSource::Project),
+        ]),
+    };
+    let tools = vec![
+        stub_tool("read_skill", "Read skills", &[]),
+        stub_tool("spawn_agent", "Run subagent", &[]),
+    ];
+    let (request, records) = build_prompt_request_with_teams(
+        &resources,
+        test_environment(),
+        FIXED_NOW_MS,
+        false,
+        &tools,
+        false,
+        false,
+        None,
+        2,
+        Arc::new(TestExtensions::new(PluginPrompt::default())),
+        Arc::new(teams),
+    )
+    .await
+    .expect("prompt with plugin resources");
+    let system = request.system.unwrap_or_default();
+    assert!(system.contains("<name>plugin-skill</name>"));
+    assert!(!system.contains("<name>plugin-hidden</name>"));
+    assert_eq!(records.contributions.len(), 2);
+    let skill = &records.contributions[0];
+    assert_eq!(skill.kind, "skill");
+    assert_eq!(skill.name, "plugin-skill");
+    assert_eq!(skill.plugin_id, plugin.id);
+    assert_eq!(skill.plugin_name, plugin.name);
+    assert_eq!(skill.plugin_version, plugin.version);
+    assert_eq!(skill.package_digest, plugin.package_digest);
+    assert_eq!(skill.sha256, skill_sha256);
+    let team = &records.contributions[1];
+    assert_eq!(team.kind, "team");
+    assert_eq!(team.name, "plugin-team");
+    assert_eq!(team.plugin_id, plugin.id);
+    assert_eq!(team.plugin_name, plugin.name);
+    assert_eq!(team.plugin_version, plugin.version);
+    assert_eq!(team.package_digest, plugin.package_digest);
+    assert_eq!(team.sha256, team_sha256);
+    assert_eq!(records.contributions_history.len(), 1);
+}
+
+#[tokio::test]
+async fn plugin_skills_are_not_recorded_when_hidden_or_not_rendered() {
+    let plugin = test_plugin();
+    let sha256 = "3".repeat(64);
+    let hidden_only = PromptResources {
+        skills: vec![plugin_skill_entry(
+            "plugin-hidden",
+            &plugin,
+            &sha256,
+            true,
+        )],
+        ..PromptResources::default()
+    };
+    let (_, hidden_records) = build_prompt_request_with_teams(
+        &hidden_only,
+        test_environment(),
+        FIXED_NOW_MS,
+        false,
+        &[stub_tool("read_skill", "Read skills", &[])],
+        false,
+        false,
+        None,
+        1,
+        Arc::new(TestExtensions::new(PluginPrompt::default())),
+        Arc::new(TestTeams::empty()),
+    )
+    .await
+    .expect("hidden skill prompt");
+    assert!(hidden_records.contributions.is_empty());
+
+    let visible = PromptResources {
+        skills: vec![plugin_skill_entry("plugin-skill", &plugin, &sha256, false)],
+        ..PromptResources::default()
+    };
+    let (_, no_reader_records) = build_prompt_request_with_teams(
+        &visible,
+        test_environment(),
+        FIXED_NOW_MS,
+        false,
+        &[stub_tool("spawn_agent", "Run subagent", &[])],
+        false,
+        false,
+        None,
+        1,
+        Arc::new(TestExtensions::new(PluginPrompt::default())),
+        Arc::new(TestTeams::empty()),
+    )
+    .await
+    .expect("skill without reader");
+    assert!(no_reader_records.contributions.is_empty());
+}
+
+struct TestTeams {
+    list_result: Result<Vec<TeamSummary>, AgentError>,
+}
+
+impl TestTeams {
+    fn empty() -> Self {
+        Self {
+            list_result: Ok(Vec::new()),
+        }
+    }
+}
+
+impl TeamCatalog for TestTeams {
+    fn list(
+        &self,
+        _workspace: WorkspaceId,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<TeamSummary>, AgentError>> {
+        let result = self.list_result.clone();
+        Box::pin(async move { result })
+    }
+
+    fn load(
+        &self,
+        _workspace: WorkspaceId,
+        _team_id: String,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<TeamDefinition, AgentError>> {
+        Box::pin(async { Err(AgentError::ToolFailed) })
+    }
+
+    fn write_resource(
+        &self,
+        _workspace: WorkspaceId,
+        _team_id: String,
+        _path: String,
+        _content: String,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(async { Err(AgentError::ToolFailed) })
+    }
+}
+
+#[tokio::test]
+async fn failing_team_list_does_not_fail_the_request_but_cancellation_propagates() {
+    let tools = vec![stub_tool("spawn_agent", "Run subagent", &[])];
+    let (request, records) = build_prompt_request_with_teams(
+        &PromptResources::default(),
+        test_environment(),
+        FIXED_NOW_MS,
+        false,
+        &tools,
+        false,
+        false,
+        None,
+        1,
+        Arc::new(TestExtensions::new(PluginPrompt::default())),
+        Arc::new(TestTeams {
+            list_result: Err(AgentError::ToolFailed),
+        }),
+    )
+    .await
+    .expect("team list failure is ignored");
+    assert!(request.system.is_some());
+    assert!(!records.contributions.iter().any(|record| record.kind == "team"));
+
+    let cancelled = build_prompt_request_with_teams(
+        &PromptResources::default(),
+        test_environment(),
+        FIXED_NOW_MS,
+        false,
+        &tools,
+        false,
+        false,
+        None,
+        1,
+        Arc::new(TestExtensions::new(PluginPrompt::default())),
+        Arc::new(TestTeams {
+            list_result: Err(AgentError::Cancelled),
+        }),
+    )
+    .await
+    .expect_err("cancellation propagates");
+    assert_eq!(cancelled.code(), "agent.cancelled");
 }

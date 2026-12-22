@@ -7,6 +7,7 @@ use types::CancellationToken;
 use workspace::{EntryType, Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode};
 
 use crate::PortFuture;
+use crate::adapters::attachment_store::sha256_hex;
 
 const MAX_TEAM_DEPTH: usize = 8;
 const MAX_TEAM_RESOURCES: usize = 512;
@@ -15,6 +16,8 @@ const MAX_TEAM_RESOURCES: usize = 512;
 pub(crate) struct PluginTeamRoot {
     plugin_id: String,
     plugin_name: String,
+    plugin_version: String,
+    package_digest: String,
     teams_dir: PathBuf,
 }
 
@@ -22,11 +25,15 @@ impl PluginTeamRoot {
     pub(crate) fn new(
         plugin_id: impl Into<String>,
         plugin_name: impl Into<String>,
+        plugin_version: impl Into<String>,
+        package_digest: impl Into<String>,
         teams_dir: PathBuf,
     ) -> Self {
         Self {
             plugin_id: plugin_id.into(),
             plugin_name: plugin_name.into(),
+            plugin_version: plugin_version.into(),
+            package_digest: package_digest.into(),
             teams_dir,
         }
     }
@@ -322,7 +329,7 @@ impl TeamCatalog for WorkspaceTeamCatalog {
                     if cancel.is_cancelled() {
                         return Err(AgentError::Cancelled);
                     }
-                    let Some(definition) = try_read_plugin_manifest(&directory) else {
+                    let Some((definition, sha256)) = try_read_plugin_manifest(&directory) else {
                         continue;
                     };
                     if !seen.insert(name.clone()) {
@@ -333,6 +340,9 @@ impl TeamCatalog for WorkspaceTeamCatalog {
                             .with_source(ResourceSource::Plugin {
                                 id: root.plugin_id.clone(),
                                 name: root.plugin_name.clone(),
+                                version: root.plugin_version.clone(),
+                                package_digest: root.package_digest.clone(),
+                                sha256,
                             }),
                     );
                 }
@@ -434,7 +444,7 @@ fn valid_plugin_segment(segment: &str) -> bool {
         && !segment.contains('\0')
 }
 
-fn try_read_plugin_manifest(directory: &Path) -> Option<TeamDefinition> {
+fn try_read_plugin_manifest(directory: &Path) -> Option<(TeamDefinition, String)> {
     let path = directory.join("team.json");
     let metadata = fs::symlink_metadata(&path).ok()?;
     if !metadata.is_file() {
@@ -442,7 +452,7 @@ fn try_read_plugin_manifest(directory: &Path) -> Option<TeamDefinition> {
     }
     let bytes = fs::read(&path).ok()?;
     match serde_json::from_slice(&bytes) {
-        Ok(definition) => Some(definition),
+        Ok(definition) => Some((definition, sha256_hex(&bytes))),
         Err(error) => {
             logging::debug!(error = %error, "app.plugin_skipped");
             None

@@ -10,7 +10,8 @@ use crate::contracts::{
     AgentError, AgentMention, Attachment, Checklist, ChecklistStatus, FrozenProjectContext,
     GoalState, GoalStatus, HostEnvironment, ImageReference, MAX_ATTACHMENTS, MentionSource,
     ModelSelection, PluginContributionRecord, PluginPromptDropRecord, PluginPromptSnapshotRecord,
-    PromptResources, RunSource, SkillEntry, ToolAccess, ToolScope, UserMessage, WorkspaceId,
+    PromptResources, ResourceSource, RunSource, SkillEntry, ToolAccess, ToolScope, UserMessage,
+    WorkspaceId,
 };
 use crate::extensions::{
     PluginPrompt, PluginRef, PromptDrop, PromptDropReason, PromptInterpolator, PromptPart,
@@ -639,6 +640,80 @@ impl RuntimeInner {
                     name: definition.name,
                     sha256,
                 });
+            }
+        }
+        let skills_rendered = visible_tools
+            .iter()
+            .any(|tool| tool.definition().name == "read_skill")
+            && resources
+                .skills
+                .iter()
+                .any(|skill| !skill.disable_model_invocation);
+        if skills_rendered {
+            for skill in resources
+                .skills
+                .iter()
+                .filter(|skill| !skill.disable_model_invocation)
+            {
+                if let ResourceSource::Plugin {
+                    id,
+                    name,
+                    version,
+                    package_digest,
+                    sha256,
+                } = &skill.source
+                {
+                    contribution_records.push(PluginContributionRecord {
+                        plugin_id: id.clone(),
+                        plugin_name: name.clone(),
+                        plugin_version: version.clone(),
+                        package_digest: package_digest.clone(),
+                        kind: "skill".to_owned(),
+                        name: skill.name.clone(),
+                        sha256: sha256.clone(),
+                    });
+                }
+            }
+        }
+        if visible_tools
+            .iter()
+            .any(|tool| tool.definition().name == "spawn_agent")
+        {
+            match self
+                .dependencies
+                .teams
+                .list(state.handle.workspace().clone(), cancel.clone())
+                .await
+            {
+                Ok(teams) => {
+                    for team in teams {
+                        if !team.enabled {
+                            continue;
+                        }
+                        if let ResourceSource::Plugin {
+                            id,
+                            name,
+                            version,
+                            package_digest,
+                            sha256,
+                        } = &team.source
+                        {
+                            contribution_records.push(PluginContributionRecord {
+                                plugin_id: id.clone(),
+                                plugin_name: name.clone(),
+                                plugin_version: version.clone(),
+                                package_digest: package_digest.clone(),
+                                kind: "team".to_owned(),
+                                name: team.name.clone(),
+                                sha256: sha256.clone(),
+                            });
+                        }
+                    }
+                }
+                Err(AgentError::Cancelled) => return Err(AgentError::Cancelled),
+                Err(error) => {
+                    logging::warn!(error.code = error.code(), "agent.plugin_teams_unavailable");
+                }
             }
         }
         let drop_records: Vec<PluginPromptDropRecord> = drops

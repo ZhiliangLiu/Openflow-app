@@ -3,10 +3,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Weak;
 
-use agent::{AgentError, PromptResources, ResourceSource, SkillCatalog, SkillEntry, WorkspaceId};
+use agent::{
+    AgentError, PromptResources, ResourceSource, SkillCatalog, SkillEntry, WorkspaceId,
+    extensions::PluginRef,
+};
 use types::CancellationToken;
 use workspace::{EntryType, Workspace, WorkspaceError, WorkspacePath};
 
+use crate::adapters::attachment_store::sha256_hex;
 use crate::builtin_assets::{
     BuiltinSkillCategory, builtin_skills, find_builtin_skill, find_builtin_skill_reference,
     is_protocol_skill,
@@ -170,8 +174,7 @@ impl SkillCatalog for AppSkillCatalog {
                 };
                 collect_plugin_skills(
                     unpacked,
-                    snapshot.plugin_id.as_str(),
-                    &snapshot.plugin.name,
+                    &snapshot.plugin,
                     &mut seen_skills,
                     &mut resources.skills,
                     &cancel,
@@ -333,8 +336,7 @@ pub(crate) async fn read_skill_content(
         };
         match read_plugin_skill_from_root(
             unpacked,
-            snapshot.plugin_id.as_str(),
-            &snapshot.plugin.name,
+            &snapshot.plugin,
             name,
             &relative_target,
             reference_path.is_some(),
@@ -444,10 +446,19 @@ fn plugin_skill_directories(unpacked: &Path) -> Vec<(String, PathBuf)> {
     directories
 }
 
+fn plugin_skill_source(plugin: &PluginRef, sha256: String) -> ResourceSource {
+    ResourceSource::Plugin {
+        id: plugin.id.clone(),
+        name: plugin.name.clone(),
+        version: plugin.version.clone(),
+        package_digest: plugin.package_digest.clone(),
+        sha256,
+    }
+}
+
 fn collect_plugin_skills(
     unpacked: &Path,
-    plugin_id: &str,
-    plugin_name: &str,
+    plugin: &PluginRef,
     seen: &mut HashSet<String>,
     skills: &mut Vec<SkillEntry>,
     cancel: &CancellationToken,
@@ -460,15 +471,12 @@ fn collect_plugin_skills(
         let Some(text) = read_plugin_text(&skill_file) else {
             continue;
         };
-        let location = format!("plugin://{plugin_id}/skills/{folder}/SKILL.md");
+        let location = format!("plugin://{}/skills/{folder}/SKILL.md", plugin.id);
         let parsed = parse_skill(
             &folder,
             &location,
             &text,
-            ResourceSource::Plugin {
-                id: plugin_id.to_owned(),
-                name: plugin_name.to_owned(),
-            },
+            plugin_skill_source(plugin, sha256_hex(text.as_bytes())),
         );
         if is_protocol_skill(&parsed.name) {
             continue;
@@ -482,23 +490,19 @@ fn collect_plugin_skills(
 
 fn read_plugin_skill_from_root(
     unpacked: &Path,
-    plugin_id: &str,
-    plugin_name: &str,
+    plugin: &PluginRef,
     name: &str,
     relative_target: &str,
     has_reference: bool,
 ) -> SkillLookup {
-    let source = ResourceSource::Plugin {
-        id: plugin_id.to_owned(),
-        name: plugin_name.to_owned(),
-    };
     for (folder, directory) in plugin_skill_directories(unpacked) {
         let skill_file = directory.join("SKILL.md");
         let Some(text) = read_plugin_text(&skill_file) else {
             continue;
         };
-        let location = format!("plugin://{plugin_id}/skills/{folder}/SKILL.md");
-        let parsed = parse_skill(&folder, &location, &text, source.clone());
+        let location = format!("plugin://{}/skills/{folder}/SKILL.md", plugin.id);
+        let source = plugin_skill_source(plugin, sha256_hex(text.as_bytes()));
+        let parsed = parse_skill(&folder, &location, &text, source);
         if parsed.name != name {
             continue;
         }
@@ -520,7 +524,7 @@ fn read_plugin_skill_from_root(
         let Some(path) = resolve_plugin_path(unpacked, &segments) else {
             return SkillLookup::Resolved(None);
         };
-        let target_location = format!("plugin://{plugin_id}/{}", segments.join("/"));
+        let target_location = format!("plugin://{}/{}", plugin.id, segments.join("/"));
         return match read_plugin_text(&path) {
             Some(content) => SkillLookup::Resolved(Some(ResolvedSkillDocument {
                 name: parsed.name,
@@ -575,11 +579,8 @@ fn read_plugin_skill_uri(
     let path = resolve_plugin_path(unpacked, &target_segments)?;
     let content = read_plugin_text(&path)?;
     let location = format!("plugin://{plugin_id}/{}", target_segments.join("/"));
-    let source = ResourceSource::Plugin {
-        id: plugin_id.to_owned(),
-        name: snapshot.plugin.name.clone(),
-    };
     let name = if target_segments.last().map(String::as_str) == Some("SKILL.md") {
+        let source = plugin_skill_source(&snapshot.plugin, sha256_hex(content.as_bytes()));
         parse_skill(&folder, &location, &content, source).name
     } else {
         folder
@@ -1146,6 +1147,9 @@ mod plugin_tests {
             ResourceSource::Plugin {
                 id: plugin.as_str().to_owned(),
                 name: "Skills Plugin".to_owned(),
+                version: "1.0.0".to_owned(),
+                package_digest: installed.digest().to_hex(),
+                sha256: sha256_hex(plugin_skill),
             }
         );
         assert_eq!(
@@ -1385,6 +1389,9 @@ mod plugin_tests {
             ResourceSource::Plugin {
                 id: first.plugin().as_str().to_owned(),
                 name: "Skills A".to_owned(),
+                version: "1.0.0".to_owned(),
+                package_digest: first.digest().to_hex(),
+                sha256: sha256_hex(first_skill),
             }
         );
         assert_eq!(duplicate.description, "First plugin.");
@@ -1417,6 +1424,9 @@ mod plugin_tests {
             ResourceSource::Plugin {
                 id: second.plugin().as_str().to_owned(),
                 name: "Skills B".to_owned(),
+                version: "1.0.0".to_owned(),
+                package_digest: second.digest().to_hex(),
+                sha256: sha256_hex(second_skill),
             }
         );
         assert_eq!(duplicate.description, "Second plugin.");

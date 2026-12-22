@@ -300,6 +300,8 @@ pub(crate) fn assistant_team_roots(
             Some(crate::adapters::team_catalog::PluginTeamRoot::new(
                 snapshot.plugin_id.as_str().to_owned(),
                 snapshot.plugin.name.clone(),
+                snapshot.plugin.version.clone(),
+                snapshot.plugin.package_digest.clone(),
                 unpacked.join("teams"),
             ))
         })
@@ -3452,6 +3454,9 @@ pub(crate) mod app_tests {
             ResourceSource::Plugin {
                 id: plugin.as_str().to_owned(),
                 name: "Teams Plugin".to_owned(),
+                version: "1.0.0".to_owned(),
+                package_digest: installed.digest().to_hex(),
+                sha256: crate::adapters::attachment_store::sha256_hex(team_json),
             }
         );
         let shared_team = summaries
