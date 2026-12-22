@@ -676,7 +676,7 @@ mod real_backend {
     }
 
     #[test]
-    fn the_last_frame_of_a_large_video_keeps_its_size() {
+    fn the_last_frame_of_a_large_video_keeps_its_size_and_brightness() {
         let Some(backend) = backend() else {
             return;
         };
@@ -698,6 +698,11 @@ mod real_backend {
             return;
         };
         assert_eq!(extracted.frame().size(), PixelSize(2000, 1200));
+        let brightness = luma(extracted.frame());
+        assert!(
+            (brightness - 128.0).abs() < 3.0,
+            "the middle gray last frame has brightness {brightness}"
+        );
     }
 
     #[test]

@@ -2076,6 +2076,9 @@ fn bgra_from_image(image: &CGImage, max_size: PixelSize) -> Option<BgraFrame> {
     let height = ((source_height as f64 * scale).round() as usize).max(1);
     let mut bytes = vec![0u8; width.checked_mul(height)?.checked_mul(4)?];
     let color_space = CGColorSpace::new_device_rgb()?;
+    let unconverted = CGImage::color_space(Some(image))
+        .filter(|space| !space.is_wide_gamut_rgb())
+        .and_then(|_| CGImage::new_copy_with_color_space(Some(image), Some(&color_space)));
     let bitmap_info =
         CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0;
     let context = unsafe {
@@ -2094,7 +2097,7 @@ fn bgra_from_image(image: &CGImage, max_size: PixelSize) -> Option<BgraFrame> {
     CGContext::draw_image(
         Some(&context),
         CGRect::new(CGPoint::ZERO, CGSize::new(width as f64, height as f64)),
-        Some(image),
+        Some(unconverted.as_deref().unwrap_or(image)),
     );
     drop(context);
     for pixel in bytes.chunks_mut(4) {

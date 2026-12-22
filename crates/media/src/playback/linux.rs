@@ -36,6 +36,7 @@ const SEEK_TIMEOUT: Duration = Duration::from_secs(5);
 const SEEK_ACK_TOLERANCE: Duration = Duration::from_millis(500);
 const SOURCE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 const EXTRACTION_TIMEOUT: Duration = Duration::from_secs(5);
+const FRAME_START_MARGIN: Duration = Duration::from_micros(1);
 const FACTS_SCAN_TIMEOUT: Duration = Duration::from_secs(120);
 const CONVERSION_WAIT: Duration = Duration::from_millis(100);
 const DISCOVERY_TIMEOUT_SECONDS: u64 = 5;
@@ -139,7 +140,10 @@ impl MediaFactsBackend for GStreamerFactsBackend {
             DecodeKind::Video,
             frame_caps(fitted_caps(source, request.max_size()))?,
         )?;
-        let raw = frame_at(&session, request.presentation_time(), cancel)?;
+        let inside_frame = request
+            .presentation_time()
+            .saturating_add(FRAME_START_MARGIN);
+        let raw = frame_at(&session, inside_frame, cancel)?;
         let (media_time, frame) = convert_frame(raw)?;
         let presentation_time = media_time.saturating_sub(request.timeline_origin());
         let result = ExtractedFrame::new(presentation_time, media_time, frame);
