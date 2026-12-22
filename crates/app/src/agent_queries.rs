@@ -11,8 +11,8 @@ use agent::{
 };
 use canvas::{CanvasNode, CanvasNodeData, MediaNodeKind};
 use project_model::{
-    Consumer, Diagnostic, ModelSchema, SearchForms, SearchMatcher, SearchQuery, SymbolId,
-    SymbolScope, Target, parse_target, reference_effect, resolve, resolve_in_scope,
+    Consumer, Diagnostic, DiagnosticCode, ModelSchema, SearchForms, SearchMatcher, SearchQuery,
+    SymbolId, SymbolScope, Target, parse_target, reference_effect, resolve, resolve_in_scope,
     scan_references,
 };
 use serde_json::{Value, json};
@@ -1473,11 +1473,60 @@ fn diagnostics_value(diagnostics: &[SemanticAgentDiagnostic]) -> Value {
 }
 
 pub(crate) fn diagnostic_message(diagnostic: &Diagnostic) -> String {
+    if let Some(explanation) = diagnostic_explanation(diagnostic) {
+        return explanation;
+    }
     match (diagnostic.field(), diagnostic.expected()) {
         (Some(field), Some(expected)) => format!("field {field}: expected {expected}"),
         (Some(field), None) => format!("field {field}"),
         (None, Some(expected)) => format!("expected {expected}"),
         (None, None) => diagnostic.code().as_str().to_owned(),
+    }
+}
+
+pub(crate) fn awaits_media(diagnostic: &Diagnostic) -> bool {
+    diagnostic.code() == DiagnosticCode::NO_VARIANT_MEDIA
+        || (diagnostic.code().as_str() == "project_model.ref.media_missing"
+            && diagnostic.expected().is_none())
+}
+
+pub(crate) fn diagnostic_explanation(diagnostic: &Diagnostic) -> Option<String> {
+    let field = diagnostic.field();
+    let expected = diagnostic.expected();
+    match diagnostic.code() {
+        DiagnosticCode::PROMPT_CHARACTER_NAME => Some(format!(
+            "the prompt uses the character name \"{}\"; image and video models do not know names, use @{{…#image}} with a look description instead",
+            diagnostic.value()?
+        )),
+        DiagnosticCode::MODEL_UNAVAILABLE if matches!(field, Some("provider" | "model")) => {
+            Some(format!(
+                "the {} of this node cannot be used here (needed: {}); if it was there before your change, keep it and tell the user",
+                field?, expected?
+            ))
+        }
+        DiagnosticCode::MUTUALLY_EXCLUSIVE_ROLES => Some(format!(
+            "the model cannot take {} and {} in one generation; keep one of them or choose a model that takes both",
+            field?, expected?
+        )),
+        DiagnosticCode::IMPLICIT_SLOT_DROPPED => Some(format!(
+            "a referenced image, video or sound is not sent, because the model has no free input for it (needed: {})",
+            expected?
+        )),
+        DiagnosticCode::REQUIRED_SLOT_UNAVAILABLE => {
+            Some(format!("the model has no free input for {}", expected?))
+        }
+        DiagnosticCode::UNSUPPORTED_INPUT_ROLE => {
+            Some(format!("the model does not accept the input role {}", field?))
+        }
+        DiagnosticCode::NO_VARIANT_MEDIA => Some(format!(
+            "{} has no media for {} yet; keep the input and generate or add the media first",
+            field?, expected?
+        )),
+        _ if awaits_media(diagnostic) => Some(
+            "the referenced item has no image or video yet; keep the reference and generate or add the item first"
+                .to_owned(),
+        ),
+        _ => None,
     }
 }
 
