@@ -16,12 +16,17 @@ use objc2_av_foundation::{
     AVAssetTrack, AVPlayer, AVPlayerActionAtItemEnd, AVPlayerItem, AVPlayerItemStatus,
     AVPlayerItemVideoOutput, AVURLAsset,
 };
-use objc2_core_foundation::{CFRetained, CFRunLoop, CFString, CFType, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{
+    CFArray, CFBoolean, CFDictionary, CFRetained, CFRunLoop, CFString, CFType, CGPoint, CGRect,
+    CGSize,
+};
 use objc2_core_graphics::{
     CGBitmapContextCreateWithData, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo,
     CGImageByteOrderInfo,
 };
-use objc2_core_media::{CMFormatDescription, CMTime};
+use objc2_core_media::{
+    CMFormatDescription, CMSampleBuffer, CMTime, kCMSampleAttachmentKey_DoNotDisplay,
+};
 use objc2_core_video::{
     CVGetCurrentHostTime, CVGetHostClockFrequency, CVPixelBuffer,
     kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
@@ -1661,7 +1666,9 @@ fn zero_time() -> CMTime {
 }
 
 fn cm_time(time: Duration) -> CMTime {
-    unsafe { CMTime::with_seconds(time.as_secs_f64(), 600) }
+    const ROUNDING_MARGIN: Duration = Duration::from_micros(1);
+    let seconds = time.saturating_add(ROUNDING_MARGIN).as_secs_f64();
+    unsafe { CMTime::with_seconds(seconds, 1_000_000_000) }
 }
 
 fn cm_seconds(time: CMTime) -> f64 {
@@ -1860,8 +1867,9 @@ fn frame_times(
             }
             return Err(PlaybackError::Cancelled);
         }
-        if let Some(time) =
-            duration_from_seconds(cm_seconds(unsafe { sample.presentation_time_stamp() }))
+        let time = unsafe { sample.output_presentation_time_stamp() };
+        if is_displayed(&sample)
+            && let Some(time) = duration_from_seconds(cm_seconds(time))
         {
             times.push(time);
         }
@@ -1881,20 +1889,25 @@ fn frame_times(
     Ok(times)
 }
 
+fn is_displayed(sample: &CMSampleBuffer) -> bool {
+    let is_hidden = unsafe { sample.sample_attachments_array(false) }
+        .map(|attachments| unsafe {
+            CFRetained::cast_unchecked::<CFArray<CFDictionary<CFString, CFType>>>(attachments)
+        })
+        .and_then(|attachments| attachments.get(0))
+        .and_then(|attachments| attachments.get(unsafe { kCMSampleAttachmentKey_DoNotDisplay }))
+        .is_some_and(|hidden| hidden.downcast_ref() == Some(CFBoolean::new(true)));
+    !is_hidden && unsafe { sample.num_samples() } > 0
+}
+
 fn read_frame_times(asset: &AVAsset) -> Vec<Duration> {
-    let mut times = match frame_times(asset, None) {
+    match frame_times(asset, None) {
         Ok(times) => times,
         Err(error) => {
             logging::debug!(?error, "macos playback frame time scan failed");
             Vec::new()
         }
-    };
-    if let Some(first) = times.first().copied() {
-        for time in &mut times {
-            *time = time.saturating_sub(first);
-        }
     }
-    times
 }
 
 fn run_extraction(

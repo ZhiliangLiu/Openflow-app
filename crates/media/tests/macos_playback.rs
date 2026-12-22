@@ -1021,6 +1021,49 @@ mod macos {
         Ok(())
     }
 
+    fn avfoundation_steps_through_every_displayed_frame() -> TestResult {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/two_cuts.mov");
+        let (recorder, sink) = Recorder::new();
+        let backend = open_backend(sink)?;
+        let id = session(1);
+        prepare(&backend, &recorder, id, &path, true)?;
+
+        let steps = [
+            (1, 62_500),
+            (2, 125_000),
+            (3, 187_500),
+            (4, 250_000),
+            (5, 290_000),
+            (6, 352_500),
+            (7, 415_000),
+            (8, 477_500),
+        ];
+        for (step, expected) in steps {
+            let expected = Duration::from_micros(expected);
+            backend
+                .step(id, step, FrameStep::Next)
+                .map_err(|error| format!("{error:?}"))?;
+            let shown = recorder.wait_for(Duration::from_secs(5), |events| {
+                events.iter().any(|event| {
+                    matches!(
+                        event,
+                        PlaybackEvent::Frame { revision, pts, .. }
+                            if *revision == step
+                                && pts.abs_diff(expected) <= Duration::from_millis(1)
+                    )
+                })
+            });
+            if !shown {
+                return Err(format!("step {step} did not show the frame at {expected:?}"));
+            }
+        }
+        backend.close(id);
+        if !recorder.wait_closed(id, Duration::from_secs(5)) {
+            return Err("close acknowledgement missing".to_owned());
+        }
+        Ok(())
+    }
+
     fn avfoundation_releases_on_repeated_close() -> TestResult {
         let dir = TempDir::new().map_err(|error| error.to_string())?;
         let path = dir.path("repeat.mp4");
@@ -1088,7 +1131,7 @@ mod macos {
             std::process::exit(1);
         }
         type TestCase = (&'static str, fn() -> TestResult);
-        let tests: [TestCase; 4] = [
+        let tests: [TestCase; 5] = [
             (
                 "avfoundation_plays_h264_aac_and_hevc",
                 avfoundation_plays_h264_aac_and_hevc,
@@ -1100,6 +1143,10 @@ mod macos {
             (
                 "avfoundation_seek_preroll_is_revision_scoped",
                 avfoundation_seek_preroll_is_revision_scoped,
+            ),
+            (
+                "avfoundation_steps_through_every_displayed_frame",
+                avfoundation_steps_through_every_displayed_frame,
             ),
             (
                 "avfoundation_releases_on_repeated_close",

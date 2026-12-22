@@ -543,7 +543,11 @@ mod real_backend {
                 .origin()
                 .saturating_add(last.presentation_time())
         );
-        assert_eq!(last.media_time(), Duration::from_millis(600));
+        let expected_media_time = if cfg!(target_os = "macos") { 400 } else { 600 };
+        assert_eq!(
+            last.media_time(),
+            Duration::from_millis(expected_media_time)
+        );
 
         let Some(extracted) = extract(backend.as_ref(), "edit_list.mp4", last) else {
             return;
@@ -569,6 +573,38 @@ mod real_backend {
                 <= Duration::from_millis(1)
         );
         assert!(extracted.media_time().abs_diff(first.media_time()) <= Duration::from_millis(1));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn two_cut_fixture_extracts_every_displayed_frame() {
+        let Some(backend) = backend() else {
+            return;
+        };
+        let Some(facts) = probe(
+            backend.as_ref(),
+            "two_cuts.mov",
+            FactRequirements::new().with_frame_schedule(),
+        ) else {
+            return;
+        };
+        assert_eq!(facts.frame_schedule().expect("schedule").len(), 9);
+        let last = facts.select_frame(FrameSelector::Last).expect("last");
+        assert_eq!(last.index(), 8);
+
+        for index in 0..=last.index() {
+            let location = facts
+                .select_frame(FrameSelector::Index(index))
+                .expect("displayed frame");
+            let Some(extracted) = extract(backend.as_ref(), "two_cuts.mov", location) else {
+                return;
+            };
+            assert_eq!(
+                luma(extracted.frame()) > 128.0,
+                index % 2 == 0,
+                "frame {index} shows a neighbouring picture"
+            );
+        }
     }
 
     #[test]
