@@ -2856,10 +2856,14 @@ impl AgentPanel {
                                         panel.plugin_session =
                                             active_plugin_session(&handle, &snapshot.plugin_session);
                                         panel.transcript.update(cx, |model, cx| {
-                                            model.sync_plugin_contexts(&snapshot, cx);
-                                            if done {
+                                            let streaming = snapshot
+                                                .messages
+                                                .iter()
+                                                .any(|message| message.streaming);
+                                            if done || !streaming {
                                                 model.rebind_fork_entry_ids(&snapshot, cx);
                                             }
+                                            model.sync_plugin_contexts(&snapshot, cx);
                                         });
                                         cx.notify();
                                     }) {

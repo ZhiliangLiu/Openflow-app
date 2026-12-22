@@ -520,30 +520,54 @@ pub(crate) fn readable_references_text(
     readable_references(trim_blank_lines(source), snapshot, false)
 }
 
+fn row_matches_ident(entry_id: &str, message: &SessionMessage) -> bool {
+    entry_id == message.entry_id.as_str() || entry_id == message.id.as_str()
+}
+
+fn thinking_row_matches(entry_id: &str, message: &SessionMessage) -> bool {
+    [message.entry_id.as_str(), message.id.as_str()]
+        .into_iter()
+        .any(|prefix| {
+            entry_id == prefix
+                || entry_id
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with("#thinking-"))
+        })
+}
+
 fn row_matches_message(row: &TranscriptRow, message: &SessionMessage) -> bool {
     match row {
         TranscriptRow::UserMessage { entry_id, .. }
         | TranscriptRow::PluginContext { entry_id, .. }
         | TranscriptRow::AssistantChunk { entry_id, .. }
-        | TranscriptRow::ToolCall { entry_id, .. } => {
-            entry_id.as_ref() == message.entry_id.as_str()
-                || entry_id.as_ref() == message.id.as_str()
+        | TranscriptRow::PromptProposal { entry_id, .. } => {
+            row_matches_ident(entry_id.as_ref(), message)
+        }
+        TranscriptRow::ToolCall { entry_id, row } => {
+            row_matches_ident(entry_id.as_ref(), message)
+                || message.parts.iter().any(|part| {
+                    matches!(part, MessagePart::Tool { call, .. } if call.id == row.call.id)
+                })
+        }
+        TranscriptRow::ToolDetailChunk { parent_tool_id, .. } => {
+            message.parts.iter().any(|part| {
+                matches!(
+                    part,
+                    MessagePart::Tool { call, .. }
+                        if call.id.as_str() == parent_tool_id.as_ref()
+                )
+            })
         }
         TranscriptRow::AssistantReferences { message_id, .. } => {
             message_id.as_ref() == message.id.as_str()
                 || message_id.as_ref() == message.entry_id.as_str()
         }
         TranscriptRow::ThinkingCard { entry_id, .. } => {
-            [message.entry_id.as_str(), message.id.as_str()]
-                .into_iter()
-                .any(|prefix| {
-                    entry_id.as_ref() == prefix
-                        || entry_id
-                            .as_ref()
-                            .strip_prefix(prefix)
-                            .is_some_and(|rest| rest.starts_with("#thinking-"))
-                })
+            thinking_row_matches(entry_id.as_ref(), message)
         }
+        TranscriptRow::ThinkingDetailChunk {
+            parent_entry_id, ..
+        } => thinking_row_matches(parent_entry_id.as_ref(), message),
         _ => false,
     }
 }
@@ -4516,6 +4540,126 @@ mod tests {
                     }
                     _ => panic!("streaming row replaced"),
                 }
+            });
+        });
+        cx.update(|cx| {
+            let model = model.read(cx);
+            assert_eq!(model.scroller.read(cx).item_count(), model.rows.len());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn completed_assistant_tool_rows_anchor_late_plugin_context(cx: &mut TestAppContext) {
+        let model = cx.update(|cx| {
+            cx.new(|cx| TranscriptModel::new(Arc::new(WorkloadCounters::new()), cx))
+        });
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                model.push_stream_event(
+                    AgentEvent::UserMessage(app::UserMessageView {
+                        id: "user-1".to_owned(),
+                        queue_id: None,
+                        content: "check".to_owned(),
+                        attachments: Vec::new(),
+                        mentions: Vec::new(),
+                        delivery: None,
+                        automation: None,
+                        rewritten_by: Vec::new(),
+                        original: None,
+                    }),
+                    cx,
+                );
+                model.push_stream_event(
+                    AgentEvent::Text {
+                        block_id: "t1".to_owned(),
+                        delta: Some("checking".to_owned()),
+                        content: None,
+                        done: false,
+                    },
+                    cx,
+                );
+                let call = app::ToolCallView {
+                    id: "call-1".to_owned(),
+                    name: "read".to_owned(),
+                    arguments: serde_json::json!({"path": "entities/linxiao.xml"}),
+                    status: app::ToolStatus::Success,
+                    result: Some("ok".to_owned()),
+                    question: None,
+                };
+                model.push_stream_event(
+                    AgentEvent::Tool {
+                        block_id: "call-1".to_owned(),
+                        call: call.clone(),
+                    },
+                    cx,
+                );
+                let mut assistant = snapshot_assistant("assistant-1", "checking", false);
+                assistant.reply_to = Some("user-1".to_owned());
+                assistant.parts = vec![
+                    app::MessagePart::Text {
+                        id: "assistant-1:0".to_owned(),
+                        content: "checking".to_owned(),
+                        collapsed: false,
+                    },
+                    app::MessagePart::Tool {
+                        id: "assistant-1:1".to_owned(),
+                        call,
+                    },
+                ];
+                let snapshot = app::test_support::session_snapshot(vec![
+                    snapshot_user("user-1", "check"),
+                    assistant,
+                    SessionMessage {
+                        id: "ctx-late".to_owned(),
+                        entry_id: "ctx-late".to_owned(),
+                        role: SessionMessageRole::PluginContext,
+                        content: "late context".to_owned(),
+                        parts: Vec::new(),
+                        reply_to: None,
+                        error: None,
+                        streaming: false,
+                        attachments: Vec::new(),
+                        mentions: Vec::new(),
+                        automation: None,
+                        queue_id: None,
+                        delivery: None,
+                        report: None,
+                        peer_message: None,
+                        plugin_context: Some(app::PluginContextView {
+                            id: "ctx-late".to_owned(),
+                            plugin_id: "example.assistant".to_owned(),
+                            plugin_name: "Prompt Kit".to_owned(),
+                            plugin_version: "1.4.0".to_owned(),
+                            text: "late context".to_owned(),
+                            consumed_by: None,
+                        }),
+                        rewritten_by: Vec::new(),
+                        original: None,
+                    },
+                ]);
+                model.rebind_fork_entry_ids(&snapshot, cx);
+                model.sync_plugin_contexts(&snapshot, cx);
+                assert_eq!(model.rows.len(), 4);
+                assert!(matches!(
+                    &model.rows[0],
+                    TranscriptRow::UserMessage { entry_id, .. } if entry_id.as_ref() == "user-1"
+                ));
+                assert!(matches!(
+                    &model.rows[1],
+                    TranscriptRow::AssistantChunk { entry_id, .. }
+                        if entry_id.as_ref() == "assistant-1"
+                ));
+                assert!(matches!(
+                    &model.rows[2],
+                    TranscriptRow::ToolCall { row, .. } if row.call.id == "call-1"
+                ));
+                assert!(matches!(
+                    &model.rows[3],
+                    TranscriptRow::PluginContext { entry_id, .. }
+                        if entry_id.as_ref() == "ctx-late"
+                ));
+                model.sync_plugin_contexts(&snapshot, cx);
+                assert_eq!(model.rows.len(), 4);
             });
         });
         cx.update(|cx| {
