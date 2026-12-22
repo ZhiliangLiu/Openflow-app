@@ -3517,6 +3517,9 @@ impl From<AgentError> for AppError {
                 .param("plugin_name", plugin_name.as_str())
                 .param("reason", reason.as_str());
         }
+        if let AgentError::PluginBlocked { plugin_name, .. } = &error {
+            builder = builder.param("plugin_name", plugin_name.as_str());
+        }
         builder.build()
     }
 }
