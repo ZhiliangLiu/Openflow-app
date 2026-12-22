@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -3233,6 +3233,25 @@ pub struct PluginPromptDropView {
     pub reason: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuditRoot(PathBuf);
+
+impl AuditRoot {
+    pub fn new(path: PathBuf) -> Self {
+        Self(path)
+    }
+
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for AuditRoot {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
 #[derive(Clone)]
 pub struct AgentDependencies {
     pub model: Arc<dyn ModelStream>,
@@ -3251,6 +3270,7 @@ pub struct AgentDependencies {
     execution_host: Option<Arc<dyn ExecutionHost>>,
     project_context: Option<Arc<dyn ProjectAgentContext>>,
     memory_store: Option<Arc<dyn MemoryStore>>,
+    audit_root: Option<AuditRoot>,
     extensions: Arc<dyn crate::extensions::AgentExtensions>,
     event_capacity: usize,
     max_request_image_bytes: u64,
@@ -3292,6 +3312,7 @@ impl AgentDependencies {
             execution_host: None,
             project_context: None,
             memory_store: None,
+            audit_root: None,
             extensions: Arc::new(crate::extensions::NoExtensions),
             event_capacity: DEFAULT_EVENT_CAPACITY,
             max_request_image_bytes: DEFAULT_MAX_REQUEST_IMAGE_BYTES,
@@ -3328,6 +3349,15 @@ impl AgentDependencies {
 
     pub fn memory_store(&self) -> Option<&Arc<dyn MemoryStore>> {
         self.memory_store.as_ref()
+    }
+
+    pub fn with_audit_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.audit_root = Some(AuditRoot::new(root.into()));
+        self
+    }
+
+    pub fn audit_root(&self) -> Option<&AuditRoot> {
+        self.audit_root.as_ref()
     }
 
     pub fn with_extensions(
@@ -3447,6 +3477,12 @@ pub enum AgentError {
         plugin_id: String,
         plugin_name: String,
     },
+    #[error("assistant stream aborted by plugin {plugin_name}: {reason}")]
+    AssistantAborted {
+        plugin_id: String,
+        plugin_name: String,
+        reason: String,
+    },
 }
 
 impl AgentError {
@@ -3490,6 +3526,7 @@ impl AgentError {
             Self::ForkPointInvalid => "agent.fork_point_invalid",
             Self::PluginRejected { .. } => "agent.plugin_rejected",
             Self::PluginBlocked { .. } => "agent.plugin_blocked",
+            Self::AssistantAborted { .. } => "agent.assistant_aborted",
         }
     }
 
@@ -3529,6 +3566,14 @@ impl From<AgentError> for AppError {
         }
         if let AgentError::PluginBlocked { plugin_name, .. } = &error {
             builder = builder.param("plugin_name", plugin_name.as_str());
+        }
+        if let AgentError::AssistantAborted {
+            plugin_name, reason, ..
+        } = &error
+        {
+            builder = builder
+                .param("plugin_name", plugin_name.as_str())
+                .param("reason", reason.as_str());
         }
         builder.build()
     }
@@ -3641,6 +3686,11 @@ mod tests {
                 plugin_id: "acme".to_owned(),
                 plugin_name: "Acme".to_owned(),
             },
+            AgentError::AssistantAborted {
+                plugin_id: "acme".to_owned(),
+                plugin_name: "Acme".to_owned(),
+                reason: "x".to_owned(),
+            },
         ];
         for error in errors {
             let code = error.code();
@@ -3662,6 +3712,25 @@ mod tests {
         assert_eq!(
             error.params().get("reason"),
             Some(&types::ParamValue::Text(reason))
+        );
+    }
+
+    #[test]
+    fn assistant_aborted_maps_plugin_and_reason_params() {
+        let error: AppError = AgentError::AssistantAborted {
+            plugin_id: "acme".to_owned(),
+            plugin_name: "Acme".to_owned(),
+            reason: "policy".to_owned(),
+        }
+        .into();
+        assert_eq!(error.code().as_str(), "agent.assistant_aborted");
+        assert_eq!(
+            error.params().get("plugin_name"),
+            Some(&types::ParamValue::Text("Acme".to_owned()))
+        );
+        assert_eq!(
+            error.params().get("reason"),
+            Some(&types::ParamValue::Text("policy".to_owned()))
         );
     }
 
@@ -3742,6 +3811,15 @@ mod tests {
             }
             .code(),
             "agent.plugin_blocked"
+        );
+        assert_eq!(
+            AgentError::AssistantAborted {
+                plugin_id: "acme".to_owned(),
+                plugin_name: "Acme".to_owned(),
+                reason: "x".to_owned(),
+            }
+            .code(),
+            "agent.assistant_aborted"
         );
     }
 

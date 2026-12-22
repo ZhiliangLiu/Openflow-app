@@ -543,6 +543,10 @@ impl TextRequest {
     pub fn validate_limits(&self, limits: &TextRequestLimits) -> Result<(), ProviderError> {
         crate::text::validate_limits(self, limits)
     }
+
+    pub fn size_bytes_without_system(&self) -> Result<u64, ProviderError> {
+        crate::text::request_size_bytes_without_system(self)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -5008,6 +5012,8 @@ pub fn model_reasoning(
 ) -> ModelReasoning {
     crate::text_config::model_reasoning(provider_id, model, protocol)
 }
+
+pub use crate::text_config::{ModelCompat, model_compat};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]

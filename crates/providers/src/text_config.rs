@@ -17,17 +17,18 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ModelCompat {
-    pub(crate) max_tokens_field: String,
-    pub(crate) supports_reasoning_effort: bool,
-    pub(crate) requires_reasoning_content_on_assistant_messages: bool,
-    pub(crate) thinking_format: Option<String>,
-    pub(crate) supports_usage_in_streaming: bool,
-    pub(crate) force_adaptive_thinking: bool,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ModelCompat {
+    pub max_tokens_field: String,
+    pub supports_reasoning_effort: bool,
+    pub requires_reasoning_content_on_assistant_messages: bool,
+    pub thinking_format: Option<String>,
+    pub supports_usage_in_streaming: bool,
+    pub force_adaptive_thinking: bool,
 }
 
-pub(crate) fn model_compat(provider_id: &str, model_id: &str, protocol: Protocol) -> ModelCompat {
+pub fn model_compat(provider_id: &str, model_id: &str, protocol: Protocol) -> ModelCompat {
     let api = protocol.as_str();
     let entry = CATALOG
         .iter()
@@ -176,7 +177,6 @@ static DATE_IN_NAME: LazyLock<Option<Regex>> =
     LazyLock::new(|| Regex::new(r"-(20\d{2})-(\d{2})-(\d{2})($|-)").ok());
 
 pub(crate) fn model_limits(provider_id: &str, model: &ModelConfig) -> ModelLimits {
-    // An explicit field wins, then the curated table, then the catalog.
     let (table_window, table_output) = find_model_context_limits(&model.id)
         .map(|limits| (Some(limits.context_window), Some(limits.max_output_tokens)))
         .unwrap_or((None, None));
@@ -678,6 +678,33 @@ fn parse_model_config(value: &serde_json::Value) -> Result<ModelConfig, Provider
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_compat_reads_catalog_fields_and_defaults_unknown_models() {
+        let deepseek = crate::model_compat(
+            "deepseek",
+            "deepseek-v4.1-flash",
+            Protocol::OpenAiCompletions,
+        );
+        assert!(deepseek.requires_reasoning_content_on_assistant_messages);
+        assert_eq!(deepseek.thinking_format.as_deref(), Some("deepseek"));
+
+        let openrouter = crate::model_compat(
+            "openrouter",
+            "deepseek/deepseek-v4.1-flash",
+            Protocol::OpenAiCompletions,
+        );
+        assert!(openrouter.requires_reasoning_content_on_assistant_messages);
+        assert_eq!(openrouter.thinking_format.as_deref(), Some("openrouter"));
+
+        let unknown = crate::model_compat("unknown", "unknown-model", Protocol::OpenAiCompletions);
+        assert!(!unknown.requires_reasoning_content_on_assistant_messages);
+        assert_eq!(unknown.thinking_format, None);
+        assert_eq!(unknown.max_tokens_field, "max_tokens");
+        assert!(!unknown.supports_reasoning_effort);
+        assert!(unknown.supports_usage_in_streaming);
+        assert!(!unknown.force_adaptive_thinking);
+    }
 
     #[test]
     fn normalize_model_id_reorders_claude_versions_without_duplicating_prefix() {

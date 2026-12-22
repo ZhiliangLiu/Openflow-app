@@ -2090,10 +2090,14 @@ fn serialized_len(value: &Value) -> Result<u64, ProviderError> {
 }
 
 fn request_size_bytes(request: &TextRequest) -> Result<u64, ProviderError> {
-    let mut size = request
-        .system
-        .as_ref()
-        .map_or(0u64, |system| system.len() as u64);
+    let system = request.system.as_deref().map_or(0, str::len) as u64;
+    Ok(request_size_bytes_without_system(request)?.saturating_add(system))
+}
+
+pub(crate) fn request_size_bytes_without_system(
+    request: &TextRequest,
+) -> Result<u64, ProviderError> {
+    let mut size = 0u64;
     for message in &request.messages {
         for block in &message.blocks {
             size += match block {
@@ -4304,5 +4308,60 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, ProviderError::Cancelled));
+    }
+
+    #[test]
+    fn size_bytes_without_system_excludes_system_and_counts_payload() {
+        let system = "system prompt here";
+        let request = TextRequest::new(
+            "fixture",
+            vec![Message::new(
+                MessageRole::User,
+                vec![
+                    MessageBlock::text("hello"),
+                    MessageBlock::image(MediaInput::base64(
+                        "image/png",
+                        "data:image/png;base64,abcd",
+                    )),
+                    MessageBlock::thinking(
+                        "thought",
+                        Some(ReasoningReplay::new(
+                            "fixture",
+                            Protocol::OpenAiCompletions,
+                            json!({ "a": 1 }),
+                        )),
+                    ),
+                    MessageBlock::tool_call("call", "lookup", json!({ "q": "x" })),
+                    MessageBlock::tool_result(
+                        "call",
+                        "result",
+                        vec![MediaInput::bytes("image/png", vec![1, 2, 3])],
+                        true,
+                    ),
+                    MessageBlock::video(MediaInput::base64(
+                        "video/mp4",
+                        "data:video/mp4;base64,12345",
+                    )),
+                    MessageBlock::document(MediaInput::base64("application/pdf", "123456")),
+                ],
+            )],
+        )
+        .with_system(system)
+        .with_tools(vec![ToolDefinition::new(
+            "tool",
+            "description",
+            json!({ "type": "object" }),
+        )]);
+
+        let without_system = request.size_bytes_without_system().expect("size");
+        assert_eq!(without_system, 99);
+        assert_eq!(
+            request_size_bytes(&request).expect("size"),
+            without_system + system.len() as u64
+        );
+        assert_eq!(
+            request_size_bytes_without_system(&request).expect("size"),
+            without_system
+        );
     }
 }

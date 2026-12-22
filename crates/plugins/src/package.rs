@@ -120,6 +120,12 @@ impl VerifiedPackage {
         self.assets.get(path).map(Vec::as_slice)
     }
 
+    pub fn assets(&self) -> impl Iterator<Item = (&PackagePath, &[u8])> + '_ {
+        self.assets
+            .iter()
+            .map(|(path, bytes)| (path, bytes.as_slice()))
+    }
+
     pub fn skills(&self) -> impl Iterator<Item = (&PackagePath, &[u8])> + '_ {
         self.skills
             .iter()

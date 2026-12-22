@@ -1,6 +1,6 @@
 # Openflow Plugin SDK
 
-`openflow-plugin-sdk` is the Rust SDK for Openflow `interactive-plugin` packages targeting WIT 1.4.0. It generates the component bindings from `crates/plugins/wit/v1_4/plugin.wit` in the Openflow repository and exposes the `Plugin` trait with a default for every guest export. A plugin implements the functions it uses and invokes the export macro once; it does not depend on `wit-bindgen` or copy the WIT contract.
+`openflow-plugin-sdk` is the Rust SDK for Openflow `interactive-plugin` packages targeting WIT 1.4.0 or 1.5.0. The crate root generates the component bindings from `crates/plugins/wit/v1_4/plugin.wit` and exposes the `Plugin` trait with a default for every guest export. The `v1_5` module generates the 1.5.0 bindings from `crates/plugins/wit/v1_5/plugin.wit` and exposes the same layout for 1.5.0 plugins. A plugin implements the functions it uses and invokes the export macro once; it does not depend on `wit-bindgen` or copy the WIT contract.
 
 ## Minimal plugin
 
@@ -48,6 +48,22 @@ export_plugin!(MyPlugin);
 ```
 
 The empty implementation succeeds for `activate` and `on_host_event`, does nothing for `deactivate`, returns an empty section list for `prompt_sections`, and returns `Continue` for `before_turn` and `after_assistant`. `render_settings`, `on_settings_event`, `invoke_node_action`, `invoke_tool`, and `run_command` return `Failure` with code `plugins.capability_unavailable`.
+
+## WIT 1.5.0 plugins
+
+Plugins targeting `wit_version = "1.5.0"` use the `v1_5` module:
+
+```rust
+use openflow_plugin_sdk::v1_5::{Plugin, export_plugin};
+
+struct MyPlugin;
+
+impl Plugin for MyPlugin {}
+
+export_plugin!(MyPlugin);
+```
+
+`v1_5::Plugin` keeps the 1.4 defaults and adds `prompt_layout`, `before_model_request`, `stream_gate`, `after_tool_result`, `render_assistant_surface`, and `on_assistant_surface_event`. The empty implementation returns an empty `PromptLayoutResult` from `prompt_layout`, an empty `RequestExtension` from `before_model_request`, `StreamDecision::Allow` from `stream_gate`, `ToolResultDecision::Keep` from `after_tool_result`, and `CommandResult::None` from `run_command`. `render_assistant_surface` and `on_assistant_surface_event` return `plugins.capability_unavailable`. Types are re-exported from `v1_5`, and `v1_5::host` re-exports `core`, `node`, `http`, `kv`, `assistant`, `model`, `asset`, and `workspace`.
 
 ## Depending on the SDK
 

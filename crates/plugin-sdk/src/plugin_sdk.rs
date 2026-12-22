@@ -1,3 +1,5 @@
+pub mod v1_5;
+
 pub mod bindings {
     wit_bindgen::generate!({
         path: "../plugins/wit/v1_4",
