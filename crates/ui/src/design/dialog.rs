@@ -69,6 +69,8 @@ pub enum DialogSize {
     Preview,
 }
 
+const AFTER_PRIMARY_TAB_INDEX: isize = 1;
+
 #[derive(Default)]
 pub struct DialogActions {
     cancel: Option<SharedString>,
@@ -135,6 +137,7 @@ impl DialogActions {
             .clone();
         let cancel = super::action_button(format!("{id}-cancel"), true, cx)
             .label(self.cancel_label())
+            .when(!destructive, |button| button.tab_index(AFTER_PRIMARY_TAB_INDEX))
             .child(div().absolute().size_0().track_focus(&cancel_anchor))
             .on_click(move |_, window, cx| {
                 cancel_anchor.dispatch_action(&Cancel, window, cx);
@@ -185,10 +188,11 @@ impl DialogActions {
             if destructive {
                 button.outline().danger()
             } else {
-                button
+                button.tab_index(AFTER_PRIMARY_TAB_INDEX)
             }
         });
         let mut footer = h_flex()
+            .tab_group()
             .flex_none()
             .flex_wrap()
             .items_center()
@@ -996,6 +1000,9 @@ mod tests {
         window.update(|window, cx| {
             assert!(window.has_active_dialog(cx));
             window.draw(cx).clear(cx);
+        });
+        window.update(|window, cx| {
+            window.press("tab", cx);
             window.press("enter", cx);
         });
         window.run_until_parked();
@@ -1116,6 +1123,9 @@ mod tests {
         window.update(|window, cx| {
             assert!(window.has_active_dialog(cx));
             window.draw(cx).clear(cx);
+        });
+        window.update(|window, cx| {
+            window.press("tab", cx);
             window.press("enter", cx);
         });
         window.run_until_parked();
@@ -1185,6 +1195,39 @@ mod tests {
         window.run_until_parked();
         window.update(|window, cx| assert!(!window.has_active_dialog(cx)));
         assert_eq!(confirmed.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn enter_on_a_fresh_destructive_dialog_cancels(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        let confirmed = Rc::new(Cell::new(0));
+        let cancelled = Rc::new(Cell::new(0));
+        let confirmed_build = confirmed.clone();
+        let cancelled_build = cancelled.clone();
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, _| {
+                let confirmed = confirmed_build.clone();
+                let cancelled = cancelled_build.clone();
+                AppDialog::new("destructive-enter")
+                    .variant(DialogVariant::Destructive)
+                    .title("Delete")
+                    .actions(DialogActions::new().cancel("Cancel").primary("Delete"))
+                    .on_confirm(move |_, _, _| {
+                        confirmed.set(confirmed.get() + 1);
+                        true
+                    })
+                    .on_cancel(move |_, _, _| cancelled.set(cancelled.get() + 1))
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.press("enter", cx);
+        });
+        window.run_until_parked();
+        assert_eq!((confirmed.get(), cancelled.get()), (0, 1));
     }
 
     #[gpui_kit::test]
