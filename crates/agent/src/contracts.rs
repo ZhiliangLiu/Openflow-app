@@ -3641,6 +3641,21 @@ mod tests {
     }
 
     #[test]
+    fn plugin_rejected_reason_survives_app_error_param_limit() {
+        let reason = "r".repeat(500);
+        let error: AppError = AgentError::PluginRejected {
+            plugin_id: "acme".to_owned(),
+            plugin_name: "Acme".to_owned(),
+            reason: reason.clone(),
+        }
+        .into();
+        assert_eq!(
+            error.params().get("reason"),
+            Some(&types::ParamValue::Text(reason))
+        );
+    }
+
+    #[test]
     fn provider_errors_keep_sanitized_external_messages_through_agent_errors() {
         let error = AgentError::Provider(providers::ProviderError::bad_response(
             "invalid model: gpt-5",

@@ -130,7 +130,7 @@ The reader calls `fraction()`: it returns the explicitly set valid fraction when
 | `id` | The `ErrorId` generated at construction; `app` writes it when logging, `ui` shows it as the error number, and user reports use it to locate the error in logs and diagnostic bundles. |
 | `code` | The stable error code; `ui` uses it to choose localized text and an action the user can take. |
 | `retryable` | The retry hint from the module that owns the operation; defaults to `false`. Idempotency and resumption conditions must still be checked before executing. `ResultUnknown` must be handled according to the owning module's recovery protocol. |
-| `params` | Parameters for the localization template; keys match `[a-z][a-z0-9_]*` and are at most 48 bytes, at most 16 entries, and `Text` values at most 256 Unicode scalar values. Holds only scalars such as states, counts, limits and durations, never paths, secrets or user content. |
+| `params` | Parameters for the localization template; keys match `[a-z][a-z0-9_]*` and are at most 48 bytes, at most 16 entries, and `Text` values at most 512 Unicode scalar values. Holds only scalars such as states, counts, limits and durations, never paths, secrets or user content. |
 | `external_message` | Raw text returned by an external system (provider API, user script) that cannot be localized, see `ExternalMessage`. It is shown in `ui` only as a quotation below the localized sentence and never enters logs, diagnostic bundles or `Debug` output. Business crates must not use it for their own prompt sentences. |
 | `causes` | The chain of error codes from the immediate cause to the root cause, at most 8 entries. It holds only error codes, so it is safe to serialize and log. |
 | `source` | The original error, for in-process inspection of the cause chain; shared when cloning. Serialization and application logs use only their own allowed fields. An error obtained from deserialization has no `source`. |
@@ -140,7 +140,7 @@ The reader calls `fraction()`: it returns the explicitly set valid fraction when
 **Normalization rules** are shared by the builder and deserialization, and constructing an error never fails because of invalid input:
 
 1. When a parameter key is invalid, drop that entry. When the same key is set repeatedly, the later value overrides the earlier one and does not use a new slot. When 16 keys already exist, drop new keys.
-2. A `Text` value first removes all characters listed in [Text sanitization](#text-sanitization) (including `\n`), then truncates to 256 Unicode scalar values without splitting a UTF-8 character.
+2. A `Text` value first removes all characters listed in [Text sanitization](#text-sanitization) (including `\n`), then truncates to 512 Unicode scalar values without splitting a UTF-8 character.
 3. `ExternalMessage` first removes the [Text sanitization](#text-sanitization) characters other than `\n`, then truncates to 1024 Unicode scalar values. An empty result is treated as no external message.
 4. When `causes` exceeds 8 entries, keep the first 8. Deserialization must validate every entry in the array.
 5. During deserialization, `params` keeps strings, booleans and numbers that the JSON parser decodes as integers within the `i64` range. Other successfully parsed values are dropped. For valid duplicate parameter keys, keep the last valid value. An invalid `id`, `code` or any `causes` entry fails the whole deserialization, so an error number is not lost and the wrong text is not matched.

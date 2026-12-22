@@ -13,7 +13,7 @@ use crate::id::ErrorId;
 
 const MAX_PARAMS: usize = 16;
 const MAX_PARAM_KEY_BYTES: usize = 48;
-const MAX_PARAM_TEXT_CHARS: usize = 256;
+const MAX_PARAM_TEXT_CHARS: usize = 512;
 const MAX_EXTERNAL_MESSAGE_CHARS: usize = 1024;
 const MAX_CAUSES: usize = 8;
 
@@ -574,12 +574,12 @@ mod tests {
 
     #[test]
     fn builder_truncates_text_without_splitting_characters() {
-        let text = "中".repeat(300);
+        let text = "中".repeat(600);
         let error = AppError::builder(test_code()).param("text", text).build();
         let Some(ParamValue::Text(text)) = error.params().get("text") else {
             panic!("parameter is not text");
         };
-        assert_eq!(text.chars().count(), 256);
+        assert_eq!(text.chars().count(), 512);
         assert!(text.chars().all(|character| character == '中'));
     }
 
@@ -610,12 +610,12 @@ mod tests {
             Some(&ParamValue::Text("abcde".to_owned()))
         );
 
-        let text = format!("{}{}", "\u{200B}".repeat(10), "中".repeat(300));
+        let text = format!("{}{}", "\u{200B}".repeat(10), "中".repeat(600));
         let error = AppError::builder(test_code()).param("text", text).build();
         let Some(ParamValue::Text(text)) = error.params().get("text") else {
             panic!("parameter is not text");
         };
-        assert_eq!(text.chars().count(), 256);
+        assert_eq!(text.chars().count(), 512);
         assert!(text.chars().all(|character| character == '中'));
     }
 
@@ -762,7 +762,7 @@ mod tests {
 
     #[test]
     fn deserialize_applies_limits_without_reordering_input() {
-        let long_text = "中".repeat(300);
+        let long_text = "中".repeat(600);
         let mut entries = Vec::new();
         for index in (0..17).rev() {
             if index == 15 {
@@ -797,7 +797,7 @@ mod tests {
         let Some(ParamValue::Text(text)) = error.params().get("k15") else {
             panic!("parameter is not text");
         };
-        assert_eq!(text.chars().count(), 256);
+        assert_eq!(text.chars().count(), 512);
         assert!(text.chars().all(|character| character == '中'));
         assert_eq!(error.params().get("k16"), Some(&ParamValue::Integer(99)));
         assert_eq!(
