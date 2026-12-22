@@ -328,7 +328,7 @@ pub fn render_user_message(
     clippy::too_many_arguments,
     reason = "The user bubble keeps its view, media cache, host, mention handler, scale, snapshot, selection and rewrite disclosure explicit."
 )]
-pub fn render_user_message_with_snapshot(
+pub(crate) fn render_user_message_with_snapshot(
     view: &app::UserMessageView,
     thumbnails: &Entity<ThumbnailCache>,
     app: &AppHandle,

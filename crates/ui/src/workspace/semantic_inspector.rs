@@ -4069,7 +4069,6 @@ impl SemanticInspector {
         key: &str,
         value: &str,
         error_kind: TitleCardFieldKind,
-        cx: &App,
     ) -> Option<SharedString> {
         if error_kind == TitleCardFieldKind::Color && normalize_title_card_color(value).is_none() {
             return Some(SharedString::from(
@@ -16522,7 +16521,7 @@ impl SemanticInspector {
         } else {
             TitleCardFieldKind::Other
         };
-        self.title_card_field_error(key, &value, kind, cx)
+        self.title_card_field_error(key, &value, kind)
     }
 
     fn title_card_options(&self, key: &str, defaults: &[&str]) -> Vec<String> {

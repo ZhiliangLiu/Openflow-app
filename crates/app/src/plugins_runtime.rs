@@ -1057,6 +1057,7 @@ impl PluginCoordinator {
         }
     }
 
+    #[cfg(feature = "test-support")]
     fn reserve_running_action(
         &self,
         plugin: &plugins::PluginId,

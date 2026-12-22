@@ -336,6 +336,7 @@ impl VideoPlayer {
         self
     }
 
+    #[cfg(feature = "playground")]
     pub(crate) fn set_markers(&mut self, markers: Vec<Duration>, cx: &mut Context<Self>) {
         if self.markers != markers {
             self.markers = markers;
