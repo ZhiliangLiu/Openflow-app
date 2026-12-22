@@ -1,10 +1,10 @@
 ---
-source: crates/agent/tests/prompt.rs
+source: crates/agent/tests/integration/prompt.rs
 expression: prompt
 ---
 Base prompt
 
-Reply in the user's preferred or current-turn language and script (including Simplified or Traditional Chinese); an explicit user preference takes precedence, and these English instructions never force an English reply. Write creative work in the project's content language unless the user requests otherwise.
+Reply in the user's preferred or current-turn language and script (including Simplified or Traditional Chinese); an explicit user preference takes precedence, and these English instructions never force an English reply. Write creative work in the project's content language unless the user requests otherwise; a generation prompt follows the language its model's format file sets.
 
 ## Global Collaboration Guidelines (AGENTS.md)
 The following comes from the user's global settings as long-term preferences; if it conflicts with the user's request this turn, tool permissions, or safety rules, the latter take precedence.
