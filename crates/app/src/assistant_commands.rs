@@ -84,14 +84,16 @@ impl AssistantCommandRegistry {
                         .any(|command| command.name() == name)
             })
             .ok_or(AssistantCommandError::Unavailable)?;
-        let capped_args = cap_command_args(args);
+        if args.chars().count() > MAX_COMMAND_ARGS_CHARS {
+            return Err(AssistantCommandError::ArgsTooLong);
+        }
         match handle
             .0
             .plugins
             .assistant_run_command(
                 &snapshot.plugin_id,
                 name,
-                &capped_args,
+                args,
                 session_id,
                 CancellationToken::new(),
             )
@@ -112,10 +114,6 @@ fn convert_command_result(result: plugins::CommandResult) -> AssistantCommandRes
         plugins::CommandResult::InsertText(text) => AssistantCommandResult::InsertText(text),
         plugins::CommandResult::Toast(text) => AssistantCommandResult::Toast(text),
     }
-}
-
-fn cap_command_args(args: &str) -> String {
-    args.chars().take(MAX_COMMAND_ARGS_CHARS).collect()
 }
 
 impl AppHandle {
@@ -159,7 +157,7 @@ mod tests {
     use plugins::test_support::{interactive_v1_4_minimal, interactive_v1_4_package};
 
     #[test]
-    fn command_results_convert_and_args_are_capped() {
+    fn command_results_convert() {
         assert_eq!(
             convert_command_result(plugins::CommandResult::None),
             AssistantCommandResult::None
@@ -172,10 +170,38 @@ mod tests {
             convert_command_result(plugins::CommandResult::Toast("toast".to_owned())),
             AssistantCommandResult::Toast("toast".to_owned())
         );
-        let long = "中".repeat(5_000);
-        let capped = cap_command_args(&long);
-        assert_eq!(capped.chars().count(), 4_096);
-        assert!(capped.chars().all(|character| character == '中'));
+    }
+
+    #[tokio::test]
+    async fn command_args_over_4096_are_rejected_and_exact_limit_is_accepted() {
+        let harness = TestAppHarness::start().await.expect("harness");
+        let handle = harness.handle();
+        harness
+            .install_plugin_package(interactive_v1_4_package(&interactive_v1_4_minimal()))
+            .await
+            .expect("install");
+        let long = "中".repeat(4_097);
+        let rejected = handle
+            .run_assistant_command(
+                "session-1".to_owned(),
+                "helper".to_owned(),
+                "mode".to_owned(),
+                long,
+            )
+            .await
+            .expect_err("over-long args");
+        assert!(matches!(rejected, AssistantCommandError::ArgsTooLong));
+        let accepted = handle
+            .run_assistant_command(
+                "session-1".to_owned(),
+                "helper".to_owned(),
+                "mode".to_owned(),
+                "中".repeat(4_096),
+            )
+            .await
+            .expect("exact limit");
+        assert_eq!(accepted, AssistantCommandResult::Toast("done".to_owned()));
+        harness.shutdown().await.expect("shutdown");
     }
 
     #[tokio::test]

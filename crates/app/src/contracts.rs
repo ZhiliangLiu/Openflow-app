@@ -5141,6 +5141,7 @@ pub enum AssistantCommandResult {
 pub enum AssistantCommandError {
     Busy,
     Unavailable,
+    ArgsTooLong,
     Failed(AppError),
 }
 

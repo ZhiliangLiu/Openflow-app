@@ -1133,7 +1133,7 @@ The returned `tool-output { text, is-error }` becomes a normal tool result; `is-
 
 ### F: Slash Commands
 
-A plugin that declares commands must set `short_name`, which namespaces its commands as `/<short_name>:<name>` and keeps them distinct from `/skill:` and built-in commands. The composer's slash completion lists every enabled command with its localized label and description from `label_key` and `description_key`. When the user runs a command on the first line of the composer, the rest of that line after the command (trimmed) is passed as `args`; the host caps `args` at 4,096 Unicode characters by keeping the first 4,096.
+A plugin that declares commands must set `short_name`, which namespaces its commands as `/<short_name>:<name>` and keeps them distinct from `/skill:` and built-in commands. The composer's slash completion lists every enabled command with its localized label and description from `label_key` and `description_key`. When the user runs a command on the first line of the composer, the rest of that line after the command (trimmed) is passed as `args`. Arguments over 4,096 Unicode characters are rejected before the plugin is called; the composer shows `Command arguments are too long (at most 4,096 characters).` (zh-CN: `命令参数过长（最多 4,096 个字符）。`) and keeps the command text unchanged.
 
 The host calls `guest-assistant.run-command(name, args, session-id)` on the **main instance** with purpose `AssistantCommand` and a fixed 10-second timeout; `timeout_secs` cannot be declared for commands. If the plugin is running a node action, the call fails immediately with `plugins.plugin_busy` and the UI shows `Plugin is busy` (zh-CN: `插件正忙`). The result is one of:
 
@@ -1667,7 +1667,7 @@ During development, either bump the patch version for each package or uninstall 
 | Assistant slash command (`run-command`) | 10 seconds fixed |
 | Assistant system prompt | 50,000 characters total; plugin prefix + suffix 32,000 characters per plugin; replace-all 40,000 characters; 1,000-character host reserve |
 | Assistant section name | 1–64 Unicode characters, unique within one response |
-| Assistant rewrite / reject / context / command text | Rewrite 100,000 characters; reject reason 500 characters; added context 8 KiB; command args 4,096 characters; `insert-text` 100,000 characters; toast 200 characters |
+| Assistant rewrite / reject / context / command text | Rewrite 100,000 characters; reject reason 500 characters; added context 8 KiB; command args 4,096 characters (longer arguments are rejected before the plugin runs, with the composer text unchanged); `insert-text` 100,000 characters; toast 200 characters |
 | Assistant tool output | 64 KiB UTF-8 bytes, truncated with the marker `已截断` |
 | Activation timeout | 5 seconds |
 | Deactivation timeout | 500 milliseconds |

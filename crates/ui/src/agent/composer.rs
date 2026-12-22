@@ -303,6 +303,7 @@ pub(crate) enum PluginCommandEffect {
     Toast(String),
     Busy,
     Unavailable,
+    ArgsTooLong,
     Error(String),
 }
 
@@ -316,6 +317,7 @@ pub(crate) fn plugin_command_effect(
         Ok(_) => PluginCommandEffect::Clear,
         Err(error) if error.is_busy() => PluginCommandEffect::Busy,
         Err(app::AssistantCommandError::Unavailable) => PluginCommandEffect::Unavailable,
+        Err(app::AssistantCommandError::ArgsTooLong) => PluginCommandEffect::ArgsTooLong,
         Err(app::AssistantCommandError::Failed(error)) => {
             PluginCommandEffect::Error(crate::i18n::localize_error(&error).message)
         }
@@ -1396,6 +1398,7 @@ impl Composer {
                 PluginCommandEffect::Toast(_)
                 | PluginCommandEffect::Busy
                 | PluginCommandEffect::Unavailable
+                | PluginCommandEffect::ArgsTooLong
                 | PluginCommandEffect::Error(_) => None,
             };
             if let Some(replacement) = replacement {
@@ -1437,6 +1440,10 @@ impl Composer {
             }
             PluginCommandEffect::Unavailable => {
                 Toast::error(t!("agent.plugin.command_unavailable").into_owned()).push(window, cx);
+            }
+            PluginCommandEffect::ArgsTooLong => {
+                Toast::error(t!("agent.plugin.command_args_too_long").into_owned())
+                    .push(window, cx);
             }
             PluginCommandEffect::Error(message) => {
                 Toast::error(message).push(window, cx);
@@ -5968,6 +5975,10 @@ mod tests {
         assert_eq!(
             plugin_command_effect(Err(app::AssistantCommandError::Unavailable)),
             PluginCommandEffect::Unavailable
+        );
+        assert_eq!(
+            plugin_command_effect(Err(app::AssistantCommandError::ArgsTooLong)),
+            PluginCommandEffect::ArgsTooLong
         );
         assert!(matches!(
             plugin_command_effect(Err(app::AssistantCommandError::Failed(app::AppError::from(

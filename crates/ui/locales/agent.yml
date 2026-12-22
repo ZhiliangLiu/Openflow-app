@@ -764,6 +764,9 @@ agent.plugin.busy:
 agent.plugin.command_unavailable:
   en: 'This plugin command is unavailable.'
   zh-CN: '此插件命令不可用。'
+agent.plugin.command_args_too_long:
+  en: 'Command arguments are too long (at most 4,096 characters).'
+  zh-CN: '命令参数过长（最多 4,096 个字符）。'
 agent.plugin.participants:
   en: 'Plugins in this session'
   zh-CN: '参与本会话的插件'
