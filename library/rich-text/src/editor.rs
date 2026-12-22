@@ -3120,7 +3120,10 @@ fn render_table_viewport(
         .min_w_0()
         .overflow_hidden()
         .on_scroll(move |event: &ScrollEvent, window, cx| {
-            let delta = event.delta.pixel_delta(window.line_height());
+            let delta = event.delta.pixel_delta_for_viewport(
+                window.line_height(),
+                size(viewport_width, viewport_width),
+            );
             let horizontal_delta = if delta.x != Pixels::ZERO && delta.x.abs() > delta.y.abs() {
                 -delta.x
             } else if event.modifiers.shift && delta.y != Pixels::ZERO {

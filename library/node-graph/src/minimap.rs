@@ -640,7 +640,9 @@ fn handle_scroll(
     let world = geometry.mapping.pixel_to_world(event.position);
     let factor = match &event.delta {
         ScrollDelta::Pixels(delta) => wheel_zoom_factor(Some(f32::from(delta.y)), None),
-        ScrollDelta::Lines(delta) => wheel_zoom_factor(None, Some(delta.y)),
+        ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => {
+            wheel_zoom_factor(None, Some(delta.y))
+        }
     };
     let zoom = inputs.viewport.zoom * factor;
     center_now(controller, &inputs, world, zoom, window, cx);

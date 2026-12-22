@@ -529,8 +529,8 @@ fn handle_pane_scroll(
             .typography(TypographyRole::Body, theme.style.default_size)
             .line_height
     };
-    let delta = event.delta.pixel_delta(line_height);
     if event.modifiers.secondary(cx) {
+        let delta = event.delta.pixel_delta(line_height);
         let exponent = (delta.y.as_f32() / line_height.as_f32()).clamp(-4., 4.);
         let factor = 1.25f32.powf(exponent);
         let blocked = factor <= 1. && state.read(cx).at_fit();
@@ -553,6 +553,9 @@ fn handle_pane_scroll(
         width: native.width * fit * multiplier,
         height: native.height * fit * multiplier,
     };
+    let delta = event
+        .delta
+        .pixel_delta_for_viewport(line_height, viewport.size);
     state.update(cx, |state, cx| {
         state.pan_common(
             Point {

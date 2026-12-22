@@ -1454,7 +1454,7 @@ fn handle_scroll(
     let viewport = if event.modifiers.control {
         let (pixel, line) = match event.delta {
             ScrollDelta::Pixels(delta) => (Some(f32::from(delta.y)), None),
-            ScrollDelta::Lines(delta) => (None, Some(delta.y)),
+            ScrollDelta::Lines(delta) | ScrollDelta::Pages(delta) => (None, Some(delta.y)),
         };
         let factor = wheel_zoom_factor(pixel, line);
         let range = ZoomRange::from_config(&inputs.config);
@@ -1465,7 +1465,9 @@ fn handle_scroll(
             range,
         )
     } else {
-        let delta = event.delta.pixel_delta(window.line_height());
+        let delta = event
+            .delta
+            .pixel_delta_for_viewport(window.line_height(), inputs.bounds.size);
         if delta.x == px(0.0) && delta.y == px(0.0) {
             return;
         }

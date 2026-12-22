@@ -361,6 +361,7 @@ impl WgpuCanvasRenderer {
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
+            default_queue: wgpu::QueueDescriptor::default(),
         }))
         .ok()?;
 
@@ -838,6 +839,7 @@ impl WgpuCanvasRenderer {
             format: wgpu::TextureFormat::Bgra8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {

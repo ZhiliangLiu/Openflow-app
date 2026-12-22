@@ -2637,7 +2637,14 @@ impl MediaViewer {
             .style
             .typography(TypographyRole::Body, theme.style.default_size)
             .line_height;
-        let delta = event.delta.pixel_delta(line_height);
+        let zoom_modifier = event.modifiers.secondary(cx);
+        let delta = if zoom_modifier {
+            event.delta.pixel_delta(line_height)
+        } else {
+            event
+                .delta
+                .pixel_delta_for_viewport(line_height, layout.center.size)
+        };
         let viewport = GeometrySize {
             width: layout.center.size.width.as_f32(),
             height: layout.center.size.height.as_f32(),
@@ -2662,7 +2669,7 @@ impl MediaViewer {
                     x: delta.x.as_f32(),
                     y: delta.y.as_f32(),
                 },
-                zoom_modifier: event.modifiers.secondary(cx),
+                zoom_modifier,
                 modified: event.modifiers.modified(),
                 line_height: line_height.as_f32(),
                 pointer: anchor,
