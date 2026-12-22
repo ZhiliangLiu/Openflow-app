@@ -16,19 +16,30 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use types::CancellationToken;
 use uuid::Uuid;
-use wasmtime::component::{Component, HasSelf, Linker};
+use wasmtime::component::{Component, HasData, HasSelf, Linker};
 use wasmtime::{Engine, ResourceLimiter, Store, Trap, UpdateDeadline};
 
+use crate::asset_cache::PackageAssetCache;
 use crate::contracts::{
-    AssistantContribution, AssistantReply, BrowserPageState, CallContext, CallPurpose, CaptureLease,
-    CommandResult, ConfigSnapshot, ContributionState, DeliveryKind, DownloadHandle, HostEvent,
-    HostServices, InspectedPackage, Localization, MediaHandle, MediaLease, MediaLeaseBody,
-    NodeActionInput, NodeBinding, NodeLease, PackageDigest, PermissionGrants, PluginAudioFormat,
-    PluginError, PluginErrorCode, PluginGeneration, PluginHttpMethod, PluginHttpRequest,
-    PluginHttpResponse, PluginId, PluginInstanceRole, PluginManifest, PluginMediaType,
-    PluginStagedResponse, PluginState, PluginSummary, PluginWorld, PromptRequest, PromptSection,
-    PromptSource, ProviderAuth, ProviderDispatch, ReplyDecision, ReplyOutcome, RunScope, RunSource,
-    SectionPlacement, StagingFile, TabLease, ToolOutput, TurnDecision, TurnInput,
+    AnchorPosition, AssistantContribution, AssistantReply, AssistantSurfaceSlot, AssetChunk,
+    AssetInfo, AssetPage, BlockAnchor, BrowserPageState, CallContext, CallPurpose, CaptureLease,
+    CommandResult, ConfigSnapshot, ContentSelection, ContextBlock, ContextPosition,
+    ContributionState, DeliveryKind, DownloadHandle, HostEvent, HostPromptBlock, HostServices,
+    InsertPosition, InsertRole, InspectedPackage, Localization, MediaHandle, MediaLease,
+    MediaLeaseBody, MessageAppend, MessageOrigin, MessageTextEdit, ModelParameterDescriptor,
+    ModelParameterKind, ModelParameterValue, ModelRequest, NodeActionInput, NodeBinding, NodeLease,
+    PackageDigest, ParameterValue, PermissionGrants, PluginAudioFormat, PluginError,
+    PluginErrorCode, PluginGeneration, PluginHttpMethod, PluginHttpRequest, PluginHttpResponse,
+    PluginId, PluginInstanceRole, PluginManifest, PluginMediaType, PluginStagedResponse,
+    PluginState, PluginSummary, PluginWorld, PolicyChange, PolicyKey, PromptBlockInfo,
+    PromptBudget, PromptLayoutResult, PromptRequest, PromptRequestV15, PromptSection,
+    PromptSectionV15, PromptSource, ProviderAuth, ProviderDispatch, RebuildReason, ReplyDecision,
+    ReplyOutcome, RequestEdit, RequestExtension, RequestInsert, RequestMessage, RequestMessageInfo,
+    RequestOverlay, RequestRole, RequestToolInfo, RequestToolSet, RequestTrigger, RetryDirective,
+    RetryErrorFallback, RunScope, RunSource, RuntimeLimits, SectionPlacement, SectionPlacementV15,
+    StagingFile, StreamChannel, StreamDecision, StreamEvent, StreamPart, SurfaceRequest, TabLease,
+    ToolOutput, ToolResultDecision, ToolResultInput, TranscriptEntry, TranscriptPage,
+    TranscriptQuery, TranscriptRole, TurnDecision, TurnInput, WorkspaceTextChunk,
 };
 use crate::package::{VerifiedPackage, inspect_package};
 use crate::scope::{MediaLeaseGuard, PluginScope};
@@ -51,6 +62,9 @@ fn call_purpose_label(purpose: CallPurpose) -> &'static str {
         CallPurpose::AssistantPrompt => "assistant_prompt",
         CallPurpose::AssistantBeforeTurn => "assistant_before_turn",
         CallPurpose::AssistantAfterReply => "assistant_after_reply",
+        CallPurpose::AssistantPromptLayout => "assistant_prompt_layout",
+        CallPurpose::AssistantHook => "assistant_hook",
+        CallPurpose::AssistantRuntime => "assistant_runtime",
         CallPurpose::AssistantTool => "assistant_tool",
         CallPurpose::AssistantCommand => "assistant_command",
     }
@@ -74,6 +88,9 @@ fn slow_call_threshold_ms(purpose: CallPurpose) -> u64 {
         | CallPurpose::AssistantPrompt
         | CallPurpose::AssistantBeforeTurn
         | CallPurpose::AssistantAfterReply
+        | CallPurpose::AssistantPromptLayout
+        | CallPurpose::AssistantHook
+        | CallPurpose::AssistantRuntime
         | CallPurpose::AssistantCommand => 1_000,
     }
 }
@@ -163,7 +180,17 @@ mod interactive_abi_v1_4 {
     });
 }
 
+mod interactive_abi_v1_5 {
+    wasmtime::component::bindgen!({
+        path: "wit/v1_5",
+        world: "interactive-plugin",
+        imports: { default: async | trappable },
+        exports: { default: async },
+    });
+}
+
 use interactive_abi_v1_4::exports::openflow::plugin::guest_assistant as assistant_guest_abi;
+use interactive_abi_v1_5::openflow::plugin::types as interactive_v1_5_types;
 use interactive_abi_v1_4::openflow::plugin::host_assistant as assistant_host_abi;
 use interactive_abi_v1_4::openflow::plugin::types as assistant_types_abi;
 
@@ -219,6 +246,9 @@ pub struct HostConfig {
     assistant_prompt_timeout: Duration,
     assistant_before_turn_timeout: Duration,
     assistant_after_reply_timeout: Duration,
+    assistant_prompt_layout_timeout: Duration,
+    assistant_hook_timeout: Duration,
+    assistant_runtime_timeout: Duration,
     assistant_tool_timeout: Duration,
     assistant_command_timeout: Duration,
     activation_timeout: Duration,
@@ -253,6 +283,9 @@ impl HostConfig {
             assistant_prompt_timeout: Duration::from_secs(5),
             assistant_before_turn_timeout: Duration::from_secs(5),
             assistant_after_reply_timeout: Duration::from_secs(5),
+            assistant_prompt_layout_timeout: Duration::from_millis(500),
+            assistant_hook_timeout: Duration::from_secs(5),
+            assistant_runtime_timeout: Duration::from_millis(250),
             assistant_tool_timeout: Duration::from_secs(60),
             assistant_command_timeout: Duration::from_secs(10),
             activation_timeout: Duration::from_secs(5),
@@ -262,7 +295,7 @@ impl HostConfig {
             max_queued_calls: 32,
             max_inflight_calls: 8,
             max_long_inflight_calls: 2,
-            max_live_stores: 16,
+            max_live_stores: 32,
             max_memory_bytes: 64 * 1024 * 1024,
             media_max_memory_bytes: 512 * 1024 * 1024,
             media_call_fuel: 1_000_000_000,
@@ -333,6 +366,21 @@ impl HostConfig {
 
     pub fn with_assistant_after_reply_timeout(mut self, timeout: Duration) -> Self {
         self.assistant_after_reply_timeout = timeout;
+        self
+    }
+
+    pub fn with_assistant_prompt_layout_timeout(mut self, timeout: Duration) -> Self {
+        self.assistant_prompt_layout_timeout = timeout;
+        self
+    }
+
+    pub fn with_assistant_hook_timeout(mut self, timeout: Duration) -> Self {
+        self.assistant_hook_timeout = timeout;
+        self
+    }
+
+    pub fn with_assistant_runtime_timeout(mut self, timeout: Duration) -> Self {
+        self.assistant_runtime_timeout = timeout;
         self
     }
 
@@ -759,6 +807,8 @@ pub struct PluginHost {
     interactive_linker: Linker<StoreData>,
     interactive_linker_v1_3: Linker<StoreData>,
     interactive_linker_v1_4: Linker<StoreData>,
+    interactive_linker_v1_5: Linker<StoreData>,
+    interactive_linker_v1_5_restricted: Linker<StoreData>,
     media_linker: Linker<StoreData>,
     media_linker_v1_1: Linker<StoreData>,
     media_linker_v1_2: Linker<StoreData>,
@@ -771,6 +821,8 @@ pub struct PluginHost {
     compiled: Mutex<HashMap<PackageDigest, Arc<Component>>>,
     state: Mutex<HostState>,
     hooks: Arc<Mutex<BTreeMap<(PluginId, PluginGeneration), PluginHandle>>>,
+    runtimes: Arc<Mutex<BTreeMap<(PluginId, PluginGeneration), PluginHandle>>>,
+    asset_cache: Arc<PackageAssetCache>,
     _ticker: EpochTicker,
 }
 
@@ -807,6 +859,13 @@ impl PluginHost {
             |data| data,
         )
         .map_err(|_| capability_unavailable())?;
+        let mut interactive_linker_v1_5 = Linker::<StoreData>::new(&engine);
+        interactive_abi_v1_5::InteractivePlugin::add_to_linker::<StoreData, HasSelf<StoreData>>(
+            &mut interactive_linker_v1_5,
+            |data| data,
+        )
+        .map_err(|_| capability_unavailable())?;
+        let interactive_linker_v1_5_restricted = restricted_interactive_linker_v1_5(&engine)?;
         let mut media_linker = Linker::<StoreData>::new(&engine);
         media_abi::MediaProviderPlugin::add_to_linker::<StoreData, HasSelf<StoreData>>(
             &mut media_linker,
@@ -843,6 +902,8 @@ impl PluginHost {
             interactive_linker,
             interactive_linker_v1_3,
             interactive_linker_v1_4,
+            interactive_linker_v1_5,
+            interactive_linker_v1_5_restricted,
             media_linker,
             media_linker_v1_1,
             media_linker_v1_2,
@@ -859,6 +920,8 @@ impl PluginHost {
                 generations: BTreeMap::new(),
             }),
             hooks: Arc::new(Mutex::new(BTreeMap::new())),
+            runtimes: Arc::new(Mutex::new(BTreeMap::new())),
+            asset_cache: Arc::new(PackageAssetCache::new()),
             _ticker: ticker,
         })
     }
@@ -915,6 +978,7 @@ impl PluginHost {
                 return Err(error);
             }
         };
+        self.asset_cache.get_or_insert_from_package(&verified);
         let manifest = verified.manifest().clone();
         let world = manifest.world();
         let digest = verified.digest().clone();
@@ -974,12 +1038,14 @@ impl PluginHost {
             scope,
             services,
             role: PluginInstanceRole::Main,
+            asset_cache: self.asset_cache.clone(),
         });
         let world_store = match activate_world(
             &self.engine,
             &self.interactive_linker,
             &self.interactive_linker_v1_3,
             &self.interactive_linker_v1_4,
+            &self.interactive_linker_v1_5,
             &self.media_linker,
             &self.media_linker_v1_1,
             &self.media_linker_v1_2,
@@ -1007,6 +1073,8 @@ impl PluginHost {
             interactive_linker: self.interactive_linker.clone(),
             interactive_linker_v1_3: self.interactive_linker_v1_3.clone(),
             interactive_linker_v1_4: self.interactive_linker_v1_4.clone(),
+            interactive_linker_v1_5: self.interactive_linker_v1_5.clone(),
+            interactive_linker_v1_5_restricted: self.interactive_linker_v1_5_restricted.clone(),
             media_linker: self.media_linker.clone(),
             media_linker_v1_1: self.media_linker_v1_1.clone(),
             media_linker_v1_2: self.media_linker_v1_2.clone(),
@@ -1038,11 +1106,15 @@ impl PluginHost {
             assistant_prompt_timeout: self.config.assistant_prompt_timeout,
             assistant_before_turn_timeout: self.config.assistant_before_turn_timeout,
             assistant_after_reply_timeout: self.config.assistant_after_reply_timeout,
+            assistant_prompt_layout_timeout: self.config.assistant_prompt_layout_timeout,
+            assistant_hook_timeout: self.config.assistant_hook_timeout,
+            assistant_runtime_timeout: self.config.assistant_runtime_timeout,
             assistant_tool_timeout: self.config.assistant_tool_timeout,
             assistant_command_timeout: self.config.assistant_command_timeout,
             deactivation_timeout: self.config.deactivation_timeout,
             max_call_fuel: call_fuel(&self.config, world),
             hooks: Some(self.hooks.clone()),
+            runtimes: Some(self.runtimes.clone()),
         });
         let handle = PluginHandle {
             shared: shared.clone(),
@@ -1094,16 +1166,38 @@ impl PluginHost {
         generation: PluginGeneration,
     ) -> Result<(), PluginError> {
         let generation = {
-            let hooks = self.lock_hooks();
-            hooks
-                .iter()
-                .find(|((plugin, _), hook)| plugin == id && hook.generation() == generation)
-                .map(|((_, main_generation), _)| *main_generation)
-                .unwrap_or(generation)
+            let mut resolved = generation;
+            {
+                let hooks = self.lock_hooks();
+                if let Some(main_generation) = hooks
+                    .iter()
+                    .find(|((plugin, _), hook)| plugin == id && hook.generation() == generation)
+                    .map(|((_, main_generation), _)| *main_generation)
+                {
+                    resolved = main_generation;
+                }
+            }
+            {
+                let runtimes = self.lock_runtimes();
+                if let Some(main_generation) = runtimes
+                    .iter()
+                    .find(|((plugin, _), runtime)| {
+                        plugin == id && runtime.generation() == generation
+                    })
+                    .map(|((_, main_generation), _)| *main_generation)
+                {
+                    resolved = main_generation;
+                }
+            }
+            resolved
         };
         let hook = self.lock_hooks().remove(&(id.clone(), generation));
         if let Some(hook) = hook {
             self.stop_instance(hook).await;
+        }
+        let runtime = self.lock_runtimes().remove(&(id.clone(), generation));
+        if let Some(runtime) = runtime {
+            self.stop_instance(runtime).await;
         }
         let handle = {
             let state = self.lock_state();
@@ -1131,6 +1225,12 @@ impl PluginHost {
         &self,
     ) -> MutexGuard<'_, BTreeMap<(PluginId, PluginGeneration), PluginHandle>> {
         lock_hooks_map(&self.hooks)
+    }
+
+    fn lock_runtimes(
+        &self,
+    ) -> MutexGuard<'_, BTreeMap<(PluginId, PluginGeneration), PluginHandle>> {
+        lock_hooks_map(&self.runtimes)
     }
 
     pub async fn create_hook_instance(
@@ -1183,10 +1283,12 @@ impl PluginHost {
             scope,
             services: main.shared.meta.services.clone(),
             role: PluginInstanceRole::Hook,
+            asset_cache: main.shared.meta.asset_cache.clone(),
         });
         let world_store = instantiate_hook_world(
             &self.engine,
             &self.interactive_linker_v1_4,
+            &self.interactive_linker_v1_5_restricted,
             &self.config,
             &components,
             meta.clone(),
@@ -1197,6 +1299,8 @@ impl PluginHost {
             interactive_linker: self.interactive_linker.clone(),
             interactive_linker_v1_3: self.interactive_linker_v1_3.clone(),
             interactive_linker_v1_4: self.interactive_linker_v1_4.clone(),
+            interactive_linker_v1_5: self.interactive_linker_v1_5.clone(),
+            interactive_linker_v1_5_restricted: self.interactive_linker_v1_5_restricted.clone(),
             media_linker: self.media_linker.clone(),
             media_linker_v1_1: self.media_linker_v1_1.clone(),
             media_linker_v1_2: self.media_linker_v1_2.clone(),
@@ -1229,11 +1333,15 @@ impl PluginHost {
             assistant_prompt_timeout: self.config.assistant_prompt_timeout,
             assistant_before_turn_timeout: self.config.assistant_before_turn_timeout,
             assistant_after_reply_timeout: self.config.assistant_after_reply_timeout,
+            assistant_prompt_layout_timeout: self.config.assistant_prompt_layout_timeout,
+            assistant_hook_timeout: self.config.assistant_hook_timeout,
+            assistant_runtime_timeout: self.config.assistant_runtime_timeout,
             assistant_tool_timeout: self.config.assistant_tool_timeout,
             assistant_command_timeout: self.config.assistant_command_timeout,
             deactivation_timeout: self.config.deactivation_timeout,
             max_call_fuel: call_fuel(&self.config, meta.world),
             hooks: None,
+            runtimes: None,
         });
         let handle = PluginHandle {
             shared: shared.clone(),
@@ -1283,6 +1391,161 @@ impl PluginHost {
             self.stop_instance(hook).await;
         }
         Ok(())
+    }
+
+    pub async fn create_runtime_instance(
+        &self,
+        id: &PluginId,
+        generation: PluginGeneration,
+    ) -> Result<PluginHandle, PluginError> {
+        let main = {
+            let state = self.lock_state();
+            state.generations.get(&(id.clone(), generation)).cloned()
+        };
+        let main = main.ok_or_else(stale_handle)?;
+        if main.role() != PluginInstanceRole::Main {
+            return Err(capability_unavailable());
+        }
+        if main.state() != PluginState::Active {
+            return Err(stale_handle());
+        }
+        if !main.supports_v1_5_assistant_exports() {
+            return Err(capability_unavailable());
+        }
+        let existing = self.lock_runtimes().get(&(id.clone(), generation)).cloned();
+        if let Some(existing) = existing {
+            if existing.state() == PluginState::Active {
+                return Ok(existing);
+            }
+            let stale = self.lock_runtimes().remove(&(id.clone(), generation));
+            if let Some(stale) = stale {
+                self.stop_instance(stale).await;
+            }
+        }
+        let store_permit = self
+            .live_stores
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| resource_limit())?;
+        let runtime_generation = self.next_generation();
+        let components = match self.cached_component(main.digest()) {
+            Some(component) => component,
+            None => return Err(capability_unavailable()),
+        };
+        let grants = main.scope().grants().clone();
+        let scope = PluginScope::new(id.clone(), main.digest().clone(), runtime_generation, grants);
+        let meta = Arc::new(PluginMeta {
+            manifest: main.shared.meta.manifest.clone(),
+            digest: main.shared.meta.digest.clone(),
+            generation: runtime_generation,
+            localization: main.shared.meta.localization.clone(),
+            world: main.shared.meta.world,
+            scope,
+            services: main.shared.meta.services.clone(),
+            role: PluginInstanceRole::Runtime,
+            asset_cache: main.shared.meta.asset_cache.clone(),
+        });
+        let world_store = instantiate_runtime_world(
+            &self.engine,
+            &self.interactive_linker_v1_5_restricted,
+            &self.config,
+            &components,
+            meta.clone(),
+        )
+        .await?;
+        let reactivator = Arc::new(Reactivator {
+            engine: self.engine.clone(),
+            interactive_linker: self.interactive_linker.clone(),
+            interactive_linker_v1_3: self.interactive_linker_v1_3.clone(),
+            interactive_linker_v1_4: self.interactive_linker_v1_4.clone(),
+            interactive_linker_v1_5: self.interactive_linker_v1_5.clone(),
+            interactive_linker_v1_5_restricted: self.interactive_linker_v1_5_restricted.clone(),
+            media_linker: self.media_linker.clone(),
+            media_linker_v1_1: self.media_linker_v1_1.clone(),
+            media_linker_v1_2: self.media_linker_v1_2.clone(),
+            browser_linker: self.browser_linker.clone(),
+            component: components,
+            config: self.config.clone(),
+            live_stores: self.live_stores.clone(),
+        });
+        let (sender, receiver) = mpsc::channel(self.config.max_queued_calls.max(1));
+        let inflight = Arc::new(Semaphore::new(self.config.max_inflight_calls.max(1)));
+        let long_inflight = Arc::new(Semaphore::new(self.config.max_long_inflight_calls.max(1)));
+        let shared = Arc::new(HandleShared {
+            meta: meta.clone(),
+            state: Mutex::new(PluginState::Active),
+            cancel: CancellationToken::new(),
+            draining: AtomicBool::new(false),
+            faults: Mutex::new(Vec::new()),
+            sender,
+            inflight,
+            long_inflight,
+            general_timeout: self.config.general_timeout,
+            node_action_timeout: self.config.node_action_timeout,
+            provider_bind_timeout: self.config.provider_bind_timeout,
+            provider_generate_timeout: self.config.provider_generate_timeout,
+            provider_generate_long_timeout: self.config.provider_generate_long_timeout,
+            provider_resume_timeout: self.config.provider_resume_timeout,
+            provider_cancel_timeout: self.config.provider_cancel_timeout,
+            provider_price_timeout: self.config.provider_price_timeout,
+            provider_balance_timeout: self.config.provider_balance_timeout,
+            assistant_prompt_timeout: self.config.assistant_prompt_timeout,
+            assistant_before_turn_timeout: self.config.assistant_before_turn_timeout,
+            assistant_after_reply_timeout: self.config.assistant_after_reply_timeout,
+            assistant_prompt_layout_timeout: self.config.assistant_prompt_layout_timeout,
+            assistant_hook_timeout: self.config.assistant_hook_timeout,
+            assistant_runtime_timeout: self.config.assistant_runtime_timeout,
+            assistant_tool_timeout: self.config.assistant_tool_timeout,
+            assistant_command_timeout: self.config.assistant_command_timeout,
+            deactivation_timeout: self.config.deactivation_timeout,
+            max_call_fuel: call_fuel(&self.config, meta.world),
+            hooks: None,
+            runtimes: None,
+        });
+        let handle = PluginHandle {
+            shared: shared.clone(),
+            task: Arc::new(Mutex::new(None)),
+        };
+        let state = self.lock_state();
+        if main.state() != PluginState::Active {
+            drop(state);
+            drop(world_store);
+            drop(store_permit);
+            return Err(stale_handle());
+        }
+        if let Some(existing) = self.lock_runtimes().get(&(id.clone(), generation)).cloned() {
+            drop(state);
+            drop(world_store);
+            drop(store_permit);
+            return Ok(existing);
+        }
+        let task = self.config.runtime.spawn(run_actor(
+            Some(world_store),
+            Some(store_permit),
+            reactivator,
+            shared,
+            receiver,
+        ));
+        *handle.lock_task() = Some(task);
+        self.lock_runtimes()
+            .insert((id.clone(), generation), handle.clone());
+        drop(state);
+        Ok(handle)
+    }
+
+    pub async fn release_runtime_instance(&self, id: &PluginId, generation: PluginGeneration) {
+        let main_generation = {
+            let runtimes = self.lock_runtimes();
+            runtimes
+                .iter()
+                .find(|((plugin, _), runtime)| plugin == id && runtime.generation() == generation)
+                .map(|((_, main_generation), _)| *main_generation)
+                .unwrap_or(generation)
+        };
+        let runtime = self.lock_runtimes().remove(&(id.clone(), main_generation));
+        if let Some(runtime) = runtime {
+            self.stop_instance(runtime).await;
+        }
     }
 
     pub fn active(&self, id: &PluginId) -> Option<PluginHandle> {
@@ -1391,7 +1654,14 @@ impl PluginHost {
         component: &Component,
         wit_version: &Version,
     ) -> Result<(), PluginError> {
-        if *wit_version == Version::new(1, 4, 0) {
+        if *wit_version == Version::new(1, 5, 0) {
+            let pre = self
+                .interactive_linker_v1_5
+                .instantiate_pre(component)
+                .map_err(|_| incompatible_version())?;
+            interactive_abi_v1_5::InteractivePluginPre::new(pre)
+                .map_err(|_| incompatible_version())?;
+        } else if *wit_version == Version::new(1, 4, 0) {
             let pre = self
                 .interactive_linker_v1_4
                 .instantiate_pre(component)
@@ -1877,6 +2147,7 @@ struct HandleShared {
     draining: AtomicBool,
     faults: Mutex<Vec<Instant>>,
     hooks: Option<Arc<Mutex<BTreeMap<(PluginId, PluginGeneration), PluginHandle>>>>,
+    runtimes: Option<Arc<Mutex<BTreeMap<(PluginId, PluginGeneration), PluginHandle>>>>,
     sender: mpsc::Sender<Command>,
     inflight: Arc<Semaphore>,
     long_inflight: Arc<Semaphore>,
@@ -1892,6 +2163,9 @@ struct HandleShared {
     assistant_prompt_timeout: Duration,
     assistant_before_turn_timeout: Duration,
     assistant_after_reply_timeout: Duration,
+    assistant_prompt_layout_timeout: Duration,
+    assistant_hook_timeout: Duration,
+    assistant_runtime_timeout: Duration,
     assistant_tool_timeout: Duration,
     assistant_command_timeout: Duration,
     deactivation_timeout: Duration,
@@ -1907,6 +2181,7 @@ struct PluginMeta {
     scope: PluginScope,
     services: Arc<dyn HostServices>,
     role: PluginInstanceRole,
+    asset_cache: Arc<PackageAssetCache>,
 }
 
 struct WorldStore {
@@ -1919,6 +2194,8 @@ struct Reactivator {
     interactive_linker: Linker<StoreData>,
     interactive_linker_v1_3: Linker<StoreData>,
     interactive_linker_v1_4: Linker<StoreData>,
+    interactive_linker_v1_5: Linker<StoreData>,
+    interactive_linker_v1_5_restricted: Linker<StoreData>,
     media_linker: Linker<StoreData>,
     media_linker_v1_1: Linker<StoreData>,
     media_linker_v1_2: Linker<StoreData>,
@@ -1948,6 +2225,7 @@ impl Reactivator {
             &self.interactive_linker,
             &self.interactive_linker_v1_3,
             &self.interactive_linker_v1_4,
+            &self.interactive_linker_v1_5,
             &self.media_linker,
             &self.media_linker_v1_1,
             &self.media_linker_v1_2,
@@ -1967,6 +2245,7 @@ impl Reactivator {
         match meta.role {
             PluginInstanceRole::Main => self.activate(meta).await,
             PluginInstanceRole::Hook => self.instantiate_hook(meta).await,
+            PluginInstanceRole::Runtime => self.instantiate_runtime(meta).await,
         }
     }
 
@@ -1987,6 +2266,32 @@ impl Reactivator {
         let world_store = instantiate_hook_world(
             &self.engine,
             &self.interactive_linker_v1_4,
+            &self.interactive_linker_v1_5_restricted,
+            &self.config,
+            &self.component,
+            meta,
+        )
+        .await?;
+        Ok((world_store, store_permit))
+    }
+
+    async fn instantiate_runtime(
+        &self,
+        meta: Arc<PluginMeta>,
+    ) -> Result<(WorldStore, OwnedSemaphorePermit), PluginError> {
+        let store_permit = match tokio::time::timeout(
+            self.config.activation_timeout,
+            self.live_stores.clone().acquire_owned(),
+        )
+        .await
+        {
+            Err(_) => return Err(timeout_error()),
+            Ok(Err(_)) => return Err(capability_unavailable()),
+            Ok(Ok(permit)) => permit,
+        };
+        let world_store = instantiate_runtime_world(
+            &self.engine,
+            &self.interactive_linker_v1_5_restricted,
             &self.config,
             &self.component,
             meta,
@@ -2059,6 +2364,7 @@ async fn activate_world(
     interactive_linker: &Linker<StoreData>,
     interactive_linker_v1_3: &Linker<StoreData>,
     interactive_linker_v1_4: &Linker<StoreData>,
+    interactive_linker_v1_5: &Linker<StoreData>,
     media_linker: &Linker<StoreData>,
     media_linker_v1_1: &Linker<StoreData>,
     media_linker_v1_2: &Linker<StoreData>,
@@ -2083,7 +2389,22 @@ async fn activate_world(
 
     let world = match meta.world {
         PluginWorld::Interactive => {
-            let bindings = if meta.manifest.wit_version() == &Version::new(1, 4, 0) {
+            let bindings = if meta.manifest.wit_version() == &Version::new(1, 5, 0) {
+                let pre = interactive_linker_v1_5
+                    .instantiate_pre(component)
+                    .map_err(|_| incompatible_version())?;
+                let pre = interactive_abi_v1_5::InteractivePluginPre::new(pre)
+                    .map_err(|_| incompatible_version())?;
+                let remaining = activation_deadline.saturating_duration_since(Instant::now());
+                match tokio::time::timeout(remaining, pre.instantiate_async(&mut store)).await {
+                    Err(_) => return Err(timeout_error()),
+                    Ok(Ok(bindings)) => InteractiveGuest::V1_5(bindings),
+                    Ok(Err(error)) => {
+                        let exceeded = store.data().limits.exceeded();
+                        return Err(classify_call_error(&error, &call, exceeded));
+                    }
+                }
+            } else if meta.manifest.wit_version() == &Version::new(1, 4, 0) {
                 let pre = interactive_linker_v1_4
                     .instantiate_pre(component)
                     .map_err(|_| incompatible_version())?;
@@ -2255,10 +2576,21 @@ async fn activate_world(
 async fn instantiate_hook_world(
     engine: &Engine,
     interactive_linker_v1_4: &Linker<StoreData>,
+    interactive_linker_v1_5_restricted: &Linker<StoreData>,
     config: &HostConfig,
     component: &Component,
     meta: Arc<PluginMeta>,
 ) -> Result<WorldStore, PluginError> {
+    if meta.manifest.wit_version() == &Version::new(1, 5, 0) {
+        return instantiate_v1_5_restricted_world(
+            engine,
+            interactive_linker_v1_5_restricted,
+            config,
+            component,
+            meta,
+        )
+        .await;
+    }
     let mut store = new_store(engine, config, meta.clone())?;
     let deadline = Instant::now() + config.activation_timeout;
     let call = CallContext::new(
@@ -2280,6 +2612,63 @@ async fn instantiate_hook_world(
     let bindings = match tokio::time::timeout(remaining, pre.instantiate_async(&mut store)).await {
         Err(_) => return Err(timeout_error()),
         Ok(Ok(bindings)) => InteractiveGuest::V1_4(bindings),
+        Ok(Err(error)) => {
+            let exceeded = store.data().limits.exceeded();
+            return Err(classify_call_error(&error, &call, exceeded));
+        }
+    };
+    store.data_mut().call = None;
+    Ok(WorldStore {
+        store,
+        world: WorldInstance::Interactive(bindings),
+    })
+}
+
+async fn instantiate_runtime_world(
+    engine: &Engine,
+    interactive_linker_v1_5_restricted: &Linker<StoreData>,
+    config: &HostConfig,
+    component: &Component,
+    meta: Arc<PluginMeta>,
+) -> Result<WorldStore, PluginError> {
+    instantiate_v1_5_restricted_world(
+        engine,
+        interactive_linker_v1_5_restricted,
+        config,
+        component,
+        meta,
+    )
+    .await
+}
+
+async fn instantiate_v1_5_restricted_world(
+    engine: &Engine,
+    interactive_linker_v1_5_restricted: &Linker<StoreData>,
+    config: &HostConfig,
+    component: &Component,
+    meta: Arc<PluginMeta>,
+) -> Result<WorldStore, PluginError> {
+    let mut store = new_store(engine, config, meta.clone())?;
+    let deadline = Instant::now() + config.activation_timeout;
+    let call = CallContext::new(
+        meta.manifest.id().clone(),
+        meta.digest.clone(),
+        meta.generation,
+        CallPurpose::Activate,
+        deadline,
+        CancellationToken::new(),
+    );
+    store.data_mut().begin_call(call.clone());
+    store.set_epoch_deadline(1);
+    let pre = interactive_linker_v1_5_restricted
+        .instantiate_pre(component)
+        .map_err(|_| incompatible_version())?;
+    let pre = interactive_abi_v1_5::InteractivePluginPre::new(pre)
+        .map_err(|_| incompatible_version())?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let bindings = match tokio::time::timeout(remaining, pre.instantiate_async(&mut store)).await {
+        Err(_) => return Err(timeout_error()),
+        Ok(Ok(bindings)) => InteractiveGuest::V1_5(bindings),
         Ok(Err(error)) => {
             let exceeded = store.data().limits.exceeded();
             return Err(classify_call_error(&error, &call, exceeded));
@@ -2323,7 +2712,13 @@ impl PluginHandle {
 
     pub fn supports_assistant_exports(&self) -> bool {
         self.shared.meta.world == PluginWorld::Interactive
-            && self.shared.meta.manifest.wit_version() == &Version::new(1, 4, 0)
+            && (self.shared.meta.manifest.wit_version() == &Version::new(1, 4, 0)
+                || self.shared.meta.manifest.wit_version() == &Version::new(1, 5, 0))
+    }
+
+    pub fn supports_v1_5_assistant_exports(&self) -> bool {
+        self.shared.meta.world == PluginWorld::Interactive
+            && self.shared.meta.manifest.wit_version() == &Version::new(1, 5, 0)
     }
 
     pub fn timeout_for(&self, purpose: CallPurpose) -> Duration {
@@ -2455,8 +2850,13 @@ impl PluginHandle {
         if !self.supports_assistant_exports() {
             return Err(capability_unavailable());
         }
+        let purpose = if self.supports_v1_5_assistant_exports() {
+            CallPurpose::AssistantHook
+        } else {
+            CallPurpose::AssistantBeforeTurn
+        };
         self.request(
-            CallPurpose::AssistantBeforeTurn,
+            purpose,
             cancel,
             ProviderCall::default(),
             timeout_override,
@@ -2478,8 +2878,13 @@ impl PluginHandle {
         if !self.supports_assistant_exports() {
             return Err(capability_unavailable());
         }
+        let purpose = if self.supports_v1_5_assistant_exports() {
+            CallPurpose::AssistantHook
+        } else {
+            CallPurpose::AssistantAfterReply
+        };
         self.request(
-            CallPurpose::AssistantAfterReply,
+            purpose,
             cancel,
             ProviderCall::default(),
             timeout_override,
@@ -2543,6 +2948,146 @@ impl PluginHandle {
                 name,
                 args,
                 session_id,
+                reply,
+            },
+        )
+        .await
+    }
+
+    pub async fn prompt_layout(
+        &self,
+        request: PromptRequestV15,
+        cancel: CancellationToken,
+        timeout_override: Option<Duration>,
+    ) -> Result<PromptLayoutResult, PluginError> {
+        if !self.supports_v1_5_assistant_exports() {
+            return Err(capability_unavailable());
+        }
+        self.request(
+            CallPurpose::AssistantPromptLayout,
+            cancel,
+            ProviderCall::default(),
+            timeout_override,
+            move |context, reply| Command::AssistantPromptLayout {
+                context,
+                request,
+                reply,
+            },
+        )
+        .await
+    }
+
+    pub async fn before_model_request(
+        &self,
+        request: ModelRequest,
+        cancel: CancellationToken,
+        timeout_override: Option<Duration>,
+    ) -> Result<RequestExtension, PluginError> {
+        if !self.supports_v1_5_assistant_exports() {
+            return Err(capability_unavailable());
+        }
+        self.request(
+            CallPurpose::AssistantRuntime,
+            cancel,
+            ProviderCall::default(),
+            timeout_override,
+            move |context, reply| Command::AssistantBeforeModelRequest {
+                context,
+                request,
+                reply,
+            },
+        )
+        .await
+    }
+
+    pub async fn stream_gate(
+        &self,
+        event: StreamEvent,
+        cancel: CancellationToken,
+        timeout_override: Option<Duration>,
+    ) -> Result<StreamDecision, PluginError> {
+        if !self.supports_v1_5_assistant_exports() {
+            return Err(capability_unavailable());
+        }
+        let timeout_override = timeout_override
+            .map(|timeout| timeout.clamp(Duration::from_millis(50), Duration::from_millis(1_000)));
+        self.request(
+            CallPurpose::AssistantRuntime,
+            cancel,
+            ProviderCall::default(),
+            timeout_override,
+            move |context, reply| Command::AssistantStreamGate {
+                context,
+                event,
+                reply,
+            },
+        )
+        .await
+    }
+
+    pub async fn after_tool_result(
+        &self,
+        value: ToolResultInput,
+        cancel: CancellationToken,
+        timeout_override: Option<Duration>,
+    ) -> Result<ToolResultDecision, PluginError> {
+        if !self.supports_v1_5_assistant_exports() {
+            return Err(capability_unavailable());
+        }
+        self.request(
+            CallPurpose::AssistantRuntime,
+            cancel,
+            ProviderCall::default(),
+            timeout_override,
+            move |context, reply| Command::AssistantAfterToolResult {
+                context,
+                value,
+                reply,
+            },
+        )
+        .await
+    }
+
+    pub async fn render_assistant_surface(
+        &self,
+        request: SurfaceRequest,
+        cancel: CancellationToken,
+    ) -> Result<String, PluginError> {
+        if !self.supports_v1_5_assistant_exports() {
+            return Err(capability_unavailable());
+        }
+        self.request(
+            CallPurpose::RenderSettings,
+            cancel,
+            ProviderCall::default(),
+            Some(Duration::from_millis(200)),
+            move |context, reply| Command::AssistantRenderSurface {
+                context,
+                request,
+                reply,
+            },
+        )
+        .await
+    }
+
+    pub async fn on_assistant_surface_event(
+        &self,
+        surface_id: String,
+        event_json: String,
+        cancel: CancellationToken,
+    ) -> Result<String, PluginError> {
+        if !self.supports_v1_5_assistant_exports() {
+            return Err(capability_unavailable());
+        }
+        self.request(
+            CallPurpose::SettingsEvent,
+            cancel,
+            ProviderCall::default(),
+            Some(Duration::from_millis(2_000)),
+            move |context, reply| Command::AssistantSurfaceEvent {
+                context,
+                surface_id,
+                event_json,
                 reply,
             },
         )
@@ -2718,6 +3263,9 @@ impl HandleShared {
             CallPurpose::AssistantPrompt => self.assistant_prompt_timeout,
             CallPurpose::AssistantBeforeTurn => self.assistant_before_turn_timeout,
             CallPurpose::AssistantAfterReply => self.assistant_after_reply_timeout,
+            CallPurpose::AssistantPromptLayout => self.assistant_prompt_layout_timeout,
+            CallPurpose::AssistantHook => self.assistant_hook_timeout,
+            CallPurpose::AssistantRuntime => self.assistant_runtime_timeout,
             CallPurpose::AssistantTool => self.assistant_tool_timeout,
             CallPurpose::AssistantCommand => self.assistant_command_timeout,
             CallPurpose::Activate
@@ -2741,13 +3289,17 @@ impl HandleShared {
             CallPurpose::AssistantPrompt
             | CallPurpose::AssistantBeforeTurn
             | CallPurpose::AssistantAfterReply
+            | CallPurpose::AssistantPromptLayout
+            | CallPurpose::AssistantHook
+            | CallPurpose::AssistantRuntime
             | CallPurpose::AssistantTool => timeout_override
                 .and_then(|timeout| purpose.clamp_timeout_override(timeout))
                 .unwrap_or(base),
+            CallPurpose::RenderSettings | CallPurpose::SettingsEvent => {
+                timeout_override.unwrap_or(base)
+            }
             CallPurpose::Activate
             | CallPurpose::Deactivate
-            | CallPurpose::RenderSettings
-            | CallPurpose::SettingsEvent
             | CallPurpose::NodeAction
             | CallPurpose::HostEvent
             | CallPurpose::ProviderBind
@@ -2802,6 +3354,18 @@ impl HandleShared {
                         hook.begin_shutdown();
                         hook.finish_shutdown();
                         hook.scope().revoke_all();
+                    }
+                }
+            }
+            if let Some(runtime_map) = self.runtimes.as_ref() {
+                let runtimes = lock_hooks_map(runtime_map);
+                for ((plugin, main_generation), runtime) in runtimes.iter() {
+                    if plugin == self.meta.manifest.id()
+                        && *main_generation == self.meta.generation
+                    {
+                        runtime.begin_shutdown();
+                        runtime.finish_shutdown();
+                        runtime.scope().revoke_all();
                     }
                 }
             }
@@ -3068,6 +3632,37 @@ enum Command {
         session_id: String,
         reply: oneshot::Sender<Result<CommandResult, PluginError>>,
     },
+    AssistantPromptLayout {
+        context: CallContext,
+        request: PromptRequestV15,
+        reply: oneshot::Sender<Result<PromptLayoutResult, PluginError>>,
+    },
+    AssistantBeforeModelRequest {
+        context: CallContext,
+        request: ModelRequest,
+        reply: oneshot::Sender<Result<RequestExtension, PluginError>>,
+    },
+    AssistantStreamGate {
+        context: CallContext,
+        event: StreamEvent,
+        reply: oneshot::Sender<Result<StreamDecision, PluginError>>,
+    },
+    AssistantAfterToolResult {
+        context: CallContext,
+        value: ToolResultInput,
+        reply: oneshot::Sender<Result<ToolResultDecision, PluginError>>,
+    },
+    AssistantRenderSurface {
+        context: CallContext,
+        request: SurfaceRequest,
+        reply: oneshot::Sender<Result<String, PluginError>>,
+    },
+    AssistantSurfaceEvent {
+        context: CallContext,
+        surface_id: String,
+        event_json: String,
+        reply: oneshot::Sender<Result<String, PluginError>>,
+    },
 }
 
 impl Command {
@@ -3087,7 +3682,13 @@ impl Command {
             | Command::AssistantBeforeTurn { context, .. }
             | Command::AssistantAfterReply { context, .. }
             | Command::AssistantTool { context, .. }
-            | Command::AssistantCommand { context, .. } => context,
+            | Command::AssistantCommand { context, .. }
+            | Command::AssistantPromptLayout { context, .. }
+            | Command::AssistantBeforeModelRequest { context, .. }
+            | Command::AssistantStreamGate { context, .. }
+            | Command::AssistantAfterToolResult { context, .. }
+            | Command::AssistantRenderSurface { context, .. }
+            | Command::AssistantSurfaceEvent { context, .. } => context,
         }
     }
 
@@ -3108,6 +3709,12 @@ impl Command {
             Command::AssistantAfterReply { result, .. } => send_reply(result, Err(error)),
             Command::AssistantTool { reply, .. } => send_reply(reply, Err(error)),
             Command::AssistantCommand { reply, .. } => send_reply(reply, Err(error)),
+            Command::AssistantPromptLayout { reply, .. } => send_reply(reply, Err(error)),
+            Command::AssistantBeforeModelRequest { reply, .. } => send_reply(reply, Err(error)),
+            Command::AssistantStreamGate { reply, .. } => send_reply(reply, Err(error)),
+            Command::AssistantAfterToolResult { reply, .. } => send_reply(reply, Err(error)),
+            Command::AssistantRenderSurface { reply, .. } => send_reply(reply, Err(error)),
+            Command::AssistantSurfaceEvent { reply, .. } => send_reply(reply, Err(error)),
         }
     }
 }
@@ -3122,6 +3729,7 @@ enum InteractiveGuest {
     V1_0(interactive_abi::InteractivePlugin),
     V1_3(interactive_abi_v1_3::InteractivePlugin),
     V1_4(interactive_abi_v1_4::InteractivePlugin),
+    V1_5(interactive_abi_v1_5::InteractivePlugin),
 }
 
 impl InteractiveGuest {
@@ -3145,6 +3753,11 @@ impl InteractiveGuest {
                 .call_activate(store)
                 .await
                 .map(|result| result.map_err(interactive_v1_4_failure)),
+            Self::V1_5(bindings) => bindings
+                .openflow_plugin_guest_lifecycle()
+                .call_activate(store)
+                .await
+                .map(|result| result.map_err(interactive_v1_5_failure)),
         }
     }
 
@@ -3163,6 +3776,12 @@ impl InteractiveGuest {
                     .await
             }
             Self::V1_4(bindings) => {
+                bindings
+                    .openflow_plugin_guest_lifecycle()
+                    .call_deactivate(store)
+                    .await
+            }
+            Self::V1_5(bindings) => {
                 bindings
                     .openflow_plugin_guest_lifecycle()
                     .call_deactivate(store)
@@ -3191,6 +3810,11 @@ impl InteractiveGuest {
                 .call_render_settings(store)
                 .await
                 .map(|result| result.map_err(interactive_v1_4_failure)),
+            Self::V1_5(bindings) => bindings
+                .openflow_plugin_guest_ui()
+                .call_render_settings(store)
+                .await
+                .map(|result| result.map_err(interactive_v1_5_failure)),
         }
     }
 
@@ -3215,6 +3839,11 @@ impl InteractiveGuest {
                 .call_on_settings_event(store, event_json)
                 .await
                 .map(|result| result.map_err(interactive_v1_4_failure)),
+            Self::V1_5(bindings) => bindings
+                .openflow_plugin_guest_ui()
+                .call_on_settings_event(store, event_json)
+                .await
+                .map(|result| result.map_err(interactive_v1_5_failure)),
         }
     }
 
@@ -3264,6 +3893,19 @@ impl InteractiveGuest {
                     .await
                     .map(|result| result.map_err(interactive_v1_4_failure))
             }
+            Self::V1_5(bindings) => {
+                let action_input = interactive_v1_5_types::ActionInput {
+                    node: interactive_v1_5_types::NodeLease {
+                        token: input.node().token().to_owned(),
+                    },
+                    media_type: interactive_v1_5_media_type(input.media_type()),
+                };
+                bindings
+                    .openflow_plugin_guest_node_actions()
+                    .call_invoke(store, action_id, &action_input)
+                    .await
+                    .map(|result| result.map_err(interactive_v1_5_failure))
+            }
         }
     }
 
@@ -3297,6 +3939,14 @@ impl InteractiveGuest {
                     .await
                     .map(|result| result.map_err(interactive_v1_4_failure))
             }
+            Self::V1_5(bindings) => {
+                let event = interactive_host_event_v1_5(event);
+                bindings
+                    .openflow_plugin_guest_lifecycle()
+                    .call_on_host_event(store, &event)
+                    .await
+                    .map(|result| result.map_err(interactive_v1_5_failure))
+            }
         }
     }
 
@@ -3327,7 +3977,9 @@ impl InteractiveGuest {
                             .map_err(interactive_v1_4_failure)
                     })
             }
-            Self::V1_0(_) | Self::V1_3(_) => Ok(Err(guest_failure_capability_unavailable())),
+            Self::V1_0(_) | Self::V1_3(_) | Self::V1_5(_) => {
+                Ok(Err(guest_failure_capability_unavailable()))
+            }
         }
     }
 
@@ -3355,6 +4007,18 @@ impl InteractiveGuest {
                         result
                             .map(turn_decision_from_v1_4)
                             .map_err(interactive_v1_4_failure)
+                    })
+            }
+            Self::V1_5(bindings) => {
+                let input = turn_input_to_v1_5(input);
+                bindings
+                    .openflow_plugin_guest_assistant()
+                    .call_before_turn(store, &input)
+                    .await
+                    .map(|result| {
+                        result
+                            .map(turn_decision_from_v1_5)
+                            .map_err(interactive_v1_5_failure)
                     })
             }
             Self::V1_0(_) | Self::V1_3(_) => Ok(Err(guest_failure_capability_unavailable())),
@@ -3387,6 +4051,18 @@ impl InteractiveGuest {
                             .map_err(interactive_v1_4_failure)
                     })
             }
+            Self::V1_5(bindings) => {
+                let reply = assistant_reply_to_v1_5(reply);
+                bindings
+                    .openflow_plugin_guest_assistant()
+                    .call_after_assistant(store, &reply)
+                    .await
+                    .map(|result| {
+                        result
+                            .map(reply_decision_from_v1_5)
+                            .map_err(interactive_v1_5_failure)
+                    })
+            }
             Self::V1_0(_) | Self::V1_3(_) => Ok(Err(guest_failure_capability_unavailable())),
         }
     }
@@ -3406,6 +4082,15 @@ impl InteractiveGuest {
                     result
                         .map(tool_output_from_v1_4)
                         .map_err(interactive_v1_4_failure)
+                }),
+            Self::V1_5(bindings) => bindings
+                .openflow_plugin_guest_assistant()
+                .call_invoke_tool(store, name, arguments_json)
+                .await
+                .map(|result| {
+                    result
+                        .map(tool_output_from_v1_5)
+                        .map_err(interactive_v1_5_failure)
                 }),
             Self::V1_0(_) | Self::V1_3(_) => Ok(Err(guest_failure_capability_unavailable())),
         }
@@ -3428,7 +4113,150 @@ impl InteractiveGuest {
                         .map(command_result_from_v1_4)
                         .map_err(interactive_v1_4_failure)
                 }),
+            Self::V1_5(bindings) => bindings
+                .openflow_plugin_guest_assistant()
+                .call_run_command(store, name, args, session_id)
+                .await
+                .map(|result| {
+                    result
+                        .map(command_result_from_v1_5)
+                        .map_err(interactive_v1_5_failure)
+                }),
             Self::V1_0(_) | Self::V1_3(_) => Ok(Err(guest_failure_capability_unavailable())),
+        }
+    }
+
+    async fn prompt_layout(
+        &self,
+        store: &mut Store<StoreData>,
+        request: &PromptRequestV15,
+    ) -> wasmtime::Result<Result<PromptLayoutResult, GuestFailure>> {
+        match self {
+            Self::V1_5(bindings) => {
+                let request = prompt_request_to_v1_5(request);
+                bindings
+                    .openflow_plugin_guest_assistant()
+                    .call_prompt_layout(store, &request)
+                    .await
+                    .map(|result| {
+                        result
+                            .map(prompt_layout_result_from_v1_5)
+                            .map_err(interactive_v1_5_failure)
+                    })
+            }
+            Self::V1_0(_) | Self::V1_3(_) | Self::V1_4(_) => {
+                Ok(Err(guest_failure_capability_unavailable()))
+            }
+        }
+    }
+
+    async fn before_model_request(
+        &self,
+        store: &mut Store<StoreData>,
+        request: &ModelRequest,
+    ) -> wasmtime::Result<Result<RequestExtension, GuestFailure>> {
+        match self {
+            Self::V1_5(bindings) => {
+                let request = model_request_to_v1_5(request);
+                bindings
+                    .openflow_plugin_guest_assistant()
+                    .call_before_model_request(store, &request)
+                    .await
+                    .map(|result| {
+                        result
+                            .map(request_extension_from_v1_5)
+                            .map_err(interactive_v1_5_failure)
+                    })
+            }
+            Self::V1_0(_) | Self::V1_3(_) | Self::V1_4(_) => {
+                Ok(Err(guest_failure_capability_unavailable()))
+            }
+        }
+    }
+
+    async fn stream_gate(
+        &self,
+        store: &mut Store<StoreData>,
+        event: &StreamEvent,
+    ) -> wasmtime::Result<Result<StreamDecision, GuestFailure>> {
+        match self {
+            Self::V1_5(bindings) => {
+                let event = stream_event_to_v1_5(event);
+                bindings
+                    .openflow_plugin_guest_assistant()
+                    .call_stream_gate(store, &event)
+                    .await
+                    .map(|result| {
+                        result
+                            .map(stream_decision_from_v1_5)
+                            .map_err(interactive_v1_5_failure)
+                    })
+            }
+            Self::V1_0(_) | Self::V1_3(_) | Self::V1_4(_) => {
+                Ok(Err(guest_failure_capability_unavailable()))
+            }
+        }
+    }
+
+    async fn after_tool_result(
+        &self,
+        store: &mut Store<StoreData>,
+        value: &ToolResultInput,
+    ) -> wasmtime::Result<Result<ToolResultDecision, GuestFailure>> {
+        match self {
+            Self::V1_5(bindings) => {
+                let value = tool_result_input_to_v1_5(value);
+                bindings
+                    .openflow_plugin_guest_assistant()
+                    .call_after_tool_result(store, &value)
+                    .await
+                    .map(|result| {
+                        result
+                            .map(tool_result_decision_from_v1_5)
+                            .map_err(interactive_v1_5_failure)
+                    })
+            }
+            Self::V1_0(_) | Self::V1_3(_) | Self::V1_4(_) => {
+                Ok(Err(guest_failure_capability_unavailable()))
+            }
+        }
+    }
+
+    async fn render_assistant_surface(
+        &self,
+        store: &mut Store<StoreData>,
+        request: &SurfaceRequest,
+    ) -> wasmtime::Result<Result<String, GuestFailure>> {
+        match self {
+            Self::V1_5(bindings) => {
+                let request = surface_request_to_v1_5(request);
+                bindings
+                    .openflow_plugin_guest_assistant()
+                    .call_render_assistant_surface(store, &request)
+                    .await
+                    .map(|result| result.map_err(interactive_v1_5_failure))
+            }
+            Self::V1_0(_) | Self::V1_3(_) | Self::V1_4(_) => {
+                Ok(Err(guest_failure_capability_unavailable()))
+            }
+        }
+    }
+
+    async fn on_assistant_surface_event(
+        &self,
+        store: &mut Store<StoreData>,
+        surface_id: &str,
+        event_json: &str,
+    ) -> wasmtime::Result<Result<String, GuestFailure>> {
+        match self {
+            Self::V1_5(bindings) => bindings
+                .openflow_plugin_guest_assistant()
+                .call_on_assistant_surface_event(store, surface_id, event_json)
+                .await
+                .map(|result| result.map_err(interactive_v1_5_failure)),
+            Self::V1_0(_) | Self::V1_3(_) | Self::V1_4(_) => {
+                Ok(Err(guest_failure_capability_unavailable()))
+            }
         }
     }
 }
@@ -3737,12 +4565,23 @@ async fn stop_handle(handle: PluginHandle, deactivation_timeout: Duration) {
 }
 
 async fn release_hooks(shared: &HandleShared) {
-    let Some(hook_map) = shared.hooks.as_ref() else {
+    release_child_instances(shared.hooks.as_ref(), shared).await;
+}
+
+async fn release_runtimes(shared: &HandleShared) {
+    release_child_instances(shared.runtimes.as_ref(), shared).await;
+}
+
+async fn release_child_instances(
+    instances: Option<&Arc<Mutex<BTreeMap<(PluginId, PluginGeneration), PluginHandle>>>>,
+    shared: &HandleShared,
+) {
+    let Some(instance_map) = instances else {
         return;
     };
     let keys = {
-        let hooks = lock_hooks_map(hook_map);
-        hooks
+        let instances = lock_hooks_map(instance_map);
+        instances
             .keys()
             .filter(|(plugin, main_generation)| {
                 plugin == shared.meta.manifest.id()
@@ -3752,9 +4591,9 @@ async fn release_hooks(shared: &HandleShared) {
             .collect::<Vec<_>>()
     };
     for key in keys {
-        let hook = lock_hooks_map(hook_map).remove(&key);
-        if let Some(hook) = hook {
-            stop_handle(hook, shared.deactivation_timeout).await;
+        let instance = lock_hooks_map(instance_map).remove(&key);
+        if let Some(instance) = instance {
+            stop_handle(instance, shared.deactivation_timeout).await;
         }
     }
 }
@@ -4797,6 +5636,313 @@ async fn run_actor(
                     }
                 }
             }
+            Command::AssistantPromptLayout {
+                context,
+                request,
+                reply,
+            } => {
+                let WorldInstance::Interactive(guest) = world else {
+                    send_reply(reply, Err(capability_unavailable()));
+                    continue;
+                };
+                start_call(store, &shared, context.clone());
+                let outcome = race_call(
+                    &shared,
+                    &context,
+                    guest.prompt_layout(&mut *store, &request),
+                    std::convert::identity,
+                )
+                .await;
+                store.data_mut().call = None;
+                match outcome {
+                    CallOutcome::Guest(Ok(Ok(result))) => send_reply(reply, Ok(result)),
+                    CallOutcome::Guest(Ok(Err(failure))) => {
+                        send_reply(reply, Err(guest_failure(shared.meta.as_ref(), failure)));
+                    }
+                    CallOutcome::Guest(Err(error)) => {
+                        let exceeded = store.data().limits.exceeded();
+                        let error = classify_call_error(&error, &context, exceeded);
+                        if error.code() != PluginErrorCode::Cancelled {
+                            stop = shared.record_fault();
+                        }
+                        drop_store = true;
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(error));
+                    }
+                    CallOutcome::Cancelled => {
+                        drop_store = true;
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(cancelled_error()));
+                    }
+                    CallOutcome::TimedOut => {
+                        drop_store = true;
+                        stop = shared.record_fault();
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(timeout_error()));
+                    }
+                    CallOutcome::Stopped => {
+                        stop = true;
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(cancelled_error()));
+                    }
+                }
+            }
+            Command::AssistantBeforeModelRequest {
+                context,
+                request,
+                reply,
+            } => {
+                let WorldInstance::Interactive(guest) = world else {
+                    send_reply(reply, Err(capability_unavailable()));
+                    continue;
+                };
+                start_call(store, &shared, context.clone());
+                let outcome = race_call(
+                    &shared,
+                    &context,
+                    guest.before_model_request(&mut *store, &request),
+                    std::convert::identity,
+                )
+                .await;
+                store.data_mut().call = None;
+                match outcome {
+                    CallOutcome::Guest(Ok(Ok(result))) => send_reply(reply, Ok(result)),
+                    CallOutcome::Guest(Ok(Err(failure))) => {
+                        send_reply(reply, Err(guest_failure(shared.meta.as_ref(), failure)));
+                    }
+                    CallOutcome::Guest(Err(error)) => {
+                        let exceeded = store.data().limits.exceeded();
+                        let error = classify_call_error(&error, &context, exceeded);
+                        if error.code() != PluginErrorCode::Cancelled {
+                            stop = shared.record_fault();
+                        }
+                        drop_store = true;
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(error));
+                    }
+                    CallOutcome::Cancelled => {
+                        drop_store = true;
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(cancelled_error()));
+                    }
+                    CallOutcome::TimedOut => {
+                        drop_store = true;
+                        stop = shared.record_fault();
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(timeout_error()));
+                    }
+                    CallOutcome::Stopped => {
+                        stop = true;
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(cancelled_error()));
+                    }
+                }
+            }
+            Command::AssistantStreamGate {
+                context,
+                event,
+                reply,
+            } => {
+                let WorldInstance::Interactive(guest) = world else {
+                    send_reply(reply, Err(capability_unavailable()));
+                    continue;
+                };
+                start_call(store, &shared, context.clone());
+                let outcome = race_call(
+                    &shared,
+                    &context,
+                    guest.stream_gate(&mut *store, &event),
+                    std::convert::identity,
+                )
+                .await;
+                store.data_mut().call = None;
+                match outcome {
+                    CallOutcome::Guest(Ok(Ok(decision))) => send_reply(reply, Ok(decision)),
+                    CallOutcome::Guest(Ok(Err(failure))) => {
+                        send_reply(reply, Err(guest_failure(shared.meta.as_ref(), failure)));
+                    }
+                    CallOutcome::Guest(Err(error)) => {
+                        let exceeded = store.data().limits.exceeded();
+                        let error = classify_call_error(&error, &context, exceeded);
+                        if error.code() != PluginErrorCode::Cancelled {
+                            stop = shared.record_fault();
+                        }
+                        drop_store = true;
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(error));
+                    }
+                    CallOutcome::Cancelled => {
+                        drop_store = true;
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(cancelled_error()));
+                    }
+                    CallOutcome::TimedOut => {
+                        drop_store = true;
+                        stop = shared.record_fault();
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(timeout_error()));
+                    }
+                    CallOutcome::Stopped => {
+                        stop = true;
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(cancelled_error()));
+                    }
+                }
+            }
+            Command::AssistantAfterToolResult {
+                context,
+                value,
+                reply,
+            } => {
+                let WorldInstance::Interactive(guest) = world else {
+                    send_reply(reply, Err(capability_unavailable()));
+                    continue;
+                };
+                start_call(store, &shared, context.clone());
+                let outcome = race_call(
+                    &shared,
+                    &context,
+                    guest.after_tool_result(&mut *store, &value),
+                    std::convert::identity,
+                )
+                .await;
+                store.data_mut().call = None;
+                match outcome {
+                    CallOutcome::Guest(Ok(Ok(decision))) => send_reply(reply, Ok(decision)),
+                    CallOutcome::Guest(Ok(Err(failure))) => {
+                        send_reply(reply, Err(guest_failure(shared.meta.as_ref(), failure)));
+                    }
+                    CallOutcome::Guest(Err(error)) => {
+                        let exceeded = store.data().limits.exceeded();
+                        let error = classify_call_error(&error, &context, exceeded);
+                        if error.code() != PluginErrorCode::Cancelled {
+                            stop = shared.record_fault();
+                        }
+                        drop_store = true;
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(error));
+                    }
+                    CallOutcome::Cancelled => {
+                        drop_store = true;
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(cancelled_error()));
+                    }
+                    CallOutcome::TimedOut => {
+                        drop_store = true;
+                        stop = shared.record_fault();
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(timeout_error()));
+                    }
+                    CallOutcome::Stopped => {
+                        stop = true;
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(cancelled_error()));
+                    }
+                }
+            }
+            Command::AssistantRenderSurface {
+                context,
+                request,
+                reply,
+            } => {
+                let WorldInstance::Interactive(guest) = world else {
+                    send_reply(reply, Err(capability_unavailable()));
+                    continue;
+                };
+                start_call(store, &shared, context.clone());
+                let outcome = race_call(
+                    &shared,
+                    &context,
+                    guest.render_assistant_surface(&mut *store, &request),
+                    std::convert::identity,
+                )
+                .await;
+                store.data_mut().call = None;
+                match outcome {
+                    CallOutcome::Guest(Ok(Ok(result))) => send_reply(reply, Ok(result)),
+                    CallOutcome::Guest(Ok(Err(failure))) => {
+                        send_reply(reply, Err(guest_failure(shared.meta.as_ref(), failure)));
+                    }
+                    CallOutcome::Guest(Err(error)) => {
+                        let exceeded = store.data().limits.exceeded();
+                        let error = classify_call_error(&error, &context, exceeded);
+                        if error.code() != PluginErrorCode::Cancelled {
+                            stop = shared.record_fault();
+                        }
+                        drop_store = true;
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(error));
+                    }
+                    CallOutcome::Cancelled => {
+                        drop_store = true;
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(cancelled_error()));
+                    }
+                    CallOutcome::TimedOut => {
+                        drop_store = true;
+                        stop = shared.record_fault();
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(timeout_error()));
+                    }
+                    CallOutcome::Stopped => {
+                        stop = true;
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(cancelled_error()));
+                    }
+                }
+            }
+            Command::AssistantSurfaceEvent {
+                context,
+                surface_id,
+                event_json,
+                reply,
+            } => {
+                let WorldInstance::Interactive(guest) = world else {
+                    send_reply(reply, Err(capability_unavailable()));
+                    continue;
+                };
+                start_call(store, &shared, context.clone());
+                let outcome = race_call(
+                    &shared,
+                    &context,
+                    guest.on_assistant_surface_event(&mut *store, &surface_id, &event_json),
+                    std::convert::identity,
+                )
+                .await;
+                store.data_mut().call = None;
+                match outcome {
+                    CallOutcome::Guest(Ok(Ok(result))) => send_reply(reply, Ok(result)),
+                    CallOutcome::Guest(Ok(Err(failure))) => {
+                        send_reply(reply, Err(guest_failure(shared.meta.as_ref(), failure)));
+                    }
+                    CallOutcome::Guest(Err(error)) => {
+                        let exceeded = store.data().limits.exceeded();
+                        let error = classify_call_error(&error, &context, exceeded);
+                        if error.code() != PluginErrorCode::Cancelled {
+                            stop = shared.record_fault();
+                        }
+                        drop_store = true;
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(error));
+                    }
+                    CallOutcome::Cancelled => {
+                        drop_store = true;
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(cancelled_error()));
+                    }
+                    CallOutcome::TimedOut => {
+                        drop_store = true;
+                        stop = shared.record_fault();
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(timeout_error()));
+                    }
+                    CallOutcome::Stopped => {
+                        stop = true;
+                        drain_queue(&mut receiver);
+                        send_reply(reply, Err(cancelled_error()));
+                    }
+                }
+            }
         }
         if drop_store {
             active = None;
@@ -4809,6 +5955,7 @@ async fn run_actor(
     }
     if shared.meta.role == PluginInstanceRole::Main {
         release_hooks(shared.as_ref()).await;
+        release_runtimes(shared.as_ref()).await;
     }
     drop(store_permit);
 }
@@ -4818,7 +5965,10 @@ async fn shutdown_actor(
     world: &WorldInstance,
     shared: &Arc<HandleShared>,
 ) {
-    if shared.meta.role == PluginInstanceRole::Hook {
+    if matches!(
+        shared.meta.role,
+        PluginInstanceRole::Hook | PluginInstanceRole::Runtime
+    ) {
         shared.mark_disabled();
         return;
     }
@@ -4987,14 +6137,19 @@ impl StoreData {
         json: String,
     ) -> wasmtime::Result<Result<ConfigSnapshot, PluginError>> {
         let call = self.require_call()?;
-        if matches!(
-            call.purpose(),
-            CallPurpose::Activate
-                | CallPurpose::ProviderBind
-                | CallPurpose::AssistantPrompt
-                | CallPurpose::AssistantBeforeTurn
-                | CallPurpose::AssistantAfterReply
-        ) {
+        if self.meta.role != PluginInstanceRole::Main
+            || matches!(
+                call.purpose(),
+                CallPurpose::Activate
+                    | CallPurpose::ProviderBind
+                    | CallPurpose::AssistantPrompt
+                    | CallPurpose::AssistantBeforeTurn
+                    | CallPurpose::AssistantAfterReply
+                    | CallPurpose::AssistantHook
+                    | CallPurpose::AssistantPromptLayout
+                    | CallPurpose::AssistantRuntime
+            )
+        {
             return Ok(Err(permission_denied()));
         }
         let services = self.meta.services.clone();
@@ -5023,10 +6178,12 @@ impl StoreData {
         enabled: bool,
     ) -> wasmtime::Result<Result<Vec<ContributionState>, PluginError>> {
         let call = self.require_call()?;
-        if !matches!(
-            call.purpose(),
-            CallPurpose::SettingsEvent | CallPurpose::AssistantCommand
-        ) {
+        if self.meta.role != PluginInstanceRole::Main
+            || !matches!(
+                call.purpose(),
+                CallPurpose::SettingsEvent | CallPurpose::AssistantCommand
+            )
+        {
             return Ok(Err(permission_denied()));
         }
         let services = self.meta.services.clone();
@@ -5053,7 +6210,9 @@ impl StoreData {
         expire_lease: bool,
     ) -> wasmtime::Result<Result<GuestNodeInput, PluginError>> {
         let call = self.require_call()?;
-        if call.purpose() != CallPurpose::NodeAction {
+        if self.meta.role != PluginInstanceRole::Main
+            || call.purpose() != CallPurpose::NodeAction
+        {
             return Ok(Err(permission_denied()));
         }
         let binding = match self.resolve_node_lease(&node, expire_lease) {
@@ -5098,7 +6257,9 @@ impl StoreData {
         expire_lease: bool,
     ) -> wasmtime::Result<Result<(), PluginError>> {
         let call = self.require_call()?;
-        if call.purpose() != CallPurpose::NodeAction {
+        if self.meta.role != PluginInstanceRole::Main
+            || call.purpose() != CallPurpose::NodeAction
+        {
             return Ok(Err(permission_denied()));
         }
         let binding = match self.resolve_node_lease(&node, expire_lease) {
@@ -5123,7 +6284,9 @@ impl StoreData {
         expire_lease: bool,
     ) -> wasmtime::Result<Result<(), PluginError>> {
         let call = self.require_call()?;
-        if call.purpose() != CallPurpose::NodeAction {
+        if self.meta.role != PluginInstanceRole::Main
+            || call.purpose() != CallPurpose::NodeAction
+        {
             return Ok(Err(permission_denied()));
         }
         let binding = match self.resolve_node_lease(&node, expire_lease) {
@@ -5142,7 +6305,9 @@ impl StoreData {
         node: NodeLease,
     ) -> wasmtime::Result<Result<PromptSource, PluginError>> {
         let call = self.require_call()?;
-        if call.purpose() != CallPurpose::NodeAction {
+        if self.meta.role != PluginInstanceRole::Main
+            || call.purpose() != CallPurpose::NodeAction
+        {
             return Ok(Err(permission_denied()));
         }
         let binding = match self.resolve_node_lease(&node, true) {
@@ -5168,7 +6333,9 @@ impl StoreData {
         prompt: String,
     ) -> wasmtime::Result<Result<String, PluginError>> {
         let call = self.require_call()?;
-        if call.purpose() != CallPurpose::NodeAction {
+        if self.meta.role != PluginInstanceRole::Main
+            || call.purpose() != CallPurpose::NodeAction
+        {
             return Ok(Err(permission_denied()));
         }
         let binding = match self.resolve_node_lease(&node, true) {
@@ -5642,6 +6809,19 @@ impl HostFailure for assistant_types_abi::Failure {
     }
 }
 
+impl HostFailure for interactive_v1_5_types::Failure {
+    fn from_plugin(meta: &PluginMeta, error: PluginError) -> Self {
+        Self {
+            code: error.code().as_str().to_owned(),
+            detail_key: permitted_detail(meta, &error),
+        }
+    }
+}
+
+fn failure_v1_5(meta: &PluginMeta, error: PluginError) -> interactive_v1_5_types::Failure {
+    <interactive_v1_5_types::Failure as HostFailure>::from_plugin(meta, error)
+}
+
 impl HostFailure for media_abi::openflow::plugin::types::Failure {
     fn from_plugin(meta: &PluginMeta, error: PluginError) -> Self {
         Self {
@@ -5746,6 +6926,7 @@ macro_rules! impl_host_core {
 impl_host_core!(interactive_abi);
 impl_host_core!(interactive_abi_v1_3);
 impl_host_core!(interactive_abi_v1_4);
+impl_host_core!(interactive_abi_v1_5);
 impl_host_core!(media_abi);
 impl_host_core!(media_abi_v1_1);
 impl_host_core!(media_abi_v1_2);
@@ -5830,6 +7011,7 @@ macro_rules! impl_host_http {
 impl_host_http!(interactive_abi);
 impl_host_http!(interactive_abi_v1_3);
 impl_host_http!(interactive_abi_v1_4);
+impl_host_http!(interactive_abi_v1_5);
 impl_host_http!(media_abi);
 impl_host_http!(browser_abi);
 
@@ -7060,10 +8242,12 @@ impl assistant_host_abi::Host for StoreData {
         match self.host_assistant_contribution_states().await {
             Ok(Ok(states)) => Ok(Ok(states
                 .into_iter()
-                .map(|state| assistant_types_abi::ContributionState {
-                    kind: assistant_contribution_to_v1_4(state.kind()),
-                    authorized: state.authorized(),
-                    enabled: state.enabled(),
+                .filter_map(|state| {
+                    Some(assistant_types_abi::ContributionState {
+                        kind: assistant_contribution_to_v1_4(state.kind())?,
+                        authorized: state.authorized(),
+                        enabled: state.enabled(),
+                    })
                 })
                 .collect())),
             Ok(Err(error)) => Ok(Err(
@@ -7090,10 +8274,12 @@ impl assistant_host_abi::Host for StoreData {
         match self.host_assistant_set_contributions(kinds, enabled).await {
             Ok(Ok(states)) => Ok(Ok(states
                 .into_iter()
-                .map(|state| assistant_types_abi::ContributionState {
-                    kind: assistant_contribution_to_v1_4(state.kind()),
-                    authorized: state.authorized(),
-                    enabled: state.enabled(),
+                .filter_map(|state| {
+                    Some(assistant_types_abi::ContributionState {
+                        kind: assistant_contribution_to_v1_4(state.kind())?,
+                        authorized: state.authorized(),
+                        enabled: state.enabled(),
+                    })
                 })
                 .collect())),
             Ok(Err(error)) => Ok(Err(
@@ -7105,6 +8291,568 @@ impl assistant_host_abi::Host for StoreData {
             Err(error) => Err(error),
         }
     }
+}
+
+impl interactive_abi_v1_5::openflow::plugin::host_node::Host for StoreData {
+    async fn read_input(
+        &mut self,
+        node: interactive_v1_5_types::NodeLease,
+    ) -> wasmtime::Result<
+        Result<interactive_v1_5_types::NodeInput, interactive_v1_5_types::Failure>,
+    > {
+        if self.meta.role != PluginInstanceRole::Main {
+            return Ok(Err(failure_v1_5(self.meta.as_ref(), permission_denied())));
+        }
+        match self.host_read_input(NodeLease::new(node.token), true).await {
+            Ok(Ok(input)) => Ok(Ok(interactive_v1_5_types::NodeInput {
+                prompt: input.prompt,
+                references: input
+                    .references
+                    .into_iter()
+                    .map(|reference| interactive_v1_5_types::Reference {
+                        role: reference.role,
+                        media: interactive_v1_5_types::MediaHandle {
+                            token: reference.token,
+                        },
+                        media_type: interactive_v1_5_media_type(reference.media_type),
+                    })
+                    .collect(),
+            })),
+            Ok(Err(error)) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn read_prompt_source(
+        &mut self,
+        node: interactive_v1_5_types::NodeLease,
+    ) -> wasmtime::Result<
+        Result<interactive_v1_5_types::PromptSource, interactive_v1_5_types::Failure>,
+    > {
+        if self.meta.role != PluginInstanceRole::Main {
+            return Ok(Err(failure_v1_5(self.meta.as_ref(), permission_denied())));
+        }
+        match self.host_read_prompt_source(NodeLease::new(node.token)).await {
+            Ok(Ok(source)) => Ok(Ok(interactive_v1_5_types::PromptSource {
+                text: source.text().to_owned(),
+                revision: source.revision().to_owned(),
+            })),
+            Ok(Err(error)) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn write_prompt(
+        &mut self,
+        node: interactive_v1_5_types::NodeLease,
+        expected_revision: String,
+        prompt: String,
+    ) -> wasmtime::Result<Result<String, interactive_v1_5_types::Failure>> {
+        if self.meta.role != PluginInstanceRole::Main {
+            return Ok(Err(failure_v1_5(self.meta.as_ref(), permission_denied())));
+        }
+        match self
+            .host_write_prompt(NodeLease::new(node.token), expected_revision, prompt)
+            .await
+        {
+            Ok(Ok(revision)) => Ok(Ok(revision)),
+            Ok(Err(error)) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn set_status(
+        &mut self,
+        node: interactive_v1_5_types::NodeLease,
+        label_key: String,
+        cancellable: bool,
+    ) -> wasmtime::Result<Result<(), interactive_v1_5_types::Failure>> {
+        if self.meta.role != PluginInstanceRole::Main {
+            return Ok(Err(failure_v1_5(self.meta.as_ref(), permission_denied())));
+        }
+        match self
+            .host_set_status(NodeLease::new(node.token), label_key, cancellable, true)
+            .await
+        {
+            Ok(Ok(())) => Ok(Ok(())),
+            Ok(Err(error)) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn clear_status(
+        &mut self,
+        node: interactive_v1_5_types::NodeLease,
+    ) -> wasmtime::Result<Result<(), interactive_v1_5_types::Failure>> {
+        if self.meta.role != PluginInstanceRole::Main {
+            return Ok(Err(failure_v1_5(self.meta.as_ref(), permission_denied())));
+        }
+        match self.host_clear_status(NodeLease::new(node.token), true).await {
+            Ok(Ok(())) => Ok(Ok(())),
+            Ok(Err(error)) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl interactive_abi_v1_5::openflow::plugin::host_kv::Host for StoreData {
+    async fn get(
+        &mut self,
+        key: String,
+    ) -> wasmtime::Result<Result<Option<String>, interactive_v1_5_types::Failure>> {
+        match self.host_kv_get(key).await {
+            Ok(Ok(value)) => Ok(Ok(value)),
+            Ok(Err(error)) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn set(
+        &mut self,
+        key: String,
+        value: String,
+    ) -> wasmtime::Result<Result<(), interactive_v1_5_types::Failure>> {
+        match self.host_kv_set(key, value).await {
+            Ok(Ok(())) => Ok(Ok(())),
+            Ok(Err(error)) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn delete(
+        &mut self,
+        key: String,
+    ) -> wasmtime::Result<Result<(), interactive_v1_5_types::Failure>> {
+        match self.host_kv_delete(key).await {
+            Ok(Ok(())) => Ok(Ok(())),
+            Ok(Err(error)) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn list(
+        &mut self,
+        prefix: String,
+    ) -> wasmtime::Result<Result<Vec<String>, interactive_v1_5_types::Failure>> {
+        match self.host_kv_list(prefix).await {
+            Ok(Ok(keys)) => Ok(Ok(keys)),
+            Ok(Err(error)) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl interactive_abi_v1_5::openflow::plugin::host_assistant::Host for StoreData {
+    async fn sections_changed(
+        &mut self,
+    ) -> wasmtime::Result<Result<(), interactive_v1_5_types::Failure>> {
+        if self.meta.role != PluginInstanceRole::Main {
+            return Ok(Err(failure_v1_5(self.meta.as_ref(), permission_denied())));
+        }
+        match self.host_assistant_sections_changed().await {
+            Ok(Ok(())) => Ok(Ok(())),
+            Ok(Err(error)) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn contribution_states(
+        &mut self,
+    ) -> wasmtime::Result<
+        Result<Vec<interactive_v1_5_types::ContributionState>, interactive_v1_5_types::Failure>,
+    > {
+        match self.host_assistant_contribution_states().await {
+            Ok(Ok(states)) => Ok(Ok(contribution_states_to_v1_5(states))),
+            Ok(Err(error)) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn set_contributions(
+        &mut self,
+        kinds: Vec<interactive_v1_5_types::AssistantContribution>,
+        enabled: bool,
+    ) -> wasmtime::Result<
+        Result<Vec<interactive_v1_5_types::ContributionState>, interactive_v1_5_types::Failure>,
+    > {
+        if self.meta.role != PluginInstanceRole::Main {
+            return Ok(Err(failure_v1_5(self.meta.as_ref(), permission_denied())));
+        }
+        let kinds = kinds
+            .into_iter()
+            .map(assistant_contribution_from_v1_5)
+            .collect();
+        match self.host_assistant_set_contributions(kinds, enabled).await {
+            Ok(Ok(states)) => Ok(Ok(contribution_states_to_v1_5(states))),
+            Ok(Err(error)) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn read_transcript(
+        &mut self,
+        query: interactive_v1_5_types::TranscriptQuery,
+    ) -> wasmtime::Result<
+        Result<interactive_v1_5_types::TranscriptPage, interactive_v1_5_types::Failure>,
+    > {
+        let call = self.require_call()?;
+        if !self.meta.scope.grants().assistant_history() {
+            return Ok(Err(failure_v1_5(self.meta.as_ref(), permission_denied())));
+        }
+        let query = transcript_query_from_v1_5(query);
+        let services = self.meta.services.clone();
+        match services.assistant_read_transcript(&call, query).await {
+            Ok(page) => Ok(Ok(transcript_page_to_v1_5(page))),
+            Err(error) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+        }
+    }
+
+    async fn request_policy(
+        &mut self,
+        changes: Vec<interactive_v1_5_types::PolicyChange>,
+    ) -> wasmtime::Result<
+        Result<interactive_v1_5_types::RuntimeLimits, interactive_v1_5_types::Failure>,
+    > {
+        if self.meta.role != PluginInstanceRole::Main
+            || !self.meta.scope.grants().assistant_policy()
+        {
+            return Ok(Err(failure_v1_5(self.meta.as_ref(), permission_denied())));
+        }
+        let call = self.require_call()?;
+        let changes = changes.into_iter().map(policy_change_from_v1_5).collect();
+        let services = self.meta.services.clone();
+        match services.assistant_request_policy(&call, changes).await {
+            Ok(limits) => Ok(Ok(runtime_limits_to_v1_5(limits))),
+            Err(error) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+        }
+    }
+
+    async fn set_content_selection(
+        &mut self,
+        selection: interactive_v1_5_types::ContentSelection,
+    ) -> wasmtime::Result<
+        Result<interactive_v1_5_types::ContentSelection, interactive_v1_5_types::Failure>,
+    > {
+        if self.meta.role != PluginInstanceRole::Main {
+            return Ok(Err(failure_v1_5(self.meta.as_ref(), permission_denied())));
+        }
+        let call = self.require_call()?;
+        let selection = content_selection_from_v1_5(selection);
+        let services = self.meta.services.clone();
+        match services.assistant_set_content_selection(&call, selection).await {
+            Ok(selection) => Ok(Ok(content_selection_to_v1_5(selection))),
+            Err(error) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+        }
+    }
+
+    async fn surfaces_changed(
+        &mut self,
+    ) -> wasmtime::Result<Result<(), interactive_v1_5_types::Failure>> {
+        if self.meta.role != PluginInstanceRole::Main {
+            return Ok(Err(failure_v1_5(self.meta.as_ref(), permission_denied())));
+        }
+        let call = self.require_call()?;
+        let services = self.meta.services.clone();
+        match services.assistant_surfaces_changed(&call).await {
+            Ok(()) => Ok(Ok(())),
+            Err(error) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+        }
+    }
+}
+
+impl interactive_abi_v1_5::openflow::plugin::host_model::Host for StoreData {
+    async fn model_parameters(
+        &mut self,
+        model_id: String,
+    ) -> wasmtime::Result<
+        Result<
+            Vec<interactive_v1_5_types::ModelParameterDescriptor>,
+            interactive_v1_5_types::Failure,
+        >,
+    > {
+        let call = self.require_call()?;
+        if !self.meta.scope.grants().assistant_model_params() {
+            return Ok(Err(failure_v1_5(self.meta.as_ref(), permission_denied())));
+        }
+        let services = self.meta.services.clone();
+        match services.model_parameters(&call, model_id).await {
+            Ok(descriptors) => Ok(Ok(descriptors
+                .into_iter()
+                .map(model_parameter_descriptor_to_v1_5)
+                .collect())),
+            Err(error) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+        }
+    }
+}
+
+impl interactive_abi_v1_5::openflow::plugin::host_asset::Host for StoreData {
+    async fn read(
+        &mut self,
+        path: String,
+        offset: u64,
+        max_bytes: u32,
+    ) -> wasmtime::Result<Result<interactive_v1_5_types::AssetChunk, interactive_v1_5_types::Failure>>
+    {
+        match self
+            .meta
+            .asset_cache
+            .read_asset(&self.meta.digest, &path, offset, max_bytes)
+        {
+            Ok(chunk) => Ok(Ok(asset_chunk_to_v1_5(chunk))),
+            Err(error) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+        }
+    }
+
+    async fn info(
+        &mut self,
+        path: String,
+    ) -> wasmtime::Result<Result<interactive_v1_5_types::AssetInfo, interactive_v1_5_types::Failure>>
+    {
+        match self.meta.asset_cache.asset_info(&self.meta.digest, &path) {
+            Ok(info) => Ok(Ok(asset_info_to_v1_5(info))),
+            Err(error) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+        }
+    }
+
+    async fn list(
+        &mut self,
+        prefix: String,
+        offset: u32,
+        limit: u32,
+    ) -> wasmtime::Result<Result<interactive_v1_5_types::AssetPage, interactive_v1_5_types::Failure>>
+    {
+        match self
+            .meta
+            .asset_cache
+            .list_assets(&self.meta.digest, &prefix, offset, limit)
+        {
+            Ok(page) => Ok(Ok(asset_page_to_v1_5(page))),
+            Err(error) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+        }
+    }
+}
+
+impl interactive_abi_v1_5::openflow::plugin::host_workspace::Host for StoreData {
+    async fn read_text(
+        &mut self,
+        path: String,
+        offset: u64,
+        max_bytes: u32,
+    ) -> wasmtime::Result<
+        Result<interactive_v1_5_types::WorkspaceTextChunk, interactive_v1_5_types::Failure>,
+    > {
+        let call = self.require_call()?;
+        if !self.meta.scope.grants().workspace_read() {
+            return Ok(Err(failure_v1_5(self.meta.as_ref(), permission_denied())));
+        }
+        let services = self.meta.services.clone();
+        match services
+            .workspace_read_text(&call, path, offset, max_bytes)
+            .await
+        {
+            Ok(chunk) => Ok(Ok(workspace_text_chunk_to_v1_5(chunk))),
+            Err(error) => Ok(Err(failure_v1_5(self.meta.as_ref(), error))),
+        }
+    }
+}
+
+struct RestrictedHostData;
+
+impl HasData for RestrictedHostData {
+    type Data<'a> = RestrictedStoreData<'a>;
+}
+
+struct RestrictedStoreData<'a> {
+    inner: &'a mut StoreData,
+}
+
+fn restricted_store_data(data: &mut StoreData) -> RestrictedStoreData<'_> {
+    RestrictedStoreData { inner: data }
+}
+
+impl RestrictedStoreData<'_> {
+    fn denied(&self) -> interactive_v1_5_types::Failure {
+        failure_v1_5(self.inner.meta.as_ref(), permission_denied())
+    }
+}
+
+impl interactive_abi_v1_5::openflow::plugin::host_core::Host for RestrictedStoreData<'_> {
+    async fn get_config(
+        &mut self,
+    ) -> wasmtime::Result<Result<interactive_v1_5_types::Config, interactive_v1_5_types::Failure>>
+    {
+        <StoreData as interactive_abi_v1_5::openflow::plugin::host_core::Host>::get_config(
+            &mut *self.inner,
+        )
+        .await
+    }
+
+    async fn set_config(
+        &mut self,
+        _expected_revision: String,
+        _json: String,
+    ) -> wasmtime::Result<Result<interactive_v1_5_types::Config, interactive_v1_5_types::Failure>>
+    {
+        Ok(Err(self.denied()))
+    }
+}
+
+impl interactive_abi_v1_5::openflow::plugin::host_node::Host for RestrictedStoreData<'_> {
+    async fn read_input(
+        &mut self,
+        _node: interactive_v1_5_types::NodeLease,
+    ) -> wasmtime::Result<
+        Result<interactive_v1_5_types::NodeInput, interactive_v1_5_types::Failure>,
+    > {
+        Ok(Err(self.denied()))
+    }
+
+    async fn read_prompt_source(
+        &mut self,
+        _node: interactive_v1_5_types::NodeLease,
+    ) -> wasmtime::Result<
+        Result<interactive_v1_5_types::PromptSource, interactive_v1_5_types::Failure>,
+    > {
+        Ok(Err(self.denied()))
+    }
+
+    async fn write_prompt(
+        &mut self,
+        _node: interactive_v1_5_types::NodeLease,
+        _expected_revision: String,
+        _prompt: String,
+    ) -> wasmtime::Result<Result<String, interactive_v1_5_types::Failure>> {
+        Ok(Err(self.denied()))
+    }
+
+    async fn set_status(
+        &mut self,
+        _node: interactive_v1_5_types::NodeLease,
+        _label_key: String,
+        _cancellable: bool,
+    ) -> wasmtime::Result<Result<(), interactive_v1_5_types::Failure>> {
+        Ok(Err(self.denied()))
+    }
+
+    async fn clear_status(
+        &mut self,
+        _node: interactive_v1_5_types::NodeLease,
+    ) -> wasmtime::Result<Result<(), interactive_v1_5_types::Failure>> {
+        Ok(Err(self.denied()))
+    }
+}
+
+impl interactive_abi_v1_5::openflow::plugin::host_assistant::Host for RestrictedStoreData<'_> {
+    async fn sections_changed(
+        &mut self,
+    ) -> wasmtime::Result<Result<(), interactive_v1_5_types::Failure>> {
+        Ok(Err(self.denied()))
+    }
+
+    async fn contribution_states(
+        &mut self,
+    ) -> wasmtime::Result<
+        Result<Vec<interactive_v1_5_types::ContributionState>, interactive_v1_5_types::Failure>,
+    > {
+        <StoreData as interactive_abi_v1_5::openflow::plugin::host_assistant::Host>::contribution_states(
+            &mut *self.inner,
+        )
+        .await
+    }
+
+    async fn set_contributions(
+        &mut self,
+        _kinds: Vec<interactive_v1_5_types::AssistantContribution>,
+        _enabled: bool,
+    ) -> wasmtime::Result<
+        Result<Vec<interactive_v1_5_types::ContributionState>, interactive_v1_5_types::Failure>,
+    > {
+        Ok(Err(self.denied()))
+    }
+
+    async fn read_transcript(
+        &mut self,
+        query: interactive_v1_5_types::TranscriptQuery,
+    ) -> wasmtime::Result<
+        Result<interactive_v1_5_types::TranscriptPage, interactive_v1_5_types::Failure>,
+    > {
+        <StoreData as interactive_abi_v1_5::openflow::plugin::host_assistant::Host>::read_transcript(
+            &mut *self.inner,
+            query,
+        )
+        .await
+    }
+
+    async fn request_policy(
+        &mut self,
+        _changes: Vec<interactive_v1_5_types::PolicyChange>,
+    ) -> wasmtime::Result<
+        Result<interactive_v1_5_types::RuntimeLimits, interactive_v1_5_types::Failure>,
+    > {
+        Ok(Err(self.denied()))
+    }
+
+    async fn set_content_selection(
+        &mut self,
+        _selection: interactive_v1_5_types::ContentSelection,
+    ) -> wasmtime::Result<
+        Result<interactive_v1_5_types::ContentSelection, interactive_v1_5_types::Failure>,
+    > {
+        Ok(Err(self.denied()))
+    }
+
+    async fn surfaces_changed(
+        &mut self,
+    ) -> wasmtime::Result<Result<(), interactive_v1_5_types::Failure>> {
+        Ok(Err(self.denied()))
+    }
+}
+
+fn restricted_interactive_linker_v1_5(
+    engine: &Engine,
+) -> Result<Linker<StoreData>, PluginError> {
+    let mut linker = Linker::<StoreData>::new(engine);
+    interactive_abi_v1_5::openflow::plugin::host_kv::add_to_linker::<
+        StoreData,
+        HasSelf<StoreData>,
+    >(&mut linker, |data| data)
+    .map_err(|_| capability_unavailable())?;
+    interactive_abi_v1_5::openflow::plugin::host_http::add_to_linker::<
+        StoreData,
+        HasSelf<StoreData>,
+    >(&mut linker, |data| data)
+    .map_err(|_| capability_unavailable())?;
+    interactive_abi_v1_5::openflow::plugin::host_model::add_to_linker::<
+        StoreData,
+        HasSelf<StoreData>,
+    >(&mut linker, |data| data)
+    .map_err(|_| capability_unavailable())?;
+    interactive_abi_v1_5::openflow::plugin::host_asset::add_to_linker::<
+        StoreData,
+        HasSelf<StoreData>,
+    >(&mut linker, |data| data)
+    .map_err(|_| capability_unavailable())?;
+    interactive_abi_v1_5::openflow::plugin::host_workspace::add_to_linker::<
+        StoreData,
+        HasSelf<StoreData>,
+    >(&mut linker, |data| data)
+    .map_err(|_| capability_unavailable())?;
+    interactive_abi_v1_5::openflow::plugin::host_core::add_to_linker::<
+        StoreData,
+        RestrictedHostData,
+    >(&mut linker, restricted_store_data)
+    .map_err(|_| capability_unavailable())?;
+    interactive_abi_v1_5::openflow::plugin::host_assistant::add_to_linker::<
+        StoreData,
+        RestrictedHostData,
+    >(&mut linker, restricted_store_data)
+    .map_err(|_| capability_unavailable())?;
+    interactive_abi_v1_5::openflow::plugin::host_node::add_to_linker::<
+        StoreData,
+        RestrictedHostData,
+    >(&mut linker, restricted_store_data)
+    .map_err(|_| capability_unavailable())?;
+    Ok(linker)
 }
 
 const MAX_INSTANCES: usize = 64;
@@ -8115,12 +9863,20 @@ fn role_allows_purpose(role: PluginInstanceRole, purpose: CallPurpose) -> bool {
             CallPurpose::AssistantPrompt
                 | CallPurpose::AssistantBeforeTurn
                 | CallPurpose::AssistantAfterReply
+                | CallPurpose::AssistantPromptLayout
+                | CallPurpose::AssistantHook
+                | CallPurpose::AssistantRuntime
         ),
         PluginInstanceRole::Hook => matches!(
             purpose,
             CallPurpose::AssistantPrompt
                 | CallPurpose::AssistantBeforeTurn
                 | CallPurpose::AssistantAfterReply
+                | CallPurpose::AssistantHook
+        ),
+        PluginInstanceRole::Runtime => matches!(
+            purpose,
+            CallPurpose::AssistantPromptLayout | CallPurpose::AssistantRuntime
         ),
     }
 }
@@ -8214,22 +9970,30 @@ fn interactive_v1_4_reply_outcome(outcome: ReplyOutcome) -> assistant_guest_abi:
 
 fn assistant_contribution_to_v1_4(
     kind: AssistantContribution,
-) -> assistant_types_abi::AssistantContribution {
+) -> Option<assistant_types_abi::AssistantContribution> {
     match kind {
-        AssistantContribution::Skills => assistant_types_abi::AssistantContribution::Skills,
-        AssistantContribution::Teams => assistant_types_abi::AssistantContribution::Teams,
-        AssistantContribution::Sections => assistant_types_abi::AssistantContribution::Sections,
-        AssistantContribution::ReplaceAll => {
-            assistant_types_abi::AssistantContribution::ReplaceAll
+        AssistantContribution::Skills => Some(assistant_types_abi::AssistantContribution::Skills),
+        AssistantContribution::Teams => Some(assistant_types_abi::AssistantContribution::Teams),
+        AssistantContribution::Sections => {
+            Some(assistant_types_abi::AssistantContribution::Sections)
         }
-        AssistantContribution::Tools => assistant_types_abi::AssistantContribution::Tools,
-        AssistantContribution::Commands => assistant_types_abi::AssistantContribution::Commands,
+        AssistantContribution::ReplaceAll => {
+            Some(assistant_types_abi::AssistantContribution::ReplaceAll)
+        }
+        AssistantContribution::Tools => Some(assistant_types_abi::AssistantContribution::Tools),
+        AssistantContribution::Commands => {
+            Some(assistant_types_abi::AssistantContribution::Commands)
+        }
         AssistantContribution::BeforeTurn => {
-            assistant_types_abi::AssistantContribution::BeforeTurn
+            Some(assistant_types_abi::AssistantContribution::BeforeTurn)
         }
         AssistantContribution::AfterAssistant => {
-            assistant_types_abi::AssistantContribution::AfterAssistant
+            Some(assistant_types_abi::AssistantContribution::AfterAssistant)
         }
+        AssistantContribution::Request
+        | AssistantContribution::StreamGate
+        | AssistantContribution::ToolResults
+        | AssistantContribution::Surfaces => None,
     }
 }
 
@@ -8301,6 +10065,895 @@ fn command_result_from_v1_4(result: assistant_guest_abi::CommandResult) -> Comma
         assistant_guest_abi::CommandResult::None => CommandResult::None,
         assistant_guest_abi::CommandResult::InsertText(text) => CommandResult::InsertText(text),
         assistant_guest_abi::CommandResult::Toast(text) => CommandResult::Toast(text),
+    }
+}
+
+fn interactive_v1_5_failure(failure: interactive_v1_5_types::Failure) -> GuestFailure {
+    GuestFailure {
+        code: failure.code,
+        detail_key: failure.detail_key,
+    }
+}
+
+fn interactive_v1_5_media_type(
+    media_type: PluginMediaType,
+) -> interactive_v1_5_types::MediaType {
+    match media_type {
+        PluginMediaType::Image => interactive_v1_5_types::MediaType::Image,
+        PluginMediaType::Video => interactive_v1_5_types::MediaType::Video,
+        PluginMediaType::Audio => interactive_v1_5_types::MediaType::Audio,
+    }
+}
+
+fn interactive_host_event_v1_5(
+    event: HostEvent,
+) -> interactive_v1_5_types::HostEvent {
+    match event {
+        HostEvent::NodeCancelled(lease) => {
+            interactive_v1_5_types::HostEvent::NodeCancelled(
+                interactive_v1_5_types::NodeLease {
+                    token: lease.token().to_owned(),
+                },
+            )
+        }
+        HostEvent::DownloadCompleted(download) => {
+            interactive_v1_5_types::HostEvent::DownloadCompleted(
+                interactive_v1_5_types::DownloadReady {
+                    capture: interactive_v1_5_types::CaptureLease {
+                        token: download.capture().token().to_owned(),
+                    },
+                    download: interactive_v1_5_types::DownloadHandle {
+                        token: download.download().token().to_owned(),
+                    },
+                    media_type: interactive_v1_5_media_type(download.media_type()),
+                    size_bytes: download.size_bytes(),
+                },
+            )
+        }
+        HostEvent::BrowserClosed => {
+            interactive_v1_5_types::HostEvent::BrowserClosed
+        }
+    }
+}
+
+fn interactive_v1_5_run_scope(scope: RunScope) -> interactive_v1_5_types::RunScope {
+    match scope {
+        RunScope::Main => interactive_v1_5_types::RunScope::Main,
+        RunScope::Child => interactive_v1_5_types::RunScope::Child,
+        RunScope::Scheduled => interactive_v1_5_types::RunScope::Scheduled,
+        RunScope::PromptHelp => interactive_v1_5_types::RunScope::PromptHelp,
+    }
+}
+
+fn interactive_v1_5_run_source(source: RunSource) -> interactive_v1_5_types::RunSource {
+    match source {
+        RunSource::User => interactive_v1_5_types::RunSource::User,
+        RunSource::SubAgent => interactive_v1_5_types::RunSource::SubAgent,
+        RunSource::Automation => interactive_v1_5_types::RunSource::Automation,
+    }
+}
+
+fn interactive_v1_5_delivery(delivery: DeliveryKind) -> interactive_v1_5_types::DeliveryKind {
+    match delivery {
+        DeliveryKind::Immediate => interactive_v1_5_types::DeliveryKind::Immediate,
+        DeliveryKind::Steer => interactive_v1_5_types::DeliveryKind::Steer,
+        DeliveryKind::FollowUp => interactive_v1_5_types::DeliveryKind::FollowUp,
+    }
+}
+
+fn interactive_v1_5_reply_outcome(
+    outcome: ReplyOutcome,
+) -> interactive_v1_5_types::ReplyOutcome {
+    match outcome {
+        ReplyOutcome::Completed => interactive_v1_5_types::ReplyOutcome::Completed,
+        ReplyOutcome::Failed => interactive_v1_5_types::ReplyOutcome::Failed,
+    }
+}
+
+fn interactive_v1_5_prompt_budget(
+    budget: &PromptBudget,
+) -> interactive_v1_5_types::PromptBudget {
+    interactive_v1_5_types::PromptBudget {
+        total_chars: budget.total_chars,
+        fixed_chars: budget.fixed_chars,
+        available_chars: budget.available_chars,
+        plugin_cap_chars: budget.plugin_cap_chars,
+        replace_cap_chars: budget.replace_cap_chars,
+        model_context_tokens: budget.model_context_tokens,
+        output_reserve_tokens: budget.output_reserve_tokens,
+        conversation_tokens: budget.conversation_tokens,
+        system_token_budget: budget.system_token_budget,
+    }
+}
+
+fn interactive_v1_5_prompt_block(
+    block: HostPromptBlock,
+) -> interactive_v1_5_types::HostPromptBlock {
+    match block {
+        HostPromptBlock::Base => interactive_v1_5_types::HostPromptBlock::Base,
+        HostPromptBlock::ReplyLanguage => {
+            interactive_v1_5_types::HostPromptBlock::ReplyLanguage
+        }
+        HostPromptBlock::PromptHelp => interactive_v1_5_types::HostPromptBlock::PromptHelp,
+        HostPromptBlock::GlobalInstructions => {
+            interactive_v1_5_types::HostPromptBlock::GlobalInstructions
+        }
+        HostPromptBlock::ProjectInstructions => {
+            interactive_v1_5_types::HostPromptBlock::ProjectInstructions
+        }
+        HostPromptBlock::Skills => interactive_v1_5_types::HostPromptBlock::Skills,
+        HostPromptBlock::MemoryIndex => interactive_v1_5_types::HostPromptBlock::MemoryIndex,
+        HostPromptBlock::GlobalMemory => interactive_v1_5_types::HostPromptBlock::GlobalMemory,
+        HostPromptBlock::CheatSheet => interactive_v1_5_types::HostPromptBlock::CheatSheet,
+        HostPromptBlock::Plan => interactive_v1_5_types::HostPromptBlock::Plan,
+        HostPromptBlock::Scheduled => interactive_v1_5_types::HostPromptBlock::Scheduled,
+        HostPromptBlock::SubAgent => interactive_v1_5_types::HostPromptBlock::SubAgent,
+    }
+}
+
+fn host_prompt_block_from_v1_5(
+    block: interactive_v1_5_types::HostPromptBlock,
+) -> HostPromptBlock {
+    match block {
+        interactive_v1_5_types::HostPromptBlock::Base => HostPromptBlock::Base,
+        interactive_v1_5_types::HostPromptBlock::ReplyLanguage => {
+            HostPromptBlock::ReplyLanguage
+        }
+        interactive_v1_5_types::HostPromptBlock::PromptHelp => HostPromptBlock::PromptHelp,
+        interactive_v1_5_types::HostPromptBlock::GlobalInstructions => {
+            HostPromptBlock::GlobalInstructions
+        }
+        interactive_v1_5_types::HostPromptBlock::ProjectInstructions => {
+            HostPromptBlock::ProjectInstructions
+        }
+        interactive_v1_5_types::HostPromptBlock::Skills => HostPromptBlock::Skills,
+        interactive_v1_5_types::HostPromptBlock::MemoryIndex => HostPromptBlock::MemoryIndex,
+        interactive_v1_5_types::HostPromptBlock::GlobalMemory => HostPromptBlock::GlobalMemory,
+        interactive_v1_5_types::HostPromptBlock::CheatSheet => HostPromptBlock::CheatSheet,
+        interactive_v1_5_types::HostPromptBlock::Plan => HostPromptBlock::Plan,
+        interactive_v1_5_types::HostPromptBlock::Scheduled => HostPromptBlock::Scheduled,
+        interactive_v1_5_types::HostPromptBlock::SubAgent => HostPromptBlock::SubAgent,
+    }
+}
+
+fn prompt_request_to_v1_5(
+    request: &PromptRequestV15,
+) -> interactive_v1_5_types::PromptRequest {
+    interactive_v1_5_types::PromptRequest {
+        session_id: request.session_id.clone(),
+        scope: interactive_v1_5_run_scope(request.scope),
+        source: interactive_v1_5_run_source(request.source),
+        model_id: request.model_id.clone(),
+        sections_revision: request.sections_revision,
+        locale: request.locale.clone(),
+        budget: interactive_v1_5_prompt_budget(&request.budget),
+        blocks: request
+            .blocks
+            .iter()
+            .map(|block| interactive_v1_5_types::PromptBlockInfo {
+                block: interactive_v1_5_prompt_block(block.block),
+                chars: block.chars,
+                optional: block.optional,
+            })
+            .collect(),
+    }
+}
+
+fn anchor_position_from_v1_5(
+    position: interactive_v1_5_types::AnchorPosition,
+) -> AnchorPosition {
+    match position {
+        interactive_v1_5_types::AnchorPosition::Before => AnchorPosition::Before,
+        interactive_v1_5_types::AnchorPosition::After => AnchorPosition::After,
+    }
+}
+
+fn block_anchor_from_v1_5(anchor: interactive_v1_5_types::BlockAnchor) -> BlockAnchor {
+    BlockAnchor {
+        block: host_prompt_block_from_v1_5(anchor.block),
+        position: anchor_position_from_v1_5(anchor.position),
+    }
+}
+
+fn section_placement_from_v1_5(
+    placement: interactive_v1_5_types::SectionPlacement,
+) -> SectionPlacementV15 {
+    match placement {
+        interactive_v1_5_types::SectionPlacement::ReplaceAll => SectionPlacementV15::ReplaceAll,
+        interactive_v1_5_types::SectionPlacement::At(anchor) => {
+            SectionPlacementV15::At(block_anchor_from_v1_5(anchor))
+        }
+        interactive_v1_5_types::SectionPlacement::End => SectionPlacementV15::End,
+    }
+}
+
+fn prompt_layout_result_from_v1_5(
+    result: interactive_v1_5_types::PromptLayoutResult,
+) -> PromptLayoutResult {
+    PromptLayoutResult {
+        sections: result
+            .sections
+            .into_iter()
+            .map(|section| PromptSectionV15 {
+                name: section.name,
+                placement: section_placement_from_v1_5(section.placement),
+                order: section.order,
+                text: section.text,
+                interpolate: section.interpolate,
+            })
+            .collect(),
+        suppress_blocks: result
+            .suppress_blocks
+            .into_iter()
+            .map(host_prompt_block_from_v1_5)
+            .collect(),
+    }
+}
+
+fn request_trigger_to_v1_5(
+    trigger: RequestTrigger,
+) -> interactive_v1_5_types::RequestTrigger {
+    match trigger {
+        RequestTrigger::Initial => interactive_v1_5_types::RequestTrigger::Initial,
+        RequestTrigger::AfterTool => interactive_v1_5_types::RequestTrigger::AfterTool,
+        RequestTrigger::Retry => interactive_v1_5_types::RequestTrigger::Retry,
+        RequestTrigger::Rebuilt => interactive_v1_5_types::RequestTrigger::Rebuilt,
+    }
+}
+
+fn rebuild_reason_to_v1_5(
+    reason: RebuildReason,
+) -> interactive_v1_5_types::RebuildReason {
+    match reason {
+        RebuildReason::Prune => interactive_v1_5_types::RebuildReason::Prune,
+        RebuildReason::Compaction => interactive_v1_5_types::RebuildReason::Compaction,
+        RebuildReason::ImageOffload => interactive_v1_5_types::RebuildReason::ImageOffload,
+        RebuildReason::ContextOverflow => interactive_v1_5_types::RebuildReason::ContextOverflow,
+        RebuildReason::ProviderRetry => interactive_v1_5_types::RebuildReason::ProviderRetry,
+        RebuildReason::Steer => interactive_v1_5_types::RebuildReason::Steer,
+    }
+}
+
+fn request_role_to_v1_5(role: RequestRole) -> interactive_v1_5_types::RequestRole {
+    match role {
+        RequestRole::User => interactive_v1_5_types::RequestRole::User,
+        RequestRole::Assistant => interactive_v1_5_types::RequestRole::Assistant,
+        RequestRole::Tool => interactive_v1_5_types::RequestRole::Tool,
+        RequestRole::Context => interactive_v1_5_types::RequestRole::Context,
+    }
+}
+
+fn message_origin_to_v1_5(origin: MessageOrigin) -> interactive_v1_5_types::MessageOrigin {
+    match origin {
+        MessageOrigin::Conversation => interactive_v1_5_types::MessageOrigin::Conversation,
+        MessageOrigin::HostGenerated => interactive_v1_5_types::MessageOrigin::HostGenerated,
+        MessageOrigin::PluginContext => interactive_v1_5_types::MessageOrigin::PluginContext,
+        MessageOrigin::PluginInserted => interactive_v1_5_types::MessageOrigin::PluginInserted,
+    }
+}
+
+fn model_request_to_v1_5(request: &ModelRequest) -> interactive_v1_5_types::ModelRequest {
+    interactive_v1_5_types::ModelRequest {
+        session_id: request.session_id.clone(),
+        run_id: request.run_id.clone(),
+        request_id: request.request_id.clone(),
+        turn: request.turn,
+        build: request.build,
+        attempt: request.attempt,
+        provider_attempt: request.provider_attempt,
+        trigger: request_trigger_to_v1_5(request.trigger),
+        rebuild_reason: request.rebuild_reason.map(rebuild_reason_to_v1_5),
+        scope: interactive_v1_5_run_scope(request.scope),
+        source: interactive_v1_5_run_source(request.source),
+        model_id: request.model_id.clone(),
+        budget: interactive_v1_5_prompt_budget(&request.budget),
+        locale: request.locale.clone(),
+        messages: request
+            .messages
+            .iter()
+            .map(|message| interactive_v1_5_types::RequestMessageInfo {
+                id: message.id.clone(),
+                role: request_role_to_v1_5(message.role),
+                origin: message_origin_to_v1_5(message.origin),
+                source_plugin: message.source_plugin.clone(),
+                text_chars: message.text_chars,
+                tool_names: message.tool_names.clone(),
+                plugin_context: message.plugin_context.clone(),
+            })
+            .collect(),
+        tools: request
+            .tools
+            .iter()
+            .map(|tool| interactive_v1_5_types::RequestToolInfo {
+                name: tool.name.clone(),
+                description_chars: tool.description_chars,
+            })
+            .collect(),
+    }
+}
+
+fn context_position_from_v1_5(
+    position: interactive_v1_5_types::ContextPosition,
+) -> ContextPosition {
+    match position {
+        interactive_v1_5_types::ContextPosition::SystemSuffix => ContextPosition::SystemSuffix,
+        interactive_v1_5_types::ContextPosition::PreMessages => ContextPosition::PreMessages,
+        interactive_v1_5_types::ContextPosition::PostMessages => ContextPosition::PostMessages,
+    }
+}
+
+fn context_block_from_v1_5(block: interactive_v1_5_types::ContextBlock) -> ContextBlock {
+    ContextBlock {
+        id: block.id,
+        position: context_position_from_v1_5(block.position),
+        label: block.label,
+        text: block.text,
+    }
+}
+
+fn parameter_value_from_v1_5(
+    value: interactive_v1_5_types::ParameterValue,
+) -> ParameterValue {
+    match value {
+        interactive_v1_5_types::ParameterValue::Boolean(value) => ParameterValue::Boolean(value),
+        interactive_v1_5_types::ParameterValue::Choice(value) => ParameterValue::Choice(value),
+        interactive_v1_5_types::ParameterValue::Integer(value) => ParameterValue::Integer(value),
+        interactive_v1_5_types::ParameterValue::Number(value) => ParameterValue::Number(value),
+        interactive_v1_5_types::ParameterValue::Text(value) => ParameterValue::Text(value),
+    }
+}
+
+fn parameter_value_to_v1_5(
+    value: ParameterValue,
+) -> interactive_v1_5_types::ParameterValue {
+    match value {
+        ParameterValue::Boolean(value) => interactive_v1_5_types::ParameterValue::Boolean(value),
+        ParameterValue::Choice(value) => interactive_v1_5_types::ParameterValue::Choice(value),
+        ParameterValue::Integer(value) => interactive_v1_5_types::ParameterValue::Integer(value),
+        ParameterValue::Number(value) => interactive_v1_5_types::ParameterValue::Number(value),
+        ParameterValue::Text(value) => interactive_v1_5_types::ParameterValue::Text(value),
+    }
+}
+
+fn model_parameter_value_from_v1_5(
+    value: interactive_v1_5_types::ModelParameterValue,
+) -> ModelParameterValue {
+    ModelParameterValue {
+        id: value.id,
+        value: parameter_value_from_v1_5(value.value),
+    }
+}
+
+fn insert_role_from_v1_5(role: interactive_v1_5_types::InsertRole) -> InsertRole {
+    match role {
+        interactive_v1_5_types::InsertRole::User => InsertRole::User,
+        interactive_v1_5_types::InsertRole::Assistant => InsertRole::Assistant,
+        interactive_v1_5_types::InsertRole::Context => InsertRole::Context,
+    }
+}
+
+fn request_message_from_v1_5(
+    message: interactive_v1_5_types::RequestMessage,
+) -> RequestMessage {
+    RequestMessage {
+        role: insert_role_from_v1_5(message.role),
+        text: message.text,
+    }
+}
+
+fn insert_position_from_v1_5(
+    position: interactive_v1_5_types::InsertPosition,
+) -> InsertPosition {
+    match position {
+        interactive_v1_5_types::InsertPosition::Before(id) => InsertPosition::Before(id),
+        interactive_v1_5_types::InsertPosition::After(id) => InsertPosition::After(id),
+        interactive_v1_5_types::InsertPosition::End => InsertPosition::End,
+    }
+}
+
+fn request_insert_from_v1_5(insert: interactive_v1_5_types::RequestInsert) -> RequestInsert {
+    RequestInsert {
+        position: insert_position_from_v1_5(insert.position),
+        messages: insert
+            .messages
+            .into_iter()
+            .map(request_message_from_v1_5)
+            .collect(),
+    }
+}
+
+fn request_tool_set_from_v1_5(
+    tools: interactive_v1_5_types::RequestToolSet,
+) -> RequestToolSet {
+    match tools {
+        interactive_v1_5_types::RequestToolSet::Keep => RequestToolSet::Keep,
+        interactive_v1_5_types::RequestToolSet::None => RequestToolSet::None,
+        interactive_v1_5_types::RequestToolSet::Only(names) => RequestToolSet::Only(names),
+    }
+}
+
+fn request_edit_from_v1_5(edit: interactive_v1_5_types::RequestEdit) -> RequestEdit {
+    match edit {
+        interactive_v1_5_types::RequestEdit::RemoveMessage(id) => RequestEdit::RemoveMessage(id),
+        interactive_v1_5_types::RequestEdit::ReplaceText(value) => {
+            RequestEdit::ReplaceText(MessageTextEdit {
+                id: value.id,
+                text: value.text,
+            })
+        }
+        interactive_v1_5_types::RequestEdit::AppendText(value) => {
+            RequestEdit::AppendText(MessageAppend {
+                id: value.id,
+                text: value.text,
+            })
+        }
+        interactive_v1_5_types::RequestEdit::AppendLastUser(text) => {
+            RequestEdit::AppendLastUser(text)
+        }
+        interactive_v1_5_types::RequestEdit::InsertMessages(insert) => {
+            RequestEdit::InsertMessages(request_insert_from_v1_5(insert))
+        }
+    }
+}
+
+fn request_overlay_from_v1_5(
+    overlay: interactive_v1_5_types::RequestOverlay,
+) -> RequestOverlay {
+    RequestOverlay {
+        edits: overlay
+            .edits
+            .into_iter()
+            .map(request_edit_from_v1_5)
+            .collect(),
+        tools: overlay.tools.map(request_tool_set_from_v1_5),
+        drop_tool_messages: overlay.drop_tool_messages,
+    }
+}
+
+fn request_extension_from_v1_5(
+    extension: interactive_v1_5_types::RequestExtension,
+) -> RequestExtension {
+    RequestExtension {
+        contexts: extension
+            .contexts
+            .into_iter()
+            .map(context_block_from_v1_5)
+            .collect(),
+        parameters: extension
+            .parameters
+            .into_iter()
+            .map(model_parameter_value_from_v1_5)
+            .collect(),
+        overlay: extension.overlay.map(request_overlay_from_v1_5),
+    }
+}
+
+fn stream_channel_to_v1_5(
+    channel: StreamChannel,
+) -> interactive_v1_5_types::StreamChannel {
+    match channel {
+        StreamChannel::Thinking => interactive_v1_5_types::StreamChannel::Thinking,
+        StreamChannel::Answer => interactive_v1_5_types::StreamChannel::Answer,
+    }
+}
+
+fn stream_part_to_v1_5(part: &StreamPart) -> interactive_v1_5_types::StreamPart {
+    interactive_v1_5_types::StreamPart {
+        block_id: part.block_id.clone(),
+        channel: stream_channel_to_v1_5(part.channel),
+        text: part.text.clone(),
+    }
+}
+
+fn stream_event_to_v1_5(event: &StreamEvent) -> interactive_v1_5_types::StreamEvent {
+    interactive_v1_5_types::StreamEvent {
+        session_id: event.session_id.clone(),
+        run_id: event.run_id.clone(),
+        request_id: event.request_id.clone(),
+        turn: event.turn,
+        build: event.build,
+        attempt: event.attempt,
+        provider_attempt: event.provider_attempt,
+        held_parts: event.held_parts.iter().map(stream_part_to_v1_5).collect(),
+        new_parts: event.new_parts.iter().map(stream_part_to_v1_5).collect(),
+        hold_limit: event.hold_limit,
+        contains_tool_call: event.contains_tool_call,
+        is_final: event.is_final,
+    }
+}
+
+fn retry_error_fallback_from_v1_5(
+    fallback: interactive_v1_5_types::RetryErrorFallback,
+) -> RetryErrorFallback {
+    match fallback {
+        interactive_v1_5_types::RetryErrorFallback::ReplayBuffered => {
+            RetryErrorFallback::ReplayBuffered
+        }
+        interactive_v1_5_types::RetryErrorFallback::Abort => RetryErrorFallback::Abort,
+    }
+}
+
+fn retry_directive_from_v1_5(
+    directive: interactive_v1_5_types::RetryDirective,
+) -> RetryDirective {
+    RetryDirective {
+        reason: directive.reason,
+        contexts: directive
+            .contexts
+            .into_iter()
+            .map(context_block_from_v1_5)
+            .collect(),
+        parameters: directive
+            .parameters
+            .into_iter()
+            .map(model_parameter_value_from_v1_5)
+            .collect(),
+        overlay: directive.overlay.map(request_overlay_from_v1_5),
+        fallback_on_error: retry_error_fallback_from_v1_5(directive.fallback_on_error),
+    }
+}
+
+fn stream_decision_from_v1_5(
+    decision: interactive_v1_5_types::StreamDecision,
+) -> StreamDecision {
+    match decision {
+        interactive_v1_5_types::StreamDecision::Allow => StreamDecision::Allow,
+        interactive_v1_5_types::StreamDecision::Hold => StreamDecision::Hold,
+        interactive_v1_5_types::StreamDecision::Abort(reason) => StreamDecision::Abort(reason),
+        interactive_v1_5_types::StreamDecision::Retry(directive) => {
+            StreamDecision::Retry(retry_directive_from_v1_5(directive))
+        }
+    }
+}
+
+fn tool_result_input_to_v1_5(
+    value: &ToolResultInput,
+) -> interactive_v1_5_types::ToolResult {
+    interactive_v1_5_types::ToolResult {
+        session_id: value.session_id.clone(),
+        run_id: value.run_id.clone(),
+        turn: value.turn,
+        call_id: value.call_id.clone(),
+        tool_name: value.tool_name.clone(),
+        arguments_json: value.arguments_json.clone(),
+        arguments_truncated: value.arguments_truncated,
+        output_text: value.output_text.clone(),
+        output_truncated: value.output_truncated,
+        is_error: value.is_error,
+    }
+}
+
+fn tool_result_decision_from_v1_5(
+    decision: interactive_v1_5_types::ToolResultDecision,
+) -> ToolResultDecision {
+    match decision {
+        interactive_v1_5_types::ToolResultDecision::Keep => ToolResultDecision::Keep,
+        interactive_v1_5_types::ToolResultDecision::Replace(text) => {
+            ToolResultDecision::Replace(text)
+        }
+    }
+}
+
+fn turn_input_to_v1_5(input: &TurnInput) -> interactive_v1_5_types::TurnInput {
+    interactive_v1_5_types::TurnInput {
+        session_id: input.session_id().to_owned(),
+        scope: interactive_v1_5_run_scope(input.scope()),
+        source: interactive_v1_5_run_source(input.source()),
+        delivery: interactive_v1_5_delivery(input.delivery()),
+        text: input.text().to_owned(),
+        attachment_count: input.attachment_count(),
+        locale: input.locale().to_owned(),
+    }
+}
+
+fn assistant_reply_to_v1_5(reply: &AssistantReply) -> interactive_v1_5_types::AssistantReply {
+    interactive_v1_5_types::AssistantReply {
+        session_id: reply.session_id().to_owned(),
+        scope: interactive_v1_5_run_scope(reply.scope()),
+        source: interactive_v1_5_run_source(reply.source()),
+        outcome: interactive_v1_5_reply_outcome(reply.outcome()),
+        text: reply.text().to_owned(),
+        tool_names: reply.tool_names().to_vec(),
+        locale: reply.locale().to_owned(),
+    }
+}
+
+fn turn_decision_from_v1_5(
+    decision: interactive_v1_5_types::TurnDecision,
+) -> TurnDecision {
+    match decision {
+        interactive_v1_5_types::TurnDecision::Continue => TurnDecision::Continue,
+        interactive_v1_5_types::TurnDecision::Rewrite(text) => TurnDecision::Rewrite(text),
+        interactive_v1_5_types::TurnDecision::Reject(reason) => TurnDecision::Reject(reason),
+    }
+}
+
+fn reply_decision_from_v1_5(
+    decision: interactive_v1_5_types::ReplyDecision,
+) -> ReplyDecision {
+    match decision {
+        interactive_v1_5_types::ReplyDecision::Continue => ReplyDecision::Continue,
+        interactive_v1_5_types::ReplyDecision::AddContext(text) => ReplyDecision::AddContext(text),
+    }
+}
+
+fn tool_output_from_v1_5(output: interactive_v1_5_types::ToolOutput) -> ToolOutput {
+    ToolOutput::new(output.text, output.is_error)
+}
+
+fn command_result_from_v1_5(
+    result: interactive_v1_5_types::CommandResult,
+) -> CommandResult {
+    match result {
+        interactive_v1_5_types::CommandResult::None => CommandResult::None,
+        interactive_v1_5_types::CommandResult::InsertText(text) => CommandResult::InsertText(text),
+        interactive_v1_5_types::CommandResult::Toast(text) => CommandResult::Toast(text),
+    }
+}
+
+fn assistant_surface_slot_to_v1_5(
+    slot: AssistantSurfaceSlot,
+) -> interactive_v1_5_types::SurfaceSlot {
+    match slot {
+        AssistantSurfaceSlot::SidebarPage => interactive_v1_5_types::SurfaceSlot::SidebarPage,
+        AssistantSurfaceSlot::ComposerAccessory => {
+            interactive_v1_5_types::SurfaceSlot::ComposerAccessory
+        }
+        AssistantSurfaceSlot::MessageAction => interactive_v1_5_types::SurfaceSlot::MessageAction,
+    }
+}
+
+fn surface_request_to_v1_5(
+    request: &SurfaceRequest,
+) -> interactive_v1_5_types::SurfaceRequest {
+    interactive_v1_5_types::SurfaceRequest {
+        surface_id: request.surface_id.clone(),
+        slot: assistant_surface_slot_to_v1_5(request.slot),
+        session_id: request.session_id.clone(),
+        message_id: request.message_id.clone(),
+        scope: request.scope.map(interactive_v1_5_run_scope),
+        locale: request.locale.clone(),
+    }
+}
+
+fn assistant_contribution_to_v1_5(
+    kind: AssistantContribution,
+) -> interactive_v1_5_types::AssistantContribution {
+    match kind {
+        AssistantContribution::Skills => interactive_v1_5_types::AssistantContribution::Skills,
+        AssistantContribution::Teams => interactive_v1_5_types::AssistantContribution::Teams,
+        AssistantContribution::Sections => {
+            interactive_v1_5_types::AssistantContribution::Sections
+        }
+        AssistantContribution::ReplaceAll => {
+            interactive_v1_5_types::AssistantContribution::ReplaceAll
+        }
+        AssistantContribution::Tools => interactive_v1_5_types::AssistantContribution::Tools,
+        AssistantContribution::Commands => {
+            interactive_v1_5_types::AssistantContribution::Commands
+        }
+        AssistantContribution::BeforeTurn => {
+            interactive_v1_5_types::AssistantContribution::BeforeTurn
+        }
+        AssistantContribution::AfterAssistant => {
+            interactive_v1_5_types::AssistantContribution::AfterAssistant
+        }
+        AssistantContribution::Request => interactive_v1_5_types::AssistantContribution::Request,
+        AssistantContribution::StreamGate => {
+            interactive_v1_5_types::AssistantContribution::StreamGate
+        }
+        AssistantContribution::ToolResults => {
+            interactive_v1_5_types::AssistantContribution::ToolResults
+        }
+        AssistantContribution::Surfaces => {
+            interactive_v1_5_types::AssistantContribution::Surfaces
+        }
+    }
+}
+
+fn assistant_contribution_from_v1_5(
+    kind: interactive_v1_5_types::AssistantContribution,
+) -> AssistantContribution {
+    match kind {
+        interactive_v1_5_types::AssistantContribution::Skills => AssistantContribution::Skills,
+        interactive_v1_5_types::AssistantContribution::Teams => AssistantContribution::Teams,
+        interactive_v1_5_types::AssistantContribution::Sections => {
+            AssistantContribution::Sections
+        }
+        interactive_v1_5_types::AssistantContribution::ReplaceAll => {
+            AssistantContribution::ReplaceAll
+        }
+        interactive_v1_5_types::AssistantContribution::Tools => AssistantContribution::Tools,
+        interactive_v1_5_types::AssistantContribution::Commands => {
+            AssistantContribution::Commands
+        }
+        interactive_v1_5_types::AssistantContribution::BeforeTurn => {
+            AssistantContribution::BeforeTurn
+        }
+        interactive_v1_5_types::AssistantContribution::AfterAssistant => {
+            AssistantContribution::AfterAssistant
+        }
+        interactive_v1_5_types::AssistantContribution::Request => AssistantContribution::Request,
+        interactive_v1_5_types::AssistantContribution::StreamGate => {
+            AssistantContribution::StreamGate
+        }
+        interactive_v1_5_types::AssistantContribution::ToolResults => {
+            AssistantContribution::ToolResults
+        }
+        interactive_v1_5_types::AssistantContribution::Surfaces => AssistantContribution::Surfaces,
+    }
+}
+
+fn contribution_state_to_v1_5(
+    state: ContributionState,
+) -> interactive_v1_5_types::ContributionState {
+    interactive_v1_5_types::ContributionState {
+        kind: assistant_contribution_to_v1_5(state.kind()),
+        authorized: state.authorized(),
+        enabled: state.enabled(),
+    }
+}
+
+fn contribution_states_to_v1_5(
+    states: Vec<ContributionState>,
+) -> Vec<interactive_v1_5_types::ContributionState> {
+    states.into_iter().map(contribution_state_to_v1_5).collect()
+}
+
+fn transcript_query_from_v1_5(
+    query: interactive_v1_5_types::TranscriptQuery,
+) -> TranscriptQuery {
+    TranscriptQuery {
+        session_id: query.session_id,
+        limit: query.limit,
+        before_entry_id: query.before_entry_id,
+        include_tool_results: query.include_tool_results,
+        include_plugin_context: query.include_plugin_context,
+    }
+}
+
+fn transcript_role_to_v1_5(
+    role: TranscriptRole,
+) -> interactive_v1_5_types::TranscriptRole {
+    match role {
+        TranscriptRole::User => interactive_v1_5_types::TranscriptRole::User,
+        TranscriptRole::Assistant => interactive_v1_5_types::TranscriptRole::Assistant,
+        TranscriptRole::Tool => interactive_v1_5_types::TranscriptRole::Tool,
+        TranscriptRole::PluginContext => interactive_v1_5_types::TranscriptRole::PluginContext,
+    }
+}
+
+fn transcript_entry_to_v1_5(
+    entry: TranscriptEntry,
+) -> interactive_v1_5_types::TranscriptEntry {
+    interactive_v1_5_types::TranscriptEntry {
+        id: entry.id,
+        role: transcript_role_to_v1_5(entry.role),
+        plugin_id: entry.plugin_id,
+        text: entry.text,
+        truncated: entry.truncated,
+        tool_names: entry.tool_names,
+        created_at_ms: entry.created_at_ms,
+    }
+}
+
+fn transcript_page_to_v1_5(
+    page: TranscriptPage,
+) -> interactive_v1_5_types::TranscriptPage {
+    interactive_v1_5_types::TranscriptPage {
+        entries: page
+            .entries
+            .into_iter()
+            .map(transcript_entry_to_v1_5)
+            .collect(),
+        next_before_id: page.next_before_id,
+        truncated: page.truncated,
+    }
+}
+
+fn policy_key_from_v1_5(key: interactive_v1_5_types::PolicyKey) -> PolicyKey {
+    match key {
+        interactive_v1_5_types::PolicyKey::ToolOutputBytes => PolicyKey::ToolOutputBytes,
+        interactive_v1_5_types::PolicyKey::FileReadBytes => PolicyKey::FileReadBytes,
+        interactive_v1_5_types::PolicyKey::RequestContextChars => PolicyKey::RequestContextChars,
+    }
+}
+
+fn policy_change_from_v1_5(change: interactive_v1_5_types::PolicyChange) -> PolicyChange {
+    PolicyChange {
+        key: policy_key_from_v1_5(change.key),
+        value: change.value,
+    }
+}
+
+fn runtime_limits_to_v1_5(limits: RuntimeLimits) -> interactive_v1_5_types::RuntimeLimits {
+    interactive_v1_5_types::RuntimeLimits {
+        tool_output_bytes: limits.tool_output_bytes,
+        file_read_bytes: limits.file_read_bytes,
+        request_context_chars: limits.request_context_chars,
+        hard_tool_output_bytes: limits.hard_tool_output_bytes,
+        hard_file_read_bytes: limits.hard_file_read_bytes,
+        hard_request_context_chars: limits.hard_request_context_chars,
+    }
+}
+
+fn content_selection_from_v1_5(
+    selection: interactive_v1_5_types::ContentSelection,
+) -> ContentSelection {
+    ContentSelection {
+        skills: selection.skills,
+        teams: selection.teams,
+        tools: selection.tools,
+        commands: selection.commands,
+    }
+}
+
+fn content_selection_to_v1_5(
+    selection: ContentSelection,
+) -> interactive_v1_5_types::ContentSelection {
+    interactive_v1_5_types::ContentSelection {
+        skills: selection.skills,
+        teams: selection.teams,
+        tools: selection.tools,
+        commands: selection.commands,
+    }
+}
+
+fn model_parameter_kind_to_v1_5(
+    kind: ModelParameterKind,
+) -> interactive_v1_5_types::ModelParameterKind {
+    match kind {
+        ModelParameterKind::Boolean => interactive_v1_5_types::ModelParameterKind::Boolean,
+        ModelParameterKind::Choice => interactive_v1_5_types::ModelParameterKind::Choice,
+        ModelParameterKind::Integer => interactive_v1_5_types::ModelParameterKind::Integer,
+        ModelParameterKind::Number => interactive_v1_5_types::ModelParameterKind::Number,
+        ModelParameterKind::Text => interactive_v1_5_types::ModelParameterKind::Text,
+    }
+}
+
+fn model_parameter_descriptor_to_v1_5(
+    descriptor: ModelParameterDescriptor,
+) -> interactive_v1_5_types::ModelParameterDescriptor {
+    interactive_v1_5_types::ModelParameterDescriptor {
+        id: descriptor.id,
+        kind: model_parameter_kind_to_v1_5(descriptor.kind),
+        choices: descriptor.choices,
+        minimum: descriptor.minimum,
+        maximum: descriptor.maximum,
+        default: descriptor.default.map(parameter_value_to_v1_5),
+        description_key: descriptor.description_key,
+    }
+}
+
+fn asset_chunk_to_v1_5(chunk: AssetChunk) -> interactive_v1_5_types::AssetChunk {
+    interactive_v1_5_types::AssetChunk {
+        data: chunk.data,
+        next_offset: chunk.next_offset,
+        total_bytes: chunk.total_bytes,
+    }
+}
+
+fn asset_info_to_v1_5(info: AssetInfo) -> interactive_v1_5_types::AssetInfo {
+    interactive_v1_5_types::AssetInfo {
+        path: info.path,
+        size_bytes: info.size_bytes,
+    }
+}
+
+fn asset_page_to_v1_5(page: AssetPage) -> interactive_v1_5_types::AssetPage {
+    interactive_v1_5_types::AssetPage {
+        entries: page.entries.into_iter().map(asset_info_to_v1_5).collect(),
+        next_offset: page.next_offset,
+    }
+}
+
+fn workspace_text_chunk_to_v1_5(
+    chunk: WorkspaceTextChunk,
+) -> interactive_v1_5_types::WorkspaceTextChunk {
+    interactive_v1_5_types::WorkspaceTextChunk {
+        text: chunk.text,
+        next_offset: chunk.next_offset,
+        truncated: chunk.truncated,
     }
 }
 

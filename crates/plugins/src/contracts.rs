@@ -1508,6 +1508,10 @@ pub enum AssistantContribution {
     Commands,
     BeforeTurn,
     AfterAssistant,
+    Request,
+    StreamGate,
+    ToolResults,
+    Surfaces,
 }
 
 impl AssistantContribution {
@@ -1521,6 +1525,10 @@ impl AssistantContribution {
             "commands" => Ok(Self::Commands),
             "before-turn" => Ok(Self::BeforeTurn),
             "after-assistant" => Ok(Self::AfterAssistant),
+            "request" => Ok(Self::Request),
+            "stream-gate" => Ok(Self::StreamGate),
+            "tool-results" => Ok(Self::ToolResults),
+            "surfaces" => Ok(Self::Surfaces),
             _ => Err(invalid_package()),
         }
     }
@@ -1535,6 +1543,10 @@ impl AssistantContribution {
             Self::Commands => "commands",
             Self::BeforeTurn => "before-turn",
             Self::AfterAssistant => "after-assistant",
+            Self::Request => "request",
+            Self::StreamGate => "stream-gate",
+            Self::ToolResults => "tool-results",
+            Self::Surfaces => "surfaces",
         }
     }
 }
@@ -3495,6 +3507,7 @@ impl PluginHttpResponse {
 pub enum PluginInstanceRole {
     Main,
     Hook,
+    Runtime,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3514,6 +3527,9 @@ pub enum CallPurpose {
     AssistantPrompt,
     AssistantBeforeTurn,
     AssistantAfterReply,
+    AssistantPromptLayout,
+    AssistantHook,
+    AssistantRuntime,
     AssistantTool,
     AssistantCommand,
 }
@@ -3521,8 +3537,12 @@ pub enum CallPurpose {
 impl CallPurpose {
     pub fn assistant_timeout_bounds(self) -> Option<(Duration, Duration)> {
         match self {
-            Self::AssistantPrompt | Self::AssistantBeforeTurn | Self::AssistantAfterReply => {
-                Some((Duration::from_secs(1), Duration::from_secs(15)))
+            Self::AssistantPrompt
+            | Self::AssistantBeforeTurn
+            | Self::AssistantAfterReply
+            | Self::AssistantHook => Some((Duration::from_secs(1), Duration::from_secs(15))),
+            Self::AssistantPromptLayout | Self::AssistantRuntime => {
+                Some((Duration::from_millis(50), Duration::from_millis(2_000)))
             }
             Self::AssistantTool => Some((Duration::from_secs(10), Duration::from_secs(120))),
             Self::Activate
