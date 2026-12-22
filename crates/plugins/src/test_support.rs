@@ -162,6 +162,47 @@ label_key = "commands.mode.label"
 description_key = "commands.mode.description"
 "#;
 pub const INTERACTIVE_V1_4_LOCALE_EN: &str = r#"{"actions.enhance":"Enhance image","example.running":"Running","tools.lookup.description":"Lookup","commands.mode.label":"Mode","commands.mode.description":"Switch mode"}"#;
+
+pub const INTERACTIVE_V1_5_MANIFEST: &str = r#"schema_version = 1
+id = "example.assistant-v15"
+name = "Example Assistant 1.5"
+version = "1.5.0"
+world = "interactive-plugin"
+wit_version = "1.5.0"
+
+[permissions]
+storage = true
+assistant_prompt = true
+assistant_prompt_replace = true
+assistant_input = true
+assistant_observe = true
+assistant_tools = true
+assistant_commands = true
+assistant_step = true
+assistant_request_view = true
+assistant_history = true
+assistant_stream = true
+assistant_retry = true
+assistant_model_params = true
+assistant_tool_results = true
+assistant_policy = true
+assistant_surface = true
+workspace_read = true
+
+[contributions]
+settings_page = true
+
+[contributions.assistant]
+short_name = "helper"
+skills = false
+teams = false
+
+[contributions.assistant.sections]
+scopes = ["main", "child", "scheduled", "prompt-help"]
+on_failure = "skip"
+timeout_ms = 500
+replace_all = true
+"#;
 pub const INTERACTIVE_V1_4_TOOL_SCHEMA: &str = r#"{"type":"object","properties":{"query":{"type":"string"}}}"#;
 pub const SETTINGS_LOCALE_EN: &str =
     r#"{"actions.caption":"Caption image","example.running":"Running"}"#;
@@ -331,6 +372,10 @@ pub fn interactive_v1_4_package(component: &[u8]) -> Vec<u8> {
             Vec::new()
         }
     }
+}
+
+pub fn interactive_v1_5_package(component: &[u8]) -> Vec<u8> {
+    package(INTERACTIVE_V1_5_MANIFEST, component, &[("en", "{}")])
 }
 
 pub fn media_minimal() -> Vec<u8> {
