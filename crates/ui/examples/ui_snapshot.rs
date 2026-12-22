@@ -3557,9 +3557,10 @@ fn scroll_assistant_order_into_view(
                 let viewport_height = f32::from(viewport.height);
                 let target_top = 160.0_f32;
                 let target_bottom = viewport_height - 24.0;
-                if top >= target_top - 4.0
-                    && top <= target_top + 40.0
-                    && bottom <= target_bottom
+                if (top >= 0.0 && bottom <= viewport_height)
+                    || (top >= target_top - 4.0
+                        && top <= target_top + 40.0
+                        && bottom <= target_bottom)
                 {
                     return true;
                 }
