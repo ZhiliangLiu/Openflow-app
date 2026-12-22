@@ -502,6 +502,89 @@ fn write_destination(url: &str, title: &Option<String>) -> String {
     destination
 }
 
+/// Removes the backslash escapes that the writer adds, so that text goes to a reader who sees the
+/// characters and not rendered Markdown. Code spans and fenced code keep their backslashes.
+pub fn unescape_markdown(source: &str) -> String {
+    rewrite_backslashes(source, true)
+}
+
+/// Doubles the backslashes in text that [`unescape_markdown`] returned, so that they survive when an
+/// editor loads the text as Markdown again.
+pub fn escape_backslashes(text: &str) -> String {
+    rewrite_backslashes(text, false)
+}
+
+fn rewrite_backslashes(source: &str, unescape: bool) -> String {
+    let mut output = String::with_capacity(source.len());
+    let mut fence: Option<&str> = None;
+    let mut rest = source;
+    let mut line_start = true;
+    while let Some(character) = rest.chars().next() {
+        if line_start {
+            let end = rest.find('\n').map_or(rest.len(), |index| index + 1);
+            let line = &rest[..end];
+            let marker = fence_marker(line);
+            let is_fence_line = match (fence, marker) {
+                (Some(open), Some(run)) => run.starts_with(open),
+                (None, Some(_)) => true,
+                (_, None) => false,
+            };
+            if is_fence_line {
+                fence = if fence.is_some() { None } else { marker };
+            }
+            if is_fence_line || fence.is_some() {
+                output.push_str(line);
+                rest = &rest[end..];
+                continue;
+            }
+        }
+        line_start = character == '\n';
+        if character == '`' {
+            let run = &rest[..rest.len() - rest.trim_start_matches('`').len()];
+            let end = code_span_end(rest, run.len()).unwrap_or(run.len());
+            output.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
+        rest = &rest[character.len_utf8()..];
+        if character == '\\' && !unescape {
+            output.push_str("\\\\");
+            continue;
+        }
+        if character == '\\'
+            && let Some(escaped) = rest.chars().next()
+            && "\\`*_[]<~#>-+=.)\n".contains(escaped)
+        {
+            output.push(escaped);
+            rest = &rest[escaped.len_utf8()..];
+            line_start = escaped == '\n';
+            continue;
+        }
+        output.push(character);
+    }
+    output
+}
+
+fn fence_marker(line: &str) -> Option<&str> {
+    let content = line.trim_start_matches([' ', '\t', '>']);
+    let character = content.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let length = content.len() - content.trim_start_matches(character).len();
+    let info = &content[length..];
+    (length >= 3 && !(character == '`' && info.contains('`'))).then(|| &content[..length])
+}
+
+fn code_span_end(text: &str, length: usize) -> Option<usize> {
+    let mut offset = length;
+    while let Some(start) = text[offset..].find('`').map(|index| offset + index) {
+        let run = text[start..].len() - text[start..].trim_start_matches('`').len();
+        offset = start + run;
+        if run == length {
+            return Some(offset);
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -643,6 +726,39 @@ mod tests {
             mark: Mark::Code,
         });
         assert_eq!(write_leaf_inline(&ticks), "``a`b``");
+    }
+
+    #[test]
+    fn unescaping_restores_typed_text_and_leaves_code_alone() {
+        for typed in [
+            "#shot",
+            "# not a heading",
+            "- not a list",
+            "1. not a list",
+            "snake_case *stars* [x] <tag> ~a~ `b` C:\\new \\_",
+            "first\nsecond_line",
+        ] {
+            assert_eq!(
+                unescape_markdown(&write_leaf_inline(&paragraph(typed))),
+                typed
+            );
+            assert_eq!(unescape_markdown(&escape_backslashes(typed)), typed);
+        }
+        for source in [
+            "`a\\_b` ``c`\\_``",
+            "```sh\necho \\_\n```",
+            "> ~~~\n> \\#\n> ~~~",
+            "**bold** and @{node}",
+        ] {
+            assert_eq!(unescape_markdown(source), source);
+            assert_eq!(escape_backslashes(source), source);
+        }
+        assert_eq!(
+            unescape_markdown("```\n\\_\n```\na\\_b"),
+            "```\n\\_\n```\na_b"
+        );
+        assert_eq!(unescape_markdown("`open a\\_b"), "`open a_b");
+        assert_eq!(unescape_markdown("end\\"), "end\\");
     }
 
     #[test]

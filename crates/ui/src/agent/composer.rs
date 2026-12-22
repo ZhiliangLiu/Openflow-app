@@ -15,7 +15,7 @@ use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Side, Sizable
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _, *};
 use project_model::{SearchForms, SearchMatcher, SearchQuery};
-use rich_text::{EditorEvent, RichTextEditor};
+use rich_text::{EditorEvent, RichTextEditor, escape_backslashes, unescape_markdown};
 use rust_i18n::t;
 
 use theme::{AppTheme, TypographyRole};
@@ -349,7 +349,7 @@ pub(crate) fn parse_plugin_command(
         return Some(PluginCommandInvocation {
             short_name: command.short_name.clone(),
             name: command.name.clone(),
-            args: rest.trim().to_owned(),
+            args: unescape_markdown(rest.trim()),
             range: leading..line_end,
             line: content.to_owned(),
         });
@@ -417,18 +417,21 @@ fn send_button_style(_running: bool, has_text: bool) -> SendButtonStyle {
     }
 }
 
+/// The editor keeps escaped Markdown, but the model, the plugins and the message bubble read the text
+/// as it was typed.
 pub(crate) fn outgoing_text(text: &str, mentions: &[PendingMention]) -> String {
+    let text = unescape_markdown(text);
     let defaults = mentions
         .iter()
         .filter_map(|mention| mention.default_source.as_deref())
         .collect::<Vec<_>>();
     if defaults.is_empty() {
-        return text.to_owned();
+        return text;
     }
     let mut combined = defaults.join(" ");
     if !text.trim().is_empty() {
         combined.push(' ');
-        combined.push_str(text);
+        combined.push_str(&text);
     }
     combined
 }
@@ -2110,15 +2113,16 @@ impl Composer {
         self.has_text(cx)
     }
 
+    /// Loads the text of a sent message, as [`outgoing_text`] returned it.
     pub(crate) fn replace_draft(
         &mut self,
-        text: impl Into<SharedString>,
+        text: &str,
         mentions: Vec<PendingMention>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.pending_mentions = mentions;
-        self.set_value(text, window, cx);
+        self.set_value(escape_backslashes(text), window, cx);
         self.focus(window, cx);
         cx.notify();
     }
@@ -2130,6 +2134,7 @@ impl Composer {
         cx.notify();
     }
 
+    /// Adds back the text of a message that was not sent, as [`outgoing_text`] returned it.
     pub fn restore_draft(
         &mut self,
         text: String,
@@ -2140,6 +2145,7 @@ impl Composer {
         if text.trim().is_empty() && mentions.is_empty() {
             return;
         }
+        let text = escape_backslashes(&text);
         let current = self.text(cx);
         let restored = if current.trim().is_empty() {
             text
@@ -4361,6 +4367,8 @@ mod tests {
         assert_eq!(outgoing_text("draft", &defaults), "@{linxiao} draft");
         assert_eq!(outgoing_text("", &defaults), "@{linxiao}");
         assert_eq!(outgoing_text("draft", &[]), "draft");
+        assert_eq!(outgoing_text("\\#shot a\\_b", &[]), "#shot a_b");
+        assert_eq!(outgoing_text("a\\_b", &defaults), "@{linxiao} a_b");
     }
 
     #[gpui_kit::test]
@@ -4984,6 +4992,10 @@ mod tests {
             composer.restore_draft("second draft".to_owned(), Vec::new(), window, cx);
             assert_eq!(composer.value(cx).as_ref(), "first draft\n\nsecond draft");
             assert_eq!(composer.pending_mentions().len(), 1);
+
+            let sent = "#shot C:\\_new `a\\_b`";
+            composer.replace_draft(sent, Vec::new(), window, cx);
+            assert_eq!(outgoing_text(&composer.value(cx), &[]), sent);
         });
     }
 

@@ -12,3 +12,4 @@ mod table;
 mod table_view;
 
 pub use contracts::*;
+pub use markdown_writer::{escape_backslashes, unescape_markdown};
