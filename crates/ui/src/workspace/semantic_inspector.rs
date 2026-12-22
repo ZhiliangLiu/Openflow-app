@@ -768,7 +768,9 @@ pub struct SemanticInspector {
     prompt_editor_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     prompt_subscription: Option<Subscription>,
     prefs: Option<Entity<UiPreferences>>,
+    body_scroll: ScrollHandle,
     prompt_help_bar: Option<Entity<PromptHelpBar>>,
+    prompt_help_reveal: Rc<Cell<bool>>,
     prompt_help_subscription: Option<Subscription>,
     prompt_help_observation: Option<Subscription>,
     proposal_diff_editor: Option<Entity<RichTextEditor>>,
@@ -801,6 +803,8 @@ pub struct SemanticInspector {
     pending_inputs_focus: Option<String>,
     generation_schema_loading: bool,
     generation_schema_error: Option<SharedString>,
+    newer_source_shot: Option<String>,
+    newer_source_shot_task: Option<Task<()>>,
     generation_busy: bool,
     generation_error: Option<SharedString>,
     generation_tokens: HashMap<app::SymbolId, u64>,
@@ -1178,7 +1182,9 @@ impl SemanticInspector {
             prompt_editor_bounds: Rc::new(Cell::new(None)),
             prompt_subscription: None,
             prefs: None,
+            body_scroll: ScrollHandle::new(),
             prompt_help_bar: None,
+            prompt_help_reveal: Rc::new(Cell::new(false)),
             prompt_help_subscription: None,
             prompt_help_observation: None,
             proposal_diff_editor: None,
@@ -1211,6 +1217,8 @@ impl SemanticInspector {
             pending_inputs_focus: None,
             generation_schema_loading: false,
             generation_schema_error: None,
+            newer_source_shot: None,
+            newer_source_shot_task: None,
             generation_busy: false,
             generation_error: None,
             generation_tokens: HashMap::new(),
@@ -1407,6 +1415,7 @@ impl SemanticInspector {
         );
         let observation = cx.observe(&bar, |_, _, cx| cx.notify());
         self.prompt_help_bar = Some(bar.clone());
+        self.prompt_help_reveal.set(true);
         self.prompt_help_subscription = Some(subscription);
         self.prompt_help_observation = Some(observation);
         self.proposal_diff_editor = None;
@@ -1414,6 +1423,30 @@ impl SemanticInspector {
         bar.update(cx, |bar, cx| bar.connect(cx));
         bar.update(cx, |bar, cx| bar.focus(window, cx));
         cx.notify();
+    }
+
+    fn revealed_prompt_help(&self, bar: Entity<PromptHelpBar>) -> impl IntoElement {
+        let reveal = self.prompt_help_reveal.clone();
+        let scroll = self.body_scroll.clone();
+        div()
+            .w_full()
+            .min_w_0()
+            .on_children_prepainted(move |bounds, window, cx| {
+                let Some(bar) = bounds.first().filter(|_| reveal.take()) else {
+                    return;
+                };
+                let visible = scroll.bounds();
+                let shift = (bar.bottom() - visible.bottom()).min(bar.top() - visible.top());
+                if shift > Pixels::ZERO {
+                    let scroll = scroll.clone();
+                    window.defer(cx, move |window, _| {
+                        let offset = scroll.offset();
+                        scroll.set_offset(point(offset.x, offset.y - shift));
+                        window.refresh();
+                    });
+                }
+            })
+            .child(bar)
     }
 
     fn sync_prompt_proposal_diff(
@@ -2129,6 +2162,8 @@ impl SemanticInspector {
         self._generation_param_subscriptions.clear();
         self.generation_schema_loading = false;
         self.generation_schema_error = None;
+        self.newer_source_shot = None;
+        self.newer_source_shot_task = None;
         self.generation_busy = false;
         self.generation_error = None;
         self.generation_kind = None;
@@ -10544,7 +10579,7 @@ impl Render for SemanticInspector {
             .child(
                 div().flex_1().min_h_0().w_full().child(
                     ScrollRegion::new("semantic-inspector-scroll")
-                        .restore_key("semantic-inspector-scroll")
+                        .scroll_handle(self.body_scroll.clone())
                         .scrollbar(true)
                         .child(
                             div()
@@ -11240,6 +11275,8 @@ impl SemanticInspector {
             self.generation_preview_expanded = false;
             self.incompatible_params.clear();
             self.generation_error = None;
+            self.newer_source_shot = None;
+            self.newer_source_shot_task = None;
             self.inputs_frame_editor = None;
             self.inputs_error = None;
             self.generation_params_expanded = true;
@@ -11420,7 +11457,43 @@ impl SemanticInspector {
             self.rebuild_schema_inputs(window, cx);
         }
         self.refresh_generation_schema(window, cx);
+        self.refresh_newer_source_shot(cx);
         self.sync_title_card_preview_state(node_changed, source_signature, window, cx);
+    }
+
+    fn refresh_newer_source_shot(&mut self, cx: &mut Context<Self>) {
+        let Some(node) = self.generation_node_id() else {
+            return;
+        };
+        let node_key = self.generation_node_key(&node, cx);
+        let handle = self.app_state.read(cx).handle().clone();
+        let receiver = crate::state::runtime::spawn(async move {
+            handle.newer_source_shot(node_key).await
+        });
+        self.newer_source_shot_task = Some(cx.spawn(async move |this, cx| {
+            let result = match receiver.await {
+                Ok(result) => result,
+                Err(_) => Err(crate::state::runtime::runtime_unavailable()),
+            };
+            let source = match result {
+                Ok(source) => source,
+                Err(error) => {
+                    logging::debug!(
+                        error.code = %error.code(),
+                        "newer source shot lookup failed"
+                    );
+                    None
+                }
+            };
+            if let Err(error) = this.update(cx, |inspector, cx| {
+                if inspector.newer_source_shot != source {
+                    inspector.newer_source_shot = source;
+                    cx.notify();
+                }
+            }) {
+                logging::debug!(reason = ?error, "newer source shot update dropped");
+            }
+        }));
     }
 
     fn refresh_generation_schema(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -16023,6 +16096,20 @@ impl SemanticInspector {
                         .w_full()
                         .min_w_0()
                         .gap_1()
+                        .children(self.newer_source_shot.clone().map(|name| {
+                            InlineAlert::new(
+                                "generation-prompt-outdated",
+                                t!("workspace.inspector.prompt_help.outdated_title").into_owned(),
+                            )
+                            .tone(StatusTone::Warning)
+                            .detail(
+                                t!(
+                                    "workspace.inspector.prompt_help.outdated_detail",
+                                    name = name
+                                )
+                                .into_owned(),
+                            )
+                        }))
                         .capture_key_down(cx.listener(
                             |inspector, event: &KeyDownEvent, window, cx| {
                                 if inspector.handle_prompt_key(event, window, cx) {
@@ -16163,7 +16250,9 @@ impl SemanticInspector {
                                         ),
                                 ),
                         )
-                        .when_some(self.prompt_help_bar.clone(), |panel, bar| panel.child(bar))
+                        .when_some(self.prompt_help_bar.clone(), |panel, bar| {
+                            panel.child(self.revealed_prompt_help(bar))
+                        })
                         .when_some(preview, |panel, preview| panel.child(preview)),
                 ),
             )

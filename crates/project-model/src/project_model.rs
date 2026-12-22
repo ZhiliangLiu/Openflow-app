@@ -9,7 +9,7 @@ mod manifest;
 pub mod schema;
 pub mod syntax;
 
-pub use assemble_film::{FilmClip, FilmTimeline, MissingVideoShot};
+pub use assemble_film::{FilmClip, FilmTimeline, MissingVideoShot, order_shot_symbols};
 pub use compiler::{
     AudioMode, BoundSlot, CandidateSlot, CompileMode, CompilePlan, CompileResult, Consumer,
     EffectFragment, InputRole, MediaFactCategory, MediaFactEntry, MediaFactError,

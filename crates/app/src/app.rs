@@ -233,6 +233,7 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "app.project_trash_purged",
     "app.prompt_help_attachment_stat_failed",
     "app.prompt_help_image_unavailable",
+    "app.prompt_help_neighbor_shots_unavailable",
     "app.prompt_help_session_detach_failed",
     "app.prompt_help_session_detach_skipped_running",
     "app.prompt_help_session_detached",

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use app::playback::{
     AudioMetadata, BgraFrame, ExtractionId, ExtractionRequest, ExtractionResult,
@@ -443,6 +443,7 @@ enum FixtureState {
     CanvasArrangeSpine,
     CanvasCandidateStrip,
     SemanticGeneration,
+    SemanticPromptHelp,
     AssistantPanel,
     AssistantHistory,
     AssistantReferences,
@@ -499,6 +500,7 @@ fn is_semantic_fixture(fixture: FixtureState) -> bool {
             | FixtureState::CanvasArrangeSpine
             | FixtureState::CanvasCandidateStrip
             | FixtureState::SemanticGeneration
+            | FixtureState::SemanticPromptHelp
     )
 }
 
@@ -507,7 +509,10 @@ fn is_reference_fixture(fixture: FixtureState) -> bool {
 }
 
 fn is_spine_fixture(fixture: FixtureState) -> bool {
-    fixture == FixtureState::CanvasArrangeSpine
+    matches!(
+        fixture,
+        FixtureState::CanvasArrangeSpine | FixtureState::SemanticPromptHelp
+    )
 }
 
 fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
@@ -547,6 +552,7 @@ fn workspace_fixture(fixture: FixtureState) -> Option<SnapshotFixture> {
         | FixtureState::CanvasArrangeSpine
         | FixtureState::CanvasCandidateStrip
         | FixtureState::SemanticGeneration
+        | FixtureState::SemanticPromptHelp
         | FixtureState::PluginsInstalled
         | FixtureState::MediaAddProvider
         | FixtureState::PluginAssistantInstalled => None,
@@ -837,6 +843,13 @@ const SEMANTIC_ROUTE_SPECS: &[RouteSpec] = &[
         slug: "semantic-generation",
         aliases: &[],
         fixture: FixtureState::SemanticGeneration,
+        window_height: None,
+    },
+    RouteSpec {
+        route: Route::Workspace,
+        slug: "semantic-prompt-help",
+        aliases: &[],
+        fixture: FixtureState::SemanticPromptHelp,
         window_height: None,
     },
     RouteSpec {
@@ -2721,6 +2734,56 @@ fn ensure_spine_project(projects: &SnapshotProjects<'_>) -> Result<(), String> {
         .map_err(|error| format!("failed to prepare spine project: {error:?}"))
 }
 
+fn set_spine_source_clip(directory: &Path, adopted: bool) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("failed to set the spine source clip: {error}");
+    let result = directory.join("canvases/main/results/shot-01.json");
+    if !adopted {
+        return match std::fs::remove_file(&result) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(failed(error)),
+            Ok(()) | Err(_) => Ok(()),
+        };
+    }
+    let outputs = directory.join("media/outputs");
+    std::fs::create_dir_all(&outputs).map_err(failed)?;
+    std::fs::create_dir_all(directory.join("canvases/main/results")).map_err(failed)?;
+    std::fs::write(outputs.join("shot-01.mp4"), snapshot_video_bytes()).map_err(failed)?;
+    let adoption = json!({"version": 2, "node": "shot-01", "src": "media/outputs/shot-01.mp4"});
+    std::fs::write(result, adoption.to_string()).map_err(failed)?;
+    std::fs::File::open(directory.join("canvases/main/nodes/shot-02.xml"))
+        .and_then(|node| {
+            node.set_times(std::fs::FileTimes::new().set_modified(SystemTime::UNIX_EPOCH))
+        })
+        .map_err(failed)
+}
+
+fn open_snapshot_prompt_help(
+    window_handle: AnyWindowHandle,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    for _ in 0..300 {
+        let opened = cx
+            .update_window(window_handle, |_, window, cx| {
+                window.render_frame(cx);
+                let ready = window.try_find("generation-prompt-outdated").is_some()
+                    && window
+                        .try_find("generation-ai-help")
+                        .is_some_and(|button| button.disabled() != Some(true));
+                if ready {
+                    window.click("generation-ai-help", cx);
+                }
+                ready
+            })
+            .map_err(|error| format!("window unavailable while opening AI help: {error}"))?;
+        if opened {
+            settle(cx, ROUTE_SETTLE_DELAY);
+            return pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx);
+        }
+        settle(cx, Duration::from_millis(10));
+        pump_frames(window_handle, 1, Some(POINTER_AWAY), cx)?;
+    }
+    Err("the outdated prompt notice did not appear".to_owned())
+}
+
 fn arrange_spine_snapshot_canvas(
     window_handle: AnyWindowHandle,
     environment: &CaptureEnvironment<'_>,
@@ -3732,6 +3795,10 @@ fn capture_route(
     }
     if spine {
         ensure_spine_project(environment.projects)?;
+        set_spine_source_clip(
+            environment.projects.spine_directory,
+            spec.fixture == FixtureState::SemanticPromptHelp,
+        )?;
         switch_snapshot_project(
             environment.projects,
             environment.projects.spine_directory,
@@ -4082,6 +4149,11 @@ fn capture_route_inner(
                             workspace.open_inspector("shot01", window, cx);
                         });
                     }
+                    FixtureState::SemanticPromptHelp => {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.open_inspector("shot-02", window, cx);
+                        });
+                    }
                     FixtureState::SemanticCanvas | FixtureState::CanvasArrangeSpine | FixtureState::CanvasCandidateStrip => {
                         if let Ok(path) = WorkspacePath::parse("canvases/main/canvas.json") {
                             workspace.update(cx, |workspace, cx| {
@@ -4222,6 +4294,9 @@ fn capture_route_inner(
     }
     if spec.fixture == FixtureState::CanvasArrangeSpine {
         arrange_spine_snapshot_canvas(window_handle, environment, cx)?;
+    }
+    if spec.fixture == FixtureState::SemanticPromptHelp {
+        open_snapshot_prompt_help(window_handle, cx)?;
     }
     if spec.fixture == FixtureState::MediaAddProvider {
         let opened = cx.update_window(window_handle, |_, window, cx| {

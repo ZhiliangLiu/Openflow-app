@@ -1648,34 +1648,19 @@ impl Tool for SemanticCanvasQueryTool {
                     })
                 })
                 .collect::<Vec<_>>();
-            let mut generation_rows: Vec<&SymbolRow> = snapshot
+            let generation_ids = snapshot
                 .core()
                 .rows_in_scope(&scope)
                 .filter(|row| {
                     row.category() == SymbolCategory::GenerationNode && row.members().is_empty()
                 })
-                .collect();
-            generation_rows.sort_by(|left, right| {
-                left.root().as_str().cmp(right.root().as_str())
-            });
-            let mut existing: Vec<(canvas::Point, Option<canvas::Size>)> = document
-                .nodes()
-                .iter()
-                .map(|node| (node.position(), node.size()))
-                .collect();
-            let mut missing = Vec::new();
-            let mut generation_cards = Vec::new();
-            for row in generation_rows {
-                let node_id = NodeId::parse(row.root().as_str())
-                    .map_err(|_| ToolError::Failed("agent.canvas_invalid".to_owned()))?;
-                if let Some(layout) = document.layout(&node_id) {
-                    existing.push((layout.position(), layout.size()));
-                    generation_cards.push((node_id, layout.position()));
-                } else {
-                    missing.push(node_id);
-                }
-            }
-            generation_cards.extend(crate::auto_place_canvas_cards(&existing, &missing));
+                .map(|row| {
+                    NodeId::parse(row.root().as_str())
+                        .map_err(|_| ToolError::Failed("agent.canvas_invalid".to_owned()))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut generation_cards =
+                crate::semantic_canvas::generation_card_positions(&document, generation_ids);
             generation_cards.sort_by(|left, right| {
                 left.0.as_str().cmp(right.0.as_str())
             });

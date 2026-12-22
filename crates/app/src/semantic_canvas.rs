@@ -7,7 +7,10 @@ use canvas::{
     CanvasDocument, CanvasError, CanvasNode, CanvasNodeData, CanvasPatch, CanvasSessionV2,
     MediaContent, MediaNodeKind, NodeId, NodeLayout, ViewPatch, Viewport,
 };
-use project_model::{NodeKey, SymbolId, SymbolScope, Target, resolve_in_scope};
+use project_model::{
+    GenerationKind, NodeKey, SymbolId, SymbolRow, SymbolScope, Target, order_shot_symbols,
+    resolve_in_scope,
+};
 use types::CancellationToken;
 use workspace::{EntryType, FileRevision, Workspace, WorkspaceError, WorkspacePath};
 
@@ -2503,6 +2506,89 @@ pub fn auto_place_canvas_cards(
         }
     }
     placed
+}
+
+pub(crate) fn generation_card_positions(
+    document: &CanvasDocument,
+    ids: impl IntoIterator<Item = NodeId>,
+) -> Vec<(NodeId, canvas::Point)> {
+    let mut existing: Vec<(canvas::Point, Option<canvas::Size>)> = document
+        .nodes()
+        .iter()
+        .map(|node| (node.position(), node.size()))
+        .collect();
+    let mut missing = Vec::new();
+    let mut positions = Vec::new();
+    for id in ids {
+        if let Some(layout) = document.layout(&id) {
+            existing.push((layout.position(), layout.size()));
+            positions.push((id, layout.position()));
+        } else {
+            missing.push(id);
+        }
+    }
+    positions.extend(auto_place_canvas_cards(&existing, &missing));
+    positions
+}
+
+pub(crate) async fn film_ordered_shots<'a>(
+    workspace: &Workspace,
+    core: &'a project_model::SemanticSnapshot,
+    scope: &SymbolScope,
+) -> Result<Vec<&'a SymbolRow>, AppError> {
+    let Some(canvas) = canvas_id(scope) else {
+        return Ok(Vec::new());
+    };
+    let rows = core
+        .rows_in_scope(scope)
+        .filter(|row| {
+            row.category() == project_model::SymbolCategory::GenerationNode
+                && row.members().is_empty()
+        })
+        .collect::<Vec<_>>();
+    let content = workspace
+        .read_limited(
+            &canvas_path_for_id(canvas)?,
+            MAX_CANVAS_BYTES,
+            &CancellationToken::new(),
+        )
+        .await?;
+    let (bytes, _) = content.into_parts();
+    let document = parse_semantic_canvas(&bytes)?;
+    let ids = rows
+        .iter()
+        .filter_map(|row| NodeId::parse(row.root().as_str()).ok());
+    let mut positions = generation_card_positions(&document, ids);
+    positions.sort_by(|(_, left), (_, right)| {
+        left.x()
+            .total_cmp(&right.x())
+            .then_with(|| left.y().total_cmp(&right.y()))
+    });
+    let shots = positions
+        .iter()
+        .filter_map(|(id, _)| {
+            rows.iter().copied().find(|row| {
+                row.root().as_str() == id.as_str()
+                    && row.generation_kind() == Some(GenerationKind::Video)
+            })
+        })
+        .collect::<Vec<_>>();
+    let mut edges = Vec::new();
+    for shot in &shots {
+        let target = Target::symbol(shot.root().clone(), Vec::new());
+        for usage in core.references_in(scope, &target) {
+            if usage.role() == Some("sequence")
+                && let Some(next) = shots.iter().find(|next| next.file() == usage.path())
+            {
+                edges.push((shot.root().clone(), next.root().clone()));
+            }
+        }
+    }
+    let symbols = shots.iter().map(|shot| shot.root().clone()).collect();
+    Ok(order_shot_symbols(symbols, &edges)
+        .iter()
+        .filter_map(|symbol| shots.iter().copied().find(|shot| shot.root() == symbol))
+        .collect())
 }
 
 pub(crate) fn is_generation_node_row(

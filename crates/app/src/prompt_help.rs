@@ -1,19 +1,24 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::time::{Duration, SystemTime};
 
 use agent::{
     AgentCommand, AgentError, AgentMention, AttachmentStore, CommandOutcome, FrozenProjectContext,
-    ImageReference, MentionMedia, MentionSource, MessagePart, PromptDecision, PromptDecisionView,
-    SessionFile, SessionHandle, SessionMessageRole, SessionSnapshot, ToolStatus, UserMessage,
+    ImageInput, ImageReference, MentionMedia, MentionSource, MessagePart, PromptDecision,
+    PromptDecisionView, SessionFile, SessionHandle, SessionMessageRole, SessionSnapshot, ToolStatus,
+    UserMessage, WorkspaceId,
 };
 use project_model::{
     CompileResult, Diagnostic, EntityKind, GenerationKind, MAX_PROMPT_CHARACTERS, MediaType,
-    ModelTask, SlotSource, SymbolCategory, SymbolId, Target, escape_xml_attribute,
-    escape_xml_text, parse_generation_node, parse_target, resolve, scan_references,
+    ModelTask, NodeKey, ResolvedMedia, SelectorValue, SlotSource, SymbolCategory, SymbolId,
+    SymbolRow, Target, escape_xml_attribute, escape_xml_text, parse_generation_node, parse_target,
+    resolve, resolve_in_scope, scan_references, selector_text,
 };
 use serde_json::Value;
 use types::CancellationToken;
-use workspace::{Workspace, WorkspaceError, WorkspacePath, WriteMode, WriteOptions};
+use workspace::{
+    Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode, WriteOptions,
+};
 
 use crate::adapters::attachment_store::WorkspaceAttachmentStore;
 use crate::adapters::run_admission::AgentManager;
@@ -21,6 +26,11 @@ use crate::agent_queries::{
     CHEAT_SHEET, agent_cards, annotate_media_cards, diagnostic_message, frozen_images,
     project_overview_value,
 };
+use crate::local_compositor::TITLE_CARD_MODEL_ID;
+use crate::platform_entry::{
+    extract_reference_video_frame, probe_reference_video_facts, select_reference_video_frame,
+};
+use crate::semantic_canvas::{film_ordered_shots, result_path_for_key};
 use crate::semantic_recipe::{
     SemanticGenerationRecipeEdit, update_semantic_generation_recipe_in_runtime,
     validate_generation_prompt_edit,
@@ -34,6 +44,7 @@ use crate::{
 pub(crate) const PROMPT_HELP_CONTEXT_BYTE_LIMIT: usize = 65_536;
 pub(crate) const PROMPT_HELP_IMAGE_LIMIT: usize = 20;
 const PROMPT_HELP_OMISSION_RESERVE: usize = 512;
+const NEWER_CLIP_TOLERANCE: Duration = Duration::from_secs(5);
 
 pub(crate) fn prompt_help_row<'a>(
     snapshot: &'a project_model::SemanticSnapshot,
@@ -116,6 +127,38 @@ struct StyleSection {
     image_id: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShotLink {
+    Frame,
+    Sequence,
+    CanvasOrder,
+}
+
+impl ShotLink {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Frame => "frame",
+            Self::Sequence => "sequence",
+            Self::CanvasOrder => "canvas_order",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct NeighborShotSection {
+    tag: &'static str,
+    id: String,
+    name: String,
+    model: String,
+    link: ShotLink,
+    clip_ready: bool,
+    clip_newer_than_prompt: bool,
+    frame_name: &'static str,
+    frame: Option<StructuredInputMedia>,
+    image_id: Option<String>,
+    prompt: String,
+}
+
 #[derive(Clone, Debug)]
 struct BuiltTemplateBody {
     mention_index: usize,
@@ -145,6 +188,7 @@ struct PromptHelpPackInput {
     decisions: Vec<String>,
     decision_excerpts: Vec<String>,
     references: Vec<ReferenceSection>,
+    neighbor_shots: Vec<NeighborShotSection>,
     templates: Vec<TemplateSection>,
     aspect_ratio: String,
     resolution: String,
@@ -160,6 +204,7 @@ struct PromptHelpPackInput {
 struct OptionalOutputs {
     compile_preview: String,
     references: String,
+    neighbor_shots: String,
     reference_defaults: String,
     templates: String,
     style_descriptions: String,
@@ -172,6 +217,7 @@ impl OptionalOutputs {
     fn cost(&self, templates: &[TemplateSection]) -> usize {
         self.compile_preview.len()
             + self.references.len()
+            + self.neighbor_shots.len()
             + self.reference_defaults.len()
             + self.templates.len()
             + self.style_descriptions.len()
@@ -279,6 +325,7 @@ fn assemble_pack(
     }
     output.push_str("<note>Full prior turns are in conversation history.</note>\n");
     output.push_str("</proposal_decisions>\n");
+    output.push_str(&outputs.neighbor_shots);
     output.push_str(&outputs.references);
     output.push_str(&outputs.reference_defaults);
     output.push_str(&outputs.templates);
@@ -554,6 +601,34 @@ fn render_reference_default_item(reference: &ReferenceSection) -> Option<String>
     }
     item.push_str("</default_variant>");
     Some(item)
+}
+
+fn render_neighbor_shot_item(shot: &NeighborShotSection) -> String {
+    let mut item = format!(
+        "<{} id=\"{}\" name=\"{}\" model=\"{}\" link=\"{}\" clip=\"{}\"",
+        shot.tag,
+        escape_attr(&shot.id),
+        escape_attr(&shot.name),
+        escape_attr(&shot.model),
+        shot.link.as_str(),
+        if shot.clip_ready { "ready" } else { "missing" }
+    );
+    if shot.clip_newer_than_prompt {
+        item.push_str(" clip_newer_than_current_prompt=\"true\"");
+    }
+    if shot.frame.is_some() {
+        item.push_str(&format!(" frame=\"{}\"", shot.frame_name));
+        match &shot.image_id {
+            Some(image_id) => item.push_str(&format!(" image_id=\"{}\"", escape_attr(image_id))),
+            None => item.push_str(" lookup=\"view_reference\""),
+        }
+    }
+    item.push_str(&format!(
+        "><prompt>{}</prompt></{}>",
+        escape_text(&shot.prompt),
+        shot.tag
+    ));
+    item
 }
 
 fn render_style_item(style: &StyleSection) -> String {
@@ -842,6 +917,15 @@ fn build_prompt_help_pack(input: &PromptHelpPackInput) -> BuiltPack {
                 .map(render_reference_primary_item)
                 .collect::<Vec<_>>(),
         ),
+        neighbor_shots: render_wrapped_items(
+            "<neighbor_shots>",
+            "</neighbor_shots>",
+            &input
+                .neighbor_shots
+                .iter()
+                .map(render_neighbor_shot_item)
+                .collect::<Vec<_>>(),
+        ),
         reference_defaults: render_wrapped_items(
             "<reference_default_variants>",
             "</reference_default_variants>",
@@ -918,6 +1002,23 @@ fn build_prompt_help_pack(input: &PromptHelpPackInput) -> BuiltPack {
                         "<omitted reference=\"{}\" reason=\"budget\"/>",
                         escape_attr(&reference.address)
                     ),
+                )
+            })
+            .collect(),
+        &mut budget,
+        &mut notes,
+    );
+    outputs.neighbor_shots = allocate_wrapped_items(
+        "neighbor_shots",
+        "<neighbor_shots>",
+        "</neighbor_shots>",
+        input
+            .neighbor_shots
+            .iter()
+            .map(|shot| {
+                (
+                    render_neighbor_shot_item(shot),
+                    format!("<omitted {}=\"{}\" reason=\"budget\"/>", shot.tag, escape_attr(&shot.id)),
                 )
             })
             .collect(),
@@ -1475,6 +1576,46 @@ fn compile_preview_section(
 struct StructuredInputMedia {
     path: String,
     media_type: MediaType,
+    frame: Option<SelectorValue>,
+}
+
+impl StructuredInputMedia {
+    fn from_resolved(media: &ResolvedMedia) -> Self {
+        let frame = media.selector().filter(|selector| {
+            media.media_type().is_video()
+                && matches!(
+                    selector,
+                    SelectorValue::First
+                        | SelectorValue::Last
+                        | SelectorValue::Time(_)
+                        | SelectorValue::Frame(_)
+                        | SelectorValue::Ratio(_)
+                )
+        });
+        Self {
+            path: media.path().to_owned(),
+            media_type: media.media_type(),
+            frame,
+        }
+    }
+
+    fn image_mime_type(&self) -> Option<&'static str> {
+        match self.frame {
+            Some(_) => Some("image/png"),
+            None => image_mime_type(&self.path),
+        }
+    }
+
+    fn image_key(&self) -> String {
+        image_key(&self.path, self.frame)
+    }
+}
+
+fn image_key(path: &str, frame: Option<SelectorValue>) -> String {
+    match frame {
+        Some(selector) => format!("{path}#{}", selector_text(selector)),
+        None => path.to_owned(),
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1496,7 +1637,7 @@ fn render_structured_input_line(
         escape_attr(&input.name)
     );
     if let Some(media) = &input.media {
-        if let Some(image_id) = image_ids.get(&media.path) {
+        if let Some(image_id) = image_ids.get(&media.image_key()) {
             line.push_str(&format!(" image_id=\"{}\"", escape_attr(image_id)));
         } else if media.media_type.is_image() {
             line.push_str(" lookup=\"view_reference\"");
@@ -1574,12 +1715,14 @@ enum ImagePriority {
     MentionCanvas,
     PromptReferenced,
     MentionEntity,
+    NeighborShot,
     InputSlot,
 }
 
 #[derive(Clone, Debug)]
 struct ImageCandidate {
     source_path: String,
+    frame: Option<SelectorValue>,
     mime_type: String,
     priority: ImagePriority,
     order: usize,
@@ -1588,6 +1731,7 @@ struct ImageCandidate {
 fn add_image_candidate(
     candidates: &mut Vec<ImageCandidate>,
     source_path: String,
+    frame: Option<SelectorValue>,
     mime_type: String,
     priority: ImagePriority,
     order_counter: &mut usize,
@@ -1596,10 +1740,29 @@ fn add_image_candidate(
     *order_counter += 1;
     candidates.push(ImageCandidate {
         source_path,
+        frame,
         mime_type,
         priority,
         order,
     });
+}
+
+fn add_media_candidate(
+    candidates: &mut Vec<ImageCandidate>,
+    media: &StructuredInputMedia,
+    priority: ImagePriority,
+    order_counter: &mut usize,
+) {
+    if let Some(mime_type) = media.image_mime_type() {
+        add_image_candidate(
+            candidates,
+            media.path.clone(),
+            media.frame,
+            mime_type.to_owned(),
+            priority,
+            order_counter,
+        );
+    }
 }
 
 fn select_image_candidates(
@@ -1607,7 +1770,10 @@ fn select_image_candidates(
 ) -> (Vec<ImageCandidate>, Vec<ImageCandidate>) {
     let mut best: BTreeMap<(String, String), ImageCandidate> = BTreeMap::new();
     for candidate in candidates {
-        let key = (candidate.source_path.clone(), candidate.mime_type.clone());
+        let key = (
+            image_key(&candidate.source_path, candidate.frame),
+            candidate.mime_type.clone(),
+        );
         let replace = match best.get(&key) {
             Some(existing) => {
                 candidate.priority > existing.priority
@@ -1712,6 +1878,7 @@ fn add_reference_target(
         add_image_candidate(
             candidates,
             media.clone(),
+            None,
             mime_type.to_owned(),
             priority,
             order_counter,
@@ -1817,6 +1984,7 @@ fn collect_media_references_from_text(
         add_image_candidate(
             candidates,
             path.clone(),
+            None,
             mime_type.to_owned(),
             ImagePriority::MentionCanvas,
             order_counter,
@@ -1882,6 +2050,176 @@ fn collect_decision_excerpts(snapshot: &SessionSnapshot) -> Vec<String> {
         }
     }
     excerpts
+}
+
+fn shot_link(
+    core: &project_model::SemanticSnapshot,
+    earlier: &SymbolRow,
+    later: &SymbolRow,
+) -> ShotLink {
+    let target = Target::symbol(earlier.root().clone(), Vec::new());
+    let mut link = ShotLink::CanvasOrder;
+    for usage in core.references_in(earlier.scope(), &target) {
+        if usage.path() != later.file() {
+            continue;
+        }
+        if usage.role() != Some("sequence") {
+            return ShotLink::Frame;
+        }
+        link = ShotLink::Sequence;
+    }
+    link
+}
+
+fn planned_frame(
+    snapshot: &SemanticSnapshot,
+    shot: &SymbolRow,
+    role: &str,
+    current: &SymbolId,
+) -> Option<StructuredInputMedia> {
+    let parsed = parse_generation_node(snapshot.text(shot.file())?, shot.revision());
+    parsed
+        .value()?
+        .inputs()
+        .iter()
+        .filter(|binding| binding.role() == role)
+        .find_map(|binding| {
+            let target = parse_target(binding.target()).ok()?;
+            if target.root() == Some(current) {
+                return None;
+            }
+            let resolved = resolve_in_scope(snapshot.core(), shot.scope(), &target).ok()?;
+            let media = StructuredInputMedia::from_resolved(resolved.media()?);
+            media.image_mime_type().is_some().then_some(media)
+        })
+}
+
+async fn modified_time(
+    workspace: &Workspace,
+    path: &WorkspacePath,
+) -> Result<Option<SystemTime>, AppError> {
+    Ok(workspace.stat(path).await?.map(|info| info.modified()))
+}
+
+async fn clip_is_newer_than_prompt(
+    workspace: &Workspace,
+    source: &SymbolRow,
+    row: &SymbolRow,
+) -> Result<bool, AppError> {
+    let result_path = |row: &SymbolRow| {
+        result_path_for_key(
+            &NodeKey::new(row.scope().clone(), row.root().clone()),
+            "json",
+        )
+    };
+    let Some(clip) = modified_time(workspace, &result_path(source)?).await? else {
+        return Ok(false);
+    };
+    let prompt = modified_time(workspace, &WorkspacePath::parse(row.file())?).await?;
+    let own_clip = modified_time(workspace, &result_path(row)?).await?;
+    Ok(prompt.max(own_clip).is_some_and(|written| {
+        clip.duration_since(written)
+            .is_ok_and(|gap| gap > NEWER_CLIP_TOLERANCE)
+    }))
+}
+
+async fn collect_neighbor_shots(
+    workspace: &Workspace,
+    snapshot: &SemanticSnapshot,
+    row: &SymbolRow,
+) -> Result<Vec<NeighborShotSection>, AppError> {
+    let core = snapshot.core();
+    let shots = film_ordered_shots(workspace, core, row.scope()).await?;
+    let Some(position) = shots.iter().position(|shot| shot.root() == row.root()) else {
+        return Ok(Vec::new());
+    };
+    let default_model = snapshot
+        .manifest()
+        .model_defaults()
+        .get(ModelTask::Video)
+        .map_or("unknown", |selection| selection.model());
+    let previous = position.checked_sub(1).and_then(|index| shots.get(index));
+    let next = shots.get(position + 1);
+    let neighbors = previous
+        .map(|shot| (*shot, true))
+        .into_iter()
+        .chain(next.map(|shot| (*shot, false)));
+    let mut sections = Vec::new();
+    for (shot, is_previous) in neighbors {
+        let (tag, frame_name, selector, planned_role) = if is_previous {
+            ("previous_shot", "last", SelectorValue::Last, "last-frame")
+        } else {
+            ("next_shot", "first", SelectorValue::First, "first-frame")
+        };
+        let link = if is_previous {
+            shot_link(core, shot, row)
+        } else {
+            shot_link(core, row, shot)
+        };
+        let clip = core
+            .output_media_in(&NodeKey::new(shot.scope().clone(), shot.root().clone()))
+            .filter(|(_, media_type)| media_type.is_video());
+        let frame = clip
+            .filter(|_| is_previous || link != ShotLink::Frame)
+            .map(|(path, media_type)| StructuredInputMedia {
+                path: path.to_owned(),
+                media_type,
+                frame: Some(selector),
+            })
+            .or_else(|| planned_frame(snapshot, shot, planned_role, row.root()));
+        sections.push(NeighborShotSection {
+            tag,
+            id: shot.root().as_str().to_owned(),
+            name: shot.display_name().to_owned(),
+            model: shot
+                .generation_params()
+                .and_then(|params| params.model())
+                .unwrap_or(default_model)
+                .to_owned(),
+            link,
+            clip_ready: clip.is_some(),
+            clip_newer_than_prompt: is_previous
+                && clip.is_some()
+                && clip_is_newer_than_prompt(workspace, shot, row).await?,
+            frame_name,
+            frame,
+            image_id: None,
+            prompt: shot.generation_prompt().unwrap_or_default().to_owned(),
+        });
+    }
+    Ok(sections)
+}
+
+async fn snapshot_video_frame(
+    handle: &AppHandle,
+    store: &WorkspaceAttachmentStore,
+    workspace_id: WorkspaceId,
+    path: &str,
+    selector: SelectorValue,
+    cancel: &CancellationToken,
+) -> Result<MentionMedia, AppError> {
+    let (workspace, root): (Workspace, WorkspaceRoot) = handle.current_project()?;
+    let path = WorkspacePath::parse(path)?;
+    let digest = workspace.digest_file(&path, cancel).await?;
+    let facts =
+        probe_reference_video_facts(handle, &root, &path, digest.blake3(), cancel).await?;
+    let location = select_reference_video_frame(Some(selector), &facts)?;
+    let bytes =
+        extract_reference_video_frame(handle, &root, &path, digest.blake3(), location, cancel)
+            .await?;
+    let image = store
+        .publish(
+            workspace_id,
+            ImageInput {
+                id: String::new(),
+                bytes,
+                mime_type: "image/png".to_owned(),
+                max_send_bytes: None,
+            },
+            cancel.clone(),
+        )
+        .await?;
+    Ok(MentionMedia::new(image.path, image.mime_type))
 }
 
 pub(crate) async fn build_turn_context(
@@ -1969,17 +2307,11 @@ pub(crate) async fn build_turn_context(
             let media = resolved
                 .as_ref()
                 .and_then(|resolved| resolved.media())
-                .map(|media| StructuredInputMedia {
-                    path: media.path().to_owned(),
-                    media_type: media.media_type(),
-                });
-            if let Some(media) = &media
-                && let Some(mime_type) = image_mime_type(&media.path)
-            {
-                add_image_candidate(
+                .map(StructuredInputMedia::from_resolved);
+            if let Some(media) = &media {
+                add_media_candidate(
                     &mut candidates,
-                    media.path.clone(),
-                    mime_type.to_owned(),
+                    media,
                     ImagePriority::InputSlot,
                     &mut order_counter,
                 );
@@ -1991,6 +2323,26 @@ pub(crate) async fn build_turn_context(
                 media,
             });
         }
+    }
+
+    let (workspace, _) = handle.semantic_workspace()?;
+    let mut neighbor_shots = Vec::new();
+    if kind == GenerationKind::Video {
+        match collect_neighbor_shots(&workspace, snapshot, row).await {
+            Ok(shots) => neighbor_shots = shots,
+            Err(error) => logging::debug!(
+                error.code = %error.code(),
+                "app.prompt_help_neighbor_shots_unavailable"
+            ),
+        }
+    }
+    for media in neighbor_shots.iter().filter_map(|shot| shot.frame.as_ref()) {
+        add_media_candidate(
+            &mut candidates,
+            media,
+            ImagePriority::NeighborShot,
+            &mut order_counter,
+        );
     }
 
     let mut references = Vec::new();
@@ -2093,6 +2445,7 @@ pub(crate) async fn build_turn_context(
                     add_image_candidate(
                         &mut candidates,
                         path.clone(),
+                        None,
                         mime.clone(),
                         ImagePriority::MentionCanvas,
                         &mut order_counter,
@@ -2222,31 +2575,45 @@ pub(crate) async fn build_turn_context(
         .map(|candidate| {
             format!(
                 "<image_omitted path=\"{}\" reason=\"cap\"/>",
-                escape_attr(&candidate.source_path)
+                escape_attr(&image_key(&candidate.source_path, candidate.frame))
             )
         })
         .collect::<Vec<_>>();
-    let (workspace, _) = handle.semantic_workspace()?;
     let (root, project_id) = {
         let state = handle.state();
         let project = state.project()?;
         (project.root.clone(), project.id)
     };
     let workspace_id =
-        agent::WorkspaceId::parse(&format!("project-{project_id}")).map_err(AppError::from)?;
+        WorkspaceId::parse(&format!("project-{project_id}")).map_err(AppError::from)?;
     let store = WorkspaceAttachmentStore::new(root, workspace_id.clone());
     let cancel = CancellationToken::new();
     let mut images: Vec<ImageReference> = Vec::new();
     let mut image_ids_by_path: BTreeMap<String, String> = BTreeMap::new();
     for candidate in selected_images {
-        match store
-            .snapshot_media(
-                workspace_id.clone(),
-                MentionMedia::new(candidate.source_path.clone(), candidate.mime_type.clone()),
-                cancel.clone(),
-            )
-            .await
-        {
+        let key = image_key(&candidate.source_path, candidate.frame);
+        let stored = match candidate.frame {
+            Some(selector) => {
+                snapshot_video_frame(
+                    handle,
+                    &store,
+                    workspace_id.clone(),
+                    &candidate.source_path,
+                    selector,
+                    &cancel,
+                )
+                .await
+            }
+            None => store
+                .snapshot_media(
+                    workspace_id.clone(),
+                    MentionMedia::new(candidate.source_path, candidate.mime_type),
+                    cancel.clone(),
+                )
+                .await
+                .map_err(AppError::from),
+        };
+        match stored {
             Ok(stored) => {
                 let stored_path = WorkspacePath::parse(&stored.path)?;
                 let bytes = match workspace.stat(&stored_path).await {
@@ -2261,19 +2628,21 @@ pub(crate) async fn build_turn_context(
                     }
                 };
                 let id = image_id_from_path(&stored.path);
-                image_ids_by_path.insert(candidate.source_path.clone(), id.clone());
+                image_ids_by_path.insert(key.clone(), id.clone());
                 if !images.iter().any(|image| image.id == id) {
                     images.push(ImageReference {
                         id,
                         path: stored.path,
-                        source_path: candidate.source_path,
+                        source_path: key,
                         mime_type: stored.mime_type,
                         bytes,
                         note: None,
                     });
                 }
             }
-            Err(AgentError::Cancelled) => return Err(AgentError::Cancelled.into()),
+            Err(error) if matches!(error.code().as_str(), "agent.cancelled" | "app.cancelled") => {
+                return Err(error);
+            }
             Err(error) => {
                 logging::debug!(
                     error.code = %error.code(),
@@ -2281,7 +2650,7 @@ pub(crate) async fn build_turn_context(
                 );
                 image_omissions.push(format!(
                     "<image_omitted path=\"{}\" reason=\"unavailable\"/>",
-                    escape_attr(&candidate.source_path)
+                    escape_attr(&key)
                 ));
             }
         }
@@ -2293,6 +2662,12 @@ pub(crate) async fn build_turn_context(
         if let Some(path) = &reference.default_media {
             reference.default_image_id = image_ids_by_path.get(path).cloned();
         }
+    }
+    for shot in &mut neighbor_shots {
+        shot.image_id = shot
+            .frame
+            .as_ref()
+            .and_then(|media| image_ids_by_path.get(&media.image_key()).cloned());
     }
     for style in &mut style_entities {
         style.image_id = style
@@ -2349,6 +2724,7 @@ pub(crate) async fn build_turn_context(
         decisions,
         decision_excerpts,
         references,
+        neighbor_shots,
         templates,
         aspect_ratio,
         resolution,
@@ -2778,6 +3154,48 @@ impl AppHandle {
             };
             manager.track_session(project_id, &session);
             Ok(session)
+        })
+        .await
+    }
+
+    pub async fn newer_source_shot(&self, node: NodeKey) -> Result<Option<String>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let (workspace, semantic) = handle.semantic_workspace()?;
+            let snapshot = semantic.snapshot();
+            let core = snapshot.core();
+            let Some(row) = core
+                .row_in_scope(node.scope(), node.id().as_str())
+                .filter(|row| {
+                    row.generation_kind() == Some(GenerationKind::Video)
+                        && !row.generation_locked()
+                        && row
+                            .generation_prompt()
+                            .is_some_and(|prompt| !prompt.trim().is_empty())
+                })
+            else {
+                return Ok(None);
+            };
+            let mut seen = BTreeSet::from([node.id()]);
+            for root in core.file_reference_targets(row.file()).filter_map(Target::root) {
+                if !seen.insert(root) {
+                    continue;
+                }
+                let Some(source) = core
+                    .resolve_row_in_scope(node.scope(), root.as_str())
+                    .filter(|source| {
+                        source.generation_kind() == Some(GenerationKind::Video)
+                            && source.generation_params().and_then(|params| params.model())
+                                != Some(TITLE_CARD_MODEL_ID)
+                    })
+                else {
+                    continue;
+                };
+                if clip_is_newer_than_prompt(&workspace, source, row).await? {
+                    return Ok(Some(source.display_name().to_owned()));
+                }
+            }
+            Ok(None)
         })
         .await
     }
@@ -3236,6 +3654,23 @@ mod tests {
                 default_media: Some("media/imports/young.png".to_owned()),
                 default_image_id: Some("younghash".to_owned()),
             }],
+            neighbor_shots: vec![NeighborShotSection {
+                tag: "previous_shot",
+                id: "shot01".to_owned(),
+                name: "Rain & \"fog\"".to_owned(),
+                model: "video-preview".to_owned(),
+                link: ShotLink::Sequence,
+                clip_ready: true,
+                clip_newer_than_prompt: false,
+                frame_name: "last",
+                frame: Some(StructuredInputMedia {
+                    path: "media/outputs/shot01.mp4".to_owned(),
+                    media_type: MediaType::Video,
+                    frame: Some(SelectorValue::Last),
+                }),
+                image_id: None,
+                prompt: "He <stops> at the door.".to_owned(),
+            }],
             templates: vec![TemplateSection {
                 mention_index: 0,
                 id: "character/profile".to_owned(),
@@ -3292,6 +3727,9 @@ mod tests {
         assert!(text.contains("image_id=\"elderhash\""));
         assert!(text.contains("image_id=\"younghash\""));
         assert!(text.contains(
+            "<neighbor_shots>\n<previous_shot id=\"shot01\" name=\"Rain &amp; &quot;fog&quot;\" model=\"video-preview\" link=\"sequence\" clip=\"ready\" frame=\"last\" lookup=\"view_reference\"><prompt>He &lt;stops&gt; at the door.</prompt></previous_shot>\n</neighbor_shots>\n"
+        ));
+        assert!(text.contains(
             "<template id=\"character/profile\" kind=\"drafting\" scope=\"builtin\" bytes=\"13\"/>"
         ));
         assert!(!text.contains("TEMPLATE_BODY"));
@@ -3339,6 +3777,7 @@ mod tests {
         assert!(text.contains("<default_variant_description>"));
         assert!(text.contains("<templates total_bytes=\"15000\">"));
         assert!(text.contains("<style_descriptions>"));
+        assert!(text.contains("<previous_shot id=\"shot01\""));
         assert!(text.contains("[truncated]"));
         assert!(!text.contains("<model_schema_details>"));
         assert!(!text.contains("<mentions>"));
@@ -3434,6 +3873,7 @@ mod tests {
             add_image_candidate(
                 &mut candidates,
                 format!("canvas-{index}.png"),
+                None,
                 "image/png".to_owned(),
                 ImagePriority::MentionCanvas,
                 &mut order,
@@ -3448,6 +3888,7 @@ mod tests {
                 add_image_candidate(
                     &mut candidates,
                     format!("{priority:?}-{index}.png"),
+                    None,
                     "image/png".to_owned(),
                     priority,
                     &mut order,
@@ -3490,6 +3931,7 @@ mod tests {
         add_image_candidate(
             &mut candidates,
             "shared.png".to_owned(),
+            None,
             "image/png".to_owned(),
             ImagePriority::MentionCanvas,
             &mut order,
@@ -3497,6 +3939,7 @@ mod tests {
         add_image_candidate(
             &mut candidates,
             "shared.png".to_owned(),
+            None,
             "image/png".to_owned(),
             ImagePriority::InputSlot,
             &mut order,
@@ -3504,6 +3947,7 @@ mod tests {
         add_image_candidate(
             &mut candidates,
             "shared.png".to_owned(),
+            None,
             "image/png".to_owned(),
             ImagePriority::PromptReferenced,
             &mut order,
@@ -3512,6 +3956,37 @@ mod tests {
         assert!(dropped.is_empty());
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].priority, ImagePriority::InputSlot);
+    }
+
+    #[test]
+    fn image_candidates_keep_different_frames_of_one_video() {
+        let mut candidates = Vec::new();
+        let mut order = 0usize;
+        for frame in [SelectorValue::Last, SelectorValue::First, SelectorValue::Last] {
+            let media = StructuredInputMedia {
+                path: "media/outputs/shot01.mp4".to_owned(),
+                media_type: MediaType::Video,
+                frame: Some(frame),
+            };
+            add_media_candidate(
+                &mut candidates,
+                &media,
+                ImagePriority::NeighborShot,
+                &mut order,
+            );
+        }
+        let (selected, dropped) = select_image_candidates(candidates);
+        assert!(dropped.is_empty());
+        assert_eq!(
+            selected
+                .iter()
+                .map(|candidate| image_key(&candidate.source_path, candidate.frame))
+                .collect::<Vec<_>>(),
+            vec![
+                "media/outputs/shot01.mp4#last",
+                "media/outputs/shot01.mp4#first"
+            ]
+        );
     }
 
     #[test]
@@ -3540,6 +4015,7 @@ mod tests {
             media: Some(StructuredInputMedia {
                 path: "media/selected.png".to_owned(),
                 media_type: MediaType::Image,
+                frame: None,
             }),
         };
         let selected_line = render_structured_input_line(&selected, &image_ids);
@@ -3554,6 +4030,7 @@ mod tests {
             media: Some(StructuredInputMedia {
                 path: "media/not-selected.png".to_owned(),
                 media_type: MediaType::Image,
+                frame: None,
             }),
         };
         let unavailable_line = render_structured_input_line(&unavailable, &image_ids);
@@ -3567,11 +4044,27 @@ mod tests {
             media: Some(StructuredInputMedia {
                 path: "media/outputs/shot07.mp4".to_owned(),
                 media_type: MediaType::Video,
+                frame: None,
             }),
         };
         let video_line = render_structured_input_line(&video, &image_ids);
         assert!(video_line.contains("lookup=\"view_reference\""));
         assert!(video_line.contains("frame_selectors=\"#first #last #f=0 #t=2.5s #at=50%\""));
+
+        image_ids.insert("media/outputs/shot07.mp4#last".to_owned(), "frame-hash".to_owned());
+        let video_frame = StructuredInputSection {
+            role: "first-frame".to_owned(),
+            target: "shot07#last".to_owned(),
+            name: "Shot 07".to_owned(),
+            media: Some(StructuredInputMedia {
+                path: "media/outputs/shot07.mp4".to_owned(),
+                media_type: MediaType::Video,
+                frame: Some(SelectorValue::Last),
+            }),
+        };
+        let video_frame_line = render_structured_input_line(&video_frame, &image_ids);
+        assert!(video_frame_line.contains("image_id=\"frame-hash\""));
+        assert!(!video_frame_line.contains("view_reference"));
 
         let audio = StructuredInputSection {
             role: "reference-audio".to_owned(),
@@ -3580,6 +4073,7 @@ mod tests {
             media: Some(StructuredInputMedia {
                 path: "media/imports/hero.wav".to_owned(),
                 media_type: MediaType::Audio,
+                frame: None,
             }),
         };
         let audio_line = render_structured_input_line(&audio, &image_ids);

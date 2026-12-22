@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use serde::{Deserialize, Serialize};
 
 use crate::contracts::{MediaType, NodeKey, SemanticSnapshot, SymbolId};
@@ -84,6 +86,62 @@ impl FilmTimeline {
     }
 }
 
+pub fn order_shot_symbols(
+    mut symbols: Vec<SymbolId>,
+    edges: &[(SymbolId, SymbolId)],
+) -> Vec<SymbolId> {
+    let filtered = edges
+        .iter()
+        .filter(|(source, target)| {
+            source != target && symbols.contains(source) && symbols.contains(target)
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    if filtered.is_empty() {
+        return symbols;
+    }
+    let mut ordered = Vec::with_capacity(symbols.len());
+    let mut preferred = VecDeque::new();
+    while !symbols.is_empty() {
+        let ready = |symbol: &SymbolId, remaining: &[SymbolId]| {
+            !filtered
+                .iter()
+                .any(|(source, target)| target == symbol && remaining.contains(source))
+        };
+        let preferred_index = preferred.iter().find_map(|candidate| {
+            symbols
+                .iter()
+                .position(|symbol| symbol == candidate && ready(symbol, &symbols))
+        });
+        let index = preferred_index
+            .or_else(|| symbols.iter().position(|symbol| ready(symbol, &symbols)))
+            .unwrap_or(0);
+        let chosen = symbols.remove(index);
+        preferred.retain(|symbol| symbol != &chosen);
+        ordered.push(chosen.clone());
+        let mut successors = Vec::new();
+        for (source, target) in &filtered {
+            if source == &chosen
+                && symbols.contains(target)
+                && !preferred.contains(target)
+                && !successors.contains(target)
+            {
+                successors.push(target.clone());
+            }
+        }
+        successors.sort_by_key(|target| {
+            symbols
+                .iter()
+                .position(|symbol| symbol == target)
+                .unwrap_or(usize::MAX)
+        });
+        for successor in successors.into_iter().rev() {
+            preferred.push_front(successor);
+        }
+    }
+    ordered
+}
+
 fn parse_resolution_dimensions(resolution: &str) -> (u32, u32) {
     let lower = resolution.to_ascii_lowercase();
     if let Some((width, height)) = lower.split_once('x')
@@ -152,6 +210,21 @@ mod tests {
                     "{\"version\":2,\"node\":\"shot_image\",\"src\":\"media/outputs/shot_image.png\"}",
                 )),
         )
+    }
+
+    #[test]
+    fn order_shot_symbols_places_sequence_successor_right_after_its_clip() {
+        let symbols = ["shot_a", "shot_b", "shot_c"]
+            .into_iter()
+            .map(|id| SymbolId::parse(id).expect("symbol"))
+            .collect::<Vec<_>>();
+        let shot_a = SymbolId::parse("shot_a").expect("shot_a");
+        let card = SymbolId::parse("title_card").expect("title card");
+        let ordered = order_shot_symbols(vec![shot_a.clone(), symbols[1].clone(), symbols[2].clone(), card.clone()], &[(shot_a.clone(), card.clone())]);
+        assert_eq!(
+            ordered,
+            vec![shot_a, card, symbols[1].clone(), symbols[2].clone()]
+        );
     }
 
     #[test]

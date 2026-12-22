@@ -283,6 +283,7 @@ pub(crate) fn intent_from_key(key: &str) -> app::PromptHelpIntent {
         "more_cinematic" => app::PromptHelpIntent::MoreCinematic,
         "shorter" => app::PromptHelpIntent::Shorter,
         "change_scene" => app::PromptHelpIntent::ChangeScene,
+        "match_neighbors" => app::PromptHelpIntent::MatchNeighbors,
         "refine" => app::PromptHelpIntent::Refine,
         _ => app::PromptHelpIntent::Refine,
     }
@@ -295,6 +296,7 @@ fn intent_label(key: &str) -> SharedString {
         "more_cinematic" => t!("prompt_help.chip.more_cinematic").into_owned(),
         "shorter" => t!("prompt_help.chip.shorter").into_owned(),
         "change_scene" => t!("prompt_help.chip.change_scene").into_owned(),
+        "match_neighbors" => t!("prompt_help.chip.match_neighbors").into_owned(),
         _ => t!("prompt_help.chip.refine").into_owned(),
     })
 }
@@ -2116,6 +2118,26 @@ impl PromptHelpBar {
         }
     }
 
+    fn has_neighbor_shots(&self, cx: &App) -> bool {
+        matches!(self.scope, app::SymbolScope::Canvas(_))
+            && self
+                .app_state
+                .read(cx)
+                .semantic_snapshot()
+                .is_some_and(|snapshot| {
+                    let shots = snapshot
+                        .core()
+                        .rows_in_scope(&self.scope)
+                        .filter(|row| {
+                            row.members().is_empty()
+                                && row.generation_kind() == Some(GenerationKind::Video)
+                        })
+                        .map(|row| row.root())
+                        .collect::<Vec<_>>();
+                    shots.len() > 1 && shots.contains(&&self.node)
+                })
+    }
+
     fn submit_turn(
         &mut self,
         chip: Option<&'static str>,
@@ -2922,14 +2944,17 @@ impl Render for PromptHelpBar {
                 .on_click(cx.listener(|bar, _, _, cx| bar.open_in_assistant(cx))),
             )
         });
+        let has_neighbor_shots = self.has_neighbor_shots(cx);
         let chips = [
             "write_fully",
+            "match_neighbors",
             "add_detail",
             "more_cinematic",
             "shorter",
             "change_scene",
         ]
         .into_iter()
+        .filter(|key| *key != "match_neighbors" || has_neighbor_shots)
         .map(|key| {
             let selected = self.pending_intent == Some(key);
             let disabled = self.running
@@ -2948,6 +2973,9 @@ impl Render for PromptHelpBar {
             .label(intent_label(key));
             let button = if selected { button.secondary() } else { button };
             button
+                .when(key == "match_neighbors", |button| {
+                    button.tooltip(t!("prompt_help.chip.match_neighbors_hint").into_owned())
+                })
                 .on_click(cx.listener(move |bar, _, window, cx| {
                     if key == "change_scene" {
                         bar.set_pending_intent("change_scene", window, cx);

@@ -557,6 +557,90 @@ fn ai_help_action_opens_the_prompt_help_bar_and_disables_on_locked_nodes(
 }
 
 #[gpui_kit::test]
+fn a_prompt_older_than_its_source_clip_is_marked_and_can_match_its_neighbors(
+    cx: &mut TestAppContext,
+) {
+    let runtime = start_runtime();
+    let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+    let handle = harness.handle();
+    let directory = tempfile::tempdir().expect("project directory");
+    create_project(&handle, &runtime, directory.path());
+    install_text_provider(&harness, &runtime, 0);
+    write_file(&handle, &runtime, "canvases/main/nodes/shot01.xml", IMAGE_NODE);
+    write_file(
+        &handle,
+        &runtime,
+        "canvases/main/nodes/opening.xml",
+        r#"<video-gen id="opening" name="Opening">
+  <params provider="studio" model="video-preview" />
+  <prompt>walk to the door</prompt>
+</video-gen>
+"#,
+    );
+    write_file(
+        &handle,
+        &runtime,
+        "canvases/main/nodes/closing.xml",
+        r#"<video-gen id="closing" name="Closing">
+  <params provider="studio" model="video-preview" />
+  <inputs>
+    <ref role="sequence" target="opening" />
+  </inputs>
+  <prompt>open the door</prompt>
+</video-gen>
+"#,
+    );
+    write_file(
+        &handle,
+        &runtime,
+        "canvases/main/results/opening.json",
+        r#"{"version":2,"node":"opening","src":"media/outputs/opening.mp4"}"#,
+    );
+    std::fs::File::open(directory.path().join("canvases/main/nodes/closing.xml"))
+        .expect("open node")
+        .set_times(
+            std::fs::FileTimes::new()
+                .set_modified(std::time::SystemTime::now() - Duration::from_secs(3_600)),
+        )
+        .expect("set modified time");
+    refresh(&handle, &runtime);
+    install_test_theme(cx);
+    let state = app_state(&handle, cx);
+    let (inspector, window) =
+        cx.add_window_view(|window, cx| SemanticInspector::new(state, window, cx));
+    window.update(|window, cx| {
+        inspector.update(cx, |inspector, cx| inspector.select("closing", window, cx));
+    });
+    wait_until(&runtime, window, "outdated prompt mark", |window| {
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.try_find("generation-prompt-outdated").is_some()
+        })
+    });
+    window.simulate_resize(size(px(420.), px(620.)));
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        window.click("generation-ai-help", cx);
+        window.draw(cx).clear(cx);
+    });
+    window.update(|window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(window.try_find("prompt-help-chip-match_neighbors").is_some());
+        let visible = window.find("semantic-inspector-scroll").bounds();
+        let bar = window.find("prompt-help-bar").bounds();
+        assert!(bar.top() >= visible.top() && bar.bottom() <= visible.bottom());
+        inspector.update(cx, |inspector, cx| inspector.select("shot01", window, cx));
+        window.draw(cx).clear(cx);
+        assert!(window.try_find("generation-prompt-outdated").is_none());
+        window.click("generation-ai-help", cx);
+        window.draw(cx).clear(cx);
+        assert!(window.try_find("prompt-help-chip-write_fully").is_some());
+        assert!(window.try_find("prompt-help-chip-match_neighbors").is_none());
+    });
+    runtime.block_on(harness.shutdown()).expect("test shutdown");
+}
+
+#[gpui_kit::test]
 fn the_inspector_builds_the_generation_form_from_the_node_recipe(cx: &mut TestAppContext) {
     let runtime = start_runtime();
     let harness = runtime.block_on(TestAppHarness::start()).expect("test app");

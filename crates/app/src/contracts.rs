@@ -2659,6 +2659,7 @@ pub enum PromptHelpIntent {
     MoreCinematic,
     Shorter,
     ChangeScene,
+    MatchNeighbors,
 }
 
 impl PromptHelpIntent {
@@ -2670,6 +2671,7 @@ impl PromptHelpIntent {
             Self::MoreCinematic => "more_cinematic",
             Self::Shorter => "shorter",
             Self::ChangeScene => "change_scene",
+            Self::MatchNeighbors => "match_neighbors",
         }
     }
 }

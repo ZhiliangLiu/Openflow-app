@@ -15,7 +15,7 @@ use gpui_kit::component::resizable::ResizableState;
 use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use project_model::{FilmClip, FilmTimeline, MissingVideoShot};
+use project_model::{FilmClip, FilmTimeline, MissingVideoShot, order_shot_symbols};
 use rust_i18n::t;
 use theme::{AppTheme, SharedAppTheme, TypographyRole};
 
@@ -53,9 +53,7 @@ use crate::layout::WindowClass;
 use crate::shell::root::{Navigate, Route, SettingsSection};
 use crate::snapshot::{SnapshotFixture, SnapshotOverlay};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences, WorkspaceLayoutState};
-use crate::workspace::assemble_film::{
-    AssembleFilmState, order_shot_symbols, title_card_placement,
-};
+use crate::workspace::assemble_film::{AssembleFilmState, title_card_placement};
 use crate::workspace::assemble_film_view::{AssembleFilmEvent, AssembleFilmPanel};
 use crate::workspace::file_tree::{
     DeleteEntry, FileTreeEvent, LeftSidebarPanel, RenameEntry, is_canvas_path,

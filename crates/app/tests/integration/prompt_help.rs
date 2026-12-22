@@ -3,14 +3,18 @@ use crate::common;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use agent::AgentMention;
 use app::{
     AgentMessage, CompileResult, CreativeDefaults, NewSemanticProject, PromptHelpIntent,
     PromptHelpTurn, PromptProposalStatus, RenameSubject, RunOptions, RunOutcome, SettingsPatch,
     SymbolId, Target, UserMessage, WorkspacePath,
+};
+use media::contracts::{
+    FakeMediaFactsBackend, FrameSchedule, MediaFacts, MediaFactsBackend, MediaType,
 };
 use serde_json::{Value, json};
 use types::CancellationToken;
@@ -1098,5 +1102,222 @@ async fn prompt_help_structured_inputs_match_frozen_image_labels() {
     let image_id = &input_line[start..end];
     assert!(!image_id.is_empty());
     assert!(decoded.contains(&format!("<image image_id=\"{image_id}\"/>")));
+    app.shutdown().await.expect("shutdown");
+}
+
+async fn write_shot(handle: &app::AppHandle, id: &str, name: &str, inputs: &str, prompt: &str) {
+    let xml = format!(
+        "<video-gen id=\"{id}\" name=\"{name}\">\n  <params provider=\"studio\" model=\"video-preview\" />\n  <inputs>{inputs}</inputs>\n  <prompt>{prompt}</prompt>\n</video-gen>\n"
+    );
+    let path = WorkspacePath::parse(&format!("canvases/main/nodes/{id}.xml")).expect("node path");
+    let expected = handle
+        .project_file_revision(&path)
+        .await
+        .expect("node revision");
+    handle
+        .write_project_file(&path, &xml, expected)
+        .await
+        .expect("write video node");
+}
+
+async fn adopt_clip(
+    handle: &app::AppHandle,
+    directory: &Path,
+    frames: &FakeMediaFactsBackend,
+    node: &str,
+) {
+    let clip = format!("media/outputs/{node}.mp4");
+    std::fs::create_dir_all(directory.join("media/outputs")).expect("output directory");
+    std::fs::write(directory.join(&clip), node).expect("write clip");
+    let schedule = FrameSchedule::from_presentation_times(
+        vec![Duration::ZERO, Duration::from_secs(1), Duration::from_secs(2)],
+        Some(Duration::from_secs(3)),
+    )
+    .expect("frame schedule");
+    frames.set_facts(
+        std::fs::canonicalize(directory)
+            .expect("project directory")
+            .join(&clip),
+        MediaFacts::new()
+            .with_media_type(MediaType::Video)
+            .with_frame_schedule(schedule),
+    );
+    handle
+        .write_project_file(
+            &WorkspacePath::parse(&format!("canvases/main/results/{node}.json"))
+                .expect("result path"),
+            &json!({"version": 2, "node": node, "src": clip}).to_string(),
+            None,
+        )
+        .await
+        .expect("write result");
+}
+
+fn set_age(directory: &Path, path: &str, age: Duration) {
+    std::fs::File::open(directory.join(path))
+        .expect("open for modified time")
+        .set_times(std::fs::FileTimes::new().set_modified(SystemTime::now() - age))
+        .expect("set modified time");
+}
+
+fn neighbor_shots(request: &str) -> String {
+    let decoded = request_text(request);
+    let start = decoded.find("<neighbor_shots>").expect("neighbor section");
+    let end = decoded.find("</neighbor_shots>").expect("end of neighbor section");
+    decoded[start..end].to_owned()
+}
+
+#[tokio::test]
+async fn prompt_help_gives_a_shot_the_real_frames_and_prompts_of_its_neighbors() {
+    let temp = tempfile::tempdir().expect("temp");
+    let server = FakeProviderServer::start(vec![sse_text_response("ok"), sse_text_response("ok")]);
+    let frames = Arc::new(FakeMediaFactsBackend::new());
+    let ports = app::PlatformPorts::default()
+        .with_semantic_media_facts(Arc::clone(&frames) as Arc<dyn MediaFactsBackend>);
+    let (mut app, handle) = common::start_app_with_ports(&temp, ports).await;
+    let selection = configure_test_provider(&handle, &server.base_url).await;
+    let directory = create_prompt_project(&handle, &temp).await;
+    let after = |shot: &str| format!("<ref role=\"sequence\" target=\"{shot}\" />");
+    write_shot(&handle, "opening", "Opening", "", "He walks to the door.").await;
+    write_shot(&handle, "middle", "Middle", &after("opening"), "He opens it.").await;
+    write_shot(&handle, "closing", "Closing", &after("middle"), "He looks out.").await;
+    adopt_clip(&handle, &directory, &frames, "opening").await;
+    adopt_clip(&handle, &directory, &frames, "closing").await;
+    set_age(
+        &directory,
+        "canvases/main/nodes/middle.xml",
+        Duration::from_secs(3_600),
+    );
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    let middle = SymbolId::parse("middle").expect("node id");
+    let session = handle
+        .open_prompt_help_session(middle.clone())
+        .await
+        .expect("session");
+    let send = async |selection: app::ModelSelection| {
+        let task = handle
+            .send_agent_message(
+                AgentMessage::new(
+                    session.clone(),
+                    UserMessage::new("Match neighbors"),
+                    RunOptions::new(selection),
+                )
+                .with_prompt_help(PromptHelpTurn::new(
+                    middle.clone(),
+                    "He opens it.".to_owned(),
+                    PromptHelpIntent::MatchNeighbors,
+                )),
+            )
+            .await
+            .expect("send");
+        assert_eq!(
+            task.result().await.expect("run").outcome(),
+            &RunOutcome::Completed
+        );
+    };
+    send(selection.clone()).await;
+    let request = server.recorded_requests()[0].clone();
+    let decoded = request_text(&request);
+    assert!(decoded.contains("<turn intent=\"match_neighbors\">"));
+    let marker = "<image image_id=\"";
+    let start = decoded.find(marker).expect("attached frame") + marker.len();
+    let image_id = decoded[start..].split('"').next().expect("image id");
+    assert_eq!(
+        neighbor_shots(&request).replace(image_id, "FRAME"),
+        "<neighbor_shots>\n\
+         <previous_shot id=\"opening\" name=\"Opening\" model=\"video-preview\" link=\"sequence\" clip=\"ready\" clip_newer_than_current_prompt=\"true\" frame=\"last\" image_id=\"FRAME\"><prompt>He walks to the door.</prompt></previous_shot>\n\
+         <next_shot id=\"closing\" name=\"Closing\" model=\"video-preview\" link=\"sequence\" clip=\"ready\" frame=\"first\" image_id=\"FRAME\"><prompt>He looks out.</prompt></next_shot>\n"
+    );
+    let requested = frames
+        .frame_requests()
+        .iter()
+        .map(|request| {
+            (
+                request.path().file_stem().map(|stem| stem.to_string_lossy().into_owned()),
+                request.presentation_time(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        requested,
+        vec![
+            (Some("opening".to_owned()), Duration::from_secs(2)),
+            (Some("closing".to_owned()), Duration::ZERO),
+        ]
+    );
+
+    write_shot(
+        &handle,
+        "closing",
+        "Closing",
+        &format!(
+            "{}<ref role=\"first-frame\" target=\"middle#last\" />",
+            after("middle")
+        ),
+        "He looks out.",
+    )
+    .await;
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    send(selection).await;
+    let section = neighbor_shots(&server.recorded_requests()[1]);
+    assert!(section.contains(
+        "<next_shot id=\"closing\" name=\"Closing\" model=\"video-preview\" link=\"frame\" clip=\"ready\"><prompt>He looks out.</prompt></next_shot>"
+    ));
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn a_prompt_is_outdated_until_it_or_its_clip_is_newer_than_the_source_clip() {
+    let temp = tempfile::tempdir().expect("temp");
+    let frames = FakeMediaFactsBackend::new();
+    let (mut app, handle) = common::start_app(&temp).await;
+    let directory = create_prompt_project(&handle, &temp).await;
+    write_shot(&handle, "opening", "Opening", "", "He walks to the door.").await;
+    write_shot(
+        &handle,
+        "closing",
+        "Closing",
+        "<ref role=\"sequence\" target=\"opening\" />",
+        "He looks out.",
+    )
+    .await;
+    write_shot(&handle, "unlinked", "Unlinked", "", "Rain on a window.").await;
+    adopt_clip(&handle, &directory, &frames, "opening").await;
+    let hour = Duration::from_secs(3_600);
+    for node in ["closing", "unlinked"] {
+        set_age(
+            &directory,
+            &format!("canvases/main/nodes/{node}.xml"),
+            hour * 2,
+        );
+    }
+    set_age(&directory, "canvases/main/results/opening.json", hour);
+    handle
+        .refresh_semantic_snapshot()
+        .await
+        .expect("refresh snapshot");
+    let source = async |node: &str| {
+        handle
+            .newer_source_shot(node_key(&SymbolId::parse(node).expect("node id")))
+            .await
+            .expect("newer source shot")
+    };
+    assert_eq!(source("closing").await.as_deref(), Some("Opening"));
+    assert_eq!(source("opening").await, None);
+    assert_eq!(source("unlinked").await, None);
+
+    adopt_clip(&handle, &directory, &frames, "closing").await;
+    assert_eq!(source("closing").await, None);
+
+    set_age(&directory, "canvases/main/results/closing.json", hour * 2);
+    assert_eq!(source("closing").await.as_deref(), Some("Opening"));
+    set_age(&directory, "canvases/main/nodes/closing.xml", Duration::ZERO);
+    assert_eq!(source("closing").await, None);
     app.shutdown().await.expect("shutdown");
 }

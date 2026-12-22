@@ -8,6 +8,12 @@ workspace.inspector.prompt_help.locked_reason:
 workspace.inspector.prompt_help.busy_reason:
   en: 'Finish saving first'
   zh-CN: '请先完成保存'
+workspace.inspector.prompt_help.outdated_title:
+  en: 'This prompt may be outdated'
+  zh-CN: '这段提示词可能已过期'
+workspace.inspector.prompt_help.outdated_detail:
+  en: '“%{name}” has a newer clip than this prompt, so the two may no longer match. Try “Match neighbors” in AI help.'
+  zh-CN: '“%{name}”后来有了新片段，两段可能接不上。可用 AI 帮写里的“衔接前后镜头”调整。'
 prompt_help.title:
   en: 'AI help'
   zh-CN: 'AI 帮写'
@@ -62,6 +68,12 @@ prompt_help.chip.shorter:
 prompt_help.chip.change_scene:
   en: 'Change scene…'
   zh-CN: '更换场景…'
+prompt_help.chip.match_neighbors:
+  en: 'Match neighbors'
+  zh-CN: '衔接前后镜头'
+prompt_help.chip.match_neighbors_hint:
+  en: 'Rewrite only the opening and ending to join the shots around it'
+  zh-CN: '只改开头和结尾，接上前后镜头'
 prompt_help.chip.refine:
   en: 'Refine'
   zh-CN: '继续修改'
