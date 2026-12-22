@@ -13,7 +13,7 @@ use app::{
     NodeState, Point, ProjectPatch, ProjectTransaction, SemanticNodeRole, SemanticSnapshot,
     SymbolCategory, SymbolId, SymbolRow, SymbolScope, Target, ViewPatch, WorkspacePath,
 };
-use gpui_kit::base::{ElementExt as _, h_flex, v_flex};
+use gpui_kit::base::{ElementExt as _, TestTextExt as _, h_flex, v_flex};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::ButtonVariants as _;
@@ -8770,6 +8770,7 @@ fn card_meta_row(
     .then(|| {
         let type_label = card_type_label(card);
         let type_tooltip = type_label.clone();
+        let type_text = type_label.clone();
         let mut row = h_flex()
             .flex_1()
             .min_w_0()
@@ -8787,10 +8788,12 @@ fn card_meta_row(
                 )
                 .text_color(theme.colors.text.secondary)
                 .tooltip(move |window, cx| Tooltip::new(type_tooltip.clone()).build(window, cx))
+                .test_text(type_text)
                 .child(type_label),
             );
         if let Some(address) = card.address() {
             let tooltip_address = SharedString::from(address.to_owned());
+            let address_text = SharedString::from(address.to_owned());
             row = row
                 .child(
                     card_typography(
@@ -8816,6 +8819,7 @@ fn card_meta_row(
                     .tooltip(move |window, cx| {
                         Tooltip::new(tooltip_address.clone()).build(window, cx)
                     })
+                    .test_text(address_text)
                     .child(address.to_owned()),
                 );
         }
@@ -8848,6 +8852,7 @@ fn card_meta_row(
         .text_color(color)
         .font_weight(FontWeight::MEDIUM)
         .tooltip(move |window, cx| Tooltip::new(tooltip_label.clone()).build(window, cx))
+        .test_text(label.clone())
         .child(label)
     });
     match (meta, status) {
@@ -8941,6 +8946,7 @@ fn card_title_row(
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.colors.text.primary)
         .tooltip(move |window, cx| Tooltip::new(tooltip_title.clone()).build(window, cx))
+        .test_text(title.clone())
         .child(title)
         .into_any_element()
     };
@@ -10611,7 +10617,7 @@ mod tests {
     use gpui_kit::{AppContext as _, Bounds, TestAppContext, px};
     use project_model::EntityKind;
     use rust_i18n::t;
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
     use std::collections::HashMap;
     use std::path::PathBuf;
     use std::rc::Rc;

@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui::base::TestTextExt as _;
 use gpui::component::shimmer::ShimmerText;
 use gpui::component::{Disableable, Icon, Sizable, Size, v_flex};
 use gpui::prelude::FluentBuilder as _;
@@ -749,10 +750,12 @@ fn caption_text(
     size: Size,
     cx: &App,
     text: impl Into<SharedString>,
-) -> gpui::Div {
+) -> gpui::base::ObservedTextElement<gpui::Div> {
+    let text: SharedString = text.into();
     crate::design::typography(div(), TypographyRole::Caption, size, cx)
         .text_color(theme.colors.text.secondary)
-        .child(text.into())
+        .test_text(text.clone())
+        .child(text)
 }
 
 fn placeholder_icon(theme: &AppTheme) -> Icon {

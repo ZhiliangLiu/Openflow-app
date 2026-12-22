@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::base::h_flex;
+use gpui_kit::base::{TestTextExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, ElementId, Hsla, InteractiveElement as _,
@@ -135,6 +135,7 @@ impl RenderOnce for StatusBadge {
             StatusBadgeVariant::Dot => theme.colors.text.secondary,
             StatusBadgeVariant::Soft => theme.colors.text.primary,
         })
+        .test_text(self.label.clone())
         .child(self.label.clone());
         let badge = h_flex()
             .items_center()

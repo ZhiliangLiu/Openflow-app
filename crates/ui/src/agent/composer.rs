@@ -5602,6 +5602,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn pending_reference_tray_shares_the_composer_frame(cx: &mut TestAppContext) {
+        install_test_theme(cx);
         let (composer, window) = composer_at_width(cx, px(360.));
         composer.update_in(window, |composer, _, cx| {
             composer.seed_default_mention("@{linxiao}", "林霄", cx);
