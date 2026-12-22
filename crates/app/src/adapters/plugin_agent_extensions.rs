@@ -2681,6 +2681,79 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn before_turn_resource_limited_hook_follows_failure_policy() {
+        let runtime = FakeRuntime::default();
+        let skip = make_snapshot(
+            "example.resource-skip",
+            "Resource Skip",
+            "1.0.0",
+            &assistant_manifest(
+                "example.resource-skip",
+                ALL_PERMISSIONS,
+                BEFORE_TURN_SKIP_MANIFEST,
+            ),
+            (false, false, true, false),
+            full_grants(),
+            PluginAssistantHookStatus::ResourceLimited,
+            0,
+            0,
+        );
+        let outcome = before_turn_with_runtime(
+            &turn_input("hello", ToolScope::Main),
+            &[skip],
+            &runtime,
+            "en",
+            &CancellationToken::new(),
+            Duration::from_secs(20),
+        )
+        .await
+        .expect("resource limited skip");
+        assert_eq!(outcome, TurnOutcome::Continue);
+
+        let block = make_snapshot(
+            "example.resource-block",
+            "Resource Block",
+            "1.0.0",
+            &assistant_manifest(
+                "example.resource-block",
+                ALL_PERMISSIONS,
+                BEFORE_TURN_BLOCK_MANIFEST,
+            ),
+            (false, false, true, false),
+            full_grants(),
+            PluginAssistantHookStatus::ResourceLimited,
+            0,
+            0,
+        );
+        let error = before_turn_with_runtime(
+            &turn_input("hello", ToolScope::Main),
+            &[block],
+            &runtime,
+            "en",
+            &CancellationToken::new(),
+            Duration::from_secs(20),
+        )
+        .await
+        .expect_err("resource limited block");
+        if let AgentError::PluginRejected {
+            plugin_id,
+            plugin_name,
+            reason,
+        } = error
+        {
+            assert_eq!(plugin_id, "example.resource-block");
+            assert_eq!(plugin_name, "Resource Block");
+            assert_eq!(
+                reason,
+                "Plugin Resource Block could not process this message"
+            );
+        } else {
+            panic!("expected plugin rejection");
+        }
+        assert!(runtime.before_turn_calls().is_empty());
+    }
+
+    #[tokio::test]
     async fn before_turn_marker_violation_follows_failure_policy() {
         let mention = "{{mention:11111111-1111-4111-8111-111111111111}}";
         let skip = active_snapshot(
