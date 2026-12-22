@@ -1,7 +1,8 @@
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::ops::Range;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -27,14 +28,16 @@ use crate::builtin_names::{
 };
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
+use crate::design::scroll_region::contain_vertical_scroll;
+use crate::design::toast::Toast;
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, EmptyState,
     EmptyStateVariant, IconButton, InlineAlert, InputField, Row, SearchField, SegmentedControl,
-    SegmentedItem, StatusTone, TabItem, Tabs, TabsVariant, action_button, action_button_sized,
-    typography,
+    SegmentedItem, SelectionBar, StatusTone, TabItem, Tabs, TabsVariant, action_button,
+    action_button_sized, scaled, typography,
 };
-use crate::home::assets::AssetLibraryView;
-use crate::i18n::localize_error;
+use crate::home::assets::{AssetLibraryView, open_failure_dialog};
+use crate::i18n::{localize_count, localize_error};
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 use crate::shell::root::control_size;
 use crate::state::app_state::is_template_path;
@@ -52,6 +55,9 @@ pub enum FileTreeEvent {
     OpenAssetLibrary,
     PathsRekeyed { from: String, to: String },
 }
+
+const DELETE_LIST_LIMIT: usize = 100;
+const DELETE_LIST_HEIGHT: Pixels = px(160.);
 
 actions!(openflow_workspace_file_tree, [RenameEntry, DeleteEntry]);
 
@@ -189,6 +195,8 @@ struct DirectoryTree {
     pending_reloads: HashSet<String>,
     expanded: HashSet<String>,
     selected: Option<String>,
+    anchor: Option<String>,
+    multiple: BTreeSet<String>,
 }
 
 impl DirectoryTree {
@@ -200,7 +208,48 @@ impl DirectoryTree {
         self.tokens.clear();
         self.pending_reloads.clear();
         self.expanded.clear();
-        self.selected = None;
+        self.select_only(None);
+    }
+
+    fn select_only(&mut self, path: Option<String>) {
+        self.anchor.clone_from(&path);
+        self.selected = path;
+        self.multiple.clear();
+    }
+
+    fn toggle_selected(&mut self, path: &str) {
+        if self.multiple.is_empty() {
+            self.multiple.extend(self.selected.take());
+        }
+        if self.multiple.remove(path) {
+            self.selected = self.multiple.last().cloned();
+        } else {
+            self.multiple.insert(path.to_owned());
+            self.selected = Some(path.to_owned());
+        }
+        self.anchor = Some(path.to_owned());
+        self.collapse_single_selection();
+    }
+
+    fn retain_selected(&mut self, keep: impl Fn(&str) -> bool) {
+        if self.multiple.is_empty() {
+            return;
+        }
+        self.multiple.retain(|path| keep(path));
+        if self
+            .selected
+            .as_ref()
+            .is_none_or(|selected| !self.multiple.contains(selected))
+        {
+            self.selected = self.multiple.last().cloned();
+        }
+        self.collapse_single_selection();
+    }
+
+    fn collapse_single_selection(&mut self) {
+        if self.multiple.len() < 2 {
+            self.multiple.clear();
+        }
     }
 
     fn start_reload(&mut self, reset_expansion: bool) -> Vec<String> {
@@ -315,6 +364,7 @@ impl DirectoryTree {
         {
             self.selected = None;
         }
+        self.retain_selected(|path| !is_under(path, directory));
         if !directory.is_empty() {
             let parent = directory_of(directory, false);
             self.recompute_counts_from(&parent);
@@ -604,7 +654,7 @@ impl DirectoryTree {
             None => 0,
         };
         let row = self.row_at(index, show_hidden)?;
-        self.selected = Some(row.path.clone());
+        self.select_only(Some(row.path.clone()));
         Some((index, row))
     }
 
@@ -987,6 +1037,7 @@ impl LeftSidebarPanel {
             self.filter_compute_task = None;
             self.filtered_rows = Arc::new(Vec::new());
             self.filtered_path_index.clear();
+            self.drop_hidden_selection();
             return;
         }
         let project_generation = self.project_generation;
@@ -1013,6 +1064,7 @@ impl LeftSidebarPanel {
                     }
                     panel.filtered_rows = Arc::new(rows);
                     panel.filtered_path_index = path_index;
+                    panel.drop_hidden_selection();
                     panel.scroll_pending_reveal();
                     cx.notify();
                 });
@@ -1145,10 +1197,82 @@ impl LeftSidebarPanel {
     }
 
     fn set_selected_path(&mut self, selected: Option<String>) {
-        if self.tree.selected != selected {
-            self.tree.selected = selected;
-            self.update_creation_directory();
+        self.tree.select_only(selected);
+        self.update_creation_directory();
+    }
+
+    fn is_row_selected(&self, path: &str) -> bool {
+        if self.tree.multiple.is_empty() {
+            self.tree.selected.as_deref().or(self.active_tab.as_deref()) == Some(path)
+        } else {
+            self.tree.multiple.contains(path)
         }
+    }
+
+    fn select_range_to(&mut self, path: &str) {
+        let Some(target) = self.visible_row_index(path) else {
+            return;
+        };
+        let anchor = self
+            .tree
+            .anchor
+            .as_deref()
+            .and_then(|anchor| self.visible_row_index(anchor))
+            .unwrap_or(target);
+        let range = anchor.min(target)..anchor.max(target) + 1;
+        self.tree.multiple = self
+            .visible_rows_in_range(range)
+            .into_iter()
+            .map(|row| row.path)
+            .collect();
+        self.tree.selected = Some(path.to_owned());
+        self.tree.collapse_single_selection();
+        self.update_creation_directory();
+    }
+
+    fn select_all_rows(&mut self) {
+        self.tree.multiple = self
+            .visible_rows_in_range(0..self.visible_row_count())
+            .into_iter()
+            .map(|row| row.path)
+            .collect();
+        self.tree.selected = self.tree.multiple.last().cloned();
+        self.tree.collapse_single_selection();
+        self.update_creation_directory();
+    }
+
+    fn clear_multiple_selection(&mut self, cx: &mut Context<Self>) {
+        self.set_selected_path(self.tree.selected.clone());
+        cx.notify();
+    }
+
+    fn drop_hidden_selection(&mut self) {
+        let visible = self
+            .tree
+            .multiple
+            .iter()
+            .filter(|path| self.find_visible_row(path).is_some())
+            .cloned()
+            .collect::<HashSet<_>>();
+        self.tree.retain_selected(|path| visible.contains(path));
+        self.update_creation_directory();
+    }
+
+    fn click_row(&mut self, path: &str, modifiers: Modifiers, cx: &mut Context<Self>) {
+        if !modifiers.shift && !modifiers.secondary(cx) {
+            self.activate_row(path, cx);
+            return;
+        }
+        if self.tree.selected.is_none() {
+            self.tree.select_only(self.active_tab.clone());
+        }
+        if modifiers.shift {
+            self.select_range_to(path);
+        } else {
+            self.tree.toggle_selected(path);
+            self.drop_hidden_selection();
+        }
+        cx.notify();
     }
 
     fn refresh(&mut self, reset_expansion: bool, cx: &mut Context<Self>) {
@@ -1226,6 +1350,7 @@ impl LeftSidebarPanel {
         }
         self.explicit_dirty
             .retain(|directory| self.tree.dirty.contains(directory));
+        self.drop_hidden_selection();
         self.scroll_pending_reveal();
     }
 
@@ -1948,16 +2073,29 @@ impl LeftSidebarPanel {
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.modified() {
+        let modifiers = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        if modifiers == Modifiers::secondary_key(cx) && key == "a" {
+            self.select_all_rows();
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
-        match event.keystroke.key.as_str() {
+        let extend = modifiers == Modifiers::shift() && matches!(key, "up" | "down");
+        if modifiers.modified() && !extend {
+            return;
+        }
+        match key {
             "up" => {
-                self.move_selection(-1, cx);
+                self.move_selection(-1, extend, cx);
                 cx.stop_propagation();
             }
             "down" => {
-                self.move_selection(1, cx);
+                self.move_selection(1, extend, cx);
+                cx.stop_propagation();
+            }
+            "escape" if !self.tree.multiple.is_empty() => {
+                self.clear_multiple_selection(cx);
                 cx.stop_propagation();
             }
             "right" => {
@@ -1976,7 +2114,8 @@ impl LeftSidebarPanel {
         }
     }
 
-    fn move_selection(&mut self, step: isize, cx: &mut Context<Self>) {
+    fn move_selection(&mut self, step: isize, extend: bool, cx: &mut Context<Self>) {
+        let anchor = self.tree.anchor.clone();
         let index = if self.filter_query.is_empty() {
             let Some((index, _)) = self.tree.step_selection(step, self.show_hidden) else {
                 return;
@@ -2003,6 +2142,10 @@ impl LeftSidebarPanel {
             self.set_selected_path(Some(row.path.clone()));
             index
         };
+        if extend && let Some(path) = self.tree.selected.clone() {
+            self.tree.anchor = anchor.or_else(|| Some(path.clone()));
+            self.select_range_to(&path);
+        }
         self.scroll.scroll_to_item(
             index,
             if step < 0 {
@@ -2036,6 +2179,7 @@ impl LeftSidebarPanel {
         };
         if row.is_directory && row.expanded {
             self.tree.set_expanded(&row.path, false);
+            self.drop_hidden_selection();
             cx.notify();
             return;
         }
@@ -2242,7 +2386,7 @@ impl LeftSidebarPanel {
             .map(|path| replace_path_prefix(path, from, to))
             .collect();
         if let Some(selected) = self.tree.selected.as_deref() {
-            self.tree.selected = Some(replace_path_prefix(selected, from, to));
+            self.set_selected_path(Some(replace_path_prefix(selected, from, to)));
         }
         self.tree.prune_directory(from);
         self.update_creation_directory();
@@ -2294,13 +2438,13 @@ impl LeftSidebarPanel {
                             t!("file_tree.delete.confirm")
                         }),
                 )
-                .on_confirm(move |_, _, cx| {
+                .on_confirm(move |_, window, cx| {
                     panel.update(cx, |this, cx| {
-                        this.delete_entry(
-                            &target,
-                            is_directory,
+                        this.delete_entries(
+                            vec![(target.clone(), is_directory)],
                             expected_generation,
                             expected_epoch.clone(),
+                            window,
                             cx,
                         );
                     });
@@ -2309,12 +2453,109 @@ impl LeftSidebarPanel {
         });
     }
 
-    fn delete_entry(
+    pub(crate) fn snapshot_clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.set_selected_path(None);
+        cx.notify();
+    }
+
+    pub(crate) fn snapshot_confirm_delete_all(
         &mut self,
-        path: &str,
-        is_directory: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_all_rows();
+        self.confirm_delete_selection(window, cx);
+    }
+
+    fn confirm_delete_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self
+            .tree
+            .multiple
+            .iter()
+            .filter_map(|path| self.find_visible_row(path))
+            .collect::<Vec<_>>();
+        if rows.is_empty() {
+            if let Some(row) = self.selected_row() {
+                self.confirm_delete(&row.path, row.is_directory, window, cx);
+            }
+            return;
+        }
+        let Some(expected_epoch) = self.project_epoch.clone() else {
+            return;
+        };
+        let expected_generation = self.project_generation;
+        let targets = topmost_targets(&rows);
+        let list_scroll = ScrollHandle::new();
+        let panel = cx.entity();
+        window.open_app_dialog(cx, move |_, cx| {
+            let panel = panel.clone();
+            let targets = targets.clone();
+            let expected_epoch = expected_epoch.clone();
+            let list_scroll = list_scroll.clone();
+            let listed = targets.iter().take(DELETE_LIST_LIMIT);
+            let remaining = targets.len().saturating_sub(DELETE_LIST_LIMIT);
+            let theme = SharedAppTheme::get(cx);
+            AppDialog::new("file-tree-delete-many")
+                .variant(DialogVariant::Destructive)
+                .size(DialogSize::Small)
+                .title(localize_count("file_tree.delete_many.title", targets.len()))
+                .subtitle(t!("file_tree.delete_many.body"))
+                .child(
+                    typography(
+                        v_flex()
+                            .id("file-tree-delete-list")
+                            .w_full()
+                            .max_h(DELETE_LIST_HEIGHT)
+                            .overflow_y_scroll()
+                            .track_scroll(&list_scroll)
+                            .on_scroll({
+                                let list_scroll = list_scroll.clone();
+                                move |event, window, cx| {
+                                    contain_vertical_scroll(&list_scroll, event, window, cx)
+                                }
+                            })
+                            .gap(theme.style.space.field_detail_gap),
+                        TypographyRole::Code,
+                        Size::Small,
+                        cx,
+                    )
+                    .children(listed.map(|(path, _)| {
+                        div()
+                            .w_full()
+                            .flex_shrink_0()
+                            .whitespace_normal()
+                            .child(path.clone())
+                    }))
+                    .when(remaining > 0, |list| {
+                        list.child(localize_count("file_tree.delete_many.more", remaining))
+                    }),
+                )
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel"))
+                        .primary(localize_count("file_tree.delete_many.confirm", targets.len())),
+                )
+                .on_confirm(move |_, window, cx| {
+                    panel.update(cx, |this, cx| {
+                        this.delete_entries(
+                            targets.clone(),
+                            expected_generation,
+                            expected_epoch.clone(),
+                            window,
+                            cx,
+                        );
+                    });
+                    true
+                })
+        });
+    }
+
+    fn delete_entries(
+        &mut self,
+        targets: Vec<(String, bool)>,
         expected_generation: u64,
         expected_epoch: app::ProjectEpoch,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.project_generation != expected_generation
@@ -2322,35 +2563,72 @@ impl LeftSidebarPanel {
         {
             return;
         }
-        let target = match app::WorkspacePath::parse(path) {
-            Ok(target) => target,
-            Err(error) => {
-                ErrorCenter::report("workspace.file_tree", error.into(), cx);
-                return;
-            }
-        };
-        let generation = self.project_generation;
         let handle = self.app_state.read(cx).handle().clone();
-        let path = path.to_owned();
-        cx.spawn(async move |this, cx| {
-            let result = handle
-                .delete_project_entry_for_epoch(expected_epoch, &target, is_directory)
-                .await;
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |panel, cx| {
-                    if panel.project_generation != generation {
-                        return;
+        cx.spawn_in(window, async move |this, cx| {
+            let single = targets.len() == 1;
+            let mut deleted = Vec::with_capacity(targets.len());
+            let mut failures = Vec::new();
+            for (path, is_directory) in targets {
+                let result = match app::WorkspacePath::parse(&path) {
+                    Ok(target) => {
+                        handle
+                            .delete_project_entry_for_epoch(
+                                expected_epoch.clone(),
+                                &target,
+                                is_directory,
+                            )
+                            .await
                     }
-                    match result {
-                        Ok(()) => {
-                            panel.tree.prune_directory(&path);
-                            panel.update_creation_directory();
-                            panel.refresh_directory(&directory_of(&path, false), cx);
-                        }
-                        Err(error) => ErrorCenter::report("workspace.file_tree", error, cx),
+                    Err(error) => Err(error.into()),
+                };
+                match result {
+                    Ok(()) => deleted.push(path),
+                    Err(error) => failures.push((path, error)),
+                }
+            }
+            let updated = this.update_in(cx, |panel, window, cx| {
+                if panel.project_generation != expected_generation {
+                    return;
+                }
+                for path in &deleted {
+                    panel.tree.prune_directory(path);
+                }
+                panel.update_creation_directory();
+                let parents = deleted
+                    .iter()
+                    .map(|path| directory_of(path, false))
+                    .collect::<HashSet<_>>();
+                if !parents.is_empty() {
+                    panel.refresh_directories(parents, cx);
+                }
+                cx.notify();
+                if single {
+                    for (_, error) in failures {
+                        ErrorCenter::report("workspace.file_tree", error, cx);
                     }
-                    cx.notify();
-                });
+                } else if !failures.is_empty() {
+                    let failures = failures
+                        .into_iter()
+                        .map(|(path, error)| (path, localize_error(&error).message))
+                        .collect::<Vec<_>>();
+                    Toast::error(t!(
+                        "file_tree.delete_many.partial",
+                        deleted = crate::format::integer(deleted.len() as i64),
+                        failed = crate::format::integer(failures.len() as i64)
+                    ))
+                    .action(t!("assets.action.view_failures"), move |window, cx| {
+                        open_failure_dialog(
+                            t!("file_tree.delete_many.failures").into(),
+                            failures.clone(),
+                            window,
+                            cx,
+                        );
+                    })
+                    .push(window, cx);
+                }
+            });
+            if let Err(error) = updated {
+                logging::warn!(reason = ?error, "file tree delete window unavailable");
             }
         })
         .detach();
@@ -2375,12 +2653,7 @@ impl LeftSidebarPanel {
 
     fn files_tab(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let row_count = self.visible_row_count();
-        let selected = self
-            .tree
-            .selected
-            .as_ref()
-            .or(self.active_tab.as_ref())
-            .cloned();
+        let selection_count = self.tree.multiple.len();
         let scroll = self.scroll.clone();
         let panel = cx.entity();
         let semantic_labels = self.semantic_labels.clone();
@@ -2416,7 +2689,28 @@ impl LeftSidebarPanel {
                             .w_full()
                             .child(SearchField::new(&self.filter).with_size(Size::Small)),
                     )
-                    .child(
+                    .child(if selection_count > 0 {
+                        SelectionBar::new("file-tree-selection", selection_count)
+                            .h(scaled(
+                                theme.style.size_metrics(Size::Small).button_height,
+                                cx,
+                            ))
+                            .on_clear(cx.listener(|this, _, _, cx| {
+                                this.clear_multiple_selection(cx);
+                            }))
+                            .danger(
+                                IconButton::new(
+                                    "file-tree-delete-selection",
+                                    concept(Concept::Delete),
+                                    localize_count("file_tree.action.delete_many", selection_count),
+                                )
+                                .with_size(Size::Small)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.confirm_delete_selection(window, cx);
+                                })),
+                            )
+                            .into_any_element()
+                    } else {
                         h_flex()
                             .w_full()
                             .items_center()
@@ -2464,13 +2758,12 @@ impl LeftSidebarPanel {
                                 .selected(self.show_hidden)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.show_hidden = !this.show_hidden;
-                                    if !this.filter_query.is_empty() {
-                                        this.rebuild_filtered_rows_async(cx);
-                                    }
+                                    this.rebuild_filtered_rows_async(cx);
                                     cx.notify();
                                 })),
-                            ),
-                    ),
+                            )
+                            .into_any_element()
+                    }),
             )
             .child(
                 v_flex()
@@ -2479,14 +2772,14 @@ impl LeftSidebarPanel {
                     .track_focus(&self.focus_handle)
                     .id("file-tree")
                     .on_action(cx.listener(|this, _: &RenameEntry, window, cx| {
-                        if let Some(row) = this.selected_row() {
+                        if let Some(row) = this.selected_row()
+                            && this.tree.multiple.is_empty()
+                        {
                             this.start_rename(&row.path, window, cx);
                         }
                     }))
                     .on_action(cx.listener(|this, _: &DeleteEntry, window, cx| {
-                        if let Some(row) = this.selected_row() {
-                            this.confirm_delete(&row.path, row.is_directory, window, cx);
-                        }
+                        this.confirm_delete_selection(window, cx);
                     }))
                     .on_key_down(cx.listener(|this, event, _window, cx| {
                         this.handle_key(event, cx);
@@ -2551,7 +2844,7 @@ impl LeftSidebarPanel {
                                     .map(|row| {
                                         file_row(
                                             row,
-                                            selected.as_deref(),
+                                            panel.read(cx).is_row_selected(&row.path),
                                             region_focused,
                                             panel.clone(),
                                             semantic_labels.get(&row.path),
@@ -2798,7 +3091,7 @@ fn chevron_angle(path: &str, expanded: bool, window: &mut Window, cx: &mut App) 
 
 fn file_row(
     row: &TreeRow,
-    selected: Option<&str>,
+    is_selected: bool,
     region_focused: bool,
     panel: Entity<LeftSidebarPanel>,
     semantic: Option<&(String, String)>,
@@ -2806,7 +3099,6 @@ fn file_row(
     cx: &mut App,
 ) -> AnyElement {
     let theme = SharedAppTheme::get(cx);
-    let is_selected = selected == Some(row.path.as_str());
     let click_panel = panel.clone();
     let click_path = row.path.clone();
     let menu_panel = panel;
@@ -2856,10 +3148,11 @@ fn file_row(
         )
         .selected(is_selected)
         .region_focused(region_focused)
-        .on_click(move |_, window, cx| {
+        .on_click(move |event, window, cx| {
+            let modifiers = event.modifiers();
             click_panel.update(cx, |this, cx| {
                 this.focus_handle.focus(window, cx);
-                this.activate_row(&click_path, cx);
+                this.click_row(&click_path, modifiers, cx);
             });
         });
     div()
@@ -2874,10 +3167,32 @@ fn file_row(
             let refreshing = menu_panel
                 .read(cx)
                 .refresh_feedback_visible(cx.background_executor().now());
-            menu_panel.update(cx, |panel, cx| {
-                panel.set_selected_path(Some(menu_path.clone()));
-                cx.notify();
+            let selection_count = menu_panel.update(cx, |panel, cx| {
+                if !panel.tree.multiple.contains(&menu_path) {
+                    panel.set_selected_path(Some(menu_path.clone()));
+                    cx.notify();
+                }
+                panel.tree.multiple.len()
             });
+            if selection_count > 0 {
+                let panel = menu_panel.clone();
+                return AppMenu::new()
+                    .item(
+                        AppMenuItem::new(localize_count(
+                            "file_tree.action.delete_many",
+                            selection_count,
+                        ))
+                        .concept(Concept::Delete)
+                        .danger()
+                        .action(Box::new(DeleteEntry))
+                        .on_select(move |_, window, cx| {
+                            panel.update(cx, |this, cx| {
+                                this.confirm_delete_selection(window, cx);
+                            });
+                        }),
+                    )
+                    .build(menu);
+            }
             file_row_menu(
                 menu,
                 menu_panel.clone(),
@@ -3231,6 +3546,22 @@ fn valid_rename(source: &str, name: &str) -> bool {
             .is_ok()
 }
 
+fn topmost_targets(rows: &[TreeRow]) -> Vec<(String, bool)> {
+    let selected = rows
+        .iter()
+        .map(|row| Path::new(&row.path))
+        .collect::<HashSet<_>>();
+    rows.iter()
+        .filter(|row| {
+            !Path::new(&row.path)
+                .ancestors()
+                .skip(1)
+                .any(|ancestor| selected.contains(ancestor))
+        })
+        .map(|row| (row.path.clone(), row.is_directory))
+        .collect()
+}
+
 fn directory_of(path: &str, is_directory: bool) -> String {
     if is_directory {
         return path.to_owned();
@@ -3277,15 +3608,15 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::f32::consts::FRAC_PI_2;
     use std::rc::Rc;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use app::test_support::TestAppHarness;
     use app::{CreativeDefaults, NewSemanticProject};
     use gpui_kit::base::v_flex;
-    use gpui_kit::component::Root;
+    use gpui_kit::component::{Root, WindowExt};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+        App, AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render,
         Styled as _, TestAppContext, Window, div, px,
     };
     use theme::{AppTheme, ThemePreference, ThemeRegistry};
@@ -3293,9 +3624,9 @@ mod tests {
     use super::{
         DirectoryListing, DirectoryTree, FileTreeEmptyState, LeftSidebarPanel, LoadOutcome,
         REFRESH_FEEDBACK_MINIMUM, TreeEntry, TreeRow, chevron_angle, file_tree_empty_state,
-        flatten_visible_rows, is_canvas_path, is_hidden_path, refresh_feedback_active,
+        flatten_visible_rows, is_canvas_path, is_hidden_path, leaf_name, refresh_feedback_active,
         replace_path_prefix, skill_icon, sort_entries, template_icon, template_scope_tag,
-        unique_name, visible_rows,
+        topmost_targets, unique_name, visible_rows,
     };
     use crate::design::dialog::AppDialogWindowExt;
     use crate::design::icons::Concept;
@@ -4188,6 +4519,166 @@ mod tests {
         window.update(|window, cx| window.draw(cx).clear(cx));
         window.run_until_parked();
         assert!(!deleted.get());
+    }
+
+    fn flat_tree(paths: &[(&str, bool)]) -> DirectoryTree {
+        let mut tree = DirectoryTree::default();
+        let token = tree.begin_load("", true).expect("root load token");
+        tree.finish_load("", token, listing(paths));
+        tree
+    }
+
+    #[test]
+    fn toggling_rows_builds_and_dissolves_a_multiple_selection() {
+        let mut tree = flat_tree(&[("a.md", false), ("b.md", false), ("c.md", false)]);
+        tree.select_only(Some("a.md".to_owned()));
+        tree.toggle_selected("c.md");
+        assert_eq!(tree.multiple.iter().collect::<Vec<_>>(), ["a.md", "c.md"]);
+        assert_eq!(tree.selected.as_deref(), Some("c.md"));
+        tree.toggle_selected("c.md");
+        assert!(tree.multiple.is_empty());
+        assert_eq!(tree.selected.as_deref(), Some("a.md"));
+        tree.toggle_selected("a.md");
+        assert_eq!(tree.selected, None);
+    }
+
+    #[test]
+    fn deleted_rows_leave_the_multiple_selection() {
+        let mut tree = flat_tree(&[("a.md", false), ("b.md", false), ("c.md", false)]);
+        tree.select_only(Some("a.md".to_owned()));
+        tree.toggle_selected("b.md");
+        tree.toggle_selected("c.md");
+        tree.prune_directory("c.md");
+        assert_eq!(tree.multiple.iter().collect::<Vec<_>>(), ["a.md", "b.md"]);
+        tree.prune_directory("b.md");
+        assert!(tree.multiple.is_empty());
+        assert_eq!(tree.selected.as_deref(), Some("a.md"));
+    }
+
+    #[test]
+    fn batch_delete_skips_entries_inside_a_selected_folder() {
+        let row = |path: &str, is_directory| TreeRow {
+            path: path.to_owned(),
+            name: leaf_name(path).to_owned(),
+            depth: 0,
+            is_directory,
+            is_canvas: false,
+            expanded: is_directory,
+        };
+        assert_eq!(
+            topmost_targets(&[
+                row("docs", true),
+                row("docs/deep/a.md", false),
+                row("docs-old.md", false),
+            ]),
+            [("docs".to_owned(), true), ("docs-old.md".to_owned(), false)]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn range_selection_follows_visible_rows_and_drops_hidden_ones(cx: &mut TestAppContext) {
+        let (_runtime, harness, _project) = start_project();
+        cx.update(install_theme);
+        let (panel, _state) = file_tree_panel(cx, &harness.handle());
+        cx.update(|cx| {
+            panel.update(cx, |panel, cx| {
+                panel.tree.reset();
+                let token = panel.tree.begin_load("", true).expect("root token");
+                panel.tree.finish_load(
+                    "",
+                    token,
+                    listing(&[("docs", true), ("a.md", false), ("b.md", false)]),
+                );
+                panel.tree.set_expanded("docs", true);
+                let token = panel.tree.begin_load("docs", true).expect("docs token");
+                panel
+                    .tree
+                    .finish_load("docs", token, listing(&[("docs/one.md", false)]));
+                panel.set_selected_path(Some("docs/one.md".to_owned()));
+                panel.click_row("b.md", Modifiers::shift(), cx);
+                assert_eq!(
+                    panel.tree.multiple.iter().collect::<Vec<_>>(),
+                    ["a.md", "b.md", "docs/one.md"]
+                );
+                panel.move_selection(-1, true, cx);
+                assert_eq!(
+                    panel.tree.multiple.iter().collect::<Vec<_>>(),
+                    ["a.md", "docs/one.md"]
+                );
+                panel.click_row("b.md", Modifiers::secondary_key(cx), cx);
+                panel.tree.set_expanded("docs", false);
+                panel.drop_hidden_selection();
+                assert_eq!(
+                    panel.tree.multiple.iter().collect::<Vec<_>>(),
+                    ["a.md", "b.md"]
+                );
+                panel.clear_multiple_selection(cx);
+                assert!(panel.tree.multiple.is_empty());
+                assert_eq!(panel.tree.selected.as_deref(), Some("b.md"));
+            });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn batch_delete_removes_only_the_selection_after_confirmation(cx: &mut TestAppContext) {
+        let (runtime, harness, project) = start_project();
+        cx.update(install_theme);
+        let handle = harness.handle();
+        let file = |name: &str| project.path().join(name);
+        for name in ["a.md", "b.md", "keep.md"] {
+            std::fs::write(file(name), name).expect("write file");
+        }
+        let captured = Rc::new(std::cell::RefCell::new(None));
+        let host_panel = captured.clone();
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let library = cx.new(|cx| SemanticLibrary::new(app_state.clone(), window, cx));
+            let panel = cx.new(|cx| LeftSidebarPanel::new(app_state, library, window, cx));
+            *host_panel.borrow_mut() = Some(panel.clone());
+            Root::new(panel, window, cx)
+        });
+        let panel: Entity<LeftSidebarPanel> = captured.borrow().clone().expect("panel");
+        window.run_until_parked();
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.tree.reset();
+                let token = panel.tree.begin_load("", true).expect("root token");
+                panel.tree.finish_load(
+                    "",
+                    token,
+                    listing(&[("a.md", false), ("b.md", false), ("keep.md", false)]),
+                );
+                panel.set_selected_path(Some("a.md".to_owned()));
+                panel.click_row("b.md", Modifiers::secondary_key(cx), cx);
+                panel.confirm_delete_selection(window, cx);
+            });
+            assert!(WindowExt::has_active_dialog(window, cx));
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.press("enter", cx));
+        window.run_until_parked();
+        for _ in 0..20 {
+            runtime.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+            window.run_until_parked();
+        }
+        assert!(file("a.md").exists() && file("b.md").exists());
+        window.update(|window, cx| {
+            assert!(!WindowExt::has_active_dialog(window, cx));
+            panel.update(cx, |panel, cx| panel.confirm_delete_selection(window, cx));
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.press("tab", cx);
+            window.press("enter", cx);
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while (file("a.md").exists() || file("b.md").exists()) && Instant::now() < deadline {
+            window.run_until_parked();
+            runtime.block_on(async { tokio::time::sleep(Duration::from_millis(5)).await });
+        }
+        assert!(!file("a.md").exists() && !file("b.md").exists());
+        assert!(file("keep.md").exists());
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 
     #[test]

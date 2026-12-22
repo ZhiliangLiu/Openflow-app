@@ -2306,6 +2306,7 @@ fn overlay_gesture(overlay: SnapshotOverlay, window_size: WindowSize) -> Pointer
         | SnapshotOverlay::SettingsLogsExport
         | SnapshotOverlay::WorkspaceFileRename
         | SnapshotOverlay::WorkspaceFileDeleteConfirm
+        | SnapshotOverlay::WorkspaceFilesDeleteConfirm
         | SnapshotOverlay::ProjectsRename
         | SnapshotOverlay::ProjectsDelete
         | SnapshotOverlay::LegacyMigration
@@ -2905,6 +2906,7 @@ fn reset_snapshot_panels(shell: &Entity<AppShell>, cx: &mut HeadlessAppContext) 
         };
         workspace.update(cx, |workspace, cx| {
             workspace.close_inspector(cx);
+            workspace.snapshot_clear_file_selection(cx);
             if let Some(panel) = workspace.semantic_canvas_panel().cloned() {
                 panel.update(cx, |panel, cx| panel.clear_selection(cx));
             }

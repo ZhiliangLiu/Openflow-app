@@ -114,6 +114,7 @@ Overlay captures open the same dialogs, popovers and menus the app opens for a u
 | `workspace-tab-context-menu` | Tab menu (close, close others, close all, reopen) | Right click on a tab |
 | `workspace-file-rename` | File rename dialog | File menu rename action |
 | `workspace-file-delete-confirm` | File delete confirmation | File menu delete action |
+| `workspace-files-delete-confirm` | Batch delete confirmation with every file tree row selected | File tree selection delete action |
 | `hover-primary-button` | Welcome screen with the primary button hovered | Pointer over the button |
 | `new-project` | New project dialog | New project action |
 | `command-palette` | Command palette | Command palette action |

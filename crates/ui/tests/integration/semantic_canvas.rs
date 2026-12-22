@@ -21,10 +21,9 @@ use gpui_kit::{
 use node_graph::{PortId, PortRef};
 use theme::{AppTheme, ThemePreference, ThemeRegistry};
 use ui::canvas::CanvasInsets;
+use ui::design::DragPreview;
 use ui::workspace::semantic_inspector::SemanticInspector;
-use ui::workspace::semantic_library::{
-    LibraryEntryGroup, SemanticLibraryDrag, SemanticLibraryDragPreview,
-};
+use ui::workspace::semantic_library::{LibraryEntryGroup, SemanticLibraryDrag};
 use ui::workspace::{WorkspaceShell, WorkspaceTabTarget};
 
 use ui::canvas::nodes::semantic::{
@@ -1440,7 +1439,7 @@ impl Render for LibraryDropTestHost {
                     .h(px(40.0))
                     .flex_shrink_0()
                     .on_drag(self.drag.clone(), |_, _, _, cx| {
-                        cx.new(|_| SemanticLibraryDragPreview::new("林霄"))
+                        cx.new(|_| DragPreview::new("林霄"))
                     }),
             )
             .child(

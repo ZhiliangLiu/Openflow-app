@@ -131,6 +131,12 @@ file_tree.action.rename:
 file_tree.action.delete:
   en: 'Delete…'
   zh-CN: '删除…'
+file_tree.action.delete_many:
+  en: 'Delete %{count} items…'
+  zh-CN: '删除 %{count} 项…'
+file_tree.action.delete_many_one:
+  en: 'Delete %{count} item…'
+  zh-CN: '删除 %{count} 项…'
 file_tree.action.reveal:
   en: 'Reveal in Finder'
   zh-CN: '在访达中显示'
@@ -185,6 +191,33 @@ file_tree.delete.body:
 file_tree.delete.confirm:
   en: 'Delete file'
   zh-CN: '删除文件'
+file_tree.delete_many.title:
+  en: 'Permanently delete %{count} items?'
+  zh-CN: '永久删除 %{count} 项？'
+file_tree.delete_many.title_one:
+  en: 'Permanently delete %{count} item?'
+  zh-CN: '永久删除 %{count} 项？'
+file_tree.delete_many.body:
+  en: 'These files and folders, including everything inside the folders, are removed from disk and cannot be recovered.'
+  zh-CN: '下列文件和文件夹（包括文件夹中的所有内容）将从磁盘永久删除，无法恢复。'
+file_tree.delete_many.more:
+  en: 'and %{count} more items'
+  zh-CN: '以及另外 %{count} 项'
+file_tree.delete_many.more_one:
+  en: 'and %{count} more item'
+  zh-CN: '以及另外 %{count} 项'
+file_tree.delete_many.confirm:
+  en: 'Delete %{count} items'
+  zh-CN: '删除 %{count} 项'
+file_tree.delete_many.confirm_one:
+  en: 'Delete %{count} item'
+  zh-CN: '删除 %{count} 项'
+file_tree.delete_many.partial:
+  en: 'Deleted %{deleted}. Failed to delete %{failed}.'
+  zh-CN: '已删除 %{deleted} 项，%{failed} 项删除失败。'
+file_tree.delete_many.failures:
+  en: 'Items that couldn’t be deleted'
+  zh-CN: '无法删除的项目'
 file_tree.outline.title:
   en: 'Outline'
   zh-CN: '大纲'

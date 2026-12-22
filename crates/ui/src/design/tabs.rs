@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -10,18 +11,19 @@ use gpui_kit::component::tab::{Tab, TabBar, TabVariant as KitTabVariant};
 use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App, ClickEvent, Context, ElementId, Hsla, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, Window, div,
+    Anchor, AnyElement, App, AppContext as _, BoxShadow, ClickEvent, Context, ElementId, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, div, point,
 };
 use rust_i18n::t;
 use theme::{AppTheme, Interaction, TypographyRole};
 
 use super::icons::{Concept, concept};
-use super::{button_state, projected_kit_size, scaled, typography};
+use super::{DragPreview, button_state, projected_kit_size, scaled, typography};
 
 type TabClick = dyn Fn(&ClickEvent, &mut Window, &mut App);
 type TabSelect = dyn Fn(usize, &mut Window, &mut App);
+type TabReorder = dyn Fn(usize, usize, &mut Window, &mut App);
 type TabContextMenu = dyn Fn(usize, PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,6 +90,7 @@ pub struct Tabs {
     menu_icon: Option<Icon>,
     on_select: Option<Rc<TabSelect>>,
     context_menu: Option<Rc<TabContextMenu>>,
+    on_reorder: Option<Rc<TabReorder>>,
     style: StyleRefinement,
 }
 
@@ -112,6 +115,7 @@ impl Tabs {
             menu_icon: None,
             on_select: None,
             context_menu: None,
+            on_reorder: None,
             style: StyleRefinement::default(),
         }
     }
@@ -174,6 +178,34 @@ impl Tabs {
         self.context_menu = Some(Rc::new(build));
         self
     }
+
+    pub fn on_reorder(
+        mut self,
+        handler: impl Fn(usize, usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_reorder = Some(Rc::new(handler));
+        self
+    }
+}
+
+struct TabDrag {
+    from: usize,
+}
+
+fn insertion_line(target: usize, from: usize, theme: &AppTheme) -> Option<BoxShadow> {
+    let width = theme.style.border.width * 2.;
+    let x = match target.cmp(&from) {
+        Ordering::Less => width,
+        Ordering::Greater => -width,
+        Ordering::Equal => return None,
+    };
+    Some(BoxShadow {
+        color: theme.colors.accent.default,
+        offset: point(x, Pixels::ZERO),
+        blur_radius: Pixels::ZERO,
+        spread_radius: Pixels::ZERO,
+        inset: true,
+    })
 }
 
 fn tab_menu_id(id: &ElementId) -> ElementId {
@@ -336,6 +368,7 @@ impl RenderOnce for Tabs {
         let metrics = theme.style.size_metrics(size);
         let tab_variant = self.variant;
         let select = self.on_select.clone();
+        let reorder = self.on_reorder.clone();
         let selected_index = self.selected_index;
         let menu = self.menu;
         let keys = self
@@ -439,6 +472,7 @@ impl RenderOnce for Tabs {
                     )
                     .child(label.clone()),
                 );
+                let drag_label = label.clone();
                 let mut tab = Tab::new()
                     .aria_label(label)
                     .disabled(disabled)
@@ -468,6 +502,22 @@ impl RenderOnce for Tabs {
                             cx,
                         );
                     });
+                }
+                if let Some(reorder) = reorder.clone().filter(|_| !disabled) {
+                    let drag_theme = theme.clone();
+                    tab = tab
+                        .on_drag(TabDrag { from: index }, move |_, _, _, cx| {
+                            cx.new(|_| DragPreview::new(drag_label.clone()))
+                        })
+                        .drag_over::<TabDrag>(move |style, drag, _, _| {
+                            match insertion_line(index, drag.from, &drag_theme) {
+                                Some(line) => style.shadow(vec![line]),
+                                None => style,
+                            }
+                        })
+                        .on_drop(move |drag: &TabDrag, window, cx| {
+                            reorder(drag.from, index, window, cx);
+                        });
                 }
                 if menu {
                     let state = overflow.clone();
@@ -729,6 +779,45 @@ mod tests {
         });
         window.run_until_parked();
         assert_eq!(events.borrow().as_slice(), [1]);
+    }
+
+    struct ReorderHost {
+        moves: Rc<RefCell<Vec<(usize, usize)>>>,
+        selections: Rc<RefCell<Vec<usize>>>,
+    }
+
+    impl Render for ReorderHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let moves = self.moves.clone();
+            let selections = self.selections.clone();
+            div().size_full().p(px(8.)).child(
+                Tabs::new("tabs-reorder")
+                    .selected_index(Some(0))
+                    .item(TabItem::new("First"))
+                    .item(TabItem::new("Second"))
+                    .item(TabItem::new("Third"))
+                    .on_select(move |index, _, _| selections.borrow_mut().push(index))
+                    .on_reorder(move |from, to, _, _| moves.borrow_mut().push((from, to))),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn dragging_a_tab_reports_the_move_without_selecting_it(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let moves = Rc::new(RefCell::new(Vec::new()));
+        let selections = Rc::new(RefCell::new(Vec::new()));
+        let (host_moves, host_selections) = (moves.clone(), selections.clone());
+        let (_, window) = cx.add_window_view(move |_, _| ReorderHost {
+            moves: host_moves,
+            selections: host_selections,
+        });
+        window.update(|window, cx| {
+            window.drag_to(0usize, 2usize, cx);
+        });
+        window.run_until_parked();
+        assert_eq!(moves.borrow().as_slice(), [(0, 2)]);
+        assert!(selections.borrow().is_empty());
     }
 
     struct ContextMenuHost {

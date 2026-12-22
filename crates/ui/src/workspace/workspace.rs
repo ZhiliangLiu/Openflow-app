@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -2975,6 +2976,11 @@ impl WorkspaceShell {
         });
     }
 
+    pub fn snapshot_clear_file_selection(&self, cx: &mut Context<Self>) {
+        self.left
+            .update(cx, |left, cx| left.snapshot_clear_selection(cx));
+    }
+
     pub(crate) fn snapshot_open_file_dialog(
         &mut self,
         overlay: SnapshotOverlay,
@@ -2991,6 +2997,11 @@ impl WorkspaceShell {
             SnapshotOverlay::WorkspaceFileDeleteConfirm => {
                 self.left
                     .update(cx, |left, cx| left.confirm_delete(path, false, window, cx));
+                Ok(())
+            }
+            SnapshotOverlay::WorkspaceFilesDeleteConfirm => {
+                self.left
+                    .update(cx, |left, cx| left.snapshot_confirm_delete_all(window, cx));
                 Ok(())
             }
             SnapshotOverlay::NewProject
@@ -3896,7 +3907,7 @@ impl WorkspaceShell {
 
         let context_targets = targets;
         let active_index = self.tabs.active_index();
-        let context_workspace = workspace;
+        let context_workspace = workspace.clone();
         let layout = theme.style.layout;
         let tabs = tab_items.into_iter().fold(
             Tabs::new("workspace-tabs")
@@ -3917,7 +3928,13 @@ impl WorkspaceShell {
                     if let Some(target) = select_targets.get(index) {
                         this.open_target(target.clone(), window, cx);
                     }
-                })),
+                }))
+                .on_reorder(move |from, to, window, cx| {
+                    run_workspace_action(&workspace, window, cx, |this, _, cx| {
+                        this.tabs.move_tab(from, to);
+                        cx.notify();
+                    });
+                }),
             |tabs, item| tabs.item(item),
         );
         tabs.context_menu(move |index, menu, _window, _cx| {
@@ -3939,6 +3956,22 @@ impl WorkspaceShell {
             let close_others_target = target.clone();
             let close_all = context_workspace.clone();
             let reopen = context_workspace.clone();
+            let move_item = |label: Cow<'static, str>, to: Option<usize>| {
+                let workspace = context_workspace.clone();
+                let target = target.clone();
+                AppMenuItem::new(label)
+                    .disabled(to.is_none())
+                    .on_select(move |_, window, cx| {
+                        run_workspace_action(&workspace, window, cx, |this, _, cx| {
+                            let from = this.tabs.tabs().iter().position(|tab| tab.target == target);
+                            if let (Some(from), Some(to)) = (from, to) {
+                                this.tabs.move_tab(from, to);
+                                cx.notify();
+                            }
+                        });
+                    })
+            };
+            let next = Some(index + 1).filter(|next| *next < context_targets.len());
             AppMenu::new()
                 .item(close_item.on_select(move |_, window, cx| {
                     run_workspace_action(&close, window, cx, |this, window, cx| {
@@ -3961,6 +3994,9 @@ impl WorkspaceShell {
                         });
                     },
                 ))
+                .separator()
+                .item(move_item(t!("workspace.tab.move_left"), index.checked_sub(1)))
+                .item(move_item(t!("workspace.tab.move_right"), next))
                 .separator()
                 .item(
                     AppMenuItem::new(t!("workspace.tab.reopen"))

@@ -64,7 +64,7 @@ use crate::design::media::preview::{
 use crate::design::toast::Toast;
 use crate::design::{
     AppDialog, AppMenu, AppMenuItem, CheckboxField, ColorSwatch, DialogActions, DialogSize,
-    DialogVariant, Disclosure, EmptyState, EmptyStateVariant, Field, FieldRow, FilterChip,
+    DialogVariant, Disclosure, DragPreview, EmptyState, EmptyStateVariant, Field, FieldRow, FilterChip,
     FormSection, HoldToConfirmButton, IconButton, InlineAlert, InputField, MentionAcceptance,
     MentionPicker, MentionState, NumberField, ReferenceAnchor, ReferenceDetails,
     ReferenceDetailsEvent, ScrollRegion, SearchField, SecondTicker, SegmentedControl,
@@ -81,8 +81,8 @@ use crate::settings::{SettingsChoice, choice_select, is_select_confirm};
 use crate::state::app_state::MAX_QUEUED_GENERATIONS;
 use crate::state::{AppState, ErrorCenter, UiPreferences};
 use crate::workspace::semantic_library::{
-    EntityCategory, LibraryEntry, LibraryEntryGroup, SemanticLibraryDrag,
-    SemanticLibraryDragPreview, entries_from_snapshot, search_entries,
+    EntityCategory, LibraryEntry, LibraryEntryGroup, SemanticLibraryDrag, entries_from_snapshot,
+    search_entries,
 };
 use crate::workspace::workspace::{InspectorBack, InspectorForward};
 
@@ -9984,7 +9984,7 @@ impl Render for SemanticInspector {
                 .flex_shrink_0()
                 .when_some(drag, |handle, payload| {
                     handle.on_drag(payload, |value: &SemanticLibraryDrag, _, _, cx| {
-                        cx.new(|_| SemanticLibraryDragPreview::new(value.name().to_owned()))
+                        cx.new(|_| DragPreview::new(value.name().to_owned()))
                     })
                 })
                 .child(
@@ -10003,7 +10003,7 @@ impl Render for SemanticInspector {
                 .flex_shrink_0()
                 .when_some(drag, |tag, payload| {
                     tag.on_drag(payload, |value: &SemanticLibraryDrag, _, _, cx| {
-                        cx.new(|_| SemanticLibraryDragPreview::new(value.name().to_owned()))
+                        cx.new(|_| DragPreview::new(value.name().to_owned()))
                     })
                 })
                 .child(
@@ -10125,7 +10125,7 @@ impl Render for SemanticInspector {
                     })
                     .when_some(title_drag.clone(), |group, payload| {
                         group.on_drag(payload, |value: &SemanticLibraryDrag, _, _, cx| {
-                            cx.new(|_| SemanticLibraryDragPreview::new(value.name().to_owned()))
+                            cx.new(|_| DragPreview::new(value.name().to_owned()))
                         })
                     })
                     .child(

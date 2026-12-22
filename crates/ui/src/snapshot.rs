@@ -116,6 +116,7 @@ pub enum SnapshotOverlay {
     SettingsLogsExport,
     WorkspaceFileRename,
     WorkspaceFileDeleteConfirm,
+    WorkspaceFilesDeleteConfirm,
     WorkspaceFileTreeContextMenu,
     WorkspaceTabContextMenu,
     ProjectsRename,
@@ -136,7 +137,7 @@ pub enum SnapshotOverlay {
 }
 
 impl SnapshotOverlay {
-    pub const ALL: [SnapshotOverlay; 32] = [
+    pub const ALL: [SnapshotOverlay; 33] = [
         SnapshotOverlay::CanvasContextMenu,
         SnapshotOverlay::CanvasNodeContextMenu,
         SnapshotOverlay::CanvasAddNodeMenu,
@@ -144,6 +145,7 @@ impl SnapshotOverlay {
         SnapshotOverlay::WorkspaceTabContextMenu,
         SnapshotOverlay::WorkspaceFileRename,
         SnapshotOverlay::WorkspaceFileDeleteConfirm,
+        SnapshotOverlay::WorkspaceFilesDeleteConfirm,
         SnapshotOverlay::HoverPrimaryButton,
         SnapshotOverlay::NewProject,
         SnapshotOverlay::CommandPalette,
@@ -188,6 +190,7 @@ impl SnapshotOverlay {
             SnapshotOverlay::SettingsLogsExport => "settings-logs-export",
             SnapshotOverlay::WorkspaceFileRename => "workspace-file-rename",
             SnapshotOverlay::WorkspaceFileDeleteConfirm => "workspace-file-delete-confirm",
+            SnapshotOverlay::WorkspaceFilesDeleteConfirm => "workspace-files-delete-confirm",
             SnapshotOverlay::WorkspaceFileTreeContextMenu => "workspace-file-tree-context-menu",
             SnapshotOverlay::WorkspaceTabContextMenu => "workspace-tab-context-menu",
             SnapshotOverlay::ProjectsRename => "projects-rename",
@@ -243,6 +246,7 @@ impl SnapshotOverlay {
             | SnapshotOverlay::CanvasAddNodeMenu
             | SnapshotOverlay::WorkspaceFileRename
             | SnapshotOverlay::WorkspaceFileDeleteConfirm
+            | SnapshotOverlay::WorkspaceFilesDeleteConfirm
             | SnapshotOverlay::WorkspaceFileTreeContextMenu
             | SnapshotOverlay::WorkspaceTabContextMenu
             | SnapshotOverlay::MediaViewer

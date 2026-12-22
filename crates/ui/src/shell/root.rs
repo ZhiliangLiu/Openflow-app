@@ -1141,7 +1141,9 @@ impl AppShell {
                 show_legacy_migration_result_dialog(self.app_state.clone(), outcome, window, cx);
                 Ok(())
             }
-            SnapshotOverlay::WorkspaceFileRename | SnapshotOverlay::WorkspaceFileDeleteConfirm => {
+            SnapshotOverlay::WorkspaceFileRename
+            | SnapshotOverlay::WorkspaceFileDeleteConfirm
+            | SnapshotOverlay::WorkspaceFilesDeleteConfirm => {
                 let Some(workspace) = self.workspace.as_ref() else {
                     return Err("workspace view is unavailable".to_owned());
                 };

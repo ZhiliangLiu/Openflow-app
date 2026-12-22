@@ -2516,7 +2516,12 @@ impl AssetLibraryView {
                     .action(
                         t!("assets.action.view_failures"),
                         move |window, cx| {
-                            open_failure_dialog(frozen.clone(), window, cx);
+                            open_failure_dialog(
+                                t!("assets.delete.failures").into(),
+                                frozen.clone(),
+                                window,
+                                cx,
+                            );
                         },
                     );
                     toast.push(window, cx);
@@ -4489,7 +4494,12 @@ fn theme_control_gap(cx: &App) -> Pixels {
     cx.global::<AppTheme>().style.space.control_gap
 }
 
-fn open_failure_dialog(failures: Vec<(String, String)>, window: &mut Window, cx: &mut App) {
+pub(crate) fn open_failure_dialog(
+    title: SharedString,
+    failures: Vec<(String, String)>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let failures = Rc::new(failures);
     let list_scroll = ScrollHandle::new();
     window.open_app_dialog(cx, move |_window, cx| {
@@ -4528,7 +4538,7 @@ fn open_failure_dialog(failures: Vec<(String, String)>, window: &mut Window, cx:
         AppDialog::new("asset-delete-failures")
             .variant(DialogVariant::Confirm)
             .size(DialogSize::Medium)
-            .title(t!("assets.delete.failures"))
+            .title(title.clone())
             .actions(DialogActions::new().cancel(t!("shell.action.close")))
             .child(
                 v_flex()

@@ -13,7 +13,7 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, Elevation, TypographyRole};
+use theme::{AppTheme, TypographyRole};
 
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
@@ -21,9 +21,9 @@ use crate::design::media::cache::{DecodeTier, ThumbnailCache, ThumbnailRequest};
 use crate::design::media::frame::{MediaFit, MediaFrame, MediaItem, MediaSource};
 use crate::design::toast::Toast;
 use crate::design::{
-    AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, DropZone,
-    EmptyState, EmptyStateVariant, IconButton, InputField, SearchField, SelectTrigger, Surface,
-    SurfaceVariant, action_button, action_button_sized, check_menu_item, link_button, typography,
+    AppDialog, AppMenu, AppMenuItem, DialogActions, DialogSize, DialogVariant, DragPreview,
+    DropZone, EmptyState, EmptyStateVariant, IconButton, InputField, SearchField, SelectTrigger,
+    Surface, SurfaceVariant, action_button, action_button_sized, check_menu_item, link_button, typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
@@ -1836,7 +1836,7 @@ fn library_card(
             });
         }
         let name = value.name().to_owned();
-        cx.new(|_| SemanticLibraryDragPreview::new(name))
+        cx.new(|_| DragPreview::new(name))
     };
     let preview = match (
         entry.thumbnail_path.as_ref(),
@@ -2034,33 +2034,6 @@ fn library_card(
             )
         })
         .into_any_element()
-}
-
-pub struct SemanticLibraryDragPreview {
-    name: String,
-}
-
-impl SemanticLibraryDragPreview {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into() }
-    }
-}
-
-impl Render for SemanticLibraryDragPreview {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.global::<AppTheme>();
-        div()
-            .px(theme.style.space.control_padding_x)
-            .py(theme.style.space.field_detail_gap)
-            .rounded(theme.style.radius.md)
-            .bg(theme.colors.surface.raised)
-            .shadow(theme.floating_shadow(Elevation::Popover))
-            .child(
-                typography(div(), TypographyRole::Control, theme.style.default_size, cx)
-                    .text_color(theme.colors.text.primary)
-                    .child(self.name.clone()),
-            )
-    }
 }
 
 impl gpui_kit::EventEmitter<SemanticLibraryEvent> for SemanticLibrary {}

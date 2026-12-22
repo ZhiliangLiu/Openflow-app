@@ -56,7 +56,7 @@ This document specifies interaction patterns that recur across screens: search, 
 | Result | Dropping takes effect immediately and is undoable; after moving across containers, the Toast includes "撤销" (Undo) |
 | Keyboard alternative | Every drag and drop operation has a menu or shortcut alternative: "移动到…" (Move to…), `Alt+↑/↓` to reorder, the tab strip context menu "向左移动 / 向右移动" (Move left / Move right) |
 
-External file drag-in, drag-out, and media-related targets are in [Media Presentation · Drag and Drop](MEDIA.md#drag-and-drop). Tab strip drag reordering reuses `WorkspaceTabs::move_tab` (`workspace/tabs.rs:245`).
+External file drag-in, drag-out, and media-related targets are in [Media Presentation · Drag and Drop](MEDIA.md#drag-and-drop). Tab strip drag reordering and the menu items share `TabStripModel::move_tab` (`workspace/tabs.rs`); moving a tab never changes which tab is active.
 
 ## Undo and Redo
 

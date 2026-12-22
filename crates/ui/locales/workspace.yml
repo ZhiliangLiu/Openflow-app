@@ -80,6 +80,12 @@ workspace.tab.close_others:
 workspace.tab.close_all:
   en: 'Close all'
   zh-CN: '关闭全部标签'
+workspace.tab.move_left:
+  en: 'Move left'
+  zh-CN: '向左移动'
+workspace.tab.move_right:
+  en: 'Move right'
+  zh-CN: '向右移动'
 workspace.tab.reopen:
   en: 'Reopen closed tab'
   zh-CN: '重新打开已关闭标签'

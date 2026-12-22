@@ -1127,6 +1127,7 @@ impl SettingsShell {
             | SnapshotOverlay::HoverPrimaryButton
             | SnapshotOverlay::WorkspaceFileRename
             | SnapshotOverlay::WorkspaceFileDeleteConfirm
+            | SnapshotOverlay::WorkspaceFilesDeleteConfirm
             | SnapshotOverlay::WorkspaceFileTreeContextMenu
             | SnapshotOverlay::WorkspaceTabContextMenu
             | SnapshotOverlay::ProjectsRename

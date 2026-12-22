@@ -850,6 +850,7 @@ struct PlaygroundProps {
     selection_count: usize,
     filter_choice: &'static str,
     tab_index: usize,
+    tab_order: [usize; 3],
     tabs_variant: TabsVariant,
     tabs_menu: bool,
     tabs_icons: bool,
@@ -989,6 +990,7 @@ impl Default for PlaygroundProps {
             selection_count: 3,
             filter_choice: "all",
             tab_index: 0,
+            tab_order: [0, 1, 2],
             tabs_variant: TabsVariant::Solid,
             tabs_menu: true,
             tabs_icons: true,
@@ -2855,10 +2857,28 @@ impl ComponentGalleryView {
                     .variant(p.tabs_variant)
                     .menu(p.tabs_menu)
                     .menu_label("All tabs")
-                    .selected_index(Some(p.tab_index))
+                    .selected_index(p.tab_order.iter().position(|tab| *tab == p.tab_index))
                     .max_width(px(200.))
+                    .on_reorder({
+                        let gallery = cx.entity().downgrade();
+                        move |from, to, _, cx| {
+                            if let Some(gallery) = gallery.upgrade() {
+                                gallery.update(cx, |this, cx| {
+                                    let order = &mut this.props.tab_order;
+                                    if from < to {
+                                        order[from..=to].rotate_left(1);
+                                    } else {
+                                        order[to..=from].rotate_right(1);
+                                    }
+                                    this.props.last_event =
+                                        SharedString::from(format!("tab moved {from} to {to}"));
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    })
                     .on_select(cx.processor(|this, index: usize, _, cx| {
-                        this.props.tab_index = index;
+                        this.props.tab_index = this.props.tab_order[index];
                         this.props.last_event =
                             SharedString::from(format!("tab index = {index}"));
                         cx.notify();
@@ -2880,10 +2900,12 @@ impl ComponentGalleryView {
                 } else {
                     TabItem::new("Split")
                 };
-                tabs = tabs
-                    .item(canvas)
-                    .item(document)
-                    .item(split.disabled(p.disabled));
+                let mut items = [Some(canvas), Some(document), Some(split.disabled(p.disabled))];
+                for index in p.tab_order {
+                    if let Some(item) = items[index].take() {
+                        tabs = tabs.item(item);
+                    }
+                }
                 tabs.into_any_element()
             }
             StoryId::Menu => {

@@ -257,18 +257,19 @@ impl TabStripModel {
         }
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
-        self.active = Some(to);
-        if let Some(preview) = self.preview {
-            self.preview = Some(if preview == from {
+        let moved = |index: usize| {
+            if index == from {
                 to
-            } else if from < preview && preview <= to {
-                preview - 1
-            } else if to <= preview && preview < from {
-                preview + 1
+            } else if from < index && index <= to {
+                index - 1
+            } else if to <= index && index < from {
+                index + 1
             } else {
-                preview
-            });
-        }
+                index
+            }
+        };
+        self.active = self.active.map(moved);
+        self.preview = self.preview.map(moved);
     }
 
     pub fn rekey_paths(&mut self, from: &str, to: &str) {
@@ -360,7 +361,7 @@ mod tests {
     }
 
     #[test]
-    fn moving_tabs_updates_the_preview_index() {
+    fn moving_tabs_keeps_the_active_tab_and_the_preview() {
         let mut tabs = TabStripModel::new();
         tabs.open_pinned(target("a.md"));
         tabs.open_pinned(target("b.md"));
@@ -369,12 +370,13 @@ mod tests {
         assert_eq!(tabs.preview, Some(3));
         tabs.move_tab(0, 3);
         assert_eq!(tabs.preview, Some(2));
-        assert_eq!(tabs.active_target(), Some(&target("a.md")));
+        assert_eq!(tabs.active_target(), Some(&target("d.md")));
         tabs.move_tab(3, 0);
         assert_eq!(tabs.preview, Some(3));
-        assert_eq!(tabs.active_target(), Some(&target("a.md")));
+        assert_eq!(tabs.active_target(), Some(&target("d.md")));
         tabs.move_tab(3, 1);
         assert_eq!(tabs.preview, Some(1));
+        assert_eq!(tabs.active_target(), Some(&target("d.md")));
     }
 
     #[test]
