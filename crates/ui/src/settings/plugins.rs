@@ -209,19 +209,27 @@ fn assistant_replace_conflict_note(conflicts: bool) -> Option<SharedString> {
     conflicts.then(|| SharedString::from(t!("plugins.assistant.replace_conflict").into_owned()))
 }
 
+fn assistant_contribution_uses_hook(kind: app::AssistantContribution) -> bool {
+    match kind {
+        app::AssistantContribution::Skills
+        | app::AssistantContribution::Teams
+        | app::AssistantContribution::Tools
+        | app::AssistantContribution::Commands
+        | app::AssistantContribution::Surfaces => false,
+        app::AssistantContribution::Sections
+        | app::AssistantContribution::ReplaceAll
+        | app::AssistantContribution::BeforeTurn
+        | app::AssistantContribution::AfterAssistant
+        | app::AssistantContribution::Request
+        | app::AssistantContribution::StreamGate
+        | app::AssistantContribution::ToolResults => true,
+    }
+}
+
 fn assistant_uses_hook(view: &app::PluginAssistantView) -> bool {
-    view.contributions().iter().any(|state| {
-        matches!(
-            state.kind(),
-            app::AssistantContribution::Sections
-                | app::AssistantContribution::ReplaceAll
-                | app::AssistantContribution::BeforeTurn
-                | app::AssistantContribution::AfterAssistant
-                | app::AssistantContribution::Request
-                | app::AssistantContribution::StreamGate
-                | app::AssistantContribution::ToolResults
-        )
-    })
+    view.contributions()
+        .iter()
+        .any(|state| assistant_contribution_uses_hook(state.kind()))
 }
 
 fn assistant_hook_status_copy(
@@ -1884,7 +1892,8 @@ mod tests {
     use app::{AssistantContribution, ContributionState};
 
     use super::{
-        assistant_contribution_copy, assistant_contribution_rows, assistant_disabled_reason,
+        assistant_contribution_copy, assistant_contribution_rows,
+        assistant_contribution_uses_hook, assistant_disabled_reason,
         assistant_replace_conflict_note,
     };
     use crate::i18n::{LocalePreference, scope_locale};
@@ -1967,6 +1976,30 @@ mod tests {
             AssistantContribution::Surfaces,
         ] {
             assert!(assistant_contribution_copy(kind).is_some());
+        }
+    }
+
+    #[test]
+    fn every_assistant_contribution_reports_whether_it_uses_hooks() {
+        for kind in [
+            AssistantContribution::Sections,
+            AssistantContribution::ReplaceAll,
+            AssistantContribution::BeforeTurn,
+            AssistantContribution::AfterAssistant,
+            AssistantContribution::Request,
+            AssistantContribution::StreamGate,
+            AssistantContribution::ToolResults,
+        ] {
+            assert!(assistant_contribution_uses_hook(kind), "{kind:?}");
+        }
+        for kind in [
+            AssistantContribution::Skills,
+            AssistantContribution::Teams,
+            AssistantContribution::Tools,
+            AssistantContribution::Commands,
+            AssistantContribution::Surfaces,
+        ] {
+            assert!(!assistant_contribution_uses_hook(kind), "{kind:?}");
         }
     }
 
