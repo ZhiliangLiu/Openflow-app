@@ -14,6 +14,7 @@ pub(crate) const PLUGIN_PROMPT_SNAPSHOT_ENTRY: &str = "plugin_prompt_snapshot";
 pub(crate) const PLUGIN_CONTRIBUTIONS_ENTRY: &str = "plugin_contributions";
 pub(crate) const PLUGIN_PROMPT_DROPPED_ENTRY: &str = "plugin_prompt_dropped";
 pub(crate) const PLUGIN_CONTEXT_ENTRY: &str = "plugin_context";
+pub(crate) const PLUGIN_AUDIT_REF_ENTRY: &str = "openflowPluginAuditRef";
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -928,6 +929,33 @@ impl SessionDocument {
         let data = serde_json::to_value(contributions).map_err(|_| AgentError::SessionInvalid)?;
         self.append_custom(PLUGIN_CONTRIBUTIONS_ENTRY, data, timestamp)?;
         Ok(())
+    }
+
+    pub(crate) fn append_plugin_audit_ref(
+        &mut self,
+        request_id: &str,
+        audit_id: &str,
+        timestamp: &str,
+    ) -> String {
+        let mut data = Map::new();
+        data.insert("requestId".to_owned(), Value::String(request_id.to_owned()));
+        data.insert("auditId".to_owned(), Value::String(audit_id.to_owned()));
+        self.append_custom(PLUGIN_AUDIT_REF_ENTRY, Value::Object(data), timestamp)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn retained_plugin_audit_request_ids(&self) -> HashSet<String> {
+        self.branch()
+            .into_iter()
+            .filter(|entry| entry.custom_type() == Some(PLUGIN_AUDIT_REF_ENTRY))
+            .filter_map(|entry| {
+                entry
+                    .data()?
+                    .get("requestId")?
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .collect()
     }
 
     pub(crate) fn append_plugin_prompt_dropped(
@@ -3088,5 +3116,99 @@ mod tests {
         assert_eq!(view.participants[0].plugin_id, "example.old");
         assert_eq!(view.participants[0].plugin_name, "example.old");
         assert!(view.replace_all.is_none());
+    }
+
+    #[test]
+    fn plugin_audit_ref_appends_round_trips_and_rewind_drops_only_branch_ref() {
+        let mut document = document();
+        let first = document
+            .append_message("user", Value::String("hello".to_owned()), TS1)
+            .unwrap();
+        let audit_entry = document.append_plugin_audit_ref("request-1", "audit-1", TS2);
+        assert!(!audit_entry.is_empty());
+        let entry = document.entry(&audit_entry).expect("audit ref entry");
+        assert_eq!(entry.custom_type(), Some(PLUGIN_AUDIT_REF_ENTRY));
+        assert_eq!(
+            entry.data(),
+            Some(&json!({"requestId": "request-1", "auditId": "audit-1"}))
+        );
+        document.append_plugin_audit_ref("request-1", "audit-2", TS2);
+        document.append_plugin_audit_ref("request-2", "audit-3", TS3);
+        assert_eq!(
+            document.retained_plugin_audit_request_ids(),
+            HashSet::from(["request-1".to_owned(), "request-2".to_owned()])
+        );
+        let reopened = SessionDocument::parse(&document.encode().unwrap()).unwrap();
+        assert_eq!(
+            reopened.retained_plugin_audit_request_ids(),
+            HashSet::from(["request-1".to_owned(), "request-2".to_owned()])
+        );
+
+        document.set_leaf(Some(first)).unwrap();
+        assert!(document.retained_plugin_audit_request_ids().is_empty());
+        assert!(
+            document
+                .branch()
+                .iter()
+                .all(|entry| entry.custom_type() != Some(PLUGIN_AUDIT_REF_ENTRY))
+        );
+        let reopened = SessionDocument::parse(&document.encode().unwrap()).unwrap();
+        assert!(reopened.retained_plugin_audit_request_ids().is_empty());
+    }
+
+    #[test]
+    fn fork_document_preserves_plugin_audit_refs_and_assistant_metadata() {
+        let mut document = document();
+        document
+            .append_message("user", Value::String("hello".to_owned()), TS1)
+            .unwrap();
+        document.append_plugin_audit_ref("request-1", "audit-1", TS2);
+        let estimate = json!({
+            "baseEstimated": 10,
+            "effectiveEstimated": 12,
+            "providerPromptTokens": 8,
+            "providerDeltaTokens": 2,
+            "sent": true,
+        });
+        let replay = json!({"plugin_id": "example.assistant", "attempt": 2});
+        let assistant = document
+            .append_message_map(
+                json!({
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "hi"}],
+                    "stopReason": "plugin_replayed",
+                    "openflowPluginViewEstimate": estimate,
+                    "openflowPluginReplay": replay,
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+                TS3,
+            )
+            .unwrap();
+        document
+            .append_message("user", Value::String("next".to_owned()), TS4)
+            .unwrap();
+        let fork = document
+            .fork_document(&assistant, ForkPoint::Through, "fork-id".to_owned(), TS4)
+            .unwrap();
+        assert_eq!(
+            fork.retained_plugin_audit_request_ids(),
+            HashSet::from(["request-1".to_owned()])
+        );
+        let branch = fork.branch();
+        assert!(branch.iter().any(|entry| {
+            entry.custom_type() == Some(PLUGIN_AUDIT_REF_ENTRY)
+                && entry.data()
+                    == Some(&json!({"requestId": "request-1", "auditId": "audit-1"}))
+        }));
+        let forked_assistant = branch
+            .iter()
+            .find(|entry| entry.role() == Some("assistant"))
+            .expect("forked assistant");
+        let item = forked_assistant.raw.get("item").expect("assistant item");
+        assert_eq!(item.get("stopReason"), Some(&json!("plugin_replayed")));
+        assert_eq!(item.get("openflowPluginViewEstimate"), Some(&estimate));
+        assert_eq!(item.get("openflowPluginReplay"), Some(&replay));
     }
 }
