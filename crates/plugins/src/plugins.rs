@@ -1,3 +1,4 @@
+pub mod asset_cache;
 pub mod contracts;
 pub mod manifest;
 pub mod package;
@@ -8,6 +9,7 @@ pub mod ui_schema;
 #[cfg(feature = "test-support")]
 pub mod test_support;
 
+pub use asset_cache::*;
 pub use contracts::*;
 #[allow(unused_imports, reason = "filled by a later Sprint A task")]
 pub use manifest::*;

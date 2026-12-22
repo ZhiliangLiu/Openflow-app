@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use logging::Secret;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use types::{AppError, CancellationToken, ErrorCode};
 
@@ -15,6 +16,7 @@ const MAX_PLUGIN_ID_BYTES: usize = 96;
 const MAX_CONFIG_STRING_BYTES: usize = 4096;
 const HEX_DIGITS: [u8; 16] = *b"0123456789abcdef";
 
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub type PluginFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, PluginError>> + Send + 'a>>;
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, PluginError>> + Send + 'a>>;
 
@@ -414,7 +416,8 @@ impl ConfigField {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PermissionSet {
     network_origins: BTreeSet<String>,
     node_read: bool,
@@ -428,6 +431,16 @@ pub struct PermissionSet {
     assistant_observe: bool,
     assistant_tools: bool,
     assistant_commands: bool,
+    assistant_step: bool,
+    assistant_request_view: bool,
+    assistant_history: bool,
+    assistant_stream: bool,
+    assistant_retry: bool,
+    assistant_model_params: bool,
+    assistant_tool_results: bool,
+    assistant_policy: bool,
+    assistant_surface: bool,
+    workspace_read: bool,
     browser_control_origins: BTreeSet<String>,
     browser_external_origins: BTreeSet<String>,
     browser_signin_origins: BTreeSet<String>,
@@ -494,6 +507,56 @@ impl PermissionSet {
 
     pub fn with_assistant_commands(mut self, enabled: bool) -> Self {
         self.assistant_commands = enabled;
+        self
+    }
+
+    pub fn with_assistant_step(mut self, enabled: bool) -> Self {
+        self.assistant_step = enabled;
+        self
+    }
+
+    pub fn with_assistant_request_view(mut self, enabled: bool) -> Self {
+        self.assistant_request_view = enabled;
+        self
+    }
+
+    pub fn with_assistant_history(mut self, enabled: bool) -> Self {
+        self.assistant_history = enabled;
+        self
+    }
+
+    pub fn with_assistant_stream(mut self, enabled: bool) -> Self {
+        self.assistant_stream = enabled;
+        self
+    }
+
+    pub fn with_assistant_retry(mut self, enabled: bool) -> Self {
+        self.assistant_retry = enabled;
+        self
+    }
+
+    pub fn with_assistant_model_params(mut self, enabled: bool) -> Self {
+        self.assistant_model_params = enabled;
+        self
+    }
+
+    pub fn with_assistant_tool_results(mut self, enabled: bool) -> Self {
+        self.assistant_tool_results = enabled;
+        self
+    }
+
+    pub fn with_assistant_policy(mut self, enabled: bool) -> Self {
+        self.assistant_policy = enabled;
+        self
+    }
+
+    pub fn with_assistant_surface(mut self, enabled: bool) -> Self {
+        self.assistant_surface = enabled;
+        self
+    }
+
+    pub fn with_workspace_read(mut self, enabled: bool) -> Self {
+        self.workspace_read = enabled;
         self
     }
 
@@ -588,6 +651,46 @@ impl PermissionSet {
         self.assistant_commands
     }
 
+    pub fn assistant_step(&self) -> bool {
+        self.assistant_step
+    }
+
+    pub fn assistant_request_view(&self) -> bool {
+        self.assistant_request_view
+    }
+
+    pub fn assistant_history(&self) -> bool {
+        self.assistant_history
+    }
+
+    pub fn assistant_stream(&self) -> bool {
+        self.assistant_stream
+    }
+
+    pub fn assistant_retry(&self) -> bool {
+        self.assistant_retry
+    }
+
+    pub fn assistant_model_params(&self) -> bool {
+        self.assistant_model_params
+    }
+
+    pub fn assistant_tool_results(&self) -> bool {
+        self.assistant_tool_results
+    }
+
+    pub fn assistant_policy(&self) -> bool {
+        self.assistant_policy
+    }
+
+    pub fn assistant_surface(&self) -> bool {
+        self.assistant_surface
+    }
+
+    pub fn workspace_read(&self) -> bool {
+        self.workspace_read
+    }
+
     pub fn browser_control_origins(&self) -> &BTreeSet<String> {
         &self.browser_control_origins
     }
@@ -648,6 +751,36 @@ impl PermissionSet {
         if self.assistant_commands {
             lines.push(PermissionLine::AssistantCommands);
         }
+        if self.assistant_step {
+            lines.push(PermissionLine::AssistantStep);
+        }
+        if self.assistant_request_view {
+            lines.push(PermissionLine::AssistantRequestView);
+        }
+        if self.assistant_history {
+            lines.push(PermissionLine::AssistantHistory);
+        }
+        if self.assistant_stream {
+            lines.push(PermissionLine::AssistantStream);
+        }
+        if self.assistant_retry {
+            lines.push(PermissionLine::AssistantRetry);
+        }
+        if self.assistant_model_params {
+            lines.push(PermissionLine::AssistantModelParams);
+        }
+        if self.assistant_tool_results {
+            lines.push(PermissionLine::AssistantToolResults);
+        }
+        if self.assistant_policy {
+            lines.push(PermissionLine::AssistantPolicy);
+        }
+        if self.assistant_surface {
+            lines.push(PermissionLine::AssistantSurface);
+        }
+        if self.workspace_read {
+            lines.push(PermissionLine::WorkspaceRead);
+        }
         lines.extend(
             self.browser_control_origins
                 .iter()
@@ -691,6 +824,16 @@ impl PermissionSet {
             && !self.assistant_observe
             && !self.assistant_tools
             && !self.assistant_commands
+            && !self.assistant_step
+            && !self.assistant_request_view
+            && !self.assistant_history
+            && !self.assistant_stream
+            && !self.assistant_retry
+            && !self.assistant_model_params
+            && !self.assistant_tool_results
+            && !self.assistant_policy
+            && !self.assistant_surface
+            && !self.workspace_read
             && self.browser_control_origins.is_empty()
             && self.browser_external_origins.is_empty()
             && self.browser_signin_origins.is_empty()
@@ -700,7 +843,8 @@ impl PermissionSet {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PermissionGrants {
     network_origins: BTreeSet<String>,
     node_read: bool,
@@ -714,6 +858,16 @@ pub struct PermissionGrants {
     assistant_observe: bool,
     assistant_tools: bool,
     assistant_commands: bool,
+    assistant_step: bool,
+    assistant_request_view: bool,
+    assistant_history: bool,
+    assistant_stream: bool,
+    assistant_retry: bool,
+    assistant_model_params: bool,
+    assistant_tool_results: bool,
+    assistant_policy: bool,
+    assistant_surface: bool,
+    workspace_read: bool,
     browser_control_origins: BTreeSet<String>,
     browser_external_origins: BTreeSet<String>,
     browser_signin_origins: BTreeSet<String>,
@@ -737,6 +891,16 @@ impl PermissionGrants {
             assistant_observe: declared.assistant_observe,
             assistant_tools: declared.assistant_tools,
             assistant_commands: declared.assistant_commands,
+            assistant_step: declared.assistant_step,
+            assistant_request_view: declared.assistant_request_view,
+            assistant_history: declared.assistant_history,
+            assistant_stream: declared.assistant_stream,
+            assistant_retry: declared.assistant_retry,
+            assistant_model_params: declared.assistant_model_params,
+            assistant_tool_results: declared.assistant_tool_results,
+            assistant_policy: declared.assistant_policy,
+            assistant_surface: declared.assistant_surface,
+            workspace_read: declared.workspace_read,
             browser_control_origins: declared.browser_control_origins.clone(),
             browser_external_origins: declared.browser_external_origins.clone(),
             browser_signin_origins: declared.browser_signin_origins.clone(),
@@ -764,6 +928,17 @@ impl PermissionGrants {
             assistant_observe: self.assistant_observe && declared.assistant_observe,
             assistant_tools: self.assistant_tools && declared.assistant_tools,
             assistant_commands: self.assistant_commands && declared.assistant_commands,
+            assistant_step: self.assistant_step && declared.assistant_step,
+            assistant_request_view: self.assistant_request_view
+                && declared.assistant_request_view,
+            assistant_history: self.assistant_history && declared.assistant_history,
+            assistant_stream: self.assistant_stream && declared.assistant_stream,
+            assistant_retry: self.assistant_retry && declared.assistant_retry,
+            assistant_model_params: self.assistant_model_params && declared.assistant_model_params,
+            assistant_tool_results: self.assistant_tool_results && declared.assistant_tool_results,
+            assistant_policy: self.assistant_policy && declared.assistant_policy,
+            assistant_surface: self.assistant_surface && declared.assistant_surface,
+            workspace_read: self.workspace_read && declared.workspace_read,
             browser_control_origins: self
                 .browser_control_origins
                 .intersection(&declared.browser_control_origins)
@@ -842,6 +1017,56 @@ impl PermissionGrants {
 
     pub fn with_assistant_commands(mut self, enabled: bool) -> Self {
         self.assistant_commands = enabled;
+        self
+    }
+
+    pub fn with_assistant_step(mut self, enabled: bool) -> Self {
+        self.assistant_step = enabled;
+        self
+    }
+
+    pub fn with_assistant_request_view(mut self, enabled: bool) -> Self {
+        self.assistant_request_view = enabled;
+        self
+    }
+
+    pub fn with_assistant_history(mut self, enabled: bool) -> Self {
+        self.assistant_history = enabled;
+        self
+    }
+
+    pub fn with_assistant_stream(mut self, enabled: bool) -> Self {
+        self.assistant_stream = enabled;
+        self
+    }
+
+    pub fn with_assistant_retry(mut self, enabled: bool) -> Self {
+        self.assistant_retry = enabled;
+        self
+    }
+
+    pub fn with_assistant_model_params(mut self, enabled: bool) -> Self {
+        self.assistant_model_params = enabled;
+        self
+    }
+
+    pub fn with_assistant_tool_results(mut self, enabled: bool) -> Self {
+        self.assistant_tool_results = enabled;
+        self
+    }
+
+    pub fn with_assistant_policy(mut self, enabled: bool) -> Self {
+        self.assistant_policy = enabled;
+        self
+    }
+
+    pub fn with_assistant_surface(mut self, enabled: bool) -> Self {
+        self.assistant_surface = enabled;
+        self
+    }
+
+    pub fn with_workspace_read(mut self, enabled: bool) -> Self {
+        self.workspace_read = enabled;
         self
     }
 
@@ -964,6 +1189,46 @@ impl PermissionGrants {
         self.assistant_commands
     }
 
+    pub fn assistant_step(&self) -> bool {
+        self.assistant_step
+    }
+
+    pub fn assistant_request_view(&self) -> bool {
+        self.assistant_request_view
+    }
+
+    pub fn assistant_history(&self) -> bool {
+        self.assistant_history
+    }
+
+    pub fn assistant_stream(&self) -> bool {
+        self.assistant_stream
+    }
+
+    pub fn assistant_retry(&self) -> bool {
+        self.assistant_retry
+    }
+
+    pub fn assistant_model_params(&self) -> bool {
+        self.assistant_model_params
+    }
+
+    pub fn assistant_tool_results(&self) -> bool {
+        self.assistant_tool_results
+    }
+
+    pub fn assistant_policy(&self) -> bool {
+        self.assistant_policy
+    }
+
+    pub fn assistant_surface(&self) -> bool {
+        self.assistant_surface
+    }
+
+    pub fn workspace_read(&self) -> bool {
+        self.workspace_read
+    }
+
     pub fn browser_attach(&self) -> bool {
         self.browser_attach
     }
@@ -1012,6 +1277,36 @@ impl PermissionGrants {
         if self.assistant_commands {
             lines.push(PermissionLine::AssistantCommands);
         }
+        if self.assistant_step {
+            lines.push(PermissionLine::AssistantStep);
+        }
+        if self.assistant_request_view {
+            lines.push(PermissionLine::AssistantRequestView);
+        }
+        if self.assistant_history {
+            lines.push(PermissionLine::AssistantHistory);
+        }
+        if self.assistant_stream {
+            lines.push(PermissionLine::AssistantStream);
+        }
+        if self.assistant_retry {
+            lines.push(PermissionLine::AssistantRetry);
+        }
+        if self.assistant_model_params {
+            lines.push(PermissionLine::AssistantModelParams);
+        }
+        if self.assistant_tool_results {
+            lines.push(PermissionLine::AssistantToolResults);
+        }
+        if self.assistant_policy {
+            lines.push(PermissionLine::AssistantPolicy);
+        }
+        if self.assistant_surface {
+            lines.push(PermissionLine::AssistantSurface);
+        }
+        if self.workspace_read {
+            lines.push(PermissionLine::WorkspaceRead);
+        }
         lines.extend(
             self.browser_control_origins
                 .iter()
@@ -1055,6 +1350,16 @@ impl PermissionGrants {
             && !self.assistant_observe
             && !self.assistant_tools
             && !self.assistant_commands
+            && !self.assistant_step
+            && !self.assistant_request_view
+            && !self.assistant_history
+            && !self.assistant_stream
+            && !self.assistant_retry
+            && !self.assistant_model_params
+            && !self.assistant_tool_results
+            && !self.assistant_policy
+            && !self.assistant_surface
+            && !self.workspace_read
             && self.browser_control_origins.is_empty()
             && self.browser_external_origins.is_empty()
             && self.browser_signin_origins.is_empty()
@@ -1079,6 +1384,16 @@ impl PermissionGrants {
                 PermissionLine::AssistantObserve => "assistant_observe".to_owned(),
                 PermissionLine::AssistantTools => "assistant_tools".to_owned(),
                 PermissionLine::AssistantCommands => "assistant_commands".to_owned(),
+                PermissionLine::AssistantStep => "assistant_step".to_owned(),
+                PermissionLine::AssistantRequestView => "assistant_request_view".to_owned(),
+                PermissionLine::AssistantHistory => "assistant_history".to_owned(),
+                PermissionLine::AssistantStream => "assistant_stream".to_owned(),
+                PermissionLine::AssistantRetry => "assistant_retry".to_owned(),
+                PermissionLine::AssistantModelParams => "assistant_model_params".to_owned(),
+                PermissionLine::AssistantToolResults => "assistant_tool_results".to_owned(),
+                PermissionLine::AssistantPolicy => "assistant_policy".to_owned(),
+                PermissionLine::AssistantSurface => "assistant_surface".to_owned(),
+                PermissionLine::WorkspaceRead => "workspace_read".to_owned(),
                 PermissionLine::BrowserControlOrigin(origin) => {
                     format!("browser_control_origin:{origin}")
                 }
@@ -1110,6 +1425,16 @@ pub enum PermissionLine {
     AssistantObserve,
     AssistantTools,
     AssistantCommands,
+    AssistantStep,
+    AssistantRequestView,
+    AssistantHistory,
+    AssistantStream,
+    AssistantRetry,
+    AssistantModelParams,
+    AssistantToolResults,
+    AssistantPolicy,
+    AssistantSurface,
+    WorkspaceRead,
     BrowserControlOrigin(String),
     BrowserExternalOrigin(String),
     BrowserSigninOrigin(String),
@@ -1118,7 +1443,7 @@ pub enum PermissionLine {
     Loopback,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum RunScope {
     Main,
     Child,
@@ -1147,7 +1472,7 @@ impl RunScope {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum RunSource {
     User,
     SubAgent,
@@ -1624,11 +1949,273 @@ impl AssistantToolAccess {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AssistantSurfaceSlot {
+    SidebarPage,
+    ComposerAccessory,
+    MessageAction,
+}
+
+impl Default for AssistantSurfaceSlot {
+    fn default() -> Self {
+        Self::SidebarPage
+    }
+}
+
+impl AssistantSurfaceSlot {
+    pub fn parse(value: &str) -> Result<Self, PluginError> {
+        match value {
+            "assistant.sidebar-page" => Ok(Self::SidebarPage),
+            "assistant.composer-accessory" => Ok(Self::ComposerAccessory),
+            "assistant.message-action" => Ok(Self::MessageAction),
+            _ => Err(invalid_package()),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SidebarPage => "assistant.sidebar-page",
+            Self::ComposerAccessory => "assistant.composer-accessory",
+            Self::MessageAction => "assistant.message-action",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantRequestContribution {
+    scopes: BTreeSet<RunScope>,
+    timeout_ms: u32,
+    on_failure: AssistantFailurePolicy,
+    max_context_chars: u32,
+    overlay: bool,
+}
+
+impl Default for AssistantRequestContribution {
+    fn default() -> Self {
+        Self {
+            scopes: BTreeSet::from([RunScope::Main]),
+            timeout_ms: 250,
+            on_failure: AssistantFailurePolicy::Skip,
+            max_context_chars: 8192,
+            overlay: false,
+        }
+    }
+}
+
+impl AssistantRequestContribution {
+    pub fn new(
+        scopes: BTreeSet<RunScope>,
+        timeout_ms: u32,
+        on_failure: AssistantFailurePolicy,
+        max_context_chars: u32,
+        overlay: bool,
+    ) -> Self {
+        Self {
+            scopes,
+            timeout_ms,
+            on_failure,
+            max_context_chars,
+            overlay,
+        }
+    }
+
+    pub fn scopes(&self) -> &BTreeSet<RunScope> {
+        &self.scopes
+    }
+
+    pub fn timeout_ms(&self) -> u32 {
+        self.timeout_ms
+    }
+
+    pub fn on_failure(&self) -> AssistantFailurePolicy {
+        self.on_failure
+    }
+
+    pub fn max_context_chars(&self) -> u32 {
+        self.max_context_chars
+    }
+
+    pub fn overlay(&self) -> bool {
+        self.overlay
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantStreamContribution {
+    scopes: BTreeSet<RunScope>,
+    hold_chars: u32,
+    batch_chars: u32,
+    call_timeout_ms: u32,
+    max_hold_ms: u32,
+    on_failure: AssistantFailurePolicy,
+    max_retries: u32,
+    max_retries_per_turn: u32,
+}
+
+impl Default for AssistantStreamContribution {
+    fn default() -> Self {
+        Self {
+            scopes: BTreeSet::from([RunScope::Main]),
+            hold_chars: 1024,
+            batch_chars: 64,
+            call_timeout_ms: 200,
+            max_hold_ms: 3000,
+            on_failure: AssistantFailurePolicy::Skip,
+            max_retries: 0,
+            max_retries_per_turn: 0,
+        }
+    }
+}
+
+impl AssistantStreamContribution {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the WIT 1.5 stream contribution fields"
+    )]
+    pub fn new(
+        scopes: BTreeSet<RunScope>,
+        hold_chars: u32,
+        batch_chars: u32,
+        call_timeout_ms: u32,
+        max_hold_ms: u32,
+        on_failure: AssistantFailurePolicy,
+        max_retries: u32,
+        max_retries_per_turn: u32,
+    ) -> Self {
+        Self {
+            scopes,
+            hold_chars,
+            batch_chars,
+            call_timeout_ms,
+            max_hold_ms,
+            on_failure,
+            max_retries,
+            max_retries_per_turn,
+        }
+    }
+
+    pub fn scopes(&self) -> &BTreeSet<RunScope> {
+        &self.scopes
+    }
+
+    pub fn hold_chars(&self) -> u32 {
+        self.hold_chars
+    }
+
+    pub fn batch_chars(&self) -> u32 {
+        self.batch_chars
+    }
+
+    pub fn call_timeout_ms(&self) -> u32 {
+        self.call_timeout_ms
+    }
+
+    pub fn max_hold_ms(&self) -> u32 {
+        self.max_hold_ms
+    }
+
+    pub fn on_failure(&self) -> AssistantFailurePolicy {
+        self.on_failure
+    }
+
+    pub fn max_retries(&self) -> u32 {
+        self.max_retries
+    }
+
+    pub fn max_retries_per_turn(&self) -> u32 {
+        self.max_retries_per_turn
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantToolResultsContribution {
+    scopes: BTreeSet<RunScope>,
+    timeout_ms: u32,
+    on_failure: AssistantFailurePolicy,
+}
+
+impl Default for AssistantToolResultsContribution {
+    fn default() -> Self {
+        Self {
+            scopes: BTreeSet::from([RunScope::Main]),
+            timeout_ms: 500,
+            on_failure: AssistantFailurePolicy::Skip,
+        }
+    }
+}
+
+impl AssistantToolResultsContribution {
+    pub fn new(
+        scopes: BTreeSet<RunScope>,
+        timeout_ms: u32,
+        on_failure: AssistantFailurePolicy,
+    ) -> Self {
+        Self {
+            scopes,
+            timeout_ms,
+            on_failure,
+        }
+    }
+
+    pub fn scopes(&self) -> &BTreeSet<RunScope> {
+        &self.scopes
+    }
+
+    pub fn timeout_ms(&self) -> u32 {
+        self.timeout_ms
+    }
+
+    pub fn on_failure(&self) -> AssistantFailurePolicy {
+        self.on_failure
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantSurfaceContribution {
+    id: String,
+    slot: AssistantSurfaceSlot,
+    title_key: String,
+    scopes: BTreeSet<RunScope>,
+}
+
+impl AssistantSurfaceContribution {
+    pub fn new(
+        id: impl Into<String>,
+        slot: AssistantSurfaceSlot,
+        title_key: impl Into<String>,
+        scopes: BTreeSet<RunScope>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            slot,
+            title_key: title_key.into(),
+            scopes,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn slot(&self) -> AssistantSurfaceSlot {
+        self.slot
+    }
+
+    pub fn title_key(&self) -> &str {
+        &self.title_key
+    }
+
+    pub fn scopes(&self) -> &BTreeSet<RunScope> {
+        &self.scopes
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AssistantSectionsContribution {
     scopes: BTreeSet<RunScope>,
     on_failure: AssistantFailurePolicy,
     timeout_secs: u32,
+    timeout_ms: Option<u32>,
     replace_all: bool,
 }
 
@@ -1643,8 +2230,14 @@ impl AssistantSectionsContribution {
             scopes,
             on_failure,
             timeout_secs,
+            timeout_ms: None,
             replace_all,
         }
+    }
+
+    pub fn with_timeout_ms(mut self, timeout_ms: u32) -> Self {
+        self.timeout_ms = Some(timeout_ms);
+        self
     }
 
     pub fn scopes(&self) -> &BTreeSet<RunScope> {
@@ -1657,6 +2250,10 @@ impl AssistantSectionsContribution {
 
     pub fn timeout_secs(&self) -> u32 {
         self.timeout_secs
+    }
+
+    pub fn timeout_ms(&self) -> Option<u32> {
+        self.timeout_ms
     }
 
     pub fn replace_all(&self) -> bool {
@@ -1827,6 +2424,10 @@ pub struct AssistantContributions {
     after_assistant: Option<AssistantAfterAssistantContribution>,
     tools: Vec<AssistantToolContribution>,
     commands: Vec<AssistantCommandContribution>,
+    request: Option<AssistantRequestContribution>,
+    stream: Option<AssistantStreamContribution>,
+    tool_results: Option<AssistantToolResultsContribution>,
+    surfaces: Vec<AssistantSurfaceContribution>,
 }
 
 impl AssistantContributions {
@@ -1873,6 +2474,26 @@ impl AssistantContributions {
         self
     }
 
+    pub fn with_request(mut self, request: AssistantRequestContribution) -> Self {
+        self.request = Some(request);
+        self
+    }
+
+    pub fn with_stream(mut self, stream: AssistantStreamContribution) -> Self {
+        self.stream = Some(stream);
+        self
+    }
+
+    pub fn with_tool_results(mut self, tool_results: AssistantToolResultsContribution) -> Self {
+        self.tool_results = Some(tool_results);
+        self
+    }
+
+    pub fn with_surfaces(mut self, surfaces: Vec<AssistantSurfaceContribution>) -> Self {
+        self.surfaces = surfaces;
+        self
+    }
+
     pub fn short_name(&self) -> Option<&str> {
         self.short_name.as_deref()
     }
@@ -1905,6 +2526,22 @@ impl AssistantContributions {
         &self.commands
     }
 
+    pub fn request(&self) -> Option<&AssistantRequestContribution> {
+        self.request.as_ref()
+    }
+
+    pub fn stream(&self) -> Option<&AssistantStreamContribution> {
+        self.stream.as_ref()
+    }
+
+    pub fn tool_results(&self) -> Option<&AssistantToolResultsContribution> {
+        self.tool_results.as_ref()
+    }
+
+    pub fn surfaces(&self) -> &[AssistantSurfaceContribution] {
+        &self.surfaces
+    }
+
     pub fn is_empty(&self) -> bool {
         self.short_name.is_none()
             && !self.skills
@@ -1914,6 +2551,10 @@ impl AssistantContributions {
             && self.after_assistant.is_none()
             && self.tools.is_empty()
             && self.commands.is_empty()
+            && self.request.is_none()
+            && self.stream.is_none()
+            && self.tool_results.is_none()
+            && self.surfaces.is_empty()
     }
 }
 
@@ -3333,6 +3974,621 @@ impl DownloadBinding {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptBudget {
+    pub total_chars: u32,
+    pub fixed_chars: u32,
+    pub available_chars: u32,
+    pub plugin_cap_chars: u32,
+    pub replace_cap_chars: u32,
+    pub model_context_tokens: u64,
+    pub output_reserve_tokens: u64,
+    pub conversation_tokens: u64,
+    pub system_token_budget: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum HostPromptBlock {
+    Base,
+    ReplyLanguage,
+    PromptHelp,
+    GlobalInstructions,
+    ProjectInstructions,
+    Skills,
+    MemoryIndex,
+    GlobalMemory,
+    CheatSheet,
+    Plan,
+    Scheduled,
+    SubAgent,
+}
+
+impl Default for HostPromptBlock {
+    fn default() -> Self {
+        Self::Base
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptBlockInfo {
+    pub block: HostPromptBlock,
+    pub chars: u32,
+    pub optional: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum AnchorPosition {
+    Before,
+    After,
+}
+
+impl Default for AnchorPosition {
+    fn default() -> Self {
+        Self::Before
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockAnchor {
+    pub block: HostPromptBlock,
+    pub position: AnchorPosition,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SectionPlacementV15 {
+    ReplaceAll,
+    At(BlockAnchor),
+    End,
+}
+
+impl Default for SectionPlacementV15 {
+    fn default() -> Self {
+        Self::End
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptSectionV15 {
+    pub name: String,
+    pub placement: SectionPlacementV15,
+    pub order: i32,
+    pub text: String,
+    pub interpolate: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptRequestV15 {
+    pub session_id: String,
+    pub scope: RunScope,
+    pub source: RunSource,
+    pub model_id: String,
+    pub sections_revision: u64,
+    pub locale: String,
+    pub budget: PromptBudget,
+    pub blocks: Vec<PromptBlockInfo>,
+}
+
+impl Default for PromptRequestV15 {
+    fn default() -> Self {
+        Self {
+            session_id: String::new(),
+            scope: RunScope::Main,
+            source: RunSource::User,
+            model_id: String::new(),
+            sections_revision: 0,
+            locale: String::new(),
+            budget: PromptBudget::default(),
+            blocks: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptLayoutResult {
+    pub sections: Vec<PromptSectionV15>,
+    pub suppress_blocks: Vec<HostPromptBlock>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RequestTrigger {
+    Initial,
+    AfterTool,
+    Retry,
+    Rebuilt,
+}
+
+impl Default for RequestTrigger {
+    fn default() -> Self {
+        Self::Initial
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RebuildReason {
+    Prune,
+    Compaction,
+    ImageOffload,
+    ContextOverflow,
+    ProviderRetry,
+    Steer,
+}
+
+impl Default for RebuildReason {
+    fn default() -> Self {
+        Self::Prune
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RequestRole {
+    User,
+    Assistant,
+    Tool,
+    Context,
+}
+
+impl Default for RequestRole {
+    fn default() -> Self {
+        Self::User
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MessageOrigin {
+    Conversation,
+    HostGenerated,
+    PluginContext,
+    PluginInserted,
+}
+
+impl Default for MessageOrigin {
+    fn default() -> Self {
+        Self::Conversation
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestMessageInfo {
+    pub id: String,
+    pub role: RequestRole,
+    pub origin: MessageOrigin,
+    pub source_plugin: Option<String>,
+    pub text_chars: u32,
+    pub tool_names: Vec<String>,
+    pub plugin_context: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestToolInfo {
+    pub name: String,
+    pub description_chars: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelRequest {
+    pub session_id: String,
+    pub run_id: String,
+    pub request_id: String,
+    pub turn: u32,
+    pub build: u32,
+    pub attempt: u32,
+    pub provider_attempt: u32,
+    pub trigger: RequestTrigger,
+    pub rebuild_reason: Option<RebuildReason>,
+    pub scope: RunScope,
+    pub source: RunSource,
+    pub model_id: String,
+    pub budget: PromptBudget,
+    pub locale: String,
+    pub messages: Vec<RequestMessageInfo>,
+    pub tools: Vec<RequestToolInfo>,
+}
+
+impl Default for ModelRequest {
+    fn default() -> Self {
+        Self {
+            session_id: String::new(),
+            run_id: String::new(),
+            request_id: String::new(),
+            turn: 0,
+            build: 0,
+            attempt: 0,
+            provider_attempt: 0,
+            trigger: RequestTrigger::Initial,
+            rebuild_reason: None,
+            scope: RunScope::Main,
+            source: RunSource::User,
+            model_id: String::new(),
+            budget: PromptBudget::default(),
+            locale: String::new(),
+            messages: Vec::new(),
+            tools: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContextPosition {
+    SystemSuffix,
+    PreMessages,
+    PostMessages,
+}
+
+impl Default for ContextPosition {
+    fn default() -> Self {
+        Self::SystemSuffix
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextBlock {
+    pub id: String,
+    pub position: ContextPosition,
+    pub label: String,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InsertRole {
+    User,
+    Assistant,
+    Context,
+}
+
+impl Default for InsertRole {
+    fn default() -> Self {
+        Self::User
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestMessage {
+    pub role: InsertRole,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InsertPosition {
+    Before(String),
+    After(String),
+    End,
+}
+
+impl Default for InsertPosition {
+    fn default() -> Self {
+        Self::End
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestInsert {
+    pub position: InsertPosition,
+    pub messages: Vec<RequestMessage>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageTextEdit {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageAppend {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RequestEdit {
+    RemoveMessage(String),
+    ReplaceText(MessageTextEdit),
+    AppendText(MessageAppend),
+    AppendLastUser(String),
+    InsertMessages(RequestInsert),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RequestToolSet {
+    Keep,
+    None,
+    Only(Vec<String>),
+}
+
+impl Default for RequestToolSet {
+    fn default() -> Self {
+        Self::Keep
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestOverlay {
+    pub edits: Vec<RequestEdit>,
+    pub tools: Option<RequestToolSet>,
+    pub drop_tool_messages: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RequestExtension {
+    pub contexts: Vec<ContextBlock>,
+    pub parameters: Vec<ModelParameterValue>,
+    pub overlay: Option<RequestOverlay>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranscriptQuery {
+    pub session_id: String,
+    pub limit: u32,
+    pub before_entry_id: Option<String>,
+    pub include_tool_results: bool,
+    pub include_plugin_context: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TranscriptRole {
+    User,
+    Assistant,
+    Tool,
+    PluginContext,
+}
+
+impl Default for TranscriptRole {
+    fn default() -> Self {
+        Self::User
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranscriptEntry {
+    pub id: String,
+    pub role: TranscriptRole,
+    pub plugin_id: Option<String>,
+    pub text: String,
+    pub truncated: bool,
+    pub tool_names: Vec<String>,
+    pub created_at_ms: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranscriptPage {
+    pub entries: Vec<TranscriptEntry>,
+    pub next_before_id: Option<String>,
+    pub truncated: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StreamChannel {
+    Thinking,
+    Answer,
+}
+
+impl Default for StreamChannel {
+    fn default() -> Self {
+        Self::Answer
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamPart {
+    pub block_id: String,
+    pub channel: StreamChannel,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamEvent {
+    pub session_id: String,
+    pub run_id: String,
+    pub request_id: String,
+    pub turn: u32,
+    pub build: u32,
+    pub attempt: u32,
+    pub provider_attempt: u32,
+    pub held_parts: Vec<StreamPart>,
+    pub new_parts: Vec<StreamPart>,
+    pub hold_limit: u32,
+    pub contains_tool_call: bool,
+    pub is_final: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RetryErrorFallback {
+    ReplayBuffered,
+    Abort,
+}
+
+impl Default for RetryErrorFallback {
+    fn default() -> Self {
+        Self::ReplayBuffered
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RetryDirective {
+    pub reason: String,
+    pub contexts: Vec<ContextBlock>,
+    pub parameters: Vec<ModelParameterValue>,
+    pub overlay: Option<RequestOverlay>,
+    pub fallback_on_error: RetryErrorFallback,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum StreamDecision {
+    Allow,
+    Hold,
+    Abort(String),
+    Retry(RetryDirective),
+}
+
+impl Default for StreamDecision {
+    fn default() -> Self {
+        Self::Allow
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ModelParameterKind {
+    Boolean,
+    Choice,
+    Integer,
+    Number,
+    Text,
+}
+
+impl Default for ModelParameterKind {
+    fn default() -> Self {
+        Self::Text
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ParameterValue {
+    Boolean(bool),
+    Choice(String),
+    Integer(i64),
+    Number(f64),
+    Text(String),
+}
+
+impl Default for ParameterValue {
+    fn default() -> Self {
+        Self::Text(String::new())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelParameterDescriptor {
+    pub id: String,
+    pub kind: ModelParameterKind,
+    pub choices: Vec<String>,
+    pub minimum: Option<f64>,
+    pub maximum: Option<f64>,
+    pub default: Option<ParameterValue>,
+    pub description_key: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelParameterValue {
+    pub id: String,
+    pub value: ParameterValue,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolResultInput {
+    pub session_id: String,
+    pub run_id: String,
+    pub turn: u32,
+    pub call_id: String,
+    pub tool_name: String,
+    pub arguments_json: String,
+    pub arguments_truncated: bool,
+    pub output_text: String,
+    pub output_truncated: bool,
+    pub is_error: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolResultDecision {
+    Keep,
+    Replace(String),
+}
+
+impl Default for ToolResultDecision {
+    fn default() -> Self {
+        Self::Keep
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PolicyKey {
+    ToolOutputBytes,
+    FileReadBytes,
+    RequestContextChars,
+}
+
+impl Default for PolicyKey {
+    fn default() -> Self {
+        Self::ToolOutputBytes
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuntimeLimits {
+    pub tool_output_bytes: u64,
+    pub file_read_bytes: u64,
+    pub request_context_chars: u32,
+    pub hard_tool_output_bytes: u64,
+    pub hard_file_read_bytes: u64,
+    pub hard_request_context_chars: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyChange {
+    pub key: PolicyKey,
+    pub value: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentSelection {
+    pub skills: Vec<String>,
+    pub teams: Vec<String>,
+    pub tools: Vec<String>,
+    pub commands: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SurfaceRequest {
+    pub surface_id: String,
+    pub slot: AssistantSurfaceSlot,
+    pub session_id: Option<String>,
+    pub message_id: Option<String>,
+    pub scope: Option<RunScope>,
+    pub locale: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetInfo {
+    pub path: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetChunk {
+    pub data: Vec<u8>,
+    pub next_offset: Option<u64>,
+    pub total_bytes: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetPage {
+    pub entries: Vec<AssetInfo>,
+    pub next_offset: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceTextChunk {
+    pub text: String,
+    pub next_offset: Option<u64>,
+    pub truncated: bool,
+}
+
+pub trait WorkspaceReadPort: Send + Sync {
+    fn read_text(
+        &self,
+        call: &CallContext,
+        path: &str,
+        offset: u64,
+        max_bytes: u32,
+    ) -> HostFuture<'_, WorkspaceTextChunk>;
+}
+
+pub trait ModelCatalogPort: Send + Sync {
+    fn model_parameters(
+        &self,
+        call: &CallContext,
+        model_id: &str,
+    ) -> HostFuture<'_, Vec<ModelParameterDescriptor>>;
+}
+
 pub trait HostServices: Send + Sync {
     fn get_config(&self, call: &CallContext) -> HostFuture<'_, ConfigSnapshot>;
     fn set_config(
@@ -3508,6 +4764,52 @@ pub trait HostServices: Send + Sync {
         _kinds: Vec<AssistantContribution>,
         _enabled: bool,
     ) -> HostFuture<'_, Vec<ContributionState>> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn assistant_read_transcript(
+        &self,
+        _call: &CallContext,
+        _query: TranscriptQuery,
+    ) -> HostFuture<'_, TranscriptPage> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn assistant_request_policy(
+        &self,
+        _call: &CallContext,
+        _changes: Vec<PolicyChange>,
+    ) -> HostFuture<'_, RuntimeLimits> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn assistant_set_content_selection(
+        &self,
+        _call: &CallContext,
+        _selection: ContentSelection,
+    ) -> HostFuture<'_, ContentSelection> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn assistant_surfaces_changed(&self, _call: &CallContext) -> HostFuture<'_, ()> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn model_parameters(
+        &self,
+        _call: &CallContext,
+        _model_id: String,
+    ) -> HostFuture<'_, Vec<ModelParameterDescriptor>> {
+        Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
+    }
+
+    fn workspace_read_text(
+        &self,
+        _call: &CallContext,
+        _path: String,
+        _offset: u64,
+        _max_bytes: u32,
+    ) -> HostFuture<'_, WorkspaceTextChunk> {
         Box::pin(async { Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)) })
     }
 }
