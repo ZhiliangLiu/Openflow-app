@@ -4465,12 +4465,17 @@ impl PluginCoordinator {
         lease_cell: Arc<StateMutex<Option<PluginNodeLease>>>,
     ) -> Result<TaskHandle<()>, AppError> {
         handle.state().available()?;
-        let handle_clone = handle.clone();
+        let handle = handle.clone();
         let result = async move {
-            handle_clone
-                .0
-                .plugins
-                .run_plugin_node_action(&handle_clone, request, cancel, lease_cell)
+            let action_handle = handle.clone();
+            handle
+                .on_runtime(async move {
+                    action_handle
+                        .0
+                        .plugins
+                        .run_plugin_node_action(&action_handle, request, cancel, lease_cell)
+                        .await
+                })
                 .await
         };
         Ok(TaskHandle {
