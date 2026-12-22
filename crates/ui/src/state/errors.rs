@@ -181,6 +181,7 @@ const CLASSIFIED_CODES: &[(&str, ErrorClass)] = &[
     ("agent.fork_point_invalid", ErrorClass::Program),
     ("agent.plugin_rejected", ErrorClass::Program),
     ("agent.plugin_blocked", ErrorClass::Program),
+    ("agent.assistant_aborted", ErrorClass::Program),
     ("app.asset_move_into_self", ErrorClass::Program),
     ("app.approval_not_found", ErrorClass::Program),
     ("app.connector_operation_unavailable", ErrorClass::Program),

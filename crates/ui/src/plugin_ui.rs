@@ -1124,6 +1124,16 @@ pub fn permission_text(permission: &str) -> SharedString {
         "assistant_observe" => t!("plugins.permission.assistant_observe"),
         "assistant_tools" => t!("plugins.permission.assistant_tools"),
         "assistant_commands" => t!("plugins.permission.assistant_commands"),
+        "assistant_step" => t!("plugins.permission.assistant_step"),
+        "assistant_request_view" => t!("plugins.permission.assistant_request_view"),
+        "assistant_history" => t!("plugins.permission.assistant_history"),
+        "assistant_stream" => t!("plugins.permission.assistant_stream"),
+        "assistant_retry" => t!("plugins.permission.assistant_retry"),
+        "assistant_model_params" => t!("plugins.permission.assistant_model_params"),
+        "assistant_tool_results" => t!("plugins.permission.assistant_tool_results"),
+        "assistant_policy" => t!("plugins.permission.assistant_policy"),
+        "assistant_surface" => t!("plugins.permission.assistant_surface"),
+        "workspace_read" => t!("plugins.permission.workspace_read"),
         "browser_attach" => t!("plugins.permission.browser_attach"),
         "browser_capture" => t!("plugins.permission.browser_capture"),
         "loopback" => t!("plugins.permission.loopback"),
@@ -1146,7 +1156,31 @@ pub fn assistant_contribution_permission_text(kind: app::AssistantContribution) 
         app::AssistantContribution::Commands => permission_text("assistant_commands"),
         app::AssistantContribution::BeforeTurn => permission_text("assistant_input"),
         app::AssistantContribution::AfterAssistant => permission_text("assistant_observe"),
+        app::AssistantContribution::Request => permission_text("assistant_step"),
+        app::AssistantContribution::StreamGate => permission_text("assistant_stream"),
+        app::AssistantContribution::ToolResults => permission_text("assistant_tool_results"),
+        app::AssistantContribution::Surfaces => permission_text("assistant_surface"),
     }
+}
+
+fn permission_reads_conversation(permission: &str) -> bool {
+    matches!(
+        permission,
+        "assistant_input"
+            | "assistant_observe"
+            | "assistant_history"
+            | "assistant_stream"
+            | "assistant_tool_results"
+            | "assistant_step"
+            | "assistant_request_view"
+    )
+}
+
+fn permission_uses_runtime_hooks(permission: &str) -> bool {
+    matches!(
+        permission,
+        "assistant_step" | "assistant_stream" | "assistant_retry" | "assistant_tool_results"
+    )
 }
 
 fn permission_style_row(id: ElementId, label: SharedString, cx: &App) -> AnyElement {
@@ -1473,7 +1507,7 @@ pub(crate) fn show_install_confirmation(
             .collect();
         let reads_conversation = permissions
             .iter()
-            .any(|permission| permission == "assistant_input" || permission == "assistant_observe");
+            .any(|permission| permission_reads_conversation(permission));
         if reads_conversation && !network_origins.is_empty() {
             let theme = cx.global::<AppTheme>();
             let size = theme.style.default_size;
@@ -1501,6 +1535,18 @@ pub(crate) fn show_install_confirmation(
                 );
             }
             body = body.child(notice);
+        }
+        if permissions
+            .iter()
+            .any(|permission| permission_uses_runtime_hooks(permission))
+        {
+            body = body.child(
+                InlineAlert::new(
+                    "plugin-install-runtime-hooks",
+                    t!("plugins.install.runtime_hooks_notice"),
+                )
+                .tone(StatusTone::Warning),
+            );
         }
         let bundled_skills = pending.bundled_skills();
         let bundled_teams = pending.bundled_teams();
@@ -2273,8 +2319,9 @@ mod tests {
     use theme::{ThemePreference, ThemeRegistry};
 
     use super::{
-        permission_has_origin, permission_text, show_delete_data_confirmation,
-        show_uninstall_confirmation,
+        assistant_contribution_permission_text, permission_has_origin,
+        permission_reads_conversation, permission_text, permission_uses_runtime_hooks,
+        show_delete_data_confirmation, show_uninstall_confirmation,
     };
     use crate::i18n::{LocalePreference, scope_locale};
     use crate::state::AppState;
@@ -2337,6 +2384,118 @@ mod tests {
             assert_eq!(
                 permission_text("storage").to_string(),
                 "可在本机保存插件数据（最多 16 MiB）"
+            );
+        }
+    }
+
+    #[test]
+    fn v15_permission_labels_match_the_published_copy() {
+        let cases = [
+            (
+                "assistant_step",
+                "Can add content before each model request",
+                "可在此次对话的每次模型请求前追加内容",
+            ),
+            (
+                "assistant_request_view",
+                "Can rewrite the request view sent to the model for a single request (remove, rewrite, or insert messages, remove tools) without changing saved history",
+                "可改写仅本次发送给模型的请求视图（移除、改写或插入消息，移除工具），不会写入会话历史",
+            ),
+            (
+                "assistant_history",
+                "Can read this conversation's message history",
+                "可读取当前会话的消息历史",
+            ),
+            (
+                "assistant_stream",
+                "Can inspect and intercept assistant replies and visible thinking before display",
+                "可在展示前检查并拦截助手的回复和思考内容",
+            ),
+            (
+                "assistant_retry",
+                "Can retry model requests automatically in the same turn (may increase usage)",
+                "可在同一回合内自动重试模型请求（可能增加用量）",
+            ),
+            (
+                "assistant_model_params",
+                "Can adjust model request parameters",
+                "可调整模型请求参数",
+            ),
+            (
+                "assistant_tool_results",
+                "Can read and rewrite tool results",
+                "可读取并改写工具返回结果",
+            ),
+            (
+                "assistant_policy",
+                "Can request runtime limit changes (you must confirm)",
+                "可请求调整运行上限（需要你确认）",
+            ),
+            (
+                "assistant_surface",
+                "Can add assistant panels and actions",
+                "可在助手界面添加面板和操作",
+            ),
+            (
+                "workspace_read",
+                "Can read text files in this project (may include project secrets/credentials; excludes .openflow/.agent/.git and default sensitive files)",
+                "可读取当前项目的文本文件（可能包含项目内密钥/凭据文件；.openflow/.agent/.git 与默认敏感文件除外）",
+            ),
+        ];
+        {
+            let _locale = scope_locale(LocalePreference::En, None);
+            for (permission, english, _) in cases {
+                assert_eq!(permission_text(permission).to_string(), english);
+            }
+        }
+        {
+            let _locale = scope_locale(LocalePreference::ZhCn, None);
+            for (permission, _, chinese) in cases {
+                assert_eq!(permission_text(permission).to_string(), chinese);
+            }
+        }
+    }
+
+    #[test]
+    fn v15_permissions_drive_install_notices() {
+        for permission in [
+            "assistant_input",
+            "assistant_observe",
+            "assistant_history",
+            "assistant_stream",
+            "assistant_tool_results",
+            "assistant_step",
+            "assistant_request_view",
+        ] {
+            assert!(permission_reads_conversation(permission));
+        }
+        assert!(!permission_reads_conversation("assistant_model_params"));
+        for permission in [
+            "assistant_step",
+            "assistant_stream",
+            "assistant_retry",
+            "assistant_tool_results",
+        ] {
+            assert!(permission_uses_runtime_hooks(permission));
+        }
+        assert!(!permission_uses_runtime_hooks("assistant_history"));
+    }
+
+    #[test]
+    fn v15_assistant_contributions_use_their_permission_labels() {
+        let _locale = scope_locale(LocalePreference::En, None);
+        for (kind, permission) in [
+            (app::AssistantContribution::Request, "assistant_step"),
+            (app::AssistantContribution::StreamGate, "assistant_stream"),
+            (
+                app::AssistantContribution::ToolResults,
+                "assistant_tool_results",
+            ),
+            (app::AssistantContribution::Surfaces, "assistant_surface"),
+        ] {
+            assert_eq!(
+                assistant_contribution_permission_text(kind),
+                permission_text(permission)
             );
         }
     }

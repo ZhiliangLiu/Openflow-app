@@ -662,6 +662,9 @@ error.agent.plugin_rejected:
 error.agent.plugin_blocked:
   en: 'A plugin could not prepare the assistant request.'
   zh-CN: '插件未能准备助手请求。'
+error.agent.assistant_aborted:
+  en: '%{plugin_name} aborted the assistant reply: %{reason}'
+  zh-CN: '%{plugin_name} 中止了助手回复：%{reason}'
 
 error.app.entity_media_incompatible_target:
   en: 'The selected entity or candidate does not support image media.'

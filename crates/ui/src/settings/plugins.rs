@@ -67,7 +67,7 @@ struct AssistantContributionCopy {
     permission: Option<&'static str>,
 }
 
-const ASSISTANT_CONTRIBUTION_COPY: [AssistantContributionCopy; 8] = [
+const ASSISTANT_CONTRIBUTION_COPY: [AssistantContributionCopy; 12] = [
     AssistantContributionCopy {
         kind: app::AssistantContribution::Skills,
         label_key: "plugins.assistant.skills.label",
@@ -115,6 +115,30 @@ const ASSISTANT_CONTRIBUTION_COPY: [AssistantContributionCopy; 8] = [
         label_key: "plugins.assistant.after_assistant.label",
         description_key: "plugins.assistant.after_assistant.description",
         permission: Some("assistant_observe"),
+    },
+    AssistantContributionCopy {
+        kind: app::AssistantContribution::Request,
+        label_key: "plugins.assistant.contribution.request.label",
+        description_key: "plugins.assistant.contribution.request.description",
+        permission: Some("assistant_step"),
+    },
+    AssistantContributionCopy {
+        kind: app::AssistantContribution::StreamGate,
+        label_key: "plugins.assistant.contribution.stream_gate.label",
+        description_key: "plugins.assistant.contribution.stream_gate.description",
+        permission: Some("assistant_stream"),
+    },
+    AssistantContributionCopy {
+        kind: app::AssistantContribution::ToolResults,
+        label_key: "plugins.assistant.contribution.tool_results.label",
+        description_key: "plugins.assistant.contribution.tool_results.description",
+        permission: Some("assistant_tool_results"),
+    },
+    AssistantContributionCopy {
+        kind: app::AssistantContribution::Surfaces,
+        label_key: "plugins.assistant.contribution.surfaces.label",
+        description_key: "plugins.assistant.contribution.surfaces.description",
+        permission: Some("assistant_surface"),
     },
 ];
 
@@ -193,6 +217,9 @@ fn assistant_uses_hook(view: &app::PluginAssistantView) -> bool {
                 | app::AssistantContribution::ReplaceAll
                 | app::AssistantContribution::BeforeTurn
                 | app::AssistantContribution::AfterAssistant
+                | app::AssistantContribution::Request
+                | app::AssistantContribution::StreamGate
+                | app::AssistantContribution::ToolResults
         )
     })
 }
@@ -1934,8 +1961,25 @@ mod tests {
             AssistantContribution::Commands,
             AssistantContribution::BeforeTurn,
             AssistantContribution::AfterAssistant,
+            AssistantContribution::Request,
+            AssistantContribution::StreamGate,
+            AssistantContribution::ToolResults,
+            AssistantContribution::Surfaces,
         ] {
             assert!(assistant_contribution_copy(kind).is_some());
+        }
+    }
+
+    #[test]
+    fn v15_assistant_contributions_require_their_permissions() {
+        for (kind, permission) in [
+            (AssistantContribution::Request, "assistant_step"),
+            (AssistantContribution::StreamGate, "assistant_stream"),
+            (AssistantContribution::ToolResults, "assistant_tool_results"),
+            (AssistantContribution::Surfaces, "assistant_surface"),
+        ] {
+            let copy = assistant_contribution_copy(kind).expect("copy");
+            assert_eq!(copy.permission, Some(permission));
         }
     }
 }
