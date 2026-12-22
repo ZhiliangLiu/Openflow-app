@@ -65,6 +65,7 @@ pub(crate) struct PluginCoordinator {
     pub(crate) pending_assistant_confirmations:
         StateMutex<HashMap<String, crate::plugin_assistant::PendingAssistantConfirmation>>,
     pub(crate) assistant_hook_lock: AsyncMutex<()>,
+    pub(crate) assistant_runtime_lock: AsyncMutex<()>,
 }
 
 struct PluginBrowserSessionState {
@@ -228,6 +229,8 @@ pub(crate) struct InstalledRecord {
     pub(crate) handle: Option<plugins::PluginHandle>,
     pub(crate) hook_handle: Option<plugins::PluginHandle>,
     pub(crate) hook_status: PluginAssistantHookStatus,
+    pub(crate) runtime_handle: Option<plugins::PluginHandle>,
+    pub(crate) runtime_status: PluginAssistantHookStatus,
     pub(crate) binding: Option<Arc<ActivationBinding>>,
     settings: Option<Arc<AsyncMutex<SettingsPageState>>>,
     localization: Option<Arc<plugins::Localization>>,
@@ -237,6 +240,8 @@ pub(crate) struct InstalledRecord {
     pub(crate) sections_revision: u64,
     pub(crate) unpacked_dir: Option<PathBuf>,
     pub(crate) assistant_grants: plugins::PermissionGrants,
+    pub(crate) content_selection: Option<plugins::ContentSelection>,
+    pub(crate) policy_limits: Option<plugins::RuntimeLimits>,
 }
 
 impl InstalledRecord {
@@ -274,6 +279,7 @@ pub(crate) struct ActivationBinding {
     pub(crate) generation: PluginGeneration,
     pub(crate) main_generation: OnceLock<plugins::PluginGeneration>,
     pub(crate) hook_generation: std::sync::Mutex<Option<plugins::PluginGeneration>>,
+    pub(crate) runtime_generation: std::sync::Mutex<Option<plugins::PluginGeneration>>,
     pub(crate) manifest: Arc<plugins::PluginManifest>,
     pub(crate) grants: plugins::PermissionGrants,
     config: AsyncMutex<PluginConfigState>,
@@ -453,6 +459,10 @@ pub(crate) struct RegistryEntry {
     config_bound: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) assistant: Option<RegistryAssistant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) content_selection: Option<plugins::ContentSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) policy_limits: Option<plugins::RuntimeLimits>,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
@@ -471,6 +481,8 @@ impl RegistryEntry {
         installed_at_ms: u64,
         config_bound: bool,
         assistant: Option<RegistryAssistant>,
+        content_selection: Option<plugins::ContentSelection>,
+        policy_limits: Option<plugins::RuntimeLimits>,
         extra: Map<String, Value>,
     ) -> Self {
         Self {
@@ -482,6 +494,8 @@ impl RegistryEntry {
             installed_at_ms,
             config_bound,
             assistant,
+            content_selection,
+            policy_limits,
             extra,
         }
     }
@@ -531,6 +545,26 @@ struct RegistryPermissions {
     #[serde(default)]
     assistant_commands: bool,
     #[serde(default)]
+    assistant_step: bool,
+    #[serde(default)]
+    assistant_request_view: bool,
+    #[serde(default)]
+    assistant_history: bool,
+    #[serde(default)]
+    assistant_stream: bool,
+    #[serde(default)]
+    assistant_retry: bool,
+    #[serde(default)]
+    assistant_model_params: bool,
+    #[serde(default)]
+    assistant_tool_results: bool,
+    #[serde(default)]
+    assistant_policy: bool,
+    #[serde(default)]
+    assistant_surface: bool,
+    #[serde(default)]
+    workspace_read: bool,
+    #[serde(default)]
     browser_control_origins: Vec<String>,
     #[serde(default)]
     browser_external_origins: Vec<String>,
@@ -559,6 +593,16 @@ impl RegistryPermissions {
             assistant_observe: grants.assistant_observe(),
             assistant_tools: grants.assistant_tools(),
             assistant_commands: grants.assistant_commands(),
+            assistant_step: grants.assistant_step(),
+            assistant_request_view: grants.assistant_request_view(),
+            assistant_history: grants.assistant_history(),
+            assistant_stream: grants.assistant_stream(),
+            assistant_retry: grants.assistant_retry(),
+            assistant_model_params: grants.assistant_model_params(),
+            assistant_tool_results: grants.assistant_tool_results(),
+            assistant_policy: grants.assistant_policy(),
+            assistant_surface: grants.assistant_surface(),
+            workspace_read: grants.workspace_read(),
             browser_control_origins: grants.browser_control_origins().iter().cloned().collect(),
             browser_external_origins: grants.browser_external_origins().iter().cloned().collect(),
             browser_signin_origins: grants.browser_signin_origins().iter().cloned().collect(),
@@ -582,6 +626,16 @@ impl RegistryPermissions {
             .with_assistant_observe(self.assistant_observe)
             .with_assistant_tools(self.assistant_tools)
             .with_assistant_commands(self.assistant_commands)
+            .with_assistant_step(self.assistant_step)
+            .with_assistant_request_view(self.assistant_request_view)
+            .with_assistant_history(self.assistant_history)
+            .with_assistant_stream(self.assistant_stream)
+            .with_assistant_retry(self.assistant_retry)
+            .with_assistant_model_params(self.assistant_model_params)
+            .with_assistant_tool_results(self.assistant_tool_results)
+            .with_assistant_policy(self.assistant_policy)
+            .with_assistant_surface(self.assistant_surface)
+            .with_workspace_read(self.workspace_read)
             .with_browser_control_origins(self.browser_control_origins.iter().cloned())
             .with_browser_external_origins(self.browser_external_origins.iter().cloned())
             .with_browser_signin_origins(self.browser_signin_origins.iter().cloned())
@@ -623,6 +677,7 @@ impl PluginCoordinator {
             assistant_revision: AtomicU64::new(0),
             pending_assistant_confirmations: StateMutex::new(HashMap::new()),
             assistant_hook_lock: AsyncMutex::new(()),
+            assistant_runtime_lock: AsyncMutex::new(()),
         }
     }
 
@@ -906,77 +961,146 @@ impl PluginCoordinator {
         self.apply_runtime_fault(handle, plugin_handle, error);
     }
 
+    pub(crate) fn spawn_release_runtime_instance(
+        &self,
+        plugin: &plugins::PluginId,
+        generation: plugins::PluginGeneration,
+    ) {
+        let Some(host) = self.host.get().cloned() else {
+            return;
+        };
+        let Some(runtime) = self.runtime.get().cloned() else {
+            return;
+        };
+        let plugin = plugin.clone();
+        runtime.spawn(async move {
+            host.release_runtime_instance(&plugin, generation).await;
+        });
+    }
+
     pub(crate) fn apply_runtime_fault(
         &self,
         handle: &AppHandle,
         plugin_handle: &plugins::PluginHandle,
         error: &AppError,
     ) {
-        let hook_instance = plugin_handle.role() == plugins::PluginInstanceRole::Hook;
         let mut plugin_faulted = false;
         let mut assistant_changed = false;
         let mut release_generation = None;
+        let mut release_hook = false;
+        let mut release_runtime = false;
         {
             let mut state = self.state_mut();
             let Some(record) = state.plugins.get_mut(plugin_handle.id()) else {
                 return;
             };
-            if hook_instance {
-                let matches_hook = record
-                    .hook_handle
-                    .as_ref()
-                    .is_some_and(|hook| hook.generation() == plugin_handle.generation())
-                    || record.binding.as_ref().is_some_and(|binding| {
-                        *binding
-                            .hook_generation
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            == Some(plugin_handle.generation())
-                    });
-                if !matches_hook {
-                    return;
-                }
-                if matches!(&record.hook_status, PluginAssistantHookStatus::Faulted { .. }) {
-                    return;
-                }
-                record.hook_status = PluginAssistantHookStatus::Faulted {
-                    at_ms: now_ms(),
-                    reason: error.clone(),
-                };
-                assistant_changed = true;
-            } else {
-                if record.handle.as_ref().map(|current| current.generation())
-                    != Some(plugin_handle.generation())
-                {
-                    return;
-                }
-                if matches!(&record.status, PluginRuntimeStatus::Faulted { .. }) {
-                    return;
-                }
-                record.status = PluginRuntimeStatus::Faulted {
-                    error: error.clone(),
-                };
-                plugin_faulted = true;
-                let had_hook = record.hook_handle.take().is_some();
-                let had_hook_generation = record
-                    .binding
-                    .as_ref()
-                    .and_then(|binding| {
-                        let mut generation = binding
-                            .hook_generation
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        generation.take()
-                    })
-                    .is_some();
-                if had_hook
-                    || had_hook_generation
-                    || !matches!(&record.hook_status, PluginAssistantHookStatus::Inactive)
-                {
-                    record.hook_status = PluginAssistantHookStatus::Inactive;
+            match plugin_handle.role() {
+                plugins::PluginInstanceRole::Hook => {
+                    let matches_hook = record
+                        .hook_handle
+                        .as_ref()
+                        .is_some_and(|hook| hook.generation() == plugin_handle.generation())
+                        || record.binding.as_ref().is_some_and(|binding| {
+                            *binding
+                                .hook_generation
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                == Some(plugin_handle.generation())
+                        });
+                    if !matches_hook {
+                        return;
+                    }
+                    if matches!(&record.hook_status, PluginAssistantHookStatus::Faulted { .. }) {
+                        return;
+                    }
+                    record.hook_status = PluginAssistantHookStatus::Faulted {
+                        at_ms: now_ms(),
+                        reason: error.clone(),
+                    };
                     assistant_changed = true;
                 }
-                release_generation = Some(plugin_handle.generation());
+                plugins::PluginInstanceRole::Runtime => {
+                    let matches_runtime = record
+                        .runtime_handle
+                        .as_ref()
+                        .is_some_and(|runtime| runtime.generation() == plugin_handle.generation())
+                        || record.binding.as_ref().is_some_and(|binding| {
+                            *binding
+                                .runtime_generation
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                == Some(plugin_handle.generation())
+                        });
+                    if !matches_runtime {
+                        return;
+                    }
+                    if matches!(
+                        &record.runtime_status,
+                        PluginAssistantHookStatus::Faulted { .. }
+                    ) {
+                        return;
+                    }
+                    record.runtime_status = PluginAssistantHookStatus::Faulted {
+                        at_ms: now_ms(),
+                        reason: error.clone(),
+                    };
+                    assistant_changed = true;
+                }
+                plugins::PluginInstanceRole::Main => {
+                    if record.handle.as_ref().map(|current| current.generation())
+                        != Some(plugin_handle.generation())
+                    {
+                        return;
+                    }
+                    if matches!(&record.status, PluginRuntimeStatus::Faulted { .. }) {
+                        return;
+                    }
+                    record.status = PluginRuntimeStatus::Faulted {
+                        error: error.clone(),
+                    };
+                    plugin_faulted = true;
+                    let had_hook = record.hook_handle.take().is_some();
+                    let had_hook_generation = record
+                        .binding
+                        .as_ref()
+                        .and_then(|binding| {
+                            let mut generation = binding
+                                .hook_generation
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            generation.take()
+                        })
+                        .is_some();
+                    release_hook = had_hook || had_hook_generation;
+                    if had_hook
+                        || had_hook_generation
+                        || !matches!(&record.hook_status, PluginAssistantHookStatus::Inactive)
+                    {
+                        record.hook_status = PluginAssistantHookStatus::Inactive;
+                        assistant_changed = true;
+                    }
+                    let had_runtime = record.runtime_handle.take().is_some();
+                    let had_runtime_generation = record
+                        .binding
+                        .as_ref()
+                        .and_then(|binding| {
+                            let mut generation = binding
+                                .runtime_generation
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            generation.take()
+                        })
+                        .is_some();
+                    release_runtime = had_runtime || had_runtime_generation;
+                    if had_runtime
+                        || had_runtime_generation
+                        || !matches!(&record.runtime_status, PluginAssistantHookStatus::Inactive)
+                    {
+                        record.runtime_status = PluginAssistantHookStatus::Inactive;
+                        assistant_changed = true;
+                    }
+                    release_generation = Some(plugin_handle.generation());
+                }
             }
         }
         if plugin_faulted {
@@ -987,27 +1111,28 @@ impl PluginCoordinator {
             self.bump_assistant_revision();
             emit_plugin_assistant_changed(handle, plugin_handle.id().clone());
         }
-        if let Some(release_generation) = release_generation
-            && assistant_changed
-            && let Some(host) = self.host.get()
-            && let Some(runtime) = self.runtime.get()
-        {
-            let host = Arc::clone(host);
-            let plugin = plugin_handle.id().clone();
-            runtime.spawn(async move {
-                match host
-                    .release_hook_instance(&plugin, release_generation)
-                    .await
-                {
-                    Ok(()) => {}
-                    Err(error) => {
+        if let Some(release_generation) = release_generation {
+            if release_hook
+                && let Some(host) = self.host.get()
+                && let Some(runtime) = self.runtime.get()
+            {
+                let host = Arc::clone(host);
+                let plugin = plugin_handle.id().clone();
+                runtime.spawn(async move {
+                    if let Err(error) = host
+                        .release_hook_instance(&plugin, release_generation)
+                        .await
+                    {
                         logging::warn!(
                             error.code = %error.code().as_str(),
                             "app.plugin_generation_unload_failed"
                         );
                     }
-                }
-            });
+                });
+            }
+            if release_runtime {
+                self.spawn_release_runtime_instance(plugin_handle.id(), release_generation);
+            }
         }
     }
 
@@ -1226,19 +1351,20 @@ impl PluginCoordinator {
             if status != BINDING_PUBLISHED {
                 return Err(stale_error());
             }
-            let hook_purpose = matches!(
-                call.purpose(),
+            let expected = match call.purpose() {
+                plugins::CallPurpose::AssistantPromptLayout
+                | plugins::CallPurpose::AssistantRuntime => *binding
+                    .runtime_generation
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
                 plugins::CallPurpose::AssistantPrompt
-                    | plugins::CallPurpose::AssistantBeforeTurn
-                    | plugins::CallPurpose::AssistantAfterReply
-            );
-            let expected = if hook_purpose {
-                *binding
+                | plugins::CallPurpose::AssistantBeforeTurn
+                | plugins::CallPurpose::AssistantAfterReply
+                | plugins::CallPurpose::AssistantHook => *binding
                     .hook_generation
                     .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-            } else {
-                binding.main_generation.get().copied()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                _ => binding.main_generation.get().copied(),
             };
             if expected != Some(call.generation()) {
                 return Err(stale_error());
@@ -2937,6 +3063,8 @@ impl PluginCoordinator {
                 handle: None,
                 hook_handle: None,
                 hook_status: PluginAssistantHookStatus::Inactive,
+                runtime_handle: None,
+                runtime_status: PluginAssistantHookStatus::Inactive,
                 binding: None,
                 settings: None,
                 localization: None,
@@ -2946,6 +3074,8 @@ impl PluginCoordinator {
                 sections_revision: 0,
                 unpacked_dir: None,
                 assistant_grants: record_grants,
+                content_selection: entry.content_selection.clone(),
+                policy_limits: entry.policy_limits,
             };
             if entry.enabled {
                 let Some(bytes) = bytes else {
@@ -3092,6 +3222,7 @@ impl PluginCoordinator {
         };
         for plugin in &active_assistant_plugins {
             self.reconcile_assistant_hook(handle, plugin).await;
+            self.reconcile_assistant_runtime(handle, plugin).await;
         }
         Ok(())
     }
@@ -3155,6 +3286,7 @@ impl PluginCoordinator {
             status: AtomicU8::new(BINDING_PENDING),
             main_generation: OnceLock::new(),
             hook_generation: std::sync::Mutex::new(None),
+            runtime_generation: std::sync::Mutex::new(None),
         });
         self.state_mut()
             .bindings
@@ -3528,6 +3660,10 @@ impl PluginCoordinator {
             .as_ref()
             .map(|entry| entry.extra.clone())
             .unwrap_or_default();
+        let content_selection = existing
+            .as_ref()
+            .and_then(|entry| entry.content_selection.clone());
+        let policy_limits = existing.as_ref().and_then(|entry| entry.policy_limits);
         let entry = RegistryEntry::new(
             &plugin,
             &digest,
@@ -3537,6 +3673,8 @@ impl PluginCoordinator {
             installed_at_ms,
             config_bound,
             assistant.clone(),
+            content_selection.clone(),
+            policy_limits,
             extra,
         );
         registry.upsert(entry);
@@ -3615,6 +3753,8 @@ impl PluginCoordinator {
             handle: activation.as_ref().map(|outcome| outcome.handle.clone()),
             hook_handle: None,
             hook_status: PluginAssistantHookStatus::Inactive,
+            runtime_handle: None,
+            runtime_status: PluginAssistantHookStatus::Inactive,
             binding: activation
                 .as_ref()
                 .map(|outcome| Arc::clone(&outcome.binding)),
@@ -3630,6 +3770,8 @@ impl PluginCoordinator {
             sections_revision: 0,
             unpacked_dir,
             assistant_grants: grants.clone(),
+            content_selection,
+            policy_limits,
         };
         let summary = record.summary();
         self.finish_publish(handle, record).await;
@@ -3887,6 +4029,8 @@ impl PluginCoordinator {
             handle: Some(outcome.handle.clone()),
             hook_handle: None,
             hook_status: PluginAssistantHookStatus::Inactive,
+            runtime_handle: None,
+            runtime_status: PluginAssistantHookStatus::Inactive,
             binding: Some(Arc::clone(&outcome.binding)),
             settings: Some(Arc::clone(&outcome.settings)),
             localization: Some(Arc::clone(&outcome.localization)),
@@ -3896,6 +4040,8 @@ impl PluginCoordinator {
             sections_revision: 0,
             unpacked_dir,
             assistant_grants: effective_grants,
+            content_selection: entry.content_selection.clone(),
+            policy_limits: entry.policy_limits,
         };
         let summary = record.summary();
         self.finish_publish(handle, record).await;
@@ -3922,6 +4068,8 @@ impl PluginCoordinator {
         entry.enabled = enabled;
         if clear_grants {
             entry.approved_permissions = RegistryPermissions::default();
+            entry.content_selection = None;
+            entry.policy_limits = None;
             if let Some(assistant) = entry.assistant.as_mut() {
                 assistant.revoke_permissions();
             }
@@ -4077,6 +4225,14 @@ impl PluginCoordinator {
             None => return Err(app_error("app.not_found")),
         };
         let hook_handle = record.hook_handle.take();
+        let runtime_handle = record.runtime_handle.take();
+        let runtime_generation = record.binding.as_ref().and_then(|binding| {
+            let mut generation = binding
+                .runtime_generation
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            generation.take()
+        });
         if let Some(binding) = record.binding.as_ref() {
             *binding
                 .hook_generation
@@ -4084,7 +4240,15 @@ impl PluginCoordinator {
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         }
         record.hook_status = PluginAssistantHookStatus::Inactive;
-        if let Some(old_handle) = record.handle.take() {
+        record.runtime_status = PluginAssistantHookStatus::Inactive;
+        let had_runtime = runtime_handle.is_some() || runtime_generation.is_some();
+        let runtime_release_generation = runtime_handle
+            .as_ref()
+            .map(|runtime| runtime.generation())
+            .or(runtime_generation);
+        let old_handle = record.handle.take();
+        let main_generation = old_handle.as_ref().map(|handle| handle.generation());
+        if let Some(old_handle) = old_handle {
             let events = self.invalidate_generation(plugin, record.generation, Some(&old_handle));
             emit_status_events(handle, events);
             self.close_browser_session(plugin, old_handle.generation())
@@ -4108,6 +4272,11 @@ impl PluginCoordinator {
                 }
             }
         }
+        if had_runtime
+            && let Some(release_generation) = main_generation.or(runtime_release_generation)
+        {
+            self.spawn_release_runtime_instance(plugin, release_generation);
+        }
         record.enabled = false;
         record.status = PluginRuntimeStatus::Inactive;
         record.generation = PluginGeneration::new(0);
@@ -4118,6 +4287,8 @@ impl PluginCoordinator {
         if revoked {
             record.permissions.clear();
             record.assistant_grants = plugins::PermissionGrants::default();
+            record.content_selection = None;
+            record.policy_limits = None;
             if let Some(assistant) = record.assistant.as_mut() {
                 assistant.revoke_permissions();
             }
@@ -4146,6 +4317,12 @@ impl PluginCoordinator {
             {
                 unload_bounded(host, &plugin, handle.generation()).await;
             }
+            if let Some(runtime) = record.runtime_handle.clone()
+                && let Some(host) = self.host.get()
+            {
+                host.release_runtime_instance(&plugin, runtime.generation())
+                    .await;
+            }
             return;
         }
         self.cancel_pending_contributions_for_plugin(&plugin);
@@ -4160,15 +4337,33 @@ impl PluginCoordinator {
                 .map(|_| record.digest.clone())
         });
         let old = self.state_mut().plugins.remove(&plugin);
-        if let Some(old) = old
-            && let Some(old_handle) = old.handle
-        {
-            let events = self.invalidate_generation(&plugin, old.generation, Some(&old_handle));
-            emit_status_events(handle, events);
-            self.close_browser_session(&plugin, old_handle.generation())
-                .await;
-            if let Some(host) = self.host.get() {
-                unload_bounded(host, &plugin, old_handle.generation()).await;
+        if let Some(old) = old {
+            let had_runtime = old.runtime_handle.is_some()
+                || old.binding.as_ref().is_some_and(|binding| {
+                    binding
+                        .runtime_generation
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .is_some()
+                });
+            let old_handle = old.handle;
+            let release_generation = old_handle
+                .as_ref()
+                .map(|handle| handle.generation())
+                .or_else(|| old.runtime_handle.as_ref().map(|runtime| runtime.generation()));
+            if let Some(old_handle) = old_handle {
+                let events = self.invalidate_generation(&plugin, old.generation, Some(&old_handle));
+                emit_status_events(handle, events);
+                self.close_browser_session(&plugin, old_handle.generation())
+                    .await;
+                if let Some(host) = self.host.get() {
+                    unload_bounded(host, &plugin, old_handle.generation()).await;
+                }
+            }
+            if had_runtime
+                && let Some(release_generation) = release_generation
+            {
+                self.spawn_release_runtime_instance(&plugin, release_generation);
             }
         }
         self.state_mut().plugins.insert(plugin.clone(), record);
@@ -4182,6 +4377,7 @@ impl PluginCoordinator {
         }
         if active_assistant {
             self.reconcile_assistant_hook(handle, &plugin).await;
+            self.reconcile_assistant_runtime(handle, &plugin).await;
         }
     }
 
@@ -4200,6 +4396,10 @@ impl PluginCoordinator {
                 binding.status.store(BINDING_REVOKED, Ordering::SeqCst);
                 *binding
                     .hook_generation
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+                *binding
+                    .runtime_generation
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
             }
@@ -5031,6 +5231,8 @@ fn clone_record(record: &InstalledRecord) -> InstalledRecord {
         handle: record.handle.clone(),
         hook_handle: record.hook_handle.clone(),
         hook_status: record.hook_status.clone(),
+        runtime_handle: record.runtime_handle.clone(),
+        runtime_status: record.runtime_status.clone(),
         binding: record.binding.clone(),
         settings: record.settings.clone(),
         localization: record.localization.clone(),
@@ -5040,6 +5242,8 @@ fn clone_record(record: &InstalledRecord) -> InstalledRecord {
         sections_revision: record.sections_revision,
         unpacked_dir: record.unpacked_dir.clone(),
         assistant_grants: record.assistant_grants.clone(),
+        content_selection: record.content_selection.clone(),
+        policy_limits: record.policy_limits,
     }
 }
 

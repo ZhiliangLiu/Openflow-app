@@ -1427,6 +1427,143 @@ impl plugins::HostServices for AppPluginHost {
                 .await
         })
     }
+
+    fn assistant_read_transcript(
+        &self,
+        call: &plugins::CallContext,
+        query: plugins::TranscriptQuery,
+    ) -> plugins::HostFuture<'_, plugins::TranscriptPage> {
+        let handle = self.handle();
+        let call = call.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .assistant_read_transcript_for_call(&call, query)
+                .await
+        })
+    }
+
+    fn assistant_request_policy(
+        &self,
+        call: &plugins::CallContext,
+        changes: Vec<plugins::PolicyChange>,
+    ) -> plugins::HostFuture<'_, plugins::RuntimeLimits> {
+        let handle = self.handle();
+        let call = call.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .assistant_request_policy_for_call(&call, changes)
+                .await
+        })
+    }
+
+    fn assistant_set_content_selection(
+        &self,
+        call: &plugins::CallContext,
+        selection: plugins::ContentSelection,
+    ) -> plugins::HostFuture<'_, plugins::ContentSelection> {
+        let handle = self.handle();
+        let call = call.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .assistant_set_content_selection_for_call(&call, selection)
+                .await
+        })
+    }
+
+    fn assistant_surfaces_changed(
+        &self,
+        call: &plugins::CallContext,
+    ) -> plugins::HostFuture<'_, ()> {
+        let handle = self.handle();
+        let call = call.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .0
+                .plugins
+                .assistant_surfaces_changed_for_call(&call)
+                .await
+        })
+    }
+
+    fn model_parameters(
+        &self,
+        call: &plugins::CallContext,
+        model_id: String,
+    ) -> plugins::HostFuture<'_, Vec<plugins::ModelParameterDescriptor>> {
+        let handle = self.handle();
+        let call = call.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .state()
+                .available()
+                .map_err(|_| cancelled_error())?;
+            call.check()?;
+            let binding = handle.0.plugins.binding_for_call(&call)?;
+            if !binding.effective_grants().assistant_model_params() {
+                return Err(permission_denied_error());
+            }
+            crate::adapters::plugin_model_catalog::model_parameters_for_model(
+                &handle.0, &model_id,
+            )
+        })
+    }
+
+    fn workspace_read_text(
+        &self,
+        call: &plugins::CallContext,
+        path: String,
+        offset: u64,
+        max_bytes: u32,
+    ) -> plugins::HostFuture<'_, plugins::WorkspaceTextChunk> {
+        let handle = self.handle();
+        let call = call.clone();
+        Box::pin(async move {
+            let handle = handle?;
+            handle
+                .state()
+                .available()
+                .map_err(|_| cancelled_error())?;
+            call.check()?;
+            let binding = handle.0.plugins.binding_for_call(&call)?;
+            if !binding.effective_grants().workspace_read() {
+                return Err(permission_denied_error());
+            }
+            let (root, workspace) = {
+                let state = handle.state();
+                let project = state.project().map_err(|_| permission_denied_error())?;
+                (project.root.clone(), project.workspace.clone())
+            };
+            let protected_canvases = crate::adapters::execution_host::collect_canvas_paths(
+                &workspace,
+                call.cancellation(),
+            )
+            .await
+            .map_err(|error| match error {
+                agent::AgentError::Cancelled => cancelled_error(),
+                _ => unavailable_error(),
+            })?;
+            call.check()?;
+            crate::adapters::plugin_workspace_read::read_workspace_text_checked(
+                root.path(),
+                &protected_canvases,
+                &[],
+                &path,
+                offset,
+                max_bytes,
+            )
+        })
+    }
 }
 
 fn permission_denied_error() -> plugins::PluginError {
