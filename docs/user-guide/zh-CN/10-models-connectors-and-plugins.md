@@ -231,12 +231,7 @@ Openflow 支持通过 Model Context Protocol（MCP）接入本地进程或远端
 
 ![插件安装权限审查对话框](../assets/screenshots/zh-CN/plugin-permission.png)
 
-> **[Screenshot Placeholder: `plugin-install-assistant`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/zh-CN/plugin-install-assistant.png`
-> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only plugin-install-assistant`
-> - **What to show:** `Prompt Kit` 1.4.0（`example.assistant`）的安装权限审查对话框：安装包与摘要信息；`权限`列表列出`连接 https://prompts.example.com`与六项助手权限；警告`这个插件能读到对话内容，并可以访问以下地址`及 `https://prompts.example.com`；以及`随插件附带`区块列出的`技能：prompt-review`、`团队：rewrite-crew`和`这些资源为只读内容，无需额外权限。`
-> - **Replace this block with:** `![助手扩展插件的安装权限审查对话框](../assets/screenshots/zh-CN/plugin-install-assistant.png)`
+![助手扩展插件的安装权限审查对话框](../assets/screenshots/zh-CN/plugin-install-assistant.png)
 
 #### 启用、配置与移除
 
@@ -269,19 +264,9 @@ Openflow 支持通过 Model Context Protocol（MCP）接入本地进程或远端
 
 插件从自己的设置页或斜杠命令请求开启扩展时，Openflow 会显示一个标题为`允许 <名称> 修改助手扩展吗？`、正文为`此插件请求开启以下助手扩展：`的确认对话框，列出本次请求的扩展。各行使用与安装权限对话框相同的权限文案，但**技能**显示`使用此插件附带的技能`，**团队**显示`使用此插件附带的团队定义`。选择`允许`后请求中的全部扩展一起开启；选择`不允许`或关闭对话框则保持关闭。该确认不会新增权限；申请开启一个权限未获批准的扩展会失败。
 
-> **[Screenshot Placeholder: `settings-plugin-assistant`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/zh-CN/settings-plugin-assistant.png`
-> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only settings-plugin-assistant`
-> - **What to show:** `设置 > 插件`中 `Prompt Kit`（`example.assistant · 1.4.0`）的宿主插件页面及其**助手扩展**区块：技能、团队、系统提示段落、替换整个系统提示、工具、斜杠命令、发送前钩子、回复后钩子各自的开关，其中替换整个系统提示关闭、其余开启；下方**钩子状态**一行显示`运行中`。
-> - **Replace this block with:** `![插件设置页中的助手扩展区块](../assets/screenshots/zh-CN/settings-plugin-assistant.png)`
+![插件设置页中的助手扩展区块](../assets/screenshots/zh-CN/settings-plugin-assistant.png)
 
-> **[Screenshot Placeholder: `plugin-contribution-confirm`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/zh-CN/plugin-contribution-confirm.png`
-> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only plugin-contribution-confirm`
-> - **What to show:** 为 `Prompt Kit` 打开的插件发起确认对话框：标题`允许 Prompt Kit 修改助手扩展吗？`，正文`此插件请求开启以下助手扩展：`，列表为`可替换助手的整个系统提示（需要你在确认或设置中开启）`、`可为助手提供工具`和`可读取并修改你发给助手的消息`，以及`不允许`与`允许`操作。
-> - **Replace this block with:** `![插件发起的助手扩展开启确认对话框](../assets/screenshots/zh-CN/plugin-contribution-confirm.png)`
+![插件发起的助手扩展开启确认对话框](../assets/screenshots/zh-CN/plugin-contribution-confirm.png)
 
 停用插件会停止其钩子并隐藏其技能、团队、工具与命令，同时保留助手开关与扩展顺序；重新启用后无需再次批准即可恢复。升级插件会重新请求批准权限，保留仍存在的扩展开关与插件的扩展顺序，新声明的扩展使用默认值，权限未获批准的扩展会被关闭，不再存在的扩展会被移除。卸载会删除插件的助手扩展与解包资源；重新安装从默认值开始，而已保留的配置与插件 KV 数据会保留到执行`删除本地数据…`为止。插件保存的配置（包括所选模式）会随升级保留。
 
@@ -289,12 +274,7 @@ Openflow 支持通过 Model Context Protocol（MCP）接入本地进程或远端
 
 **助手扩展顺序**区块位于`设置 > 插件`的已安装插件列表中。它按执行顺序列出已安装的助手扩展插件；每行显示插件名称、`id · version`以及**上移** / **下移**箭头按钮（悬停提示`上移 <名称>` / `下移 <名称>`；第一行的上移和最后一行的下移按钮为禁用状态），已停用的插件显示`已停用`徽标。调整后的顺序会被保存并在升级后保留，新安装的插件追加在末尾。该顺序决定两件事：多个插件提供同名技能或团队时生效的是哪一个，以及插件追加系统提示段落、替换整个系统提示、在发送前处理消息与在回复后观察回复的执行先后。对于替换整个系统提示，只有顺序中第一个开启**替换整个系统提示**的插件会生效；后面的插件如果也开启，Openflow 会在该插件上显示冲突警告，而不会同时生效。
 
-> **[Screenshot Placeholder: `settings-plugins-assistant-order`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/zh-CN/settings-plugins-assistant-order.png`
-> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only settings-plugins-assistant-order`
-> - **What to show:** `设置 > 插件`已安装插件列表中的**助手扩展顺序**区块：按执行顺序显示 `Prompt Kit`（`example.assistant · 1.4.0`）与 `Style Notes`（`example.assistant-two · 1.4.0`）两行，每行带**上移**与**下移**箭头按钮（第一行的上移与第二行的下移禁用），并显示说明`技能、团队、系统提示段落和钩子按此顺序生效。多个插件同时替换系统提示时，只有排在最前且开启的插件会生效。`
-> - **Replace this block with:** `![助手扩展顺序列表](../assets/screenshots/zh-CN/settings-plugins-assistant-order.png)`
+![助手扩展顺序列表](../assets/screenshots/zh-CN/settings-plugins-assistant-order.png)
 
 #### 插件操作与状态
 

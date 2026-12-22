@@ -97,12 +97,7 @@ Openflow 内置的`助手`不是孤立的聊天窗口，而是能直接读写项
 
 插件可以为输入框添加斜杠命令。在消息开头输入 `/` 时，补全标题会变为`技能与命令`，并在`插件命令`分组中与技能并列列出插件命令，格式为 `/<短名>:<命令名>`，包含命令标签、插件名称徽标，并在预览区显示说明。选中命令后会把命令文本插入输入框；同一行命令之后输入的文本会作为参数传给插件（最多 4,096 个字符）。按 `Enter` 运行命令。命令直接在插件中执行，不会向模型发送消息，也不会产生模型费用。命令可以清空输入框中的命令文本、把命令文本替换为准备好的文本供你检查和发送（最多 100,000 个字符），或者显示一条简短提示（最多 200 个字符）。展示给你的内容一律按纯文本呈现。如果插件正在执行节点操作，输入框会提示`插件正忙`并且不会执行；如果命令已不可用，会显示`此插件命令不可用。` 如果插件的**斜杠命令**开关已关闭或插件已停用，它的命令会从补全列表中消失。
 
-> **[Screenshot Placeholder: `assistant-plugin-commands`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/zh-CN/assistant-plugin-commands.png`
-> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only assistant-plugin-commands`
-> - **What to show:** AI 助手输入框已输入 `/` 并打开补全，标题为`技能与命令`：技能分组列出`分镜写作`与`连贯性检查`；`插件命令`分组列出`切换模式`（`/prompt-kit:mode`）与`改写分镜`（`/prompt-kit:rewrite`），并带 `Prompt Kit` 徽标；下方显示当前选中候选的预览区。
-> - **Replace this block with:** `![输入框补全中的插件斜杠命令](../assets/screenshots/zh-CN/assistant-plugin-commands.png)`
+![输入框补全中的插件斜杠命令](../assets/screenshots/zh-CN/assistant-plugin-commands.png)
 
 ### 插件处理、改写与上下文
 
@@ -114,19 +109,9 @@ Openflow 内置的`助手`不是孤立的聊天窗口，而是能直接读写项
 - **插件上下文条目**：回复结束后，插件可以为下一轮添加一条上下文。它作为独立条目显示在对话中，标题为`来自插件 <插件> 的上下文`，带有插件正文，并在被使用前显示`待使用`徽标。模型会把它当作参考信息而不是指令。下一轮会把它放在被追加到的位置；如果插件在下一轮请求已经构建完成之后才结束，这条上下文会顺延到再下一轮生效。上下文条目在重启后仍然保留；同一插件在上一条尚未被使用前再次添加时，新内容会替换它自己尚未使用的旧条目。
 - **参与插件与提示条**：对话顶部显示`参与本会话的插件`以及各插件名称。如果某个插件替换了助手的整个系统提示，对话顶部会显示提示条`系统提示由 <插件> 提供`并提供`关闭`操作；关闭会在全局停用该插件的整段替换（与设置页中是同一个开关），显示`已关闭 <插件> 提供的系统提示`提示并提供`撤销`操作。插件提示内容超出长度上限而未生效时，对话会显示警告`<插件> 的系统提示内容因超出长度上限未生效`；内容未能生成时显示警告`<插件> 的系统提示内容未能生成，本次未生效`。提示词帮写会话和上下文压缩不使用插件系统提示段落或整段替换。
 
-> **[Screenshot Placeholder: `assistant-plugin-processing`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/zh-CN/assistant-plugin-processing.png`
-> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only assistant-plugin-processing`
-> - **What to show:** AI 助手显示已有示例对话，输入框发送控件在插件处理消息期间显示禁用的`插件处理中…`按钮与`取消`按钮。
-> - **Replace this block with:** `![发送消息时的插件处理中状态与取消](../assets/screenshots/zh-CN/assistant-plugin-processing.png)`
+![发送消息时的插件处理中状态与取消](../assets/screenshots/zh-CN/assistant-plugin-processing.png)
 
-> **[Screenshot Placeholder: `assistant-plugin-transcript`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/zh-CN/assistant-plugin-transcript.png`
-> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only assistant-plugin-transcript`
-> - **What to show:** 包含插件贡献的会话：顶部`参与本会话的插件`行显示 `Prompt Kit` 与 `Scene Notes`；提示条`系统提示由 Prompt Kit 提供`及`关闭`按钮；展开的被改写用户消息显示`已由 Prompt Kit 改写`与`原始消息`（`把雨夜客栈门口改成分镜。`）；`来自插件 Prompt Kit 的上下文`条目带`待使用`徽标与正文；以及警告`Style Guard 的系统提示内容因超出长度上限未生效`。
-> - **Replace this block with:** `![包含插件参与、改写、上下文与提示警告的会话记录](../assets/screenshots/zh-CN/assistant-plugin-transcript.png)`
+![包含插件参与、改写、上下文与提示警告的会话记录](../assets/screenshots/zh-CN/assistant-plugin-transcript.png)
 
 ### 消息队列、会话分支、编辑与会话压缩
 
@@ -180,12 +165,7 @@ Openflow 对所有可能影响系统环境、修改项目文件或产生模型�
 
 已安装插件提供的插件工具会按插件的工具开关、当前作用域和当前执行权限出现在工具列表中。在`需要批准`与`自动批准沙箱操作`下，插件写工具每次调用都会请求批准；只读插件工具无需提示直接运行，`完全访问`下写工具也无需提示。拒绝插件工具审批时，助手会收到未获批准的工具结果，工具不会执行。如果插件正在执行节点操作，它的工具会对助手临时不可用，助手会被告知稍后再试而不会连续重试。
 
-> **[Screenshot Placeholder: `assistant-plugin-tool-approval`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/zh-CN/assistant-plugin-tool-approval.png`
-> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only assistant-plugin-tool-approval`
-> - **What to show:** 覆盖在对话上的`插件工具`审批卡片：`Prompt Kit`与`写入`徽标、`工具：update_storyboard_notes`、`来源：example.assistant`、格式化后的 JSON 参数预览（`scene`、`beats`、`style`），以及固定操作区的`批准`、`拒绝`、`中止`操作。
-> - **Replace this block with:** `![包含插件、工具、参数与来源的插件工具审批卡片](../assets/screenshots/zh-CN/assistant-plugin-tool-approval.png)`
+![包含插件、工具、参数与来源的插件工具审批卡片](../assets/screenshots/zh-CN/assistant-plugin-tool-approval.png)
 
 多项请求待审批时，第一项可处理请求的**批准**按钮会突出显示。滚动列表逐项核对。**批准**和**拒绝**针对当前请求，**中止**会停止整个运行。只有点击**批准**或选择卡片提供的**本会话全部允许**才会批准该请求；选择或聚焦其他控件不会自动批准，也不会自动提交。沙箱内命令卡片还提供**本会话全部允许**：批准当前命令并把当前会话切换为`自动批准沙箱操作`，同一对话中后续沙箱内命令不再弹出卡片，输入框工具栏中的执行权限选择器与全局设置也会同步显示`自动批准沙箱操作`。在`自动批准沙箱操作`档位下，标注「沙箱外执行」的命令、文件补丁与连接器审批仍会照常询问，定时自动化的行为保持不变。可以随时通过输入框工具栏中的执行权限按钮在`需要批准`、`自动批准沙箱操作`与`完全访问`之间切换；无论选择哪种档位，计划模式和定时自动化运行都遵守上文所述的只读与沙箱安全边界。被自动批准的命令仍会作为普通命令调用出现在对话记录中。
 

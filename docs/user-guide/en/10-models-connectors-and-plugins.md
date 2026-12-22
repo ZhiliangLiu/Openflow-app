@@ -238,12 +238,7 @@ The same installed plugin list is also accessible under **Settings > Plugins**, 
 
 ![Plugin installation permission review dialog](../assets/screenshots/en/plugin-permission.png)
 
-> **[Screenshot Placeholder: `plugin-install-assistant`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/plugin-install-assistant.png`
-> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only plugin-install-assistant`
-> - **What to show:** The plugin installation permission dialog for `Prompt Kit` 1.4.0 (`example.assistant`): package and digest details; Permissions listing `Connect to https://prompts.example.com` and the six assistant permissions; the warning `This plugin can read your conversations and can access these addresses` with `https://prompts.example.com`; and the **Included with this plugin** section listing `Skill: prompt-review`, `Team: rewrite-crew`, and `These resources are read-only and need no extra permission.`
-> - **Replace this block with:** `![Plugin installation permission dialog for an assistant extension](../assets/screenshots/en/plugin-install-assistant.png)`
+![Plugin installation permission dialog for an assistant extension](../assets/screenshots/en/plugin-install-assistant.png)
 
 #### Enabling, Configuring and Removing
 
@@ -276,19 +271,9 @@ When the plugin declares any hook extension (**System prompt sections**, **Repla
 
 When a plugin asks to enable extensions from its own settings page or a slash command, Openflow shows one dialog titled `Allow <name> to change assistant extensions?` with the line `This plugin is asking to turn on these assistant extensions:` and the requested extensions. Rows use the same wording as the install permission dialog, except that **Skills** shows `Use skills bundled with this plugin` and **Teams** shows `Use team definitions bundled with this plugin`. Choosing `Allow` turns on every extension in the request; `Don't allow` or closing the dialog leaves them off. The confirmation does not add permissions; turning on an extension whose permission was not approved fails.
 
-> **[Screenshot Placeholder: `settings-plugin-assistant`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/settings-plugin-assistant.png`
-> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only settings-plugin-assistant`
-> - **What to show:** The host plugin page for `Prompt Kit` (`example.assistant · 1.4.0`) under Settings > Plugins with its **Assistant extensions** section: switches for Skills, Teams, System prompt sections, Replace whole system prompt, Tools, Slash commands, Before-send hook, and After-reply hook, with Replace whole system prompt off and the other switches on; below them the **Hook status** row showing **Running**.
-> - **Replace this block with:** `![Assistant extensions section on a plugin settings page](../assets/screenshots/en/settings-plugin-assistant.png)`
+![Assistant extensions section on a plugin settings page](../assets/screenshots/en/settings-plugin-assistant.png)
 
-> **[Screenshot Placeholder: `plugin-contribution-confirm`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/plugin-contribution-confirm.png`
-> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only plugin-contribution-confirm`
-> - **What to show:** The plugin-initiated confirmation dialog opened for `Prompt Kit`: title `Allow Prompt Kit to change assistant extensions?`, line `This plugin is asking to turn on these assistant extensions:`, rows `Can replace the assistant's entire system prompt (you must approve it or turn it on in settings)`, `Can provide tools to the assistant`, and `Can read and modify the messages you send to the assistant`, with `Don't allow` and `Allow` actions.
-> - **Replace this block with:** `![Plugin-initiated confirmation to enable assistant extensions](../assets/screenshots/en/plugin-contribution-confirm.png)`
+![Plugin-initiated confirmation to enable assistant extensions](../assets/screenshots/en/plugin-contribution-confirm.png)
 
 Disabling a plugin stops its hook, hides its skills, teams, tools, and commands, and keeps its assistant switches and extension order; enabling it again restores them without another approval. An upgrade asks for permissions again, keeps switches for extensions that still exist and the plugin's extension order, gives newly declared extensions their defaults, turns off extensions whose permission grant is missing, and removes extensions that no longer exist. Uninstalling removes the plugin's assistant extensions and unpacked resources; reinstalling starts from defaults, while retained configuration and plugin KV data remain until **Delete local data…**. Configuration saved by the plugin, including a selected mode, survives upgrades.
 
@@ -296,12 +281,7 @@ Disabling a plugin stops its hook, hides its skills, teams, tools, and commands,
 
 The **Assistant extension order** section appears on the installed plugins list under **Settings > Plugins**. It lists installed assistant extension plugins in execution order; each row shows the plugin name with its `id · version` and **move up** / **move down** arrow controls (`Move <name> up` / `Move <name> down` tooltips; the first row's move-up and the last row's move-down controls are disabled), and a disabled plugin shows a `Disabled` badge. The controls save the new order, which survives upgrades, and newly installed plugins are added at the end. The order controls two things: which plugin wins when two plugins provide a skill or team with the same name, and the sequence in which plugins add system prompt sections, replace the system prompt, process messages before sending, and observe replies. For whole-prompt replacement, only the first plugin in this order with **Replace whole system prompt** on takes effect; if a later plugin also has it on, Openflow marks the conflict on that plugin instead of applying both.
 
-> **[Screenshot Placeholder: `settings-plugins-assistant-order`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/settings-plugins-assistant-order.png`
-> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only settings-plugins-assistant-order`
-> - **What to show:** The **Assistant extension order** section on the Settings > Plugins installed list, showing `Prompt Kit` (`example.assistant · 1.4.0`) and `Style Notes` (`example.assistant-two · 1.4.0`) in execution order, each row with **move up** and **move down** arrow controls (the first row's move-up and the second row's move-down disabled), and the description `Skills, teams, prompt sections and hooks follow this order. When several plugins replace the system prompt, only the first enabled one takes effect.`
-> - **Replace this block with:** `![Assistant extension order list](../assets/screenshots/en/settings-plugins-assistant-order.png)`
+![Assistant extension order list](../assets/screenshots/en/settings-plugins-assistant-order.png)
 
 #### Plugin Actions and Status
 

@@ -95,12 +95,7 @@ The unified composer uses one concise placeholder (`Ask anything · @ reference,
 
 Plugins can add slash commands to the composer. Type `/` at the start of a message and the picker title becomes `Skills and commands`; it lists plugin commands in a `Plugin commands` group alongside the skills, in the form `/<short-name>:<command>`, with the command label, plugin name badge, and description in the preview pane. Select a command to insert its text; anything typed after the command on that line is passed to the plugin as its arguments (at most 4,096 characters). Press Enter to run the command. Commands run directly in the plugin without sending a message to the model and do not incur model cost. A command can clear the composer, replace the command text with prepared text for you to review and send (up to 100,000 characters), or show a short notification (up to 200 characters). Output shown to you is plain text. If the plugin is busy running a node action, the composer shows `Plugin is busy` and runs nothing; if a command is no longer available, it shows `This plugin command is unavailable.` If the plugin's **Slash commands** switch is turned off or the plugin is disabled, its commands disappear from the picker.
 
-> **[Screenshot Placeholder: `assistant-plugin-commands`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/assistant-plugin-commands.png`
-> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only assistant-plugin-commands`
-> - **What to show:** The AI Assistant composer with `/` typed and the slash completion open with the title `Skills and commands`: the skill group listing `Storyboard writing` and `Continuity check`, and the `Plugin commands` group listing `Switch mode` (`/prompt-kit:mode`) and `Rewrite storyboard` (`/prompt-kit:rewrite`) with `Prompt Kit` badges, plus the preview pane for the selected candidate.
-> - **Replace this block with:** `![Plugin slash commands in the composer completion](../assets/screenshots/en/assistant-plugin-commands.png)`
+![Plugin slash commands in the composer completion](../assets/screenshots/en/assistant-plugin-commands.png)
 
 ### Plugin Processing, Rewrites, and Context
 
@@ -112,19 +107,9 @@ Plugins can take part in a message before it is sent and after a reply finishes.
 - **Plugin context items**: After a reply ends, a plugin can attach a context item for the next turn. It appears as its own conversation item labelled `Context from <plugin>` with the plugin's text, and carries a `Pending` badge until it is used. The model reads it as reference information, not instructions. The next turn uses it at the position where it was added; if the plugin finished after the next request was already built, the item applies to the following turn instead. Context items persist across restarts; if the same plugin adds another item before the previous one is used, the newer text replaces its earlier pending item.
 - **Participating plugins and prompt banners**: The top of the conversation shows `Plugins in this session` with the participating plugin names. If a plugin replaces the assistant's whole system prompt, a banner at the top of the conversation reads `System prompt provided by <plugin>` and offers `Turn off`; turning it off disables that plugin's whole-prompt replacement globally, the same switch shown in Settings, shows the toast `Turned off the system prompt provided by <plugin>` with `Undo`, and can be restored with `Undo`. If a plugin's prompt content is too long to fit, the conversation warns `<plugin>'s system prompt content was not applied because it exceeded the length limit`; if the content could not be produced, it warns `<plugin>'s system prompt content could not be produced and was not applied`. Prompt Help sessions and context compaction do not use plugin prompt sections or replacement.
 
-> **[Screenshot Placeholder: `assistant-plugin-processing`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/assistant-plugin-processing.png`
-> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only assistant-plugin-processing`
-> - **What to show:** The AI Assistant with a seeded conversation and the composer send control showing the disabled `Processing with plugins…` button beside the `Cancel` button while a plugin processes a message.
-> - **Replace this block with:** `![Plugin processing state with cancel while sending a message](../assets/screenshots/en/assistant-plugin-processing.png)`
+![Plugin processing state with cancel while sending a message](../assets/screenshots/en/assistant-plugin-processing.png)
 
-> **[Screenshot Placeholder: `assistant-plugin-transcript`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/assistant-plugin-transcript.png`
-> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only assistant-plugin-transcript`
-> - **What to show:** A conversation containing plugin contributions: the `Plugins in this session` row with `Prompt Kit` and `Scene Notes`; the `System prompt provided by Prompt Kit` banner with `Turn off`; the expanded rewritten user message with `Rewritten by Prompt Kit` and `Original message` (`Make a rainy inn storyboard.`); a `Context from Prompt Kit` item with a `Pending` badge and its text; and the warning `Style Guard's system prompt content was not applied because it exceeded the length limit`.
-> - **Replace this block with:** `![Conversation transcript with plugin participation, rewrite, context, and prompt warnings](../assets/screenshots/en/assistant-plugin-transcript.png)`
+![Conversation transcript with plugin participation, rewrite, context, and prompt warnings](../assets/screenshots/en/assistant-plugin-transcript.png)
 
 ### Message Queue, Branching, Editing, and Compaction
 
@@ -167,12 +152,7 @@ Sensitive or cost-bearing actions pause execution and present an inline **Approv
 
 Plugin tools provided by installed plugins appear in tool lists according to the plugin's tools switch, the current scope, and the active execution permission. A plugin write tool asks for approval every time under `Ask for approval` and `Approve for me`; read-only plugin tools run without a prompt, and `Full access` runs write tools without a prompt. Denying a plugin tool approval returns a denied tool result to the assistant instead of running the tool. While a plugin is running a node action, its tools are unavailable to the assistant, which is told to try later instead of retrying repeatedly.
 
-> **[Screenshot Placeholder: `assistant-plugin-tool-approval`]**
->
-> - **Target path:** `docs/user-guide/assets/screenshots/en/assistant-plugin-tool-approval.png`
-> - **Capture method:** `Add to docs/user-guide/screenshots.toml, then run python3 scripts/user-guide-screenshots.py --only assistant-plugin-tool-approval`
-> - **What to show:** The `Plugin tool` approval card over a conversation for `Prompt Kit`: `Write` badge, `Tool: update_storyboard_notes`, `Source: example.assistant`, the formatted JSON arguments preview (`scene`, `beats`, `style`), and the pinned `Approve` / `Reject` / `Abort` actions.
-> - **Replace this block with:** `![Plugin tool approval card with plugin, tool, arguments, and source](../assets/screenshots/en/assistant-plugin-tool-approval.png)`
+![Plugin tool approval card with plugin, tool, arguments, and source](../assets/screenshots/en/assistant-plugin-tool-approval.png)
 
 When several requests are pending, the first available approval is highlighted. Scroll to review each request. `Approve` and `Reject` apply to that request. `Abort` stops the whole run. Nothing is approved until you press `Approve` or choose `Allow all this session` where offered; selecting or focusing another control never approves a request. Sandboxed command cards also offer `Allow all this session`: it approves the current command and switches the conversation to `Approve for me`, so later sandboxed commands in the same conversation run without showing a card, and the composer permission selector and saved setting reflect `Approve for me`. Under `Approve for me`, commands marked `Runs outside sandbox`, file patches, and connector approvals still ask, and scheduled automations keep their existing behavior. Select `Ask for approval`, `Approve for me`, or `Full access` at any time from the composer permission button; Plan mode and scheduled runs keep the read-only and sandbox safety boundaries described above regardless of the selected mode. Auto-approved commands still appear in the transcript as ordinary command calls.
 
