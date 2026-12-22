@@ -1622,6 +1622,7 @@ pub struct AgentPanel {
     session_readonly: bool,
     plugin_session: app::PluginSessionView,
     pending_send_serial: Option<u64>,
+    pending_send_cancel: Option<app::CancellationToken>,
     pending_send_task: Option<Task<()>>,
     send_delay_task: Option<Task<()>>,
     window_handle: AnyWindowHandle,
@@ -1737,6 +1738,7 @@ impl AgentPanel {
             session_readonly: false,
             plugin_session: app::PluginSessionView::default(),
             pending_send_serial: None,
+            pending_send_cancel: None,
             pending_send_task: None,
             send_delay_task: None,
             window_handle,
@@ -1778,6 +1780,9 @@ impl AgentPanel {
                         this.stopping = false;
                         this.session_readonly = false;
                         this.plugin_session = app::PluginSessionView::default();
+                        if let Some(cancel) = this.pending_send_cancel.take() {
+                            cancel.cancel();
+                        }
                         this.pending_send_serial = None;
                         this.pending_send_task = None;
                         this.send_delay_task = None;
@@ -1835,6 +1840,17 @@ impl AgentPanel {
                     AppStateEvent::PluginsChanged
                     | AppStateEvent::PluginSettingsChanged { .. } => {
                         this.refresh_plugin_commands(cx);
+                        let replace_all = this.plugin_session.replace_all.clone();
+                        if let Some(participant) = replace_all {
+                            let active = plugin_replace_all_active(
+                                this.app_state.read(cx).handle(),
+                                &participant,
+                            );
+                            if !active {
+                                this.plugin_session.replace_all = None;
+                                cx.notify();
+                            }
+                        }
                     }
                     AppStateEvent::ProjectsListChanged
                     | AppStateEvent::DocumentChanged
@@ -2434,6 +2450,15 @@ impl AgentPanel {
         self.stopping = false;
         self.session_readonly = false;
         self.plugin_session = app::PluginSessionView::default();
+        if let Some(cancel) = self.pending_send_cancel.take() {
+            cancel.cancel();
+        }
+        self.pending_send_serial = None;
+        self.pending_send_task = None;
+        self.send_delay_task = None;
+        self.composer.update(cx, |composer, cx| {
+            composer.set_plugin_processing(false, cx);
+        });
         self.rewind = None;
         self.clear_activity();
         self.clear_stale_run_error();
@@ -4589,6 +4614,7 @@ impl AgentPanel {
 
     fn finish_pending_send(&mut self, cx: &mut Context<Self>) {
         self.pending_send_serial = None;
+        self.pending_send_cancel = None;
         self.send_delay_task = None;
         self.composer.update(cx, |composer, cx| {
             composer.set_plugin_processing(false, cx);
@@ -4598,6 +4624,9 @@ impl AgentPanel {
     fn cancel_pending_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.pending_send_serial.take().is_none() {
             return;
+        }
+        if let Some(cancel) = self.pending_send_cancel.take() {
+            cancel.cancel();
         }
         self.pending_send_task = None;
         self.send_delay_task = None;
@@ -4656,7 +4685,7 @@ impl AgentPanel {
                                 plugin = participant.plugin_name.as_str()
                             )
                             .into_owned();
-                            Toast::info(message)
+                            Toast::success(message)
                                 .action(t!("agent.plugin.undo").into_owned(), move |_, cx| {
                                     if let Some(panel) = panel.upgrade() {
                                         panel.update(cx, |panel, cx| {
@@ -4990,15 +5019,18 @@ impl AgentPanel {
         self.submit_serial = self.submit_serial.wrapping_add(1);
         let submit_serial = self.submit_serial;
         self.pending_send_serial = Some(submit_serial);
+        let send_cancel = app::CancellationToken::new();
+        self.pending_send_cancel = Some(send_cancel.clone());
         self.pending_send_task = None;
         self.send_delay_task = None;
-        let show_processing = has_active_before_turn_plugin(&handle);
+        let prompt_help_node = self.prompt_help_node();
+        let show_processing =
+            prompt_help_node.is_none() && has_active_before_turn_plugin(&handle);
         self.composer.update(cx, |composer, cx| {
             composer.set_running(true, cx);
             composer.set_plugin_processing(false, cx);
         });
         self.set_waiting_activity(cx);
-        let prompt_help_node = self.prompt_help_node();
         let prompt_help_turn = prompt_help_node.map(|node| {
             let live_prompt = {
                 let state = self.app_state.read(cx);
@@ -5075,7 +5107,10 @@ impl AgentPanel {
             if let Some(turn) = prompt_help_turn {
                 request = request.with_prompt_help(turn);
             }
-            match handle.send_agent_message(request).await {
+            match handle
+                .send_agent_message_cancellable(request, send_cancel)
+                .await
+            {
                 Ok(run) => {
                     let mut pending_run = Some(run);
                     if let Err(error) = this.update(cx, |panel, cx| {
@@ -8168,6 +8203,7 @@ impl AgentPanel {
         let mut column = v_flex()
             .w_full()
             .min_w_0()
+            .flex_shrink_0()
             .gap(theme.style.space.control_gap)
             .px(theme.style.space.panel_padding)
             .pt(theme.style.space.panel_padding);
@@ -8185,7 +8221,7 @@ impl AgentPanel {
                     .min_w_0()
                     .flex_wrap()
                     .items_center()
-                    .gap(theme.style.space.control_gap)
+                    .gap(theme.style.space.field_detail_gap)
                     .child(
                         Icon::new(concept(Concept::Plugins))
                             .with_size(Size::Small)
@@ -8222,15 +8258,17 @@ impl AgentPanel {
                 .action(action),
             );
         }
-        for (index, dropped) in session.dropped.iter().enumerate() {
+        for dropped in &session.dropped {
             column = column.child(
                 InlineAlert::new(
-                    ElementId::Name(format!("agent-plugin-drop-{index}").into()),
-                    t!(
-                        "agent.plugin.prompt_dropped",
-                        plugin = dropped.plugin_name.as_str()
-                    )
-                    .into_owned(),
+                    ElementId::Name(
+                        format!(
+                            "agent-plugin-drop-{}-{}",
+                            dropped.plugin_id, dropped.reason
+                        )
+                        .into(),
+                    ),
+                    plugin_drop_message(dropped),
                 )
                 .tone(StatusTone::Warning),
             );
@@ -8284,6 +8322,15 @@ impl AgentPanel {
     }
 }
 
+fn plugin_drop_message(dropped: &app::PluginPromptDropView) -> String {
+    let key = if dropped.reason == "failed" {
+        "agent.plugin.prompt_dropped_failed"
+    } else {
+        "agent.plugin.prompt_dropped"
+    };
+    t!(key, plugin = dropped.plugin_name.as_str()).into_owned()
+}
+
 fn active_plugin_session(
     handle: &AppHandle,
     session: &app::PluginSessionView,
@@ -8306,6 +8353,16 @@ fn plugin_replace_all_active(
     let Ok(plugin) = app::PluginId::parse(&participant.plugin_id) else {
         return false;
     };
+    let Ok(inventory) = handle.plugin_inventory() else {
+        return false;
+    };
+    if !inventory
+        .plugins()
+        .iter()
+        .any(|installed| installed.plugin() == &plugin && installed.enabled())
+    {
+        return false;
+    }
     handle
         .plugin_assistant_view(&plugin)
         .is_ok_and(|view| {
@@ -8322,15 +8379,16 @@ fn has_active_before_turn_plugin(handle: &AppHandle) -> bool {
         return false;
     };
     inventory.plugins().iter().any(|plugin| {
-        handle
-            .plugin_assistant_view(plugin.plugin())
-            .is_ok_and(|view| {
-                view.hook_status().is_active()
-                    && view.contributions().iter().any(|contribution| {
-                        contribution.kind() == app::AssistantContribution::BeforeTurn
-                            && contribution.enabled()
-                    })
-            })
+        plugin.enabled()
+            && handle
+                .plugin_assistant_view(plugin.plugin())
+                .is_ok_and(|view| {
+                    view.hook_status().is_active()
+                        && view.contributions().iter().any(|contribution| {
+                            contribution.kind() == app::AssistantContribution::BeforeTurn
+                                && contribution.enabled()
+                        })
+                })
     })
 }
 
@@ -13367,6 +13425,86 @@ mod tests {
         window.update(|window, cx| {
             window.render_frame(cx);
             assert_eq!(window.find(chip_id).label(), Some("Generation 雨夜海报"));
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[test]
+    fn plugin_drop_warning_copy_distinguishes_failed_from_length_limit() {
+        let _english = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        let failed = app::PluginPromptDropView {
+            plugin_id: "example.assistant".to_owned(),
+            plugin_name: "Prompt Kit".to_owned(),
+            reason: "failed".to_owned(),
+        };
+        let budget = app::PluginPromptDropView {
+            plugin_id: "example.assistant".to_owned(),
+            plugin_name: "Prompt Kit".to_owned(),
+            reason: "plugin_limit".to_owned(),
+        };
+        assert_eq!(
+            super::plugin_drop_message(&failed),
+            "Prompt Kit's system prompt content could not be produced and was not applied"
+        );
+        assert_eq!(
+            super::plugin_drop_message(&budget),
+            "Prompt Kit's system prompt content was not applied because it exceeded the length limit"
+        );
+        drop(_english);
+        let _chinese = crate::i18n::scope_locale(crate::i18n::LocalePreference::ZhCn, None);
+        assert_eq!(
+            super::plugin_drop_message(&failed),
+            "Prompt Kit 的系统提示内容未能生成，本次未生效"
+        );
+        assert_eq!(
+            super::plugin_drop_message(&budget),
+            "Prompt Kit 的系统提示内容因超出长度上限未生效"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn cancelling_plugin_processing_restores_the_draft_and_cancels_the_request(
+        cx: &mut TestAppContext,
+    ) {
+        let (environment, _directory) = panel_environment();
+        let PanelEnvironment {
+            runtime, harness, ..
+        } = environment;
+        let handle = harness.handle();
+        let (panel, window) = start_panel(cx, &handle);
+        wait_for_current_session(&runtime, window, &panel);
+        let cancel = app::CancellationToken::new();
+        let panel_cancel = cancel.clone();
+        window.update(|_, cx| {
+            panel.update(cx, |panel, cx| {
+                panel.pending_send_serial = Some(42);
+                panel.pending_send_cancel = Some(panel_cancel);
+                panel.last_message = Some(super::LastMessage {
+                    text: "draft awaiting plugins".to_owned(),
+                    mentions: Vec::new(),
+                    selection: Some(test_selection()),
+                });
+                panel.session_running = true;
+                panel.composer.update(cx, |composer, cx| {
+                    composer.set_running(true, cx);
+                    composer.set_plugin_processing(true, cx);
+                });
+            });
+        });
+        window.update(|window, cx| {
+            panel.update(cx, |panel, cx| panel.cancel_pending_send(window, cx));
+        });
+        assert!(cancel.is_cancelled());
+        window.update(|_, cx| {
+            let panel = panel.read(cx);
+            assert_eq!(
+                panel.composer.read(cx).text(cx),
+                "draft awaiting plugins"
+            );
+            assert!(!panel.session_running);
+            assert!(panel.pending_send_serial.is_none());
+            assert!(panel.pending_send_cancel.is_none());
+            assert!(panel.last_message.is_none());
         });
         runtime.block_on(harness.shutdown()).expect("shutdown");
     }

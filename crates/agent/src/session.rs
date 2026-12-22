@@ -895,7 +895,11 @@ impl SessionDocument {
             })
             .map(|record| PluginSessionParticipant {
                 plugin_id: record.plugin_id.clone(),
-                plugin_name: resolved_plugin_name(&participants, &record.plugin_id, &record.plugin_name),
+                plugin_name: resolved_plugin_name(
+                    &participants,
+                    &record.plugin_id,
+                    &record.plugin_name,
+                ),
             });
         let mut dropped = Vec::new();
         let mut seen = HashSet::new();
@@ -3053,5 +3057,29 @@ mod tests {
         assert_eq!(view.dropped.len(), 1);
         assert_eq!(view.dropped[0].plugin_name, "Style Guard");
         assert_eq!(view.dropped[0].reason, "budget");
+    }
+
+    #[test]
+    fn plugin_session_view_loads_old_contributions_without_plugin_name() {
+        let mut document = document();
+        document
+            .append_custom(
+                PLUGIN_CONTRIBUTIONS_ENTRY,
+                json!([{
+                    "plugin_id": "example.old",
+                    "plugin_version": "1.0.0",
+                    "package_digest": "digest",
+                    "kind": "prefix",
+                    "name": "style",
+                    "sha256": "a".repeat(64)
+                }]),
+                TS1,
+            )
+            .unwrap();
+        let view = document.plugin_session_view();
+        assert_eq!(view.participants.len(), 1);
+        assert_eq!(view.participants[0].plugin_id, "example.old");
+        assert_eq!(view.participants[0].plugin_name, "example.old");
+        assert!(view.replace_all.is_none());
     }
 }

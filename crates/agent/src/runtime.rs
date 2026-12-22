@@ -1306,10 +1306,31 @@ impl AgentRuntime {
     pub async fn send_with_context(
         &self,
         session: &SessionHandle,
-        mut message: UserMessage,
+        message: UserMessage,
         options: RunOptions,
         context: Option<FrozenProjectContext>,
     ) -> Result<SendOutcome, AgentError> {
+        self.send_with_context_cancellable(
+            session,
+            message,
+            options,
+            context,
+            types::CancellationToken::new(),
+        )
+        .await
+    }
+
+    pub async fn send_with_context_cancellable(
+        &self,
+        session: &SessionHandle,
+        mut message: UserMessage,
+        options: RunOptions,
+        context: Option<FrozenProjectContext>,
+        cancel: types::CancellationToken,
+    ) -> Result<SendOutcome, AgentError> {
+        if cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
         let state = self.session_state(session)?;
         message.validate()?;
         crate::mentions::validate_mentions(&message.content, &message.mentions)?;
@@ -1330,12 +1351,15 @@ impl AgentRuntime {
                 delivery,
                 message.content.clone(),
                 message.attachments.len() as u32,
+                &cancel,
             )
             .await?;
+        if cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
         message.content = rewritten;
         message.validate()?;
         crate::mentions::validate_mentions(&message.content, &message.mentions)?;
-        let cancel = types::CancellationToken::new();
         if let Some((active_run, delivery)) = queued_delivery(&state, &message, &options)? {
             let frozen = if message.content.trim().is_empty() && message.automation.is_none() {
                 None
@@ -1349,11 +1373,17 @@ impl AgentRuntime {
                     }
                 }
             };
+            if cancel.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
             let message_id = uuid::Uuid::new_v4().to_string();
             let mut queue = state
                 .queue
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if cancel.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
             if state.active_run_id().as_ref() != Some(&active_run) {
                 return Err(AgentError::RunActive);
             }
@@ -1400,7 +1430,13 @@ impl AgentRuntime {
             .selection
             .clone()
             .ok_or(AgentError::ModelUnavailable)?;
+        if cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
         self.inner.validate_selection(&selection, &cancel).await?;
+        if cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
         message.mentions = crate::mentions::prepare_mentions(
             session.workspace(),
             &message.content,
@@ -1410,10 +1446,16 @@ impl AgentRuntime {
             &cancel,
         )
         .await?;
+        if cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
         let text_attachments = self
             .inner
             .inline_text_attachments(session.workspace(), &message.attachments, &cancel)
             .await?;
+        if cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
         let internal = InternalRun {
             run_id: types::RunId::new(),
             workspace: session.workspace().clone(),
@@ -1548,9 +1590,17 @@ impl AgentRuntime {
             } else {
                 DeliveryKind::FollowUp
             };
+            let cancel = types::CancellationToken::new();
             let (rewritten, rewrites) = self
                 .inner
-                .apply_before_turn(&state, RunSource::User, delivery, content.clone(), 0)
+                .apply_before_turn(
+                    &state,
+                    RunSource::User,
+                    delivery,
+                    content.clone(),
+                    0,
+                    &cancel,
+                )
                 .await?;
             crate::mentions::validate_mentions(&rewritten, &[])?;
             if rewritten.trim().is_empty() {
@@ -1873,6 +1923,7 @@ impl AgentRuntime {
                         DeliveryKind::Immediate,
                         message.content.clone(),
                         message.attachments.len() as u32,
+                        &cancel,
                     )
                     .await?;
                 message.content = rewritten;
@@ -2741,7 +2792,7 @@ impl RuntimeInner {
             let outcome = tokio::select! {
                 biased;
                 () = cancel.cancelled() => Err(AgentError::Cancelled),
-                result = self.apply_internal_before_turn(&mut prepared) => result,
+                result = self.apply_internal_before_turn(&mut prepared, &cancel) => result,
             };
             if let Err(error) = outcome {
                 let mut turn = TurnState::default();
@@ -2902,6 +2953,7 @@ impl RuntimeInner {
     async fn apply_internal_before_turn(
         &self,
         prepared: &mut PreparedRun,
+        cancel: &types::CancellationToken,
     ) -> Result<(), AgentError> {
         let source = prepared.internal.source.clone();
         let original = prepared.message.content.clone();
@@ -2913,6 +2965,7 @@ impl RuntimeInner {
                 DeliveryKind::Immediate,
                 original.clone(),
                 attachment_count,
+                cancel,
             )
             .await?;
         if rewritten == original && rewrites.is_empty() {
@@ -2932,15 +2985,19 @@ impl RuntimeInner {
         delivery: DeliveryKind,
         text: String,
         attachment_count: u32,
+        cancel: &types::CancellationToken,
     ) -> Result<(String, Vec<PluginRewrite>), AgentError> {
         if state.handle.file().prompt_help_node().is_some() {
             return Ok((text, Vec::new()));
         }
+        if cancel.is_cancelled() {
+            return Err(AgentError::Cancelled);
+        }
         let original = text.clone();
         let session_id = state.handle.session_id().as_str().to_owned();
         let scope = Self::run_scope(state, &source);
-        let cancel = types::CancellationToken::new();
-        let _guard = CancelOnDrop(cancel.clone());
+        let hook_cancel = cancel.child_token();
+        let _guard = CancelOnDrop(hook_cancel.clone());
         let outcome = self
             .dependencies
             .extensions()
@@ -2953,10 +3010,10 @@ impl RuntimeInner {
                     text,
                     attachment_count,
                 },
-                cancel.clone(),
+                hook_cancel.clone(),
             )
             .await?;
-        if cancel.is_cancelled() {
+        if cancel.is_cancelled() || hook_cancel.is_cancelled() {
             return Err(AgentError::Cancelled);
         }
         match outcome {

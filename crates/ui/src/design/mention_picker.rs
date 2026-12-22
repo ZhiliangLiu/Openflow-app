@@ -621,7 +621,19 @@ impl MentionCandidate {
     }
 
     pub fn accessibility_label(&self) -> String {
-        format!("{} {}", candidate_kind_label(&self.kind), self.label)
+        match &self.kind {
+            MentionCandidateKind::PluginCommand {
+                command,
+                plugin_name,
+            } => format!(
+                "{} {} {} {}",
+                candidate_kind_label(&self.kind),
+                self.label,
+                command,
+                plugin_name
+            ),
+            _ => format!("{} {}", candidate_kind_label(&self.kind), self.label),
+        }
     }
 }
 

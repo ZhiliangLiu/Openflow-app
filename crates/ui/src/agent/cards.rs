@@ -1656,6 +1656,9 @@ pub fn render_approval_with_max_height(
                                 access_tone,
                                 SharedString::from(summary.access.clone()),
                             )
+                            .id(ElementId::Name(
+                                format!("agent-approval-plugin-access-{approval_id}").into(),
+                            ))
                             .variant(StatusBadgeVariant::Soft),
                         ),
                 )

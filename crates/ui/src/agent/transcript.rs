@@ -1191,6 +1191,8 @@ impl TranscriptModel {
     pub fn sync_plugin_contexts(&mut self, snapshot: &SessionSnapshot, cx: &mut Context<Self>) {
         let mut changed = false;
         let mut appended = false;
+        let mut updated = Vec::new();
+        let mut missing = Vec::new();
         for message in &snapshot.messages {
             if message.role != SessionMessageRole::PluginContext {
                 continue;
@@ -1198,22 +1200,34 @@ impl TranscriptModel {
             let Some(view) = message.plugin_context.as_ref() else {
                 continue;
             };
-            let existing = self.rows.iter_mut().find_map(|row| match row {
-                TranscriptRow::PluginContext {
-                    view: current, ..
-                } if current.id == view.id => Some(current),
-                _ => None,
+            let index = self.rows.iter().position(|row| {
+                matches!(
+                    row,
+                    TranscriptRow::PluginContext { entry_id, .. }
+                        if entry_id.as_ref() == message.entry_id.as_str()
+                )
             });
-            if let Some(current) = existing {
-                if *current != *view {
-                    *current = view.clone();
-                    changed = true;
+            match index {
+                Some(index) => {
+                    if let Some(TranscriptRow::PluginContext {
+                        view: current, ..
+                    }) = self.rows.get_mut(index)
+                        && *current != *view
+                    {
+                        *current = view.clone();
+                        updated.push(index);
+                        changed = true;
+                    }
                 }
-                continue;
+                None => {
+                    missing.push((message.entry_id.clone(), view.clone()));
+                }
             }
+        }
+        for (entry_id, view) in missing {
             self.rows.push(TranscriptRow::PluginContext {
-                entry_id: SharedString::from(message.entry_id.clone()),
-                view: view.clone(),
+                entry_id: SharedString::from(entry_id),
+                view,
             });
             changed = true;
             appended = true;
@@ -1223,6 +1237,12 @@ impl TranscriptModel {
             let count = self.rows.len();
             self.scroller.update(cx, |scroller, cx| {
                 scroller.reset(count, cx);
+            });
+        } else if !updated.is_empty() {
+            self.scroller.update(cx, |scroller, cx| {
+                for index in updated {
+                    scroller.remeasure_items(index..index.saturating_add(1), cx);
+                }
             });
         }
         if changed {
@@ -1464,24 +1484,24 @@ impl TranscriptModel {
             cx,
         );
         let original = if zh {
-            "把雨夜客栈门口的分镜改成三格，保持青色布衣。"
+            "把雨夜客栈门口改成分镜。"
         } else {
-            "Turn the rainy inn entrance into a three-panel storyboard, keeping the cyan linen robe."
+            "Make a rainy inn storyboard."
         };
         let rewritten = if zh {
-            "请把雨夜客栈门口的场景改成三格分镜，突出青色布衣与左眉浅疤，并补上雨声节奏。"
+            "把雨夜客栈门口改成三格分镜，突出青色布衣，并补上雨声节奏。"
         } else {
-            "Rewrite the rainy inn entrance as a three-panel storyboard, emphasizing the cyan robe and left brow scar, and add rain pacing."
+            "Rewrite the rainy inn entrance as three panels with rain pacing."
         };
         let context_text = if zh {
-            "上一轮确认：雨夜场景保持青色与暖黄灯笼的对比，镜头从门槛外缓慢推近。"
+            "上一轮确认：保持青色与暖黄灯笼的对比。"
         } else {
-            "Confirmed last turn: keep the contrast between cyan and warm lantern light in the rainy scene, and push slowly in from outside the threshold."
+            "Keep cyan and warm lantern light."
         };
         let assistant = if zh {
-            "已按 Prompt Kit 的格式整理为三格分镜，并保留青色布衣与左眉浅疤的设定。下一轮会带上这条上下文。"
+            "已按 Prompt Kit 的格式整理为三格分镜。"
         } else {
-            "Formatted the three-panel storyboard with Prompt Kit and kept the cyan robe and left brow scar. This context will be attached next turn."
+            "Formatted the storyboard with Prompt Kit."
         };
         let view = UserMessageView {
             id: "snapshot-plugin-user".to_owned(),

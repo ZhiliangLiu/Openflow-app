@@ -777,11 +777,14 @@ agent.plugin.replace_all_banner:
   en: 'System prompt provided by %{plugin}'
   zh-CN: '系统提示由 %{plugin} 提供'
 agent.plugin.replace_all_turned_off:
-  en: 'Turned off system prompt by %{plugin}'
-  zh-CN: '已关闭由 %{plugin} 提供的系统提示'
+  en: 'Turned off the system prompt provided by %{plugin}'
+  zh-CN: '已关闭 %{plugin} 提供的系统提示'
 agent.plugin.prompt_dropped:
   en: "%{plugin}'s system prompt content was not applied because it exceeded the length limit"
   zh-CN: '%{plugin} 的系统提示内容因超出长度上限未生效'
+agent.plugin.prompt_dropped_failed:
+  en: "%{plugin}'s system prompt content could not be produced and was not applied"
+  zh-CN: '%{plugin} 的系统提示内容未能生成，本次未生效'
 agent.plugin.rewritten_by:
   en: 'Rewritten by %{plugin}'
   zh-CN: '已由 %{plugin} 改写'

@@ -26,9 +26,10 @@ use crate::design::dialog::AppDialogWindowExt as _;
 use crate::design::toast::Toast;
 use crate::design::{
     ActionState, AppDialog, AppMenu, AppMenuItem, ComposerFrame, DialogActions, DialogSize,
-    DialogVariant, Field, IconButton, InputField, MENTION_LIMIT, MentionAcceptance,
-    MentionCandidate, MentionCandidateKind, MentionPicker, MentionState, MultiStateButton,
-    SelectTrigger, SelectTriggerVariant, action_button, action_button_sized, apply_mention,
+    DialogVariant, Field, IconButton, IconButtonVariant, InputField, MENTION_LIMIT,
+    MentionAcceptance, MentionCandidate, MentionCandidateKind, MentionPicker, MentionState,
+    MultiStateButton, SelectTrigger, SelectTriggerVariant, action_button, action_button_sized,
+    apply_mention,
     check_menu_item, completion_with_recency_in_scope, contain_vertical_scroll, insert_reference,
     mention_page_size, mention_refinement_marker, recent_mentions, record_recent_mention,
     reference_addresses, reference_catalog_in_scope,
@@ -2985,15 +2986,17 @@ impl Composer {
     fn render_action(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<AppTheme>();
         if self.plugin_processing {
-            let cancel = action_button("agent-composer-cancel-plugin", true, cx)
-                .outline()
-                .small()
-                .icon(Icon::new(concept(Concept::Close)))
-                .label(t!("shell.action.cancel").into_owned())
-                .flex_shrink_0()
-                .on_click(cx.listener(|_, _, _, cx| {
-                    cx.emit(ComposerEvent::CancelPluginProcessing);
-                }));
+            let cancel = IconButton::new(
+                "agent-composer-cancel-plugin",
+                Icon::new(concept(Concept::Close)),
+                t!("shell.action.cancel"),
+            )
+            .with_size(Size::Small)
+            .variant(IconButtonVariant::Outline)
+            .tooltip(t!("shell.action.cancel"))
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(ComposerEvent::CancelPluginProcessing);
+            }));
             let state = ActionState::Running { progress: None };
             let processing = MultiStateButton::new("agent-composer-send", state)
                 .with_size(Size::Small)
@@ -3003,7 +3006,7 @@ impl Composer {
             return h_flex()
                 .items_center()
                 .gap(theme.style.space.field_detail_gap)
-                .child(cancel)
+                .child(div().flex_shrink_0().child(cancel))
                 .child(processing)
                 .into_any_element();
         }
@@ -3083,7 +3086,9 @@ impl Composer {
         let reasoning_selector = self.render_reasoning_selector(show_labels, cx);
         let permission_selector =
             self.render_permission_selector(layout == ComposerToolbarLayout::SingleRow, cx);
-        let context_usage = self.render_context_usage(show_usage_percent, cx);
+        let context_usage = (layout != ComposerToolbarLayout::Compact || !self.plugin_processing)
+            .then(|| self.render_context_usage(show_usage_percent, cx))
+            .flatten();
         let action = div()
             .id("agent-composer-action-slot")
             .flex_shrink_0()
@@ -5939,6 +5944,40 @@ mod tests {
     }
 
     #[test]
+    fn plugin_command_effect_maps_all_three_results_and_failures() {
+        assert_eq!(
+            plugin_command_effect(Ok(app::AssistantCommandResult::None)),
+            PluginCommandEffect::Clear
+        );
+        assert_eq!(
+            plugin_command_effect(Ok(app::AssistantCommandResult::InsertText(
+                "draft".to_owned()
+            ))),
+            PluginCommandEffect::Replace("draft".to_owned())
+        );
+        assert_eq!(
+            plugin_command_effect(Ok(app::AssistantCommandResult::Toast(
+                "done".to_owned()
+            ))),
+            PluginCommandEffect::Toast("done".to_owned())
+        );
+        assert_eq!(
+            plugin_command_effect(Err(app::AssistantCommandError::Busy)),
+            PluginCommandEffect::Busy
+        );
+        assert_eq!(
+            plugin_command_effect(Err(app::AssistantCommandError::Unavailable)),
+            PluginCommandEffect::Unavailable
+        );
+        assert!(matches!(
+            plugin_command_effect(Err(app::AssistantCommandError::Failed(app::AppError::from(
+                app::AgentError::Cancelled
+            )))),
+            PluginCommandEffect::Error(_)
+        ));
+    }
+
+    #[test]
     fn plugin_command_parsing_uses_the_command_line_and_args() {
         let commands = vec![PluginCommand::new(
             "Prompt Kit",
@@ -5975,6 +6014,10 @@ mod tests {
         assert_eq!(all[0].address(), "/prompt-kit:mode");
         assert_eq!(all[0].insert_text(), "/prompt-kit:mode ");
         assert_eq!(all[0].preview(), "Switch strict and creative writing modes");
+        let accessible = all[0].accessibility_label();
+        assert!(accessible.contains("Switch mode"));
+        assert!(accessible.contains("/prompt-kit:mode"));
+        assert!(accessible.contains("Prompt Kit"));
         assert_eq!(matches_plugin_command(&commands, "prompt-kit:mode").len(), 1);
         assert_eq!(matches_plugin_command(&commands, "Prompt Kit").len(), 1);
         assert_eq!(matches_plugin_command(&commands, "creative").len(), 1);
