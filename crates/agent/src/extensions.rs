@@ -226,7 +226,7 @@ mod tests {
         ));
         assert!(!mention_markers_preserved(
             &original,
-            &format!("{MENTION_A} {{mention:not-a-uuid}}")
+            &format!("{MENTION_A} {{{{mention:not-a-uuid}}}}")
         ));
         assert!(!mention_markers_preserved(
             &original,
