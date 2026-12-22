@@ -183,7 +183,7 @@ Dependency edges between crates must follow the [migration rules](../AGENTS.md#w
 - **Interfaces**
   - Private function `fn removable(character: char) -> bool`: `character.is_control()`, or U+2028, U+2029, U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069, U+00AD, U+180E, U+200B to U+200D, U+2060 to U+2064, U+206A to U+206F, U+FEFF, U+FFF9 to U+FFFB, U+E0001, U+E0020 to U+E007F.
   - `ExternalMessage::new`: filter out characters where `removable(c) && c != '\n'`, then take the first 1024 `char`s.
-  - `insert_param`: for `Text` values, first filter out all `removable` characters, then truncate to 256 `char`s.
+  - `insert_param`: for `Text` values, first filter out all `removable` characters, then truncate to 512 `char`s.
 - **Steps**
   1. Read [module specification › text sanitization](../../architecture/modules/types.md#text-sanitization).
   2. Add `removable` in `error.rs`, change `ExternalMessage::new` and `insert_param`. Deserialization goes through the same function: verify that `ParamValueVisitor::visit_str` and `visit_string` already reach storage through `insert_param`, keep the truncation logic inside `insert_param`, and do not duplicate it in two places.
