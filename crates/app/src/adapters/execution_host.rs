@@ -1041,7 +1041,7 @@ fn is_skipped_scan_segment(path: &str) -> bool {
     })
 }
 
-fn is_protected_agent_path(relative: &str, protected_canvases: &HashSet<String>) -> bool {
+pub(crate) fn is_protected_agent_path(relative: &str, protected_canvases: &HashSet<String>) -> bool {
     let trimmed = relative.trim_matches('/');
     if trimmed.is_empty() {
         return true;

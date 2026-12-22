@@ -25,7 +25,11 @@ pub(crate) mod model_stream;
 pub(crate) mod plugin_agent_extensions;
 pub(crate) mod plugin_host;
 pub(crate) mod plugin_http;
+#[expect(dead_code, reason = "host ports are wired by the app assembly")]
+pub(crate) mod plugin_model_catalog;
 pub(crate) mod plugin_tool_provider;
+#[expect(dead_code, reason = "host ports are wired by the app assembly")]
+pub(crate) mod plugin_workspace_read;
 pub(crate) mod project_clone;
 pub(crate) mod project_export;
 pub(crate) mod prompt_help_tools;

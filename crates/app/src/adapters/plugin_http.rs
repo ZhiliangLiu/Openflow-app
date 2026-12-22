@@ -132,7 +132,10 @@ impl HttpLimits {
             | CallPurpose::AssistantBeforeTurn
             | CallPurpose::AssistantAfterReply
             | CallPurpose::AssistantTool
-            | CallPurpose::AssistantCommand => {
+            | CallPurpose::AssistantCommand
+            | CallPurpose::AssistantPromptLayout
+            | CallPurpose::AssistantHook
+            | CallPurpose::AssistantRuntime => {
                 if mode == ResponseMode::Staged {
                     return Err(plugin_error(PluginErrorCode::CapabilityUnavailable));
                 }
@@ -1032,6 +1035,17 @@ mod tests {
         assert_eq!(other.request, MAX_PLUGIN_HTTP_BODY);
         assert_eq!(other.response, MAX_PLUGIN_HTTP_BODY);
         assert!(HttpLimits::for_call(CallPurpose::NodeAction, ResponseMode::Staged).is_err());
+        for purpose in [
+            CallPurpose::AssistantPromptLayout,
+            CallPurpose::AssistantHook,
+            CallPurpose::AssistantRuntime,
+        ] {
+            let assistant = HttpLimits::for_call(purpose, ResponseMode::Buffered)
+                .expect("assistant limits");
+            assert_eq!(assistant.request, MAX_PLUGIN_HTTP_BODY);
+            assert_eq!(assistant.response, MAX_PLUGIN_HTTP_BODY);
+            assert!(HttpLimits::for_call(purpose, ResponseMode::Staged).is_err());
+        }
 
         let request = PluginHttpRequest::new(
             PluginHttpMethod::Post,

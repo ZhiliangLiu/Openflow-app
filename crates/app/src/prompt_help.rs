@@ -3102,6 +3102,18 @@ async fn remove_workspace_file(
     Ok(())
 }
 
+fn session_header_id(bytes: &[u8]) -> Option<String> {
+    let end = bytes
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .unwrap_or(bytes.len());
+    let line = std::str::from_utf8(&bytes[..end]).ok()?;
+    let header: Value = serde_json::from_str(line).ok()?;
+    let id = header.get("id").and_then(Value::as_str)?;
+    types::SessionId::parse(id).ok()?;
+    Some(id.to_owned())
+}
+
 impl AppHandle {
     pub fn preview_compilation_for_prompt(
         &self,
@@ -3432,19 +3444,21 @@ impl AppHandle {
             .list_sessions(&workspace_id)
             .await
             .map_err(AppError::from)?;
-        if sessions
+        let summary = sessions
             .iter()
-            .any(|summary| summary.file.as_str() == from_file.as_str() && summary.running)
-        {
+            .find(|summary| summary.file.as_str() == from_file.as_str());
+        if summary.is_some_and(|summary| summary.running) {
             logging::warn!("app.prompt_help_session_rename_skipped_running");
             return Ok(());
         }
+        let summary_session_id = summary.map(|summary| summary.session_id.as_str().to_owned());
         manager
             .close_session_by_file(project_id, &from_file)
             .await?;
         let cancel = CancellationToken::new();
         let content = workspace.read(&from_path, &cancel).await?;
         let (bytes, _) = content.into_parts();
+        let session_id = session_header_id(&bytes).or(summary_session_id);
         if workspace.stat(&to_path).await?.is_none() {
             match workspace
                 .write_with_options(
@@ -3457,6 +3471,12 @@ impl AppHandle {
             {
                 Ok(_) => {
                     remove_workspace_file(&workspace, &from_path).await?;
+                    if let Some(session_id) = &session_id {
+                        let _ = agent::plugin_audit::PluginAuditStore::new(
+                            self.0.data_directory.clone(),
+                        )
+                        .update_file_stem(session_id, to_file.as_str());
+                    }
                     logging::info!("app.prompt_help_session_renamed");
                     return Ok(());
                 }
@@ -3476,6 +3496,12 @@ impl AppHandle {
             )
             .await?;
         remove_workspace_file(&workspace, &from_path).await?;
+        if let Some(session_id) = &session_id {
+            let _ = agent::plugin_audit::PluginAuditStore::new(
+                self.0.data_directory.clone(),
+            )
+            .update_file_stem(session_id, fallback_file.as_str());
+        }
         logging::warn!("app.prompt_help_session_rename_target_exists");
         Ok(())
     }
@@ -3503,17 +3529,19 @@ impl AppHandle {
             .list_sessions(&workspace_id)
             .await
             .map_err(AppError::from)?;
-        if sessions
+        let summary = sessions
             .iter()
-            .any(|summary| summary.file.as_str() == file.as_str() && summary.running)
-        {
+            .find(|summary| summary.file.as_str() == file.as_str());
+        if summary.is_some_and(|summary| summary.running) {
             logging::warn!("app.prompt_help_session_detach_skipped_running");
             return Ok(());
         }
+        let summary_session_id = summary.map(|summary| summary.session_id.as_str().to_owned());
         manager.close_session_by_file(project_id, &file).await?;
         let cancel = CancellationToken::new();
         let content = workspace.read(&from_path, &cancel).await?;
         let (bytes, _) = content.into_parts();
+        let session_id = session_header_id(&bytes).or(summary_session_id);
         let regular_file = SessionFile::new();
         let regular_path =
             WorkspacePath::parse(&format!(".openflow/sessions/{}", regular_file.as_str()))?;
@@ -3526,6 +3554,12 @@ impl AppHandle {
             )
             .await?;
         remove_workspace_file(&workspace, &from_path).await?;
+        if let Some(session_id) = &session_id {
+            let _ = agent::plugin_audit::PluginAuditStore::new(
+                self.0.data_directory.clone(),
+            )
+            .update_file_stem(session_id, regular_file.as_str());
+        }
         logging::info!("app.prompt_help_session_detached");
         Ok(())
     }
@@ -4315,6 +4349,17 @@ mod tests {
         assert!(built.text.contains("<slots>"));
         assert!(built.text.contains("<omitted slot=") || built.text.contains("[truncated]"));
         assert!(built.text.contains("media/00.png"));
+    }
+
+    #[test]
+    fn session_header_id_ignores_invalid_or_missing_header_ids() {
+        assert_eq!(
+            session_header_id(b"{\"id\":\"chat-1\"}\n{\"id\":\"other\"}\n"),
+            Some("chat-1".to_owned())
+        );
+        assert_eq!(session_header_id(b"{\"id\":\"\"}\n"), None);
+        assert_eq!(session_header_id(b"{\"id\":\"bad/id\"}\n"), None);
+        assert_eq!(session_header_id(b"not-json\n"), None);
     }
 
     #[tokio::test]
