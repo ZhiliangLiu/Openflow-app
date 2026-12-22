@@ -15,15 +15,19 @@ mod model_client;
 mod modes;
 mod patch;
 pub mod plugin_audit;
+pub(crate) mod prompt_v1_5;
+pub(crate) mod request_view;
 mod runtime;
 mod sandbox;
 mod schedule;
 mod session;
 mod session_list;
+pub(crate) mod stream_gate_v1_5;
 mod team;
 mod temporary;
 #[doc(hidden)]
 pub mod test_support;
+pub(crate) mod tool_results_v1_5;
 mod turn;
 
 pub use contracts::*;
@@ -68,8 +72,12 @@ pub const LOG_EVENTS: logging::LogEvents = logging::LogEvents::new(&[
     "agent.peer_message_denied",
     "agent.plugin_audit_unavailable",
     "agent.plugin_context_not_recorded",
+    "agent.plugin_prompt_dropped_v15",
     "agent.plugin_prompt_truncated",
     "agent.plugin_prompt_unavailable",
+    "agent.plugin_request_dropped",
+    "agent.plugin_stream_gate_forced_allow",
+    "agent.plugin_stream_retry_refused",
     "agent.plugin_teams_unavailable",
     "agent.project_turn_finalization_failed",
     "agent.reply_diagnosis_failed",
