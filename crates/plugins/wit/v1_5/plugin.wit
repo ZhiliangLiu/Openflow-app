@@ -1,0 +1,714 @@
+package openflow:plugin@1.5.0;
+
+interface types {
+  record failure {
+    code: string,
+    detail-key: option<string>,
+  }
+
+  record config {
+    revision: string,
+    json: string,
+  }
+
+  record node-lease {
+    token: string,
+  }
+
+  record media-handle {
+    token: string,
+  }
+
+  record tab-lease {
+    token: string,
+  }
+
+  record capture-lease {
+    token: string,
+  }
+
+  record download-handle {
+    token: string,
+  }
+
+  enum media-type {
+    image,
+    video,
+    audio,
+  }
+
+  record reference {
+    role: string,
+    media: media-handle,
+    media-type: media-type,
+  }
+
+  record action-input {
+    node: node-lease,
+    media-type: media-type,
+  }
+
+  record node-input {
+    prompt: string,
+    references: list<reference>,
+  }
+
+  record prompt-source {
+    text: string,
+    revision: string,
+  }
+
+  record download-ready {
+    capture: capture-lease,
+    download: download-handle,
+    media-type: media-type,
+    size-bytes: u64,
+  }
+
+  variant host-event {
+    node-cancelled(node-lease),
+    download-completed(download-ready),
+    browser-closed,
+  }
+
+  enum run-scope {
+    main,
+    child,
+    scheduled,
+    prompt-help,
+  }
+
+  enum run-source {
+    user,
+    sub-agent,
+    automation,
+  }
+
+  enum delivery-kind {
+    immediate,
+    steer,
+    follow-up,
+  }
+
+  record turn-input {
+    session-id: string,
+    scope: run-scope,
+    source: run-source,
+    delivery: delivery-kind,
+    text: string,
+    attachment-count: u32,
+    locale: string,
+  }
+
+  variant turn-decision {
+    continue,
+    rewrite(string),
+    reject(string),
+  }
+
+  enum reply-outcome {
+    completed,
+    failed,
+  }
+
+  record assistant-reply {
+    session-id: string,
+    scope: run-scope,
+    source: run-source,
+    outcome: reply-outcome,
+    text: string,
+    tool-names: list<string>,
+    locale: string,
+  }
+
+  variant reply-decision {
+    continue,
+    add-context(string),
+  }
+
+  record tool-output {
+    text: string,
+    is-error: bool,
+  }
+
+  variant command-result {
+    none,
+    insert-text(string),
+    toast(string),
+  }
+
+  enum assistant-contribution {
+    skills,
+    teams,
+    sections,
+    replace-all,
+    tools,
+    commands,
+    before-turn,
+    after-assistant,
+    request,
+    stream-gate,
+    tool-results,
+    surfaces,
+  }
+
+  record contribution-state {
+    kind: assistant-contribution,
+    authorized: bool,
+    enabled: bool,
+  }
+
+  record prompt-budget {
+    total-chars: u32,
+    fixed-chars: u32,
+    available-chars: u32,
+    plugin-cap-chars: u32,
+    replace-cap-chars: u32,
+    model-context-tokens: u64,
+    output-reserve-tokens: u64,
+    conversation-tokens: u64,
+    system-token-budget: u64,
+  }
+
+  enum host-prompt-block {
+    base,
+    reply-language,
+    prompt-help,
+    global-instructions,
+    project-instructions,
+    skills,
+    memory-index,
+    global-memory,
+    cheat-sheet,
+    plan,
+    scheduled,
+    sub-agent,
+  }
+
+  record prompt-block-info {
+    block: host-prompt-block,
+    chars: u32,
+    optional: bool,
+  }
+
+  enum anchor-position {
+    before,
+    after,
+  }
+
+  record block-anchor {
+    block: host-prompt-block,
+    position: anchor-position,
+  }
+
+  variant section-placement {
+    replace-all,
+    at(block-anchor),
+    end,
+  }
+
+  record prompt-section {
+    name: string,
+    placement: section-placement,
+    order: s32,
+    text: string,
+    interpolate: bool,
+  }
+
+  record prompt-request {
+    session-id: string,
+    scope: run-scope,
+    source: run-source,
+    model-id: string,
+    sections-revision: u64,
+    locale: string,
+    budget: prompt-budget,
+    blocks: list<prompt-block-info>,
+  }
+
+  record prompt-layout-result {
+    sections: list<prompt-section>,
+    suppress-blocks: list<host-prompt-block>,
+  }
+
+  enum request-trigger {
+    initial,
+    after-tool,
+    retry,
+    rebuilt,
+  }
+
+  enum rebuild-reason {
+    prune,
+    compaction,
+    image-offload,
+    context-overflow,
+    provider-retry,
+    steer,
+  }
+
+  enum request-role {
+    user,
+    assistant,
+    tool,
+    context,
+  }
+
+  enum message-origin {
+    conversation,
+    host-generated,
+    plugin-context,
+    plugin-inserted,
+  }
+
+  record request-message-info {
+    id: string,
+    role: request-role,
+    origin: message-origin,
+    source-plugin: option<string>,
+    text-chars: u32,
+    tool-names: list<string>,
+    plugin-context: list<string>,
+  }
+
+  record request-tool-info {
+    name: string,
+    description-chars: u32,
+  }
+
+  record model-request {
+    session-id: string,
+    run-id: string,
+    request-id: string,
+    turn: u32,
+    build: u32,
+    attempt: u32,
+    provider-attempt: u32,
+    trigger: request-trigger,
+    rebuild-reason: option<rebuild-reason>,
+    scope: run-scope,
+    source: run-source,
+    model-id: string,
+    budget: prompt-budget,
+    locale: string,
+    messages: list<request-message-info>,
+    tools: list<request-tool-info>,
+  }
+
+  enum context-position {
+    system-suffix,
+    pre-messages,
+    post-messages,
+  }
+
+  record context-block {
+    id: string,
+    position: context-position,
+    label: string,
+    text: string,
+  }
+
+  enum insert-role {
+    user,
+    assistant,
+    context,
+  }
+
+  record request-message {
+    role: insert-role,
+    text: string,
+  }
+
+  variant insert-position {
+    before(string),
+    after(string),
+    end,
+  }
+
+  record request-insert {
+    position: insert-position,
+    messages: list<request-message>,
+  }
+
+  record message-text-edit {
+    id: string,
+    text: string,
+  }
+
+  record message-append {
+    id: string,
+    text: string,
+  }
+
+  variant request-edit {
+    remove-message(string),
+    replace-text(message-text-edit),
+    append-text(message-append),
+    append-last-user(string),
+    insert-messages(request-insert),
+  }
+
+  variant request-tool-set {
+    keep,
+    none,
+    only(list<string>),
+  }
+
+  enum model-parameter-kind {
+    boolean,
+    choice,
+    integer,
+    number,
+    text,
+  }
+
+  variant parameter-value {
+    boolean(bool),
+    choice(string),
+    integer(s64),
+    number(f64),
+    text(string),
+  }
+
+  record model-parameter-descriptor {
+    id: string,
+    kind: model-parameter-kind,
+    choices: list<string>,
+    minimum: option<f64>,
+    maximum: option<f64>,
+    default: option<parameter-value>,
+    description-key: string,
+  }
+
+  record model-parameter-value {
+    id: string,
+    value: parameter-value,
+  }
+
+  record request-overlay {
+    edits: list<request-edit>,
+    tools: option<request-tool-set>,
+    drop-tool-messages: bool,
+  }
+
+  record request-extension {
+    contexts: list<context-block>,
+    parameters: list<model-parameter-value>,
+    overlay: option<request-overlay>,
+  }
+
+  record transcript-query {
+    session-id: string,
+    limit: u32,
+    before-entry-id: option<string>,
+    include-tool-results: bool,
+    include-plugin-context: bool,
+  }
+
+  enum transcript-role {
+    user,
+    assistant,
+    tool,
+    plugin-context,
+  }
+
+  record transcript-entry {
+    id: string,
+    role: transcript-role,
+    plugin-id: option<string>,
+    text: string,
+    truncated: bool,
+    tool-names: list<string>,
+    created-at-ms: u64,
+  }
+
+  record transcript-page {
+    entries: list<transcript-entry>,
+    next-before-id: option<string>,
+    truncated: bool,
+  }
+
+  enum stream-channel {
+    thinking,
+    answer,
+  }
+
+  record stream-part {
+    block-id: string,
+    channel: stream-channel,
+    text: string,
+  }
+
+  record stream-event {
+    session-id: string,
+    run-id: string,
+    request-id: string,
+    turn: u32,
+    build: u32,
+    attempt: u32,
+    provider-attempt: u32,
+    held-parts: list<stream-part>,
+    new-parts: list<stream-part>,
+    hold-limit: u32,
+    contains-tool-call: bool,
+    is-final: bool,
+  }
+
+  enum retry-error-fallback {
+    replay-buffered,
+    abort,
+  }
+
+  record retry-directive {
+    reason: string,
+    contexts: list<context-block>,
+    parameters: list<model-parameter-value>,
+    overlay: option<request-overlay>,
+    fallback-on-error: retry-error-fallback,
+  }
+
+  variant stream-decision {
+    allow,
+    hold,
+    abort(string),
+    retry(retry-directive),
+  }
+
+  record tool-result {
+    session-id: string,
+    run-id: string,
+    turn: u32,
+    call-id: string,
+    tool-name: string,
+    arguments-json: string,
+    arguments-truncated: bool,
+    output-text: string,
+    output-truncated: bool,
+    is-error: bool,
+  }
+
+  variant tool-result-decision {
+    keep,
+    replace(string),
+  }
+
+  enum policy-key {
+    tool-output-bytes,
+    file-read-bytes,
+    request-context-chars,
+  }
+
+  record runtime-limits {
+    tool-output-bytes: u64,
+    file-read-bytes: u64,
+    request-context-chars: u32,
+    hard-tool-output-bytes: u64,
+    hard-file-read-bytes: u64,
+    hard-request-context-chars: u32,
+  }
+
+  record policy-change {
+    key: policy-key,
+    value: u64,
+  }
+
+  record content-selection {
+    skills: list<string>,
+    teams: list<string>,
+    tools: list<string>,
+    commands: list<string>,
+  }
+
+  enum surface-slot {
+    sidebar-page,
+    composer-accessory,
+    message-action,
+  }
+
+  record surface-request {
+    surface-id: string,
+    slot: surface-slot,
+    session-id: option<string>,
+    message-id: option<string>,
+    scope: option<run-scope>,
+    locale: string,
+  }
+
+  record asset-info {
+    path: string,
+    size-bytes: u64,
+  }
+
+  record asset-chunk {
+    data: list<u8>,
+    next-offset: option<u64>,
+    total-bytes: u64,
+  }
+
+  record asset-page {
+    entries: list<asset-info>,
+    next-offset: option<u32>,
+  }
+
+  record workspace-text-chunk {
+    text: string,
+    next-offset: option<u64>,
+    truncated: bool,
+  }
+}
+
+interface host-core {
+  use types.{config, failure};
+  get-config: func() -> result<config, failure>;
+  set-config: func(expected-revision: string, json: string) -> result<config, failure>;
+}
+
+interface host-node {
+  use types.{failure, node-input, node-lease, prompt-source};
+
+  read-input: func(node: node-lease) -> result<node-input, failure>;
+  read-prompt-source: func(node: node-lease) -> result<prompt-source, failure>;
+  write-prompt: func(node: node-lease, expected-revision: string, prompt: string)
+    -> result<string, failure>;
+  set-status: func(node: node-lease, label-key: string, cancellable: bool) -> result<_, failure>;
+  clear-status: func(node: node-lease) -> result<_, failure>;
+}
+
+interface host-kv {
+  use types.{failure};
+
+  get: func(key: string) -> result<option<string>, failure>;
+  set: func(key: string, value: string) -> result<_, failure>;
+  delete: func(key: string) -> result<_, failure>;
+  %list: func(prefix: string) -> result<list<string>, failure>;
+}
+
+interface host-http {
+  use types.{failure, media-handle};
+
+  enum method {
+    get,
+    post,
+    put,
+    patch,
+    delete,
+  }
+
+  record header {
+    name: string,
+    value: string,
+  }
+
+  variant part-data {
+    text(string),
+    media(media-handle),
+  }
+
+  record part {
+    name: string,
+    data: part-data,
+  }
+
+  variant body {
+    empty,
+    bytes(list<u8>),
+    multipart(list<part>),
+  }
+
+  record request {
+    method: method,
+    url: string,
+    headers: list<header>,
+    body: body,
+    use-bound-auth: bool,
+  }
+
+  record response {
+    status: u16,
+    headers: list<header>,
+    body: list<u8>,
+  }
+
+  send: func(value: request) -> result<response, failure>;
+}
+
+interface host-assistant {
+  use types.{assistant-contribution, content-selection, contribution-state, failure, policy-change, runtime-limits, transcript-page, transcript-query};
+
+  sections-changed: func() -> result<_, failure>;
+  contribution-states: func() -> result<list<contribution-state>, failure>;
+  set-contributions: func(kinds: list<assistant-contribution>, enabled: bool)
+    -> result<list<contribution-state>, failure>;
+  read-transcript: func(query: transcript-query) -> result<transcript-page, failure>;
+  request-policy: func(changes: list<policy-change>) -> result<runtime-limits, failure>;
+  set-content-selection: func(selection: content-selection) -> result<content-selection, failure>;
+  surfaces-changed: func() -> result<_, failure>;
+}
+
+interface host-model {
+  use types.{failure, model-parameter-descriptor};
+
+  model-parameters: func(model-id: string) -> result<list<model-parameter-descriptor>, failure>;
+}
+
+interface host-asset {
+  use types.{asset-chunk, asset-info, asset-page, failure};
+
+  read: func(path: string, offset: u64, max-bytes: u32) -> result<asset-chunk, failure>;
+  info: func(path: string) -> result<asset-info, failure>;
+  %list: func(prefix: string, offset: u32, limit: u32) -> result<asset-page, failure>;
+}
+
+interface host-workspace {
+  use types.{failure, workspace-text-chunk};
+
+  read-text: func(path: string, offset: u64, max-bytes: u32) -> result<workspace-text-chunk, failure>;
+}
+
+interface guest-lifecycle {
+  use types.{failure, host-event};
+  activate: func() -> result<_, failure>;
+  deactivate: func();
+  on-host-event: func(event: host-event) -> result<_, failure>;
+}
+
+interface guest-ui {
+  use types.{failure};
+  render-settings: func() -> result<string, failure>;
+  on-settings-event: func(event-json: string) -> result<string, failure>;
+}
+
+interface guest-node-actions {
+  use types.{action-input, failure};
+  invoke: func(action-id: string, input: action-input) -> result<_, failure>;
+}
+
+interface guest-assistant {
+  use types.{assistant-reply, command-result, failure, model-request, prompt-layout-result, prompt-request, reply-decision, request-extension, stream-decision, stream-event, surface-request, tool-output, tool-result, tool-result-decision, turn-decision, turn-input};
+
+  before-turn: func(input: turn-input) -> result<turn-decision, failure>;
+  after-assistant: func(reply: assistant-reply) -> result<reply-decision, failure>;
+  invoke-tool: func(name: string, arguments-json: string) -> result<tool-output, failure>;
+  run-command: func(name: string, args: string, session-id: string) -> result<command-result, failure>;
+  prompt-layout: func(request: prompt-request) -> result<prompt-layout-result, failure>;
+  before-model-request: func(request: model-request) -> result<request-extension, failure>;
+  stream-gate: func(event: stream-event) -> result<stream-decision, failure>;
+  after-tool-result: func(value: tool-result) -> result<tool-result-decision, failure>;
+  render-assistant-surface: func(request: surface-request) -> result<string, failure>;
+  on-assistant-surface-event: func(surface-id: string, event-json: string) -> result<string, failure>;
+}
+
+world interactive-plugin {
+  import host-core;
+  import host-node;
+  import host-http;
+  import host-kv;
+  import host-assistant;
+  import host-model;
+  import host-asset;
+  import host-workspace;
+  export guest-lifecycle;
+  export guest-ui;
+  export guest-node-actions;
+  export guest-assistant;
+}
