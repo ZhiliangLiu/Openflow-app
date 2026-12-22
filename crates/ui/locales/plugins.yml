@@ -26,6 +26,9 @@ plugins.install.running:
 plugins.install.picker_failed:
   en: 'The file picker could not open.'
   zh-CN: '无法打开文件选择器。'
+plugins.install.runtime_hooks_notice:
+  en: 'Runtime hooks can add delay: up to about 10 seconds before a model request, up to 5 seconds of held stream output per attempt, and about 20 + 30 seconds per turn in total. When a budget runs out, hooks are skipped or held output is forced to continue. If automatic retries are enabled, they may make extra model calls and increase usage.'
+  zh-CN: '运行时钩子可能增加延迟：每次模型请求前最多约 10 秒，每次流式尝试最多暂留输出 5 秒，每回合总计约 20 + 30 秒。预算耗尽时会跳过钩子或强制放行暂留的输出。如果启用了自动重试，可能额外调用模型并增加用量。'
 plugins.empty.title:
   en: 'No plugins installed'
   zh-CN: '尚未安装插件'
@@ -182,6 +185,33 @@ plugins.permission.assistant_tools:
 plugins.permission.assistant_commands:
   en: 'Can add slash commands'
   zh-CN: '可添加斜杠命令'
+plugins.permission.assistant_step:
+  en: 'Can add content before each model request'
+  zh-CN: '可在此次对话的每次模型请求前追加内容'
+plugins.permission.assistant_request_view:
+  en: 'Can rewrite the request view sent to the model for a single request (remove, rewrite, or insert messages, remove tools) without changing saved history'
+  zh-CN: '可改写仅本次发送给模型的请求视图（移除、改写或插入消息，移除工具），不会写入会话历史'
+plugins.permission.assistant_history:
+  en: 'Can read this conversation''s message history'
+  zh-CN: '可读取当前会话的消息历史'
+plugins.permission.assistant_stream:
+  en: 'Can inspect and intercept assistant replies and visible thinking before display'
+  zh-CN: '可在展示前检查并拦截助手的回复和思考内容'
+plugins.permission.assistant_retry:
+  en: 'Can retry model requests automatically in the same turn (may increase usage)'
+  zh-CN: '可在同一回合内自动重试模型请求（可能增加用量）'
+plugins.permission.assistant_model_params:
+  en: 'Can adjust model request parameters'
+  zh-CN: '可调整模型请求参数'
+plugins.permission.assistant_tool_results:
+  en: 'Can read and rewrite tool results'
+  zh-CN: '可读取并改写工具返回结果'
+plugins.permission.assistant_policy:
+  en: 'Can request runtime limit changes (you must confirm)'
+  zh-CN: '可请求调整运行上限（需要你确认）'
+plugins.permission.assistant_surface:
+  en: 'Can add assistant panels and actions'
+  zh-CN: '可在助手界面添加面板和操作'
 plugins.permission.browser_control:
   en: 'Control browser tabs on %{origin}'
   zh-CN: '控制 %{origin} 上的浏览器标签页'
@@ -200,6 +230,9 @@ plugins.permission.browser_capture:
 plugins.permission.loopback:
   en: 'Connect to services running on this computer'
   zh-CN: '连接本机上运行的服务'
+plugins.permission.workspace_read:
+  en: 'Can read text files in this project (may include project secrets/credentials; excludes .openflow/.agent/.git and default sensitive files)'
+  zh-CN: '可读取当前项目的文本文件（可能包含项目内密钥/凭据文件；.openflow/.agent/.git 与默认敏感文件除外）'
 plugins.uninstall.title:
   en: 'Uninstall %{name}?'
   zh-CN: '卸载 %{name}？'
@@ -347,6 +380,30 @@ plugins.assistant.after_assistant.label:
 plugins.assistant.after_assistant.description:
   en: 'Let this plugin read the assistant''s reply and add context to the next turn.'
   zh-CN: '允许此插件读取助手回复，并给下一轮添加上下文。'
+plugins.assistant.contribution.request.label:
+  en: 'Model request hook'
+  zh-CN: '模型请求钩子'
+plugins.assistant.contribution.request.description:
+  en: 'Let this plugin add content before each model request and optionally rewrite the request view.'
+  zh-CN: '允许此插件在每次模型请求前追加内容，并可选择改写请求视图。'
+plugins.assistant.contribution.stream_gate.label:
+  en: 'Stream gate'
+  zh-CN: '流式输出拦截'
+plugins.assistant.contribution.stream_gate.description:
+  en: 'Let this plugin inspect and hold, release, or abort assistant replies and thinking before display.'
+  zh-CN: '允许此插件在展示前检查并暂留、放行或中止助手的回复和思考内容。'
+plugins.assistant.contribution.tool_results.label:
+  en: 'Tool result hook'
+  zh-CN: '工具结果钩子'
+plugins.assistant.contribution.tool_results.description:
+  en: 'Let this plugin read and rewrite tool results before the model sees them.'
+  zh-CN: '允许此插件在模型看到工具结果前读取并改写这些结果。'
+plugins.assistant.contribution.surfaces.label:
+  en: 'Panels and actions'
+  zh-CN: '面板与操作'
+plugins.assistant.contribution.surfaces.description:
+  en: 'Add assistant sidebar pages, composer accessories, and message actions from this plugin.'
+  zh-CN: '在助手中添加此插件的侧边页面、输入框配件和消息操作。'
 plugins.assistant.permission_missing:
   en: 'Permission not granted: %{permission}'
   zh-CN: '未授予权限：%{permission}'
