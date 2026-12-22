@@ -1,7 +1,6 @@
 #![cfg(feature = "test-support")]
 
-#[path = "runtime/support_runtime/wat.rs"]
-mod wat;
+use crate::runtime::support_runtime::wat;
 
 use std::collections::BTreeMap;
 use std::error::Error;
