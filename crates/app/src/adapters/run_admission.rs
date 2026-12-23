@@ -653,6 +653,7 @@ impl AgentManager {
                 time_zone: "UTC".to_owned(),
                 system_prompt: agent_system_prompt(handle),
             })
+            .with_max_system_prompt_chars(handle.max_system_prompt_chars())
             .with_audit_root(handle.0.data_directory.clone());
             if let Some(host) = build_execution_host(
                 Weak::clone(&weak),

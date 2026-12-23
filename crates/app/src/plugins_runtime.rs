@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock as StateRwLock, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -24,7 +24,8 @@ use crate::adapters::plugin_host::{
     AppPluginHost, DataPluginStorage, cancelled_error, stale_error, unavailable_error,
 };
 use crate::plugin_assistant::{
-    RegistryAssistant, cleanup_unpacked_digests, emit_plugin_assistant_changed,
+    DEFAULT_MAX_SYSTEM_PROMPT_CHARS, MAX_MAX_SYSTEM_PROMPT_CHARS, MIN_MAX_SYSTEM_PROMPT_CHARS,
+    RegistryAssistant, SurfaceCache, cleanup_unpacked_digests, emit_plugin_assistant_changed,
     ensure_unpacked_resources, is_assistant_manifest, remove_unpacked_digest,
     remove_unpacked_plugin, unpacked_digest_root,
 };
@@ -64,6 +65,10 @@ pub(crate) struct PluginCoordinator {
     pub(crate) assistant_revision: AtomicU64,
     pub(crate) pending_assistant_confirmations:
         StateMutex<HashMap<String, crate::plugin_assistant::PendingAssistantConfirmation>>,
+    pub(crate) pending_policy_confirmations:
+        StateMutex<HashMap<String, crate::plugin_assistant::PendingAssistantConfirmation>>,
+    pub(crate) surface_cache: StateMutex<SurfaceCache>,
+    max_system_prompt_chars: AtomicUsize,
     pub(crate) assistant_hook_lock: AsyncMutex<()>,
     pub(crate) assistant_runtime_lock: AsyncMutex<()>,
 }
@@ -389,16 +394,23 @@ struct SettingsTarget {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct RegistryDocument {
     schema_version: u32,
+    #[serde(default = "default_max_system_prompt_chars")]
+    max_system_prompt_chars: usize,
     #[serde(default)]
     pub(crate) plugins: Vec<RegistryEntry>,
     #[serde(flatten)]
     extra: Map<String, Value>,
 }
 
+fn default_max_system_prompt_chars() -> usize {
+    DEFAULT_MAX_SYSTEM_PROMPT_CHARS
+}
+
 impl RegistryDocument {
     pub(crate) fn empty() -> Self {
         Self {
             schema_version: REGISTRY_SCHEMA_VERSION,
+            max_system_prompt_chars: default_max_system_prompt_chars(),
             plugins: Vec::new(),
             extra: Map::new(),
         }
@@ -676,6 +688,9 @@ impl PluginCoordinator {
             pending_captures: StateMutex::new(HashMap::new()),
             assistant_revision: AtomicU64::new(0),
             pending_assistant_confirmations: StateMutex::new(HashMap::new()),
+            pending_policy_confirmations: StateMutex::new(HashMap::new()),
+            surface_cache: StateMutex::new(SurfaceCache::default()),
+            max_system_prompt_chars: AtomicUsize::new(DEFAULT_MAX_SYSTEM_PROMPT_CHARS),
             assistant_hook_lock: AsyncMutex::new(()),
             assistant_runtime_lock: AsyncMutex::new(()),
         }
@@ -848,6 +863,14 @@ impl PluginCoordinator {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clear();
+        self.pending_policy_confirmations
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+        self.surface_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
         self.pending_cancelled
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -891,6 +914,41 @@ impl PluginCoordinator {
 
     pub(crate) fn plugin_installed(&self, plugin: &plugins::PluginId) -> bool {
         self.state().plugins.contains_key(plugin)
+    }
+
+    pub(crate) fn max_system_prompt_chars(&self) -> usize {
+        self.max_system_prompt_chars.load(Ordering::SeqCst)
+    }
+
+    pub(crate) async fn set_max_system_prompt_chars(
+        &self,
+        handle: &AppHandle,
+        chars: usize,
+    ) -> Result<usize, AppError> {
+        handle.state().available()?;
+        if !(MIN_MAX_SYSTEM_PROMPT_CHARS..=MAX_MAX_SYSTEM_PROMPT_CHARS).contains(&chars) {
+            return Err(plugins::PluginError::new(plugins::PluginErrorCode::InvalidInput).into());
+        }
+        let cancel = CancellationToken::new();
+        let guard = self.registry_lock.lock().await;
+        let storage = self.storage()?;
+        let read = self.read_registry(&storage, &cancel).await?;
+        let mut registry = read.document;
+        if registry.max_system_prompt_chars != chars {
+            registry.max_system_prompt_chars = chars;
+            self.write_registry(&storage, &registry, read.revision.as_deref(), &cancel)
+                .await
+                .map_err(|error| {
+                    if error.code() == plugins::PluginErrorCode::StaleHandle {
+                        stale_error()
+                    } else {
+                        error
+                    }
+                })?;
+        }
+        drop(guard);
+        self.max_system_prompt_chars.store(chars, Ordering::SeqCst);
+        Ok(chars)
     }
 
     pub(crate) fn media_provider_instances(&self) -> Vec<MediaProviderInstance> {
@@ -2979,6 +3037,15 @@ impl PluginCoordinator {
             .await
             .map_err(AppError::from)?;
         let mut document = read.document;
+        let max_system_prompt_chars = if (MIN_MAX_SYSTEM_PROMPT_CHARS..=MAX_MAX_SYSTEM_PROMPT_CHARS)
+            .contains(&document.max_system_prompt_chars)
+        {
+            document.max_system_prompt_chars
+        } else {
+            DEFAULT_MAX_SYSTEM_PROMPT_CHARS
+        };
+        self.max_system_prompt_chars
+            .store(max_system_prompt_chars, Ordering::SeqCst);
         let mut records: BTreeMap<plugins::PluginId, InstalledRecord> = BTreeMap::new();
         let mut published = false;
         let mut next_assistant_order = document
@@ -4219,6 +4286,7 @@ impl PluginCoordinator {
         keep_record: bool,
     ) -> Result<InstalledPlugin, AppError> {
         self.cancel_pending_contributions_for_plugin(plugin);
+        self.cancel_pending_policy_confirmations_for_plugin(plugin);
         let old = self.state_mut().plugins.remove(plugin);
         let mut record = match old {
             Some(record) => record,
@@ -4326,6 +4394,7 @@ impl PluginCoordinator {
             return;
         }
         self.cancel_pending_contributions_for_plugin(&plugin);
+        self.cancel_pending_policy_confirmations_for_plugin(&plugin);
         let assistant_plugin = record.assistant.is_some();
         let active_plugin = record.enabled
             && matches!(&record.status, PluginRuntimeStatus::Active);

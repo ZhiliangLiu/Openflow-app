@@ -829,6 +829,14 @@ pub enum AppEventDelivery {
     ResyncRequired,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginPolicyConfirmChange {
+    pub key: plugins::PolicyKey,
+    pub old_value: u64,
+    pub new_value: u64,
+    pub hard_limit: u64,
+}
+
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum AppEvent {
@@ -928,6 +936,12 @@ pub enum AppEvent {
         plugin: plugins::PluginId,
         plugin_name: String,
         kinds: Vec<plugins::AssistantContribution>,
+    },
+    PluginPolicyConfirmRequested {
+        confirmation_id: String,
+        plugin_id: String,
+        plugin_name: String,
+        changes: Vec<PluginPolicyConfirmChange>,
     },
     PluginNodeStatusChanged {
         project: ProjectEpoch,
@@ -5029,25 +5043,154 @@ impl PluginAssistantHookStatus {
 
 #[derive(Clone, Debug)]
 #[non_exhaustive]
+pub struct PluginAssistantPolicyView {
+    retry_enabled: bool,
+    policy_enabled: bool,
+    policy_limits: Option<plugins::RuntimeLimits>,
+    content_selection: Option<plugins::ContentSelection>,
+}
+
+impl PluginAssistantPolicyView {
+    pub(crate) fn new(
+        retry_enabled: bool,
+        policy_enabled: bool,
+        policy_limits: Option<plugins::RuntimeLimits>,
+        content_selection: Option<plugins::ContentSelection>,
+    ) -> Self {
+        Self {
+            retry_enabled,
+            policy_enabled,
+            policy_limits,
+            content_selection,
+        }
+    }
+
+    pub fn retry_enabled(&self) -> bool {
+        self.retry_enabled
+    }
+
+    pub fn policy_enabled(&self) -> bool {
+        self.policy_enabled
+    }
+
+    pub fn policy_limits(&self) -> Option<&plugins::RuntimeLimits> {
+        self.policy_limits.as_ref()
+    }
+
+    pub fn content_selection(&self) -> Option<&plugins::ContentSelection> {
+        self.content_selection.as_ref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct PluginAssistantSurfaceSummary {
+    surface_id: String,
+    slot: plugins::AssistantSurfaceSlot,
+    title_key: String,
+    title: String,
+    scopes: Vec<plugins::RunScope>,
+    authorized: bool,
+    enabled: bool,
+}
+
+impl PluginAssistantSurfaceSummary {
+    pub(crate) fn new(
+        surface_id: String,
+        slot: plugins::AssistantSurfaceSlot,
+        title_key: String,
+        title: String,
+        scopes: Vec<plugins::RunScope>,
+        authorized: bool,
+        enabled: bool,
+    ) -> Self {
+        Self {
+            surface_id,
+            slot,
+            title_key,
+            title,
+            scopes,
+            authorized,
+            enabled,
+        }
+    }
+
+    pub fn surface_id(&self) -> &str {
+        &self.surface_id
+    }
+
+    pub fn id(&self) -> &str {
+        &self.surface_id
+    }
+
+    pub fn slot(&self) -> plugins::AssistantSurfaceSlot {
+        self.slot
+    }
+
+    pub fn title_key(&self) -> &str {
+        &self.title_key
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    pub fn scopes(&self) -> &[plugins::RunScope] {
+        &self.scopes
+    }
+
+    pub fn authorized(&self) -> bool {
+        self.authorized
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct PluginAssistantView {
     plugin: plugins::PluginId,
     contributions: Vec<plugins::ContributionState>,
     hook_status: PluginAssistantHookStatus,
     replace_all_conflicts: bool,
+    runtime_status: PluginAssistantHookStatus,
+    retry_enabled: bool,
+    policy_enabled: bool,
+    policy_limits: Option<plugins::RuntimeLimits>,
+    content_selection: Option<plugins::ContentSelection>,
+    surfaces: Vec<PluginAssistantSurfaceSummary>,
 }
 
 impl PluginAssistantView {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the view projects one plugin's assistant state"
+    )]
     pub(crate) fn new(
         plugin: plugins::PluginId,
         contributions: Vec<plugins::ContributionState>,
         hook_status: PluginAssistantHookStatus,
+        runtime_status: PluginAssistantHookStatus,
         replace_all_conflicts: bool,
+        retry_enabled: bool,
+        policy_enabled: bool,
+        policy_limits: Option<plugins::RuntimeLimits>,
+        content_selection: Option<plugins::ContentSelection>,
+        surfaces: Vec<PluginAssistantSurfaceSummary>,
     ) -> Self {
         Self {
             plugin,
             contributions,
             hook_status,
             replace_all_conflicts,
+            runtime_status,
+            retry_enabled,
+            policy_enabled,
+            policy_limits,
+            content_selection,
+            surfaces,
         }
     }
 
@@ -5063,9 +5206,66 @@ impl PluginAssistantView {
         &self.hook_status
     }
 
+    pub fn runtime_status(&self) -> &PluginAssistantHookStatus {
+        &self.runtime_status
+    }
+
     pub fn replace_all_conflicts(&self) -> bool {
         self.replace_all_conflicts
     }
+
+    pub fn retry_enabled(&self) -> bool {
+        self.retry_enabled
+    }
+
+    pub fn policy_enabled(&self) -> bool {
+        self.policy_enabled
+    }
+
+    pub fn policy_limits(&self) -> Option<&plugins::RuntimeLimits> {
+        self.policy_limits.as_ref()
+    }
+
+    pub fn content_selection(&self) -> Option<&plugins::ContentSelection> {
+        self.content_selection.as_ref()
+    }
+
+    pub fn surfaces(&self) -> &[PluginAssistantSurfaceSummary] {
+        &self.surfaces
+    }
+
+    pub fn policy_view(&self) -> PluginAssistantPolicyView {
+        PluginAssistantPolicyView::new(
+            self.retry_enabled,
+            self.policy_enabled,
+            self.policy_limits,
+            self.content_selection.clone(),
+        )
+    }
+
+    pub fn policy(&self) -> PluginAssistantPolicyView {
+        self.policy_view()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantSurfaceDescriptor {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub surface_id: String,
+    pub slot: plugins::AssistantSurfaceSlot,
+    pub title: String,
+    pub scopes: Vec<plugins::RunScope>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantSurfaceView {
+    pub plugin_id: String,
+    pub surface_id: String,
+    pub revision: u64,
+    pub tree: Option<plugins::UiTree>,
+    pub busy: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -5804,6 +6004,77 @@ impl LegacyPluginEntry {
     pub fn error_code(&self) -> &'static str {
         self.error_code
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginOverlayBadgeView {
+    pub request_id: String,
+    pub build: String,
+    pub attempt: u32,
+    pub plugin_id: String,
+    pub applied: bool,
+    pub edits_count: usize,
+    pub inserted_count: usize,
+    pub tools_before: Vec<String>,
+    pub tools_after: Vec<String>,
+    pub drop_tool_messages: bool,
+    pub repairs: Vec<String>,
+    pub base_sha256: Option<String>,
+    pub effective_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PluginParamAdjustmentView {
+    pub request_id: String,
+    pub plugin_id: String,
+    pub id: String,
+    pub requested_value: Value,
+    pub effective_value: Value,
+    pub clamped: bool,
+    pub applied: bool,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginToolRewriteView {
+    pub tool_call_id: String,
+    pub plugin_id: String,
+    pub turn: u32,
+    pub original_sha256: String,
+    pub rewritten_sha256: String,
+    pub original_text: Option<String>,
+    pub rewritten_text: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginRetrySummaryView {
+    pub request_id: String,
+    pub attempt: u32,
+    pub plugin_id: String,
+    pub reason: String,
+    pub extra_input_tokens: u64,
+    pub extra_output_tokens: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginReplayBadgeView {
+    pub request_id: String,
+    pub attempt: u32,
+    pub plugin_id: String,
+    pub source_attempt: u32,
+    pub outcome: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionPluginAuditSummary {
+    pub overlays: Vec<PluginOverlayBadgeView>,
+    pub param_adjustments: Vec<PluginParamAdjustmentView>,
+    pub tool_rewrites: Vec<PluginToolRewriteView>,
+    pub retries: Vec<PluginRetrySummaryView>,
+    pub replays: Vec<PluginReplayBadgeView>,
+    pub extra_input_tokens: u64,
+    pub extra_output_tokens: u64,
+    pub truncated: bool,
 }
 
 pub(crate) fn unavailable() -> AppError {
