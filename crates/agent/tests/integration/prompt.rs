@@ -165,7 +165,7 @@ async fn skills_with_read_skill_system_prompt_snapshot() {
     .await
     .expect("skills without reader");
     assert!(!without_reader.contains("<available_skills>"));
-    assert!(!without_reader.contains("## Using Skills Proactively"));
+    assert!(!without_reader.contains("## Skills"));
 }
 
 #[tokio::test]

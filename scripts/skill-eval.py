@@ -47,7 +47,7 @@ FILE_TOOLS = """- read: Read a project file by its relative path.
 - grep, glob: Search the project files.
 - read_skill: not a separate tool in this session. A skill's body is the project file `skills/<name>/SKILL.md`, and a reference owned by a skill is `skills/<owning skill>/<reference path>`, for example `skills/workflow/references/preferences.md`. Read them with read, several at once when they are independent.
 - read_template: not a separate tool in this session. A template is the project file `templates/<template id>.md`; read it with read.
-- askUser, view_reference, semantic_query, canvas and generation tools are not available in this session. Decide open points yourself, say so in one sentence, and finish the requested files."""
+- requestInput, view_reference, semantic_query, canvas and generation tools are not available in this session. Decide open points yourself, say so in one sentence, and finish the requested files."""
 WRITE_TOOLS = """
 - write: Create or replace a project file.
 - edit: Replace one unique fragment in a project file."""

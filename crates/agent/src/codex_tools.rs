@@ -26,7 +26,7 @@ const MAX_YIELD_MS: u64 = 600_000;
 const MAX_OUTPUT_CHARS: usize = 24_000;
 const MAX_CAPTURE_HEAD_BYTES: usize = 512 * 1024;
 const MAX_CAPTURE_TAIL_BYTES: usize = 512 * 1024;
-const UPDATE_PLAN_GUIDELINE: &str = "Use update_plan with a short actionable checklist for complex multi-stage work with dependencies or meaningful milestones, or when the user asks for progress tracking. Skip it by default for simple requests, direct edits, and repetitive batch operations. Keep one step in progress while working, update at milestones, and avoid per-call updates. update_plan is optional, requires no plan approval, grants no permissions, and never bypasses approvals.";
+const UPDATE_PLAN_GUIDELINE: &str = "Use update_plan for work with several dependent stages, not for simple or repetitive tasks.";
 
 #[derive(Default)]
 pub(crate) struct BoundedOutput {
@@ -1464,14 +1464,7 @@ mod tests {
             vec![UPDATE_PLAN_GUIDELINE.to_owned()]
         );
         assert!(UPDATE_PLAN_GUIDELINE.contains("update_plan"));
-        assert!(UPDATE_PLAN_GUIDELINE.contains("complex multi-stage work"));
-        assert!(UPDATE_PLAN_GUIDELINE.contains("Skip it by default"));
-        assert!(UPDATE_PLAN_GUIDELINE.contains("one step in progress"));
-        assert!(UPDATE_PLAN_GUIDELINE.contains("avoid per-call updates"));
-        assert!(UPDATE_PLAN_GUIDELINE.contains("optional"));
-        assert!(UPDATE_PLAN_GUIDELINE.contains("no plan approval"));
-        assert!(UPDATE_PLAN_GUIDELINE.contains("grants no permissions"));
-        assert!(UPDATE_PLAN_GUIDELINE.contains("never bypasses approvals"));
+        assert!(UPDATE_PLAN_GUIDELINE.contains("not for simple or repetitive tasks"));
         assert!(UPDATE_PLAN_GUIDELINE.is_ascii());
     }
 

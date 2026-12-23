@@ -1337,7 +1337,7 @@ impl Tool for SemanticQueryTool {
         )
         .with_access(ToolAccess::ReadOnly)
         .with_execution_mode(ExecutionMode::Parallel)
-        .with_guideline("address is the local address that can be used directly as an @{...} reference inside its scope; qualifiedAddress and scope distinguish same-named nodes in different canvases. References resolve upward only: a canvas node can reference global entities and nodes from its own canvas, never a node from another canvas; only text generation node prompts may reference global documents or document sections, while image, video, and audio generation prompts never reference documents. Pass canvas to semantic_query and semantic_rename when working with a canvas node, and promote cross-canvas outputs into an entity variant before referencing them.")
+        .with_guideline("Use address as an @{...} reference inside its scope; qualifiedAddress tells apart same-named nodes in different canvases. A canvas node can reference global entities and nodes of its own canvas, never another canvas; to share an output, promote it to an entity variant. Only text generation prompts may reference documents. Pass canvas when working with a canvas node.")
     }
 
     fn execute(
@@ -1489,7 +1489,7 @@ impl Tool for ViewReferenceTool {
         )
         .with_access(ToolAccess::ReadOnly)
         .with_execution_mode(ExecutionMode::Parallel)
-        .with_guideline("Use images returned by this tool or current visible, correctly labelled image attachments in the conversation as visual evidence. Never claim to have inspected a reference from its address, description or frame metadata alone, and do not re-view a reference whose correctly labelled image is already visible unless it changed or is unavailable. Viewing a reference does not bind it to generation.")
+        .with_guideline("View a reference again only if it changed or its image is no longer in the conversation.")
     }
 
     fn execute(

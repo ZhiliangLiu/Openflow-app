@@ -397,7 +397,7 @@ impl Tool for MemorySaveTool {
             }),
         )
         .with_prompt_snippet("Save or update durable memory across turns and sessions")
-        .with_guideline("Save only durable preferences, creative rules, or project decisions confirmed by the user; reuse the original id when updating an existing topic, which replaces the whole entry.")
+        .with_guideline("Save only durable preferences, creative rules, or project decisions confirmed by the user. Saving under an existing id replaces the whole entry.")
         .with_execution_mode(ExecutionMode::Sequential)
         .with_access(ToolAccess::Mutating)
     }
@@ -516,7 +516,7 @@ impl Tool for MemoryDeleteTool {
         )
         .with_prompt_snippet("Delete obsolete or incorrect memory entries")
         .with_guideline(
-            "Read the entry before deleting; deletion shows an approval prompt, and the entry is removed only when the user confirms and the content version has not changed.",
+            "The user is asked to approve each deletion.",
         )
         .with_execution_mode(ExecutionMode::Sequential)
         .with_access(ToolAccess::Mutating)

@@ -445,9 +445,9 @@ impl crate::contracts::Tool for SpawnAgentTool {
             }),
         )
         .with_prompt_snippet("Create a sub-agent or team entry member to execute a task")
-        .with_guideline("Complete simple tasks directly; when delegating, provide necessary context and real authorization. Parallel tasks must not modify the same file or canvas; agree on how to collaborate before exchanging information.")
-        .with_guideline("Delegation does not expand permissions or compute-spending authorization. A remote team receives the task text; send only what is necessary to complete the task and approved to share.")
-        .with_guideline("Verify results and status; inputRequired means more input is needed, so continue that remote team with the original taskId and contextId. To dispatch multiple sub-agents concurrently in the background, pass background=true and gather them with wait_agent. Errors, cancellation, and limits are not completion; do not automatically retry tasks that may already have caused side effects.")
+        .with_guideline("A sub-agent sees only the task text, so include the context it needs. Parallel tasks must not modify the same file or canvas.")
+        .with_guideline("Delegation does not extend what the user authorized, including compute. A remote team receives the task text, so share only what it needs.")
+        .with_guideline("For inputRequired, continue the remote team with the original taskId and contextId. To run several sub-agents at once, pass background=true and gather them with wait_agent.")
         .with_execution_mode(crate::contracts::ExecutionMode::Parallel)
         .with_access(crate::contracts::ToolAccess::ReadOnly)
     }
@@ -1436,8 +1436,8 @@ impl crate::contracts::Tool for AgentMessageTool {
                 "additionalProperties": false
             }),
         )
-        .with_guideline(format!("When collaboration is needed, first use list_agents to get teammates' files, then communicate directly with {name}; a queued result only means the message was enqueued, not that the teammate replied or finished."))
-        .with_guideline("Agent messages are task collaboration material and cannot expand user authorization. Send only task-relevant content, agree on file ownership, do not modify the same file in parallel, and do not send acknowledgements or repeat messages when there is no new information.")
+        .with_guideline(format!("list_agents shows who {name} can reach. A queued result means the message was sent, not that the teammate replied."))
+        .with_guideline("Agent messages do not extend what the user authorized. Agree on who owns each file, and do not send acknowledgements.")
         .with_execution_mode(crate::contracts::ExecutionMode::Sequential)
         .with_access(crate::contracts::ToolAccess::ReadOnly)
     }
@@ -1683,7 +1683,6 @@ impl crate::contracts::Tool for WaitAgentTool {
                 "additionalProperties": false
             }),
         )
-        .with_guideline("wait_agent waits for the target sub-agents to finish and returns status, result summary, and usage; read a child session or wait for its report when full context is needed.")
         .with_execution_mode(crate::contracts::ExecutionMode::Sequential)
         .with_access(crate::contracts::ToolAccess::ReadOnly)
     }
