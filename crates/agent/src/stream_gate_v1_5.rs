@@ -75,7 +75,6 @@ pub(crate) struct AttemptGateBuffer {
     pub usage: TokenUsage,
     pub first_event_at: Option<Instant>,
     pub released: bool,
-    pub total_gate_delay_ms: u64,
     pub tool_call_summaries: Vec<String>,
 }
 

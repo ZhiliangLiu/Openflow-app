@@ -13,7 +13,7 @@ use project_model::{
     duplicate_search_names, escape_xml_attribute, escape_xml_text, generate_id,
     is_generation_parameter_name, is_object_file_name, normalize_search_text,
     output_ownership_conflicts, parse_entity, parse_generation_node,
-    parse_generation_recipe_source, parse_id, parse_media_output, parse_source, parse_source_in_scope, parse_text_output,
+    parse_generation_recipe_source, parse_id, parse_media_output, parse_source_in_scope, parse_text_output,
     transliterate, update_snapshot, validate_alias_list, validate_alias_value,
     validate_media_output_source, validate_media_source,
 };

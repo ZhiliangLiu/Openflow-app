@@ -6012,7 +6012,6 @@ fn compute_stats(document: &SessionDocument) -> AgentStats {
 struct MeasuredActiveTokens {
     total: u64,
     base: u64,
-    provider_delta_tokens: u64,
 }
 
 fn estimate_provider_delta_tokens(message: &serde_json::Map<String, Value>) -> u64 {
@@ -6096,13 +6095,11 @@ fn measured_active_tokens(
         return MeasuredActiveTokens {
             total: prompt.saturating_add(measured_output_tail),
             base: measured_base,
-            provider_delta_tokens,
         };
     }
     MeasuredActiveTokens {
         total: 0,
         base: 0,
-        provider_delta_tokens: 0,
     }
 }
 

@@ -96,28 +96,6 @@ pub(crate) struct ViewMessage {
     pub blocks: Vec<ViewBlock>,
 }
 
-impl ViewMessage {
-    pub(crate) fn new(
-        id: impl Into<String>,
-        role: RequestRoleV15,
-        origin: MessageOriginV15,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            role,
-            origin,
-            source_plugin: None,
-            plugin_context_sources: Vec::new(),
-            blocks: Vec::new(),
-        }
-    }
-
-    pub(crate) fn with_block(mut self, block: ViewBlock) -> Self {
-        self.blocks.push(block);
-        self
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AppliedContextBlock {
     pub id: String,
@@ -210,8 +188,6 @@ pub(crate) struct ParameterAuditRecord {
     pub reason: Option<String>,
 }
 
-pub(crate) type ParamAuditRecord = ParameterAuditRecord;
-
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ModelParameterResult {
     pub thinking: Option<providers::ThinkingLevel>,
@@ -220,10 +196,6 @@ pub(crate) struct ModelParameterResult {
 }
 
 impl ModelParameterResult {
-    pub(crate) fn effective(&self) -> (Option<providers::ThinkingLevel>, Option<u64>) {
-        (self.thinking, self.max_output_tokens)
-    }
-
     pub(crate) fn snapshot_value(&self) -> Value {
         parameters_snapshot_value(self.thinking, self.max_output_tokens)
     }
@@ -450,11 +422,6 @@ impl RequestView {
             })
             .collect();
         Self::new(view_messages, Vec::new())
-    }
-
-    pub(crate) fn with_tools(mut self, tools: Vec<providers::ToolDefinition>) -> Self {
-        self.tools = tools;
-        self
     }
 
     pub(crate) fn project_messages(&self) -> Vec<providers::Message> {
@@ -2292,7 +2259,8 @@ mod tests {
                 )],
             ),
         ];
-        let view = RequestView::from_messages(original.clone()).with_tools(vec![tool_definition("read")]);
+        let mut view = RequestView::from_messages(original.clone());
+        view.tools = vec![tool_definition("read")];
         assert_eq!(view.project_messages(), original);
     }
 

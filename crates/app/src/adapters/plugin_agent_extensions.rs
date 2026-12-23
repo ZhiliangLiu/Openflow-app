@@ -2260,11 +2260,6 @@ mod tests {
         Error(PluginErrorCode),
     }
 
-    enum StreamDecisionResponse {
-        Decision(plugins::StreamDecision),
-        Error(PluginErrorCode),
-    }
-
     enum ToolResultResponse {
         Decision(plugins::ToolResultDecision),
         Error(PluginErrorCode),
@@ -2282,7 +2277,7 @@ mod tests {
         prompt_layout_calls: Mutex<Vec<(String, plugins::PromptRequestV15, Duration)>>,
         before_model_request_responses: Mutex<HashMap<String, VecDeque<ModelRequestResponse>>>,
         before_model_request_calls: Mutex<Vec<(String, plugins::ModelRequest)>>,
-        stream_gate_responses: Mutex<HashMap<String, VecDeque<StreamDecisionResponse>>>,
+        stream_gate_responses: Mutex<HashMap<String, VecDeque<plugins::StreamDecision>>>,
         stream_gate_calls: Mutex<Vec<(String, plugins::StreamEvent)>>,
         after_tool_result_responses: Mutex<HashMap<String, VecDeque<ToolResultResponse>>>,
         after_tool_result_calls: Mutex<Vec<(String, plugins::ToolResultInput)>>,
@@ -2357,7 +2352,7 @@ mod tests {
             lock(&self.before_model_request_calls).clone()
         }
 
-        fn push_stream_gate(&self, plugin: &str, response: StreamDecisionResponse) {
+        fn push_stream_gate(&self, plugin: &str, response: plugins::StreamDecision) {
             lock(&self.stream_gate_responses)
                 .entry(plugin.to_owned())
                 .or_default()
@@ -2526,11 +2521,7 @@ mod tests {
                     .and_then(VecDeque::pop_front)
             };
             Box::pin(async move {
-                match response {
-                    Some(StreamDecisionResponse::Decision(decision)) => Ok(decision),
-                    Some(StreamDecisionResponse::Error(code)) => Err(PluginError::new(code)),
-                    None => Err(PluginError::new(PluginErrorCode::CapabilityUnavailable)),
-                }
+                response.ok_or_else(|| PluginError::new(PluginErrorCode::CapabilityUnavailable))
             })
         }
 
@@ -2598,7 +2589,6 @@ mod tests {
         let contributions = manifest.contributions().assistant().clone();
         let plugin_id = manifest.id().clone();
         let retry_enabled = registry.retry_enabled;
-        let policy_enabled = registry.policy_enabled;
         let switches = effective_switches(Some(&registry), &contributions, &grants);
         AssistantPluginSnapshot {
             plugin: PluginRef {
@@ -2617,11 +2607,8 @@ mod tests {
             unpacked_dir: None,
             hook_status: PluginAssistantHookStatus::Active,
             wit_version: manifest.wit_version().clone(),
-            runtime_status: PluginAssistantHookStatus::Active,
             content_selection: None,
-            policy_limits: None,
             retry_enabled,
-            policy_enabled,
         }
     }
 
@@ -2713,11 +2700,8 @@ mod tests {
             unpacked_dir: None,
             hook_status,
             wit_version: manifest.wit_version().clone(),
-            runtime_status: PluginAssistantHookStatus::Inactive,
             content_selection: None,
-            policy_limits: None,
             retry_enabled: false,
-            policy_enabled: false,
         }
     }
 
@@ -5360,23 +5344,21 @@ mod tests {
 
         runtime.push_stream_gate(
             "example.v15-invoke",
-            StreamDecisionResponse::Decision(plugins::StreamDecision::Retry(
-                plugins::RetryDirective {
-                    reason: "retry".to_owned(),
-                    contexts: vec![plugins::ContextBlock {
-                        id: "retry-ctx".to_owned(),
-                        position: plugins::ContextPosition::SystemSuffix,
-                        label: "Retry".to_owned(),
-                        text: "again".to_owned(),
-                    }],
-                    parameters: vec![plugins::ModelParameterValue {
-                        id: "max_output_tokens".to_owned(),
-                        value: plugins::ParameterValue::Integer(2048),
-                    }],
-                    overlay: None,
-                    fallback_on_error: plugins::RetryErrorFallback::Abort,
-                },
-            )),
+            plugins::StreamDecision::Retry(plugins::RetryDirective {
+                reason: "retry".to_owned(),
+                contexts: vec![plugins::ContextBlock {
+                    id: "retry-ctx".to_owned(),
+                    position: plugins::ContextPosition::SystemSuffix,
+                    label: "Retry".to_owned(),
+                    text: "again".to_owned(),
+                }],
+                parameters: vec![plugins::ModelParameterValue {
+                    id: "max_output_tokens".to_owned(),
+                    value: plugins::ParameterValue::Integer(2048),
+                }],
+                overlay: None,
+                fallback_on_error: plugins::RetryErrorFallback::Abort,
+            }),
         );
         let event = StreamEventV15 {
             session_id: "session-1".to_owned(),

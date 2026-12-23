@@ -420,11 +420,8 @@ pub(crate) struct AssistantPluginSnapshot {
     /// Current hook instance state.
     pub(crate) hook_status: PluginAssistantHookStatus,
     pub(crate) wit_version: semver::Version,
-    pub(crate) runtime_status: PluginAssistantHookStatus,
     pub(crate) content_selection: Option<plugins::ContentSelection>,
-    pub(crate) policy_limits: Option<plugins::RuntimeLimits>,
     pub(crate) retry_enabled: bool,
-    pub(crate) policy_enabled: bool,
 }
 
 impl AssistantPluginSnapshot {
@@ -432,12 +429,6 @@ impl AssistantPluginSnapshot {
         self.content_selection
             .as_ref()
             .is_none_or(|selection| selection.skills.iter().any(|skill| skill == name))
-    }
-
-    pub(crate) fn content_allows_team(&self, name: &str) -> bool {
-        self.content_selection
-            .as_ref()
-            .is_none_or(|selection| selection.teams.iter().any(|team| team == name))
     }
 
     pub(crate) fn content_allows_tool(&self, name: &str) -> bool {
@@ -579,7 +570,7 @@ enum AssistantInstance {
 
 impl PluginCoordinator {
     /// Monotonic counter bumped on any assistant-visible state change.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "test-support"))]
     pub(crate) fn assistant_revision(&self) -> u64 {
         self.assistant_revision.load(Ordering::SeqCst)
     }
@@ -649,11 +640,8 @@ impl PluginCoordinator {
                 unpacked_dir: record.unpacked_dir.clone(),
                 hook_status: record.hook_status.clone(),
                 wit_version: binding.manifest.wit_version().clone(),
-                runtime_status: record.runtime_status.clone(),
                 content_selection: record.content_selection.clone(),
-                policy_limits: record.policy_limits,
                 retry_enabled: assistant.retry_enabled,
-                policy_enabled: assistant.policy_enabled,
             };
             entries.push((assistant.order, record.plugin.clone(), snapshot));
         }
@@ -3740,7 +3728,6 @@ fn paginate_transcript(
                 let remaining = MAX_TRANSCRIPT_TEXT_BYTES.saturating_sub(total_bytes);
                 truncate_transcript_text(&mut entry.text, remaining);
                 entry.truncated = true;
-                total_bytes = total_bytes.saturating_add(entry.text.len());
                 selected.push(entry);
                 oldest_index = Some(index);
             }

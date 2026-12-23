@@ -35,18 +35,6 @@ impl ToolResultRewriteCache {
     pub(crate) fn new() -> Self {
         Self::default()
     }
-
-    pub(crate) fn clear(&mut self) {
-        self.entries.clear();
-    }
-
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -485,7 +473,7 @@ mod tests {
         assert_eq!(calls[0].0, "p1");
         assert_eq!(calls[1].0, "p2");
         assert_eq!(calls[1].1.output_text, "first");
-        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.entries.len(), 2);
 
         let replayed = run(&extensions, &plugins, &mut cache, 2, "orig", false, 1_000).await;
         assert_eq!(replayed.effective_text, "second");
@@ -493,7 +481,7 @@ mod tests {
         assert_eq!(replayed.rewrites.len(), 2);
         assert_eq!(replayed.rewrites[0].turn, 2);
         assert_eq!(extensions.call_count(), 2);
-        assert_eq!(cache.len(), 2);
+        assert_eq!(cache.entries.len(), 2);
     }
 
     #[tokio::test]
