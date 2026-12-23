@@ -2430,6 +2430,7 @@ mod tests {
     use app::test_support::TestAppHarness;
     use gpui_kit::component::Root;
     use gpui_kit::component::WindowExt as _;
+    use gpui_kit::component::dialog::Cancel;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Context, IntoElement, Render, Styled as _, TestAppContext,
@@ -2440,7 +2441,8 @@ mod tests {
     use super::{
         assistant_contribution_permission_text, permission_has_origin,
         permission_reads_conversation, permission_text, permission_uses_runtime_hooks,
-        show_delete_data_confirmation, show_uninstall_confirmation,
+        policy_change_value, policy_key_label, show_delete_data_confirmation,
+        show_plugin_policy_confirmation, show_uninstall_confirmation,
     };
     use crate::i18n::{LocalePreference, scope_locale};
     use crate::state::AppState;
@@ -2797,6 +2799,137 @@ mod tests {
                 .plugins()
                 .is_empty()
         );
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[test]
+    fn policy_confirmation_copy_uses_published_labels_and_number_format() {
+        {
+            let _locale = scope_locale(LocalePreference::En, None);
+            assert_eq!(
+                policy_key_label(app::PolicyKey::ToolOutputBytes).to_string(),
+                "Tool output size limit"
+            );
+            assert_eq!(
+                policy_key_label(app::PolicyKey::FileReadBytes).to_string(),
+                "Project file read size limit"
+            );
+            assert_eq!(
+                policy_key_label(app::PolicyKey::RequestContextChars).to_string(),
+                "Per-request plugin context limit"
+            );
+            let row = rust_i18n::t!(
+                "plugins.policy_confirm.change_row",
+                key = policy_key_label(app::PolicyKey::ToolOutputBytes),
+                old = policy_change_value(65_536),
+                new = policy_change_value(131_072),
+                hard = policy_change_value(524_288),
+            );
+            assert_eq!(
+                row.to_string(),
+                "Tool output size limit: 65,536 -> 131,072 (max 524,288)"
+            );
+        }
+        {
+            let _locale = scope_locale(LocalePreference::ZhCn, None);
+            assert_eq!(
+                policy_key_label(app::PolicyKey::ToolOutputBytes).to_string(),
+                "工具输出字节上限"
+            );
+            assert_eq!(
+                policy_key_label(app::PolicyKey::FileReadBytes).to_string(),
+                "项目文件读取字节上限"
+            );
+            assert_eq!(
+                policy_key_label(app::PolicyKey::RequestContextChars).to_string(),
+                "单请求插件上下文上限"
+            );
+            let row = rust_i18n::t!(
+                "plugins.policy_confirm.change_row",
+                key = policy_key_label(app::PolicyKey::RequestContextChars),
+                old = policy_change_value(8_192),
+                new = policy_change_value(16_384),
+                hard = policy_change_value(32_768),
+            );
+            assert_eq!(
+                row.to_string(),
+                "单请求插件上下文上限：8,192 -> 16,384（硬上限 32,768）"
+            );
+        }
+    }
+
+    #[gpui_kit::test]
+    fn policy_confirmation_lists_changes_and_answers_on_confirm_and_cancel(
+        cx: &mut TestAppContext,
+    ) {
+        install_theme(cx);
+        let _locale = scope_locale(LocalePreference::En, None);
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        let mut window = window.clone();
+        let changes = vec![
+            app::PluginPolicyConfirmChange {
+                key: app::PolicyKey::ToolOutputBytes,
+                old_value: 65_536,
+                new_value: 131_072,
+                hard_limit: 524_288,
+            },
+            app::PluginPolicyConfirmChange {
+                key: app::PolicyKey::RequestContextChars,
+                old_value: 8_192,
+                new_value: 16_384,
+                hard_limit: 32_768,
+            },
+        ];
+        window.update(|window, cx| {
+            show_plugin_policy_confirmation(
+                window,
+                cx,
+                handle.clone(),
+                "missing-confirmation".to_owned(),
+                "Prompt Kit".to_owned(),
+                changes.clone(),
+            );
+        });
+        assert!(wait_for_dialog_primary(
+            &runtime,
+            &mut window,
+            "plugin-policy-confirm"
+        ));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window
+                .try_find("plugin-policy-confirm-change-tool_output_bytes")
+                .is_some());
+            assert!(window
+                .try_find("plugin-policy-confirm-change-request_context_chars")
+                .is_some());
+            window.click("plugin-policy-confirm-primary", cx);
+        });
+        wait_for_dialog_result(&runtime, &mut window, "plugin-policy-confirm-error");
+        window.update(|window, cx| {
+            show_plugin_policy_confirmation(
+                window,
+                cx,
+                handle.clone(),
+                "missing-confirmation".to_owned(),
+                "Prompt Kit".to_owned(),
+                changes,
+            );
+        });
+        assert!(wait_for_dialog_primary(
+            &runtime,
+            &mut window,
+            "plugin-policy-confirm"
+        ));
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("plugin-policy-confirm-cancel").is_some());
+            window.dispatch_action(Box::new(Cancel), cx);
+        });
+        wait_for_dialog_result(&runtime, &mut window, "plugin-policy-confirm-error");
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 }
