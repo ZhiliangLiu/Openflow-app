@@ -110,6 +110,7 @@ use crate::wgpu_canvas::CircleInstance;
 use crate::wgpu_canvas::DynamicCanvasOverlay;
 use crate::wgpu_canvas::EdgeInstance;
 use crate::wgpu_canvas::MAX_OFFSCREEN_DIMENSION;
+use crate::wgpu_canvas::SharedInitPoll;
 use crate::wgpu_canvas::SoftwareCanvasRenderer;
 use crate::wgpu_canvas::WgpuCanvasFrameInput;
 use crate::wgpu_canvas::WgpuCanvasRenderer;
@@ -573,6 +574,7 @@ struct CanvasState {
     window_active: bool,
     backend_initialized: bool,
     backend_kind: CanvasBackendKind,
+    hardware_init_pending: bool,
     wgpu_renderer: Option<WgpuCanvasRenderer>,
     software_renderer: SoftwareCanvasRenderer,
     static_scene_key: Option<u64>,
@@ -613,6 +615,7 @@ impl Default for CanvasState {
             window_active: true,
             backend_initialized: false,
             backend_kind: CanvasBackendKind::SoftwareRaster,
+            hardware_init_pending: false,
             wgpu_renderer: None,
             software_renderer: SoftwareCanvasRenderer::default(),
             static_scene_key: None,
@@ -1440,28 +1443,77 @@ impl GraphCanvas {
             .as_ref()
             .is_some_and(|specs| specs.is_software_emulated);
         if !state.backend_initialized {
-            state.backend_initialized = true;
             let env_override = resolve_env_backend_override();
             let chosen = select_canvas_backend(gpu_specs.as_ref(), env_override.as_deref());
-            if chosen == CanvasBackendKind::WgpuHardware {
-                let preferred_device = gpu_specs.as_ref().map(|specs| specs.device_name.as_str());
-                state.wgpu_renderer = WgpuCanvasRenderer::try_new_hardware(preferred_device);
-                state.backend_kind = if state.wgpu_renderer.is_some() {
-                    CanvasBackendKind::WgpuHardware
-                } else {
-                    CanvasBackendKind::SoftwareRaster
-                };
-            } else {
+            if chosen != CanvasBackendKind::WgpuHardware {
+                state.backend_initialized = true;
                 state.backend_kind = chosen;
+                state.hardware_init_pending = false;
+                debug!(
+                    backend = ?state.backend_kind,
+                    adapter = "none",
+                    "canvas backend initialized"
+                );
+            } else {
+                match WgpuCanvasRenderer::poll_cached_hardware() {
+                    SharedInitPoll::Ready(Some(shared)) => {
+                        state.wgpu_renderer = Some(WgpuCanvasRenderer::from_shared(shared));
+                        state.backend_kind = CanvasBackendKind::WgpuHardware;
+                        state.backend_initialized = true;
+                        state.hardware_init_pending = false;
+                        debug!(
+                            backend = ?state.backend_kind,
+                            adapter = state
+                                .wgpu_renderer
+                                .as_ref()
+                                .map_or("none", WgpuCanvasRenderer::adapter_name),
+                            "canvas backend initialized"
+                        );
+                    }
+                    SharedInitPoll::Ready(None) => {
+                        state.wgpu_renderer = None;
+                        state.backend_kind = CanvasBackendKind::SoftwareRaster;
+                        state.backend_initialized = true;
+                        state.hardware_init_pending = false;
+                        debug!(
+                            backend = ?state.backend_kind,
+                            adapter = "none",
+                            "canvas backend initialized"
+                        );
+                    }
+                    SharedInitPoll::Uninitialized | SharedInitPoll::Pending => {
+                        state.backend_initialized = false;
+                        state.backend_kind = CanvasBackendKind::SoftwareRaster;
+                        if !state.hardware_init_pending {
+                            state.hardware_init_pending = true;
+                            let preferred_device =
+                                gpu_specs.as_ref().map(|specs| specs.device_name.clone());
+                            let window_handle = window.window_handle();
+                            let background = cx.background_executor().clone();
+                            cx.spawn(async move |cx| {
+                                background
+                                    .spawn(async move {
+                                        WgpuCanvasRenderer::warm_hardware_cache(
+                                            preferred_device.as_deref(),
+                                        );
+                                    })
+                                    .await;
+                                cx.update(|cx| {
+                                    if let Err(error) = window_handle.update(cx, |_, window, _| {
+                                        window.refresh();
+                                    }) {
+                                        debug!(
+                                            reason = ?error,
+                                            "canvas hardware backend refresh skipped"
+                                        );
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
+                    }
+                }
             }
-            debug!(
-                backend = ?state.backend_kind,
-                adapter = state
-                    .wgpu_renderer
-                    .as_ref()
-                    .map_or("none", |renderer| renderer.adapter_name.as_str()),
-                "canvas backend initialized"
-            );
         }
         let uses_offscreen_canvas = state.backend_kind != CanvasBackendKind::GpuiBatched;
         let far_zoom_color = self
