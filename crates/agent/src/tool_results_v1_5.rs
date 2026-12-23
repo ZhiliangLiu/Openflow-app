@@ -24,6 +24,8 @@ pub(crate) struct ToolResultCacheKey {
 pub(crate) enum CachedToolResultEntry {
     Keep,
     Replace(String),
+    FailedSkip,
+    FailedBlock(String),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -99,14 +101,13 @@ fn push_audit(
 
 fn apply_failure_policy(
     meta: &PluginToolResultHookMeta,
-    policy: FailurePolicyV15,
     turn: u32,
     call_id: &str,
     current_text: &mut String,
     rewrites: &mut Vec<ToolResultRewriteAudit>,
-) {
-    match policy {
-        FailurePolicyV15::Skip => {}
+) -> CachedToolResultEntry {
+    match meta.on_failure {
+        FailurePolicyV15::Skip => CachedToolResultEntry::FailedSkip,
         FailurePolicyV15::Block => {
             let failure = failure_text(meta);
             push_audit(
@@ -117,31 +118,17 @@ fn apply_failure_policy(
                 current_text.as_str(),
                 &failure,
             );
-            *current_text = failure;
+            *current_text = failure.clone();
+            CachedToolResultEntry::FailedBlock(failure)
         }
     }
 }
 
-fn apply_cached_entry(
-    meta: &PluginToolResultHookMeta,
-    entry: CachedToolResultEntry,
-    turn: u32,
-    call_id: &str,
-    current_text: &mut String,
-    rewrites: &mut Vec<ToolResultRewriteAudit>,
-) {
+fn apply_cached_entry(entry: &CachedToolResultEntry, current_text: &mut String) {
     match entry {
-        CachedToolResultEntry::Keep => {}
-        CachedToolResultEntry::Replace(text) => {
-            push_audit(
-                rewrites,
-                meta,
-                turn,
-                call_id,
-                current_text.as_str(),
-                &text,
-            );
-            *current_text = text;
+        CachedToolResultEntry::Keep | CachedToolResultEntry::FailedSkip => {}
+        CachedToolResultEntry::Replace(text) | CachedToolResultEntry::FailedBlock(text) => {
+            current_text.clone_from(text);
         }
     }
 }
@@ -187,18 +174,25 @@ pub(crate) async fn apply_after_tool_result_chain(
             plugin_version: meta.plugin.version.clone(),
             input_sha256,
         };
-        if let Some(entry) = cache.entries.get(&key).cloned() {
-            apply_cached_entry(
-                meta,
-                entry,
-                turn,
-                call_id,
-                &mut current_text,
-                &mut rewrites,
-            );
+        if let Some(entry) = cache.entries.get(&key) {
+            apply_cached_entry(entry, &mut current_text);
             continue;
         }
         if remaining_ms == 0 {
+            match meta.on_failure {
+                FailurePolicyV15::Skip => {}
+                FailurePolicyV15::Block if cancel.is_cancelled() => {}
+                FailurePolicyV15::Block => {
+                    let entry = apply_failure_policy(
+                        meta,
+                        turn,
+                        call_id,
+                        &mut current_text,
+                        &mut rewrites,
+                    );
+                    cache.entries.insert(key, entry);
+                }
+            }
             continue;
         }
 
@@ -254,14 +248,17 @@ pub(crate) async fn apply_after_tool_result_chain(
                 current_text = new_text;
             }
             Ok(Ok(ToolResultDecisionV15::Replace(_))) | Ok(Err(_)) | Err(_) => {
-                apply_failure_policy(
+                if cancel.is_cancelled() {
+                    continue;
+                }
+                let entry = apply_failure_policy(
                     meta,
-                    meta.on_failure,
                     turn,
                     call_id,
                     &mut current_text,
                     &mut rewrites,
                 );
+                cache.entries.insert(key, entry);
             }
         }
     }
@@ -478,8 +475,7 @@ mod tests {
         let replayed = run(&extensions, &plugins, &mut cache, 2, "orig", false, 1_000).await;
         assert_eq!(replayed.effective_text, "second");
         assert_eq!(replayed.wall_clock_ms, 0);
-        assert_eq!(replayed.rewrites.len(), 2);
-        assert_eq!(replayed.rewrites[0].turn, 2);
+        assert!(replayed.rewrites.is_empty());
         assert_eq!(extensions.call_count(), 2);
         assert_eq!(cache.entries.len(), 2);
     }
@@ -571,15 +567,88 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exhausted_budget_skips_without_calling_extensions() {
-        let extensions = MockExtensions::new(vec![MockResponse::Replace("unused".to_owned())]);
+    async fn exhausted_budget_follows_failure_policy_without_calling_extensions() {
+        let extensions = MockExtensions::new(vec![MockResponse::Replace("late".to_owned())]);
         let plugins = vec![meta("block", "Block", FailurePolicyV15::Block, 500)];
         let mut cache = ToolResultRewriteCache::new();
+        let blocked = "[Plugin Block failed while processing tool result]";
         let outcome = run(&extensions, &plugins, &mut cache, 1, "orig", false, 0).await;
+        assert_eq!(outcome.effective_text, blocked);
+        assert_eq!(outcome.rewrites.len(), 1);
+        assert_eq!(outcome.rewrites[0].original_text, "orig");
+        assert_eq!(outcome.wall_clock_ms, 0);
+        let replayed = run(&extensions, &plugins, &mut cache, 2, "orig", false, 0).await;
+        assert_eq!(replayed.effective_text, blocked);
+        assert!(replayed.rewrites.is_empty());
+        assert_eq!(extensions.call_count(), 0);
+
+        let plugins = vec![meta("skip", "Skip", FailurePolicyV15::Skip, 500)];
+        let skipped = run(&extensions, &plugins, &mut cache, 1, "orig", false, 0).await;
+        assert_eq!(skipped.effective_text, "orig");
+        assert!(skipped.rewrites.is_empty());
+        assert_eq!(extensions.call_count(), 0);
+        let retried = run(&extensions, &plugins, &mut cache, 2, "orig", false, 1_000).await;
+        assert_eq!(retried.effective_text, "late");
+        assert_eq!(extensions.call_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn failed_plugins_are_cached_and_not_invoked_again() {
+        let oversized = "x".repeat(MAX_TOOL_RESULT_TEXT_BYTES + 1);
+        for response in [
+            MockResponse::Fail,
+            MockResponse::Pending,
+            MockResponse::Replace(oversized),
+        ] {
+            let extensions = MockExtensions::new(vec![response, MockResponse::Fail]);
+            let plugins = vec![
+                meta("block", "Block", FailurePolicyV15::Block, 10),
+                meta("skip", "Skip", FailurePolicyV15::Skip, 500),
+            ];
+            let mut cache = ToolResultRewriteCache::new();
+            let first = run(&extensions, &plugins, &mut cache, 1, "orig", false, 1_000).await;
+            assert_eq!(first.rewrites.len(), 1);
+            assert_eq!(extensions.call_count(), 2);
+            let replayed = run(&extensions, &plugins, &mut cache, 2, "orig", false, 1_000).await;
+            assert_eq!(
+                replayed.effective_text,
+                "[Plugin Block failed while processing tool result]"
+            );
+            assert_eq!(replayed.effective_text, first.effective_text);
+            assert!(replayed.rewrites.is_empty());
+            assert_eq!(replayed.wall_clock_ms, 0);
+            assert_eq!(extensions.call_count(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_failure_is_neither_blocked_nor_cached() {
+        let extensions = MockExtensions::new(vec![MockResponse::Fail]);
+        let plugins = vec![meta("block", "Block", FailurePolicyV15::Block, 500)];
+        let mut cache = ToolResultRewriteCache::new();
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let outcome = apply_after_tool_result_chain(
+            &extensions,
+            &plugins,
+            &mut cache,
+            "session-1",
+            "run-1",
+            1,
+            "call-1",
+            "read_file",
+            "{}",
+            "orig",
+            false,
+            false,
+            1_000,
+            cancel,
+        )
+        .await;
         assert_eq!(outcome.effective_text, "orig");
         assert!(outcome.rewrites.is_empty());
-        assert_eq!(outcome.wall_clock_ms, 0);
-        assert_eq!(extensions.call_count(), 0);
+        assert_eq!(extensions.call_count(), 1);
+        assert!(cache.entries.is_empty());
     }
 
     #[tokio::test]

@@ -484,35 +484,39 @@ impl PluginAuditStore {
         file_stem: Option<&str>,
         parent_session_id: Option<&str>,
         event: &PluginAuditEvent,
-    ) {
+    ) -> Option<String> {
         if validate_component(session_id, "session_id").is_err() {
             log_unavailable("invalid_session_id");
-            return;
+            return None;
         }
         if let Some(file_stem) = file_stem
             && validate_component(file_stem, "file_stem").is_err()
         {
             log_unavailable("invalid_file_stem");
-            return;
+            return None;
         }
         if let Some(parent_session_id) = parent_session_id
             && validate_component(parent_session_id, "parent_session_id").is_err()
         {
             log_unavailable("invalid_parent_session_id");
-            return;
+            return None;
         }
         let state_arc = self.state_for(session_id);
         let mut state = lock_session_state(&state_arc);
-        if let Err(error) = self.append_event_locked(
+        match self.append_event_locked(
             session_id,
             file_stem,
             parent_session_id,
             event,
             &mut state,
         ) {
-            state.pending_gap = Some(format!("append failed: {error}"));
-            state.truncated = true;
-            log_unavailable("io_error");
+            Ok(audit_id) => Some(audit_id),
+            Err(error) => {
+                state.pending_gap = Some(format!("append failed: {error}"));
+                state.truncated = true;
+                log_unavailable("io_error");
+                None
+            }
         }
     }
 
@@ -787,7 +791,7 @@ impl PluginAuditStore {
         parent_session_id: Option<&str>,
         event: &PluginAuditEvent,
         state: &mut SessionState,
-    ) -> io::Result<()> {
+    ) -> io::Result<String> {
         let session_dir = self.inner.session_dir_unchecked(session_id);
         fs::create_dir_all(&session_dir)?;
         let events_path = session_dir.join(EVENTS_FILE);
@@ -850,7 +854,8 @@ impl PluginAuditStore {
         }
         index.truncated = truncated_record;
         index.updated_at_ms = now_ms();
-        self.write_index(&index_path, &index)
+        self.write_index(&index_path, &index)?;
+        Ok(record.audit_id)
     }
 
     fn update_file_stem_locked(
@@ -1353,6 +1358,27 @@ mod tests {
             .expect("corrupt lines");
         let records = store.read_events(session_id);
         assert_eq!(records.len(), 2);
+    }
+
+    #[test]
+    fn append_event_returns_the_persisted_audit_id() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let store = PluginAuditStore::new(root.path());
+        let event = stream_decision("req-1", None);
+        let first = store.append_event("session-1", Some("chat.jsonl"), None, &event);
+        let second = store.append_event("session-1", None, None, &event);
+        let persisted: Vec<Option<String>> = store
+            .read_events("session-1")
+            .into_iter()
+            .map(|record| Some(record.audit_id))
+            .collect();
+        assert_eq!(persisted, vec![first, second]);
+        assert_eq!(store.append_event("a/b", None, None, &event), None);
+
+        let blocked = tempfile::tempdir().expect("tempdir");
+        fs::write(blocked.path().join("plugin-audit"), b"file").expect("blocking file");
+        let store = PluginAuditStore::new(blocked.path());
+        assert_eq!(store.append_event("session-1", None, None, &event), None);
     }
 
     #[test]

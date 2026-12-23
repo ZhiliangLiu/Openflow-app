@@ -50,6 +50,7 @@ const MAX_CHEAT_SHEET_BYTES: usize = 320;
 const MAX_PROJECT_CARDS: usize = 20;
 const MAX_PROJECT_DATA_BYTES: usize = 2_000;
 const PROJECT_DATA_OVERHEAD: usize = 80;
+const MENTION_SNAPSHOT_PREFIX: &str = ".openflow/attachments/";
 const MAX_GLOBAL_INSTRUCTIONS_BYTES: usize = 8 * 1024;
 const MAX_PROJECT_INSTRUCTIONS_BYTES: usize = 16 * 1024;
 const MAX_MEMORY_DOCUMENT_BYTES: usize = 8 * 1024;
@@ -825,22 +826,18 @@ impl RuntimeInner {
             return None;
         }
         let (session_id, file_stem, parent_session_id) = Self::audit_session_identity(state);
+        let mut last_audit_id = None;
         for event in events {
-            store.append_event(
-                &session_id,
-                Some(&file_stem),
-                parent_session_id.as_deref(),
-                event,
-            );
+            last_audit_id = store
+                .append_event(
+                    &session_id,
+                    Some(&file_stem),
+                    parent_session_id.as_deref(),
+                    event,
+                )
+                .or(last_audit_id);
         }
-        if read_last {
-            store
-                .read_events(&session_id)
-                .last()
-                .map(|record| record.audit_id.clone())
-        } else {
-            None
-        }
+        if read_last { last_audit_id } else { None }
     }
 }
 
@@ -884,21 +881,18 @@ impl BuildAudit {
 
     fn flush(&self) -> Option<String> {
         let store = self.store.as_ref()?;
-        if self.events.is_empty() {
-            return None;
-        }
+        let mut last_audit_id = None;
         for event in &self.events {
-            store.append_event(
-                &self.session_id,
-                Some(&self.file_stem),
-                self.parent_session_id.as_deref(),
-                event,
-            );
+            last_audit_id = store
+                .append_event(
+                    &self.session_id,
+                    Some(&self.file_stem),
+                    self.parent_session_id.as_deref(),
+                    event,
+                )
+                .or(last_audit_id);
         }
-        store
-            .read_events(&self.session_id)
-            .last()
-            .map(|record| record.audit_id.clone())
+        last_audit_id
     }
 }
 
@@ -1249,17 +1243,7 @@ impl RuntimeInner {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let document = &loaded.document;
             let branch: Vec<SessionEntry> = document.branch().into_iter().cloned().collect();
-            let mut metadata = HashMap::new();
-            for entry in &branch {
-                if matches!(
-                    entry.custom_type(),
-                    Some("openflowUserMessage") | Some("openflowAttachments")
-                ) && let Some(data) = entry.data()
-                    && let Ok(parsed) = serde_json::from_value::<UserMetadata>(data.clone())
-                {
-                    metadata.insert(parsed.message_id.clone(), parsed);
-                }
-            }
+            let metadata = collect_user_metadata(&branch);
             let retried = collect_retried_message_ids(&branch, excluded_message_id);
             let image_references = collect_image_references(&branch);
             let (offloaded_images, offloaded_thinking) = document.offloaded_images();
@@ -1400,6 +1384,8 @@ impl RuntimeInner {
         let mut active_images: Vec<ActiveImage> = Vec::new();
         let mut assistant_thinking: Vec<AssistantThinking> = Vec::new();
         let mut pending_tool_calls: Vec<String> = Vec::new();
+        let mut awaited_tool_results: Vec<String> = Vec::new();
+        let mut deferred_custom_messages: Vec<ViewMessage> = Vec::new();
         let mut tool_results: HashMap<String, ToolResultProjection> = HashMap::new();
         for (entry_index, entry) in entries.iter().enumerate() {
             if entry.custom_type() == Some("openflowDeletedUser")
@@ -1407,13 +1393,19 @@ impl RuntimeInner {
             {
                 continue;
             }
-            if entry.role() != Some("toolResult") {
-                push_missing_tool_results(&mut messages, &mut pending_tool_calls);
-            }
             if entry.entry_type == "custom_message" {
+                if awaited_tool_results.is_empty() {
+                    push_missing_tool_results(&mut messages, &mut pending_tool_calls);
+                    messages.append(&mut deferred_custom_messages);
+                }
                 let content = entry.text_content();
                 if !content.trim().is_empty() {
-                    messages.push(ViewMessage {
+                    let target = if awaited_tool_results.is_empty() {
+                        &mut messages
+                    } else {
+                        &mut deferred_custom_messages
+                    };
+                    target.push(ViewMessage {
                         id: format!("host:custom:{}", entry.id),
                         role: RequestRoleV15::User,
                         origin: MessageOriginV15::HostGenerated,
@@ -1427,6 +1419,11 @@ impl RuntimeInner {
             let Some(role) = entry.role() else {
                 continue;
             };
+            if role != "toolResult" {
+                push_missing_tool_results(&mut messages, &mut pending_tool_calls);
+                messages.append(&mut deferred_custom_messages);
+                awaited_tool_results.clear();
+            }
             if role == "user" {
                 let metadata = metadata.get(&entry.id);
                 let mut base_text = metadata
@@ -1500,7 +1497,7 @@ impl RuntimeInner {
                         content,
                     }));
                 }
-                if let Some(data) = project_data.entries.get(&entry.id) {
+                if let Some(data) = project_data.get(&entry.id) {
                     attached_project_data.insert(entry.id.clone());
                     if !data.text.is_empty() {
                         blocks.push(text_view_block(BlockOrigin::ProjectData, data.text.clone()));
@@ -1537,6 +1534,32 @@ impl RuntimeInner {
                     merge_with_prev_text: false,
                     content,
                 }));
+                if let Some(metadata) = metadata {
+                    let mention_images = mention_image_references(
+                        entry,
+                        &metadata.mentions,
+                        project_contexts
+                            .get(&entry.id)
+                            .map(FrozenProjectContext::images)
+                            .unwrap_or_default(),
+                        &image_references,
+                    );
+                    let (mention_blocks, mention_active) = self
+                        .frozen_image_blocks(
+                            state,
+                            &mention_images,
+                            entry_index,
+                            &offloaded_images,
+                            cancel,
+                        )
+                        .await;
+                    active_images.extend(mention_active);
+                    blocks.extend(mention_blocks.into_iter().map(|content| ViewBlock {
+                        origin: BlockOrigin::HostMention,
+                        merge_with_prev_text: false,
+                        content,
+                    }));
+                }
                 let mut plugin_context_sources = Vec::new();
                 let matching_contexts: Vec<&PluginContextRecord> = plugin_contexts
                     .iter()
@@ -1581,6 +1604,7 @@ impl RuntimeInner {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
+                awaited_tool_results.retain(|call_id| call_id != &tool_call_id);
                 let failed = entry
                     .message()
                     .and_then(|message| message.get("isError"))
@@ -1800,8 +1824,9 @@ impl RuntimeInner {
                                 .get("arguments")
                                 .cloned()
                                 .unwrap_or_else(|| Value::Object(Default::default()));
-                            if !id.is_empty()
-                                && !answered_tool_calls.contains(&id)
+                            if answered_tool_calls.contains(&id) {
+                                awaited_tool_results.push(id.clone());
+                            } else if !id.is_empty()
                                 && !tool_call_ids.contains(&id)
                                 && !pending_tool_calls.contains(&id)
                             {
@@ -1844,26 +1869,12 @@ impl RuntimeInner {
             }
         }
         push_missing_tool_results(&mut messages, &mut pending_tool_calls);
+        messages.append(&mut deferred_custom_messages);
         if !task_id.is_empty()
             && !attached_project_data.contains(task_id)
             && let Some(frozen) = project_contexts.get(task_id)
         {
-            let mut remaining_cards = project_data.remaining_cards;
-            let mut text =
-                project_data_block(frozen, project_data.remaining_bytes, &mut remaining_cards)
-                    .unwrap_or_default();
-            if let Some(prompt_help) = frozen.prompt_help_context() {
-                if !text.is_empty() {
-                    text.push('\n');
-                }
-                text.push_str(&render_prompt_help_context(prompt_help));
-            }
-            let images = frozen
-                .images()
-                .iter()
-                .take(project_data.remaining_images)
-                .cloned()
-                .collect::<Vec<_>>();
+            let ProjectData { text, images } = project_data_for_turn(frozen, true);
             let mut blocks = Vec::new();
             if !text.is_empty() {
                 blocks.push(text_view_block(BlockOrigin::ProjectData, text));
@@ -2907,6 +2918,8 @@ fn active_image_offload_candidates(
     let branch = full_branch.get(active_start..).unwrap_or(&[]);
     let (offloaded_images, offloaded_thinking) = document.offloaded_images();
     let project_contexts = stored_project_contexts_for_epoch(document, session_id, project_epoch);
+    let metadata = collect_user_metadata(&full_branch);
+    let image_references = collect_image_references(&full_branch);
     let mut occurrences: Vec<(usize, String, u64)> = Vec::new();
     let mut assistant_thinking = Vec::new();
     for (entry_index, entry) in branch.iter().enumerate() {
@@ -2918,7 +2931,7 @@ fn active_image_offload_candidates(
         if entry.role() == Some("user")
             && let Some(frozen) = project_contexts.get(&entry.id)
         {
-            for reference in frozen.images() {
+            for reference in frozen.images().iter().take(MAX_ATTACHMENTS) {
                 if !offloaded_images.contains(&reference.id) {
                     occurrences.push((
                         entry_index,
@@ -2940,6 +2953,28 @@ fn active_image_offload_candidates(
                     serde_json::from_value::<ImageReference>(reference_value.clone())
                     && !offloaded_images.contains(&reference.id)
                 {
+                    occurrences.push((
+                        entry_index,
+                        reference.id,
+                        encoded_image_bytes(reference.bytes as usize),
+                    ));
+                }
+            }
+        }
+        if entry.role() == Some("user")
+            && let Some(metadata) = metadata.get(&entry.id)
+        {
+            let mention_images = mention_image_references(
+                entry,
+                &metadata.mentions,
+                project_contexts
+                    .get(&entry.id)
+                    .map(FrozenProjectContext::images)
+                    .unwrap_or_default(),
+                &image_references,
+            );
+            for reference in mention_images {
+                if !offloaded_images.contains(&reference.id) {
                     occurrences.push((
                         entry_index,
                         reference.id,
@@ -3366,67 +3401,45 @@ struct ProjectData {
     images: Vec<ImageReference>,
 }
 
-#[derive(Clone, Debug, Default)]
-struct ProjectDataSelection {
-    entries: HashMap<String, ProjectData>,
-    remaining_bytes: usize,
-    remaining_cards: usize,
-    remaining_images: usize,
-}
-
 fn select_project_data(
     entries: &[SessionEntry],
     contexts: &HashMap<String, FrozenProjectContext>,
     task_id: &str,
-) -> ProjectDataSelection {
-    let mut selected = HashMap::new();
-    let mut remaining_bytes = MAX_PROJECT_DATA_BYTES;
-    let mut remaining_cards = MAX_PROJECT_CARDS;
-    let mut remaining_images = MAX_ATTACHMENTS;
-    for entry in entries.iter().rev() {
-        if entry.role() != Some("user") {
-            continue;
-        }
-        let Some(frozen) = contexts.get(&entry.id) else {
-            continue;
+) -> HashMap<String, ProjectData> {
+    entries
+        .iter()
+        .filter(|entry| entry.role() == Some("user"))
+        .filter_map(|entry| {
+            let frozen = contexts.get(&entry.id)?;
+            let current_turn = !task_id.is_empty() && entry.id == task_id;
+            Some((entry.id.clone(), project_data_for_turn(frozen, current_turn)))
+        })
+        .collect()
+}
+
+fn project_data_for_turn(frozen: &FrozenProjectContext, current_turn: bool) -> ProjectData {
+    let mut text = project_data_block(frozen).unwrap_or_default();
+    let prompt_help_context = frozen.prompt_help_context();
+    if prompt_help_context.is_some() && !current_turn {
+        return ProjectData {
+            text,
+            images: Vec::new(),
         };
-        let prompt_help_turn = frozen.prompt_help_context().is_some();
-        let current_turn = !task_id.is_empty() && entry.id.as_str() == task_id;
-        let mut text =
-            project_data_block(frozen, remaining_bytes, &mut remaining_cards).unwrap_or_default();
-        remaining_bytes = remaining_bytes.saturating_sub(text.len());
-        if prompt_help_turn
-            && current_turn
-            && let Some(context) = frozen.prompt_help_context()
-        {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(&render_prompt_help_context(context));
-        }
-        let images = if prompt_help_turn && !current_turn {
-            Vec::new()
-        } else if remaining_images == 0 {
-            Vec::new()
-        } else {
-            let images = frozen
-                .images()
-                .iter()
-                .take(remaining_images)
-                .cloned()
-                .collect::<Vec<_>>();
-            remaining_images = remaining_images.saturating_sub(images.len());
-            images
-        };
-        if !text.is_empty() || !images.is_empty() {
-            selected.insert(entry.id.clone(), ProjectData { text, images });
-        }
     }
-    ProjectDataSelection {
-        entries: selected,
-        remaining_bytes,
-        remaining_cards,
-        remaining_images,
+    if let Some(context) = prompt_help_context {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&render_prompt_help_context(context));
+    }
+    ProjectData {
+        text,
+        images: frozen
+            .images()
+            .iter()
+            .take(MAX_ATTACHMENTS)
+            .cloned()
+            .collect(),
     }
 }
 
@@ -3439,26 +3452,19 @@ fn render_prompt_help_context(text: &str) -> String {
     }
 }
 
-fn project_data_block(
-    frozen: &FrozenProjectContext,
-    max_bytes: usize,
-    remaining_cards: &mut usize,
-) -> Option<String> {
-    if max_bytes <= PROJECT_DATA_OVERHEAD
-        || (frozen.overview().is_null() && frozen.cards().is_empty())
-    {
+fn project_data_block(frozen: &FrozenProjectContext) -> Option<String> {
+    if frozen.overview().is_null() && frozen.cards().is_empty() {
         return None;
     }
     let mut cards = frozen
         .cards()
         .iter()
-        .take(*remaining_cards)
+        .take(MAX_PROJECT_CARDS)
         .collect::<Vec<_>>();
     let mut overview = frozen.overview().clone();
     loop {
         let block = render_project_data(&overview, &cards);
-        if block.len() <= max_bytes {
-            *remaining_cards = remaining_cards.saturating_sub(cards.len());
+        if block.len() <= MAX_PROJECT_DATA_BYTES {
             return Some(block);
         }
         if cards.pop().is_some() {
@@ -3467,7 +3473,7 @@ fn project_data_block(
         if overview.is_null() {
             return None;
         }
-        let bounded = bounded_json(&overview, max_bytes.saturating_sub(PROJECT_DATA_OVERHEAD));
+        let bounded = bounded_json(&overview, MAX_PROJECT_DATA_BYTES - PROJECT_DATA_OVERHEAD);
         if bounded == overview {
             return None;
         }
@@ -4104,6 +4110,73 @@ fn canonical_json(value: &Value) -> String {
         Value::Bool(value) => value.to_string(),
         Value::Null => "null".to_owned(),
     }
+}
+
+fn collect_user_metadata(branch: &[SessionEntry]) -> HashMap<String, UserMetadata> {
+    let mut metadata = HashMap::new();
+    for entry in branch {
+        if matches!(
+            entry.custom_type(),
+            Some("openflowUserMessage") | Some("openflowAttachments")
+        ) && let Some(data) = entry.data()
+            && let Ok(parsed) = serde_json::from_value::<UserMetadata>(data.clone())
+        {
+            metadata.insert(parsed.message_id.clone(), parsed);
+        }
+    }
+    metadata
+}
+
+fn mention_image_references(
+    entry: &SessionEntry,
+    mentions: &[AgentMention],
+    frozen_images: &[ImageReference],
+    image_references: &HashMap<String, ImageReference>,
+) -> Vec<ImageReference> {
+    let mut emitted_paths: HashSet<String> = frozen_images
+        .iter()
+        .map(|reference| reference.path.clone())
+        .collect();
+    for part in entry
+        .content()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(value) = part.get("openflowImage")
+            && let Ok(reference) = serde_json::from_value::<ImageReference>(value.clone())
+        {
+            let reference = image_references.get(&reference.id).unwrap_or(&reference);
+            emitted_paths.insert(reference.path.clone());
+        }
+    }
+    let mut references = Vec::new();
+    for mention in mentions {
+        if !mention.data_type.eq_ignore_ascii_case("IMAGE")
+            || matches!(mention.source, MentionSource::Template { .. })
+        {
+            continue;
+        }
+        let Some(media) = extract_mention_media(mention) else {
+            continue;
+        };
+        let mime_type = media.mime_type.to_ascii_lowercase();
+        if !media.path.starts_with(MENTION_SNAPSHOT_PREFIX)
+            || !mime_type.starts_with("image/")
+            || !emitted_paths.insert(media.path.clone())
+        {
+            continue;
+        }
+        references.push(ImageReference {
+            id: format!("mention:{}:{}", entry.id, mention.id),
+            path: media.path.clone(),
+            source_path: media.path,
+            mime_type,
+            bytes: 0,
+            note: None,
+        });
+    }
+    references
 }
 
 fn collect_image_references(branch: &[SessionEntry]) -> HashMap<String, ImageReference> {
@@ -5293,5 +5366,147 @@ mod tests {
         let references = collect_image_references(&branch);
         assert_eq!(references.get("tool:1:0"), Some(&flat));
         assert_eq!(references.get("user:1:0"), Some(&wrapped));
+    }
+
+    #[test]
+    fn mention_images_are_offload_candidates_until_offloaded() {
+        let mut document = compaction_document();
+        let user_id = document
+            .append_message("user", json!("inspect"), COMPACTION_TS)
+            .expect("user message");
+        let mention = |id: &str, path: &str, source: MentionSource| AgentMention {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            source,
+            data_type: "IMAGE".to_owned(),
+            value: json!({"url": path, "mimeType": "image/png"}),
+        };
+        let asset = || MentionSource::Asset {
+            path: "hero.png".to_owned(),
+        };
+        let mentions = vec![
+            mention("frozen", ".openflow/attachments/frozen.png", asset()),
+            mention("first", ".openflow/attachments/hero.png", asset()),
+            mention("repeated", ".openflow/attachments/hero.png", asset()),
+            mention("unsnapshotted", "assets/hero.png", asset()),
+            mention(
+                "template",
+                ".openflow/attachments/template.png",
+                MentionSource::Template {
+                    id: "template".to_owned(),
+                    template_kind: "drafting".to_owned(),
+                },
+            ),
+        ];
+        document
+            .append_custom(
+                "openflowUserMessage",
+                json!({"messageId": user_id, "content": "inspect", "mentions": mentions}),
+                COMPACTION_TS,
+            )
+            .expect("user metadata");
+        let frozen = FrozenProjectContext::default().with_images(vec![ImageReference {
+            id: "frozen-image".to_owned(),
+            path: ".openflow/attachments/frozen.png".to_owned(),
+            source_path: "frozen.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            bytes: 3,
+            note: None,
+        }]);
+        append_project_context(&mut document, &user_id, "session-1", &frozen, COMPACTION_TS)
+            .expect("project context");
+        let mention_id = format!("mention:{user_id}:first");
+
+        let (images, _) = active_image_offload_candidates(&document, "session-1", None, &[4, 8]);
+        let candidates: Vec<(&str, u64)> = images
+            .iter()
+            .map(|image| (image.id.as_str(), image.bytes))
+            .collect();
+        assert_eq!(
+            candidates,
+            vec![("frozen-image", 4), (mention_id.as_str(), 8)]
+        );
+
+        document
+            .append_custom(
+                "openflowImageOffload",
+                json!({"images": [mention_id], "thinking": []}),
+                COMPACTION_TS,
+            )
+            .expect("image offload");
+        let (images, _) = active_image_offload_candidates(&document, "session-1", None, &[]);
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].id, "frozen-image");
+    }
+
+    #[test]
+    fn appending_user_turns_keeps_earlier_project_data_byte_identical() {
+        let mut document = compaction_document();
+        let mut contexts = HashMap::new();
+        let mut append_turn = |document: &mut SessionDocument, index: usize| {
+            let id = document
+                .append_message("user", json!(format!("turn {index}")), COMPACTION_TS)
+                .expect("user message");
+            let cards = (0..MAX_PROJECT_CARDS + 5)
+                .map(|card| json!({"id": format!("card-{index}-{card}")}))
+                .collect();
+            let images = (0..MAX_ATTACHMENTS)
+                .map(|image| ImageReference {
+                    id: format!("image-{index}-{image}"),
+                    path: format!("attachments/image-{index}-{image}.png"),
+                    source_path: "image.png".to_owned(),
+                    mime_type: "image/png".to_owned(),
+                    bytes: 3,
+                    note: None,
+                })
+                .collect();
+            let frozen = FrozenProjectContext::new(
+                String::new(),
+                json!({"description": "x".repeat(900)}),
+                cards,
+            )
+            .with_images(images);
+            contexts.insert(id.clone(), frozen);
+            let entries: Vec<SessionEntry> = document.branch().into_iter().cloned().collect();
+            let selected = select_project_data(&entries, &contexts, &id);
+            (id, selected)
+        };
+        let mut previous: HashMap<String, ProjectData> = HashMap::new();
+        for index in 0..12 {
+            let (id, selected) = append_turn(&mut document, index);
+            for (earlier, data) in &previous {
+                let current = selected.get(earlier).expect("earlier turn");
+                assert_eq!(current.text, data.text);
+                assert_eq!(current.images, data.images);
+            }
+            let latest = selected.get(&id).expect("latest turn");
+            assert!(latest.text.contains(&format!("card-{index}-0")));
+            assert!(latest.text.len() <= MAX_PROJECT_DATA_BYTES);
+            assert_eq!(latest.images.len(), MAX_ATTACHMENTS);
+            previous = selected;
+        }
+        assert_eq!(previous.len(), 12);
+    }
+
+    #[test]
+    fn prompt_help_context_and_images_only_reach_the_current_turn() {
+        let frozen = FrozenProjectContext::new(String::new(), json!({"name": "Project"}), vec![])
+            .with_images(vec![ImageReference {
+                id: "image".to_owned(),
+                path: "attachments/image.png".to_owned(),
+                source_path: "image.png".to_owned(),
+                mime_type: "image/png".to_owned(),
+                bytes: 3,
+                note: None,
+            }])
+            .with_prompt_help_context("PACK");
+        let current = project_data_for_turn(&frozen, true);
+        assert!(current.text.contains("<project_data"));
+        assert!(current.text.contains("PACK"));
+        assert_eq!(current.images.len(), 1);
+        let earlier = project_data_for_turn(&frozen, false);
+        assert!(earlier.text.contains("<project_data"));
+        assert!(!earlier.text.contains("PACK"));
+        assert!(earlier.images.is_empty());
     }
 }
