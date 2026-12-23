@@ -200,6 +200,12 @@ fn set_filter_applies_without_environment() -> Result<(), Box<dyn Error>> {
     await_child(child("filter-config", &directory.0)?)
 }
 
+#[test]
+fn default_filter_drops_third_party_noise_and_keeps_warnings() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    await_child(child("default-filter", &directory.0)?)
+}
+
 struct OtherLogger;
 
 impl log::Log for OtherLogger {
@@ -438,6 +444,40 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
             let cancelled = logging.export_diagnostics(range, &|| true);
             assert!(matches!(cancelled, Err(LogError::ExportCancelled)));
             assert_eq!(fs::read_dir(&exports)?.count(), 1);
+        }
+        "default-filter" => {
+            log::debug!(target: "naga::front::wgsl", "wgsl debug noise");
+            log::info!(target: "wgpu_core::instance", "wgpu core info noise");
+            log::debug!(target: "wgpu_hal::metal", "wgpu hal debug noise");
+            log::warn!(target: "wgpu_hal::metal", "wgpu hal warning kept");
+            if cfg!(debug_assertions) {
+                logging::debug!(target: "app", state = "kept");
+            }
+            assert_eq!(logging.flush(TIMEOUT), FlushOutcome::Written);
+            let page = logging.query(LogQuery::new().with_min_level(Level::TRACE))?;
+            let third_party: Vec<_> = page
+                .records()
+                .iter()
+                .filter(|record| record.target() == "third_party")
+                .collect();
+            assert_eq!(third_party.len(), 1);
+            assert_eq!(
+                third_party.first().map(|record| record.level()),
+                Some(Level::WARN)
+            );
+            if cfg!(debug_assertions) {
+                assert_eq!(page.records().len(), 2);
+                assert!(page.records().iter().any(|record| {
+                    record.level() == Level::DEBUG
+                        && record.target() == "app"
+                        && record
+                            .fields()
+                            .iter()
+                            .any(|(key, value)| key == "state" && value == "kept")
+                }));
+            } else {
+                assert_eq!(page.records().len(), 1);
+            }
         }
         "filter-invalid" => {
             assert_eq!(

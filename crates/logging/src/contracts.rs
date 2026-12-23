@@ -12,6 +12,9 @@ pub use crate::handle::{LogGuard, LogHandle, init, record_startup_failure};
 pub use crate::live::LogStream;
 pub use crate::redact::Secret;
 
+const DEFAULT_DEBUG_FILTER: &str = "debug,naga=warn,wgpu_core=warn,wgpu_hal=warn";
+const DEFAULT_INFO_FILTER: &str = "info,naga=warn,wgpu_core=warn,wgpu_hal=warn";
+
 #[derive(Clone, Copy, Debug)]
 pub struct LogEvents {
     events: &'static [&'static str],
@@ -61,9 +64,9 @@ impl LogConfig {
             directory: directory.into(),
             app_version: app_version.into(),
             filter: if cfg!(debug_assertions) {
-                "debug"
+                DEFAULT_DEBUG_FILTER
             } else {
-                "info"
+                DEFAULT_INFO_FILTER
             }
             .into(),
             retention_days: 7,
@@ -222,8 +225,6 @@ impl LogRecord {
     pub fn target(&self) -> &str {
         &self.target
     }
-    /// The registered event name, or `file:line` for a first-party event whose
-    /// message literal is not a registered event name.
     pub fn message(&self) -> &str {
         &self.message
     }
