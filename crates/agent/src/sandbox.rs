@@ -1,8 +1,7 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use crate::codex::{
-    SEATBELT_BASE_POLICY as BASE_POLICY, SEATBELT_PREFERENCES_POLICY as PREFERENCES_POLICY,
-};
+use crate::codex::SEATBELT_BASE_POLICY as BASE_POLICY;
 use crate::contracts::ExecutionEnvironment;
 
 pub(crate) const MACOS_PATH_TO_SEATBELT_EXECUTABLE: &str = "/usr/bin/sandbox-exec";
@@ -21,41 +20,107 @@ pub(crate) fn available() -> bool {
 }
 
 pub(crate) fn build_profile(policy: SandboxPolicy, environment: &ExecutionEnvironment) -> String {
+    let writable = policy == SandboxPolicy::WorkspaceWrite;
+    let root = canonical(&environment.root);
+    let temporary = canonical(&environment.temporary_directory);
+    let unreadable = environment
+        .unreadable_paths
+        .iter()
+        .map(|path| canonical(path))
+        .collect::<Vec<_>>();
     let mut profile = String::new();
     profile.push_str(BASE_POLICY);
     profile.push('\n');
-    profile.push_str(PREFERENCES_POLICY);
-    profile.push('\n');
     profile.push_str("(allow file-read*)\n");
     profile.push_str("(deny network*)\n");
-    let temporary = canonical(&environment.temporary_directory);
-    profile.push_str(&format!("(allow file-write* (subpath {}))\n", quote(&temporary)));
     profile.push_str(HERE_DOCUMENT_POLICY);
-    match policy {
-        SandboxPolicy::ReadOnly => {}
-        SandboxPolicy::WorkspaceWrite => {
-            let root = canonical(&environment.root);
-            profile.push_str(&format!("(allow file-write* (subpath {}))\n", quote(&root)));
-            for protected in &environment.protected_paths {
-                let path = if protected.is_absolute() {
-                    protected.clone()
-                } else {
-                    environment.root.join(protected)
-                };
-                profile.push_str(&format!(
-                    "(deny file-write* (subpath {}))\n",
-                    quote(&canonical(&path))
-                ));
-            }
+    for path in &unreadable {
+        push_unreadable_rules(&mut profile, path);
+    }
+    profile.push_str(&format!("(allow file-read* (subpath {}))\n", quote(&root)));
+    if writable {
+        profile.push_str(&format!("(allow file-write* (subpath {}))\n", quote(&root)));
+    }
+    for path in &unreadable {
+        if is_strictly_inside(path, &root) {
+            push_unreadable_rules(&mut profile, path);
         }
     }
-    for unreadable in &environment.unreadable_paths {
+    profile.push_str(&format!(
+        "(allow file-read* file-write* (subpath {}))\n",
+        quote(&temporary)
+    ));
+    let traversed = root
+        .ancestors()
+        .skip(1)
+        .chain(temporary.ancestors().skip(1))
+        .collect::<BTreeSet<_>>();
+    for ancestor in traversed {
         profile.push_str(&format!(
-            "(deny file-read* file-write* (subpath {}))\n",
-            quote(&canonical(unreadable))
+            "(allow file-read-metadata (literal {}))\n",
+            quote(ancestor)
         ));
     }
+    if writable {
+        push_protected_rules(&mut profile, environment, &root);
+    }
     profile
+}
+
+fn push_unreadable_rules(profile: &mut String, path: &Path) {
+    profile.push_str(&format!(
+        "(deny file-read* file-write* (subpath {}))\n",
+        quote(path)
+    ));
+    if path.file_name().is_some_and(|name| name == "credentials.json")
+        && let Some(parent) = path.parent()
+    {
+        profile.push_str(&format!(
+            "(deny file-read* file-write* (regex #\"^{}/\\.credentials\\.[^/]+\\.tmp$\"))\n",
+            escape_regex(parent)
+        ));
+    }
+}
+
+fn push_protected_rules(profile: &mut String, environment: &ExecutionEnvironment, root: &Path) {
+    let mut ancestors = BTreeSet::new();
+    for protected in &environment.protected_paths {
+        let path = canonical(&environment.root.join(protected));
+        profile.push_str(&format!("(deny file-write* (subpath {}))\n", quote(&path)));
+        if is_strictly_inside(&path, root) {
+            ancestors.extend(
+                path.ancestors()
+                    .skip(1)
+                    .take_while(|ancestor| *ancestor != root)
+                    .map(Path::to_path_buf),
+            );
+        }
+    }
+    for ancestor in ancestors {
+        profile.push_str(&format!(
+            "(deny file-write-unlink (literal {}))\n",
+            quote(&ancestor)
+        ));
+    }
+}
+
+fn is_strictly_inside(path: &Path, root: &Path) -> bool {
+    path != root && path.starts_with(root)
+}
+
+fn escape_regex(path: &Path) -> String {
+    let mut pattern = String::new();
+    for character in path.to_string_lossy().chars() {
+        if character == '"' {
+            pattern.push('.');
+            continue;
+        }
+        if r"\.^$|?*+()[]{}".contains(character) {
+            pattern.push('\\');
+        }
+        pattern.push(character);
+    }
+    pattern
 }
 
 fn canonical(path: &Path) -> PathBuf {
@@ -125,6 +190,15 @@ fn is_sensitive(key: &str) -> bool {
         || upper.contains("SECRET")
         || upper.contains("PASSWORD")
         || upper.contains("CREDENTIAL")
+        || upper.contains("DATABASE_URL")
+        || upper.contains("PGPASSFILE")
+        || upper.contains("KUBECONFIG")
+        || upper.contains("DOCKER_HOST")
+        || upper.contains("SLACK_WEBHOOK")
+        || upper.contains("COOKIE")
+        || upper.contains("BEARER")
+        || upper.contains("JWT")
+        || upper.starts_with("STRIPE_")
         || upper.starts_with("AWS_")
         || upper.starts_with("OPENAI_")
         || upper.starts_with("ANTHROPIC_")
@@ -201,6 +275,129 @@ mod tests {
                 .filter(|(name, _)| matches!(name.as_str(), "PWD" | "TMPDIR" | "TEMP" | "TMP"))
                 .count(),
             4
+        );
+    }
+
+    #[test]
+    fn secret_variables_are_sensitive_and_connection_variables_are_not() {
+        for key in [
+            "DATABASE_URL",
+            "PGPASSFILE",
+            "KUBECONFIG",
+            "DOCKER_HOST",
+            "SLACK_WEBHOOK_URL",
+            "SESSION_COOKIE",
+            "API_BEARER",
+            "jwt_value",
+            "STRIPE_ACCOUNT",
+        ] {
+            assert!(is_sensitive(key), "{key}");
+        }
+        for key in ["PATH", "SSH_AUTH_SOCK", "HTTP_PROXY", "HTTPS_PROXY"] {
+            assert!(!is_sensitive(key), "{key}");
+        }
+    }
+
+    fn rule_position(profile: &str, rule: &str) -> usize {
+        profile
+            .rfind(rule)
+            .unwrap_or_else(|| panic!("missing rule: {rule}"))
+    }
+
+    #[test]
+    fn root_and_temporary_directory_are_allowed_after_unreadable_ancestors() {
+        let environment = ExecutionEnvironment::new(
+            PathBuf::from("/openflow-home/Support/project"),
+            Vec::new(),
+            PathBuf::from("/openflow-home/Support/app.data/tmp"),
+        )
+        .with_unreadable_paths(vec![
+            PathBuf::from("/openflow-home/Support"),
+            PathBuf::from("/openflow-home/Support/app.data/credentials.json"),
+        ]);
+        for policy in [SandboxPolicy::ReadOnly, SandboxPolicy::WorkspaceWrite] {
+            let profile = build_profile(policy, &environment);
+            let root = rule_position(
+                &profile,
+                "(allow file-read* (subpath \"/openflow-home/Support/project\"))",
+            );
+            let temporary = rule_position(
+                &profile,
+                "(allow file-read* file-write* (subpath \"/openflow-home/Support/app.data/tmp\"))",
+            );
+            let metadata = rule_position(
+                &profile,
+                "(allow file-read-metadata (literal \"/openflow-home/Support\"))",
+            );
+            for denied in [
+                "(deny file-read* file-write* (subpath \"/openflow-home/Support\"))",
+                "(deny file-read* file-write* (subpath \"/openflow-home/Support/app.data/credentials.json\"))",
+                r##"(deny file-read* file-write* (regex #"^/openflow-home/Support/app\.data/\.credentials\.[^/]+\.tmp$"))"##,
+            ] {
+                let denied = rule_position(&profile, denied);
+                assert!(denied < root && denied < temporary && denied < metadata);
+            }
+            assert!(!profile.contains("cfprefs"));
+        }
+    }
+
+    #[test]
+    fn unreadable_paths_inside_the_root_stay_denied() {
+        let environment = ExecutionEnvironment::new(
+            PathBuf::from("/openflow-home"),
+            Vec::new(),
+            PathBuf::from("/openflow-home/Support/tmp"),
+        )
+        .with_unreadable_paths(vec![
+            PathBuf::from("/openflow-home/.ssh"),
+            PathBuf::from("/openflow-home/Support"),
+        ]);
+        let profile = build_profile(SandboxPolicy::WorkspaceWrite, &environment);
+        let root = rule_position(&profile, "(allow file-write* (subpath \"/openflow-home\"))");
+        let temporary = rule_position(
+            &profile,
+            "(allow file-read* file-write* (subpath \"/openflow-home/Support/tmp\"))",
+        );
+        for denied in ["/openflow-home/.ssh", "/openflow-home/Support"] {
+            let denied = rule_position(
+                &profile,
+                &format!("(deny file-read* file-write* (subpath \"{denied}\"))"),
+            );
+            assert!(root < denied && denied < temporary);
+        }
+    }
+
+    #[test]
+    fn ancestors_of_protected_paths_cannot_be_unlinked() {
+        let environment = ExecutionEnvironment::new(
+            PathBuf::from("/openflow-root"),
+            vec![
+                PathBuf::from(".agent"),
+                PathBuf::from("canvases/main/canvas.json"),
+                PathBuf::from("/openflow-root/canvases/other.json"),
+                PathBuf::from("/openflow-root"),
+                PathBuf::from("/openflow-elsewhere/file.json"),
+            ],
+            PathBuf::from("/openflow-tmp"),
+        );
+        let profile = build_profile(SandboxPolicy::WorkspaceWrite, &environment);
+        let allowed = rule_position(&profile, "(allow file-write* (subpath \"/openflow-root\"))");
+        let rules = profile
+            .lines()
+            .filter(|line| line.starts_with("(deny file-write-unlink"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rules,
+            [
+                "(deny file-write-unlink (literal \"/openflow-root/canvases\"))",
+                "(deny file-write-unlink (literal \"/openflow-root/canvases/main\"))",
+            ]
+        );
+        for rule in rules {
+            assert!(allowed < rule_position(&profile, rule));
+        }
+        assert!(
+            !build_profile(SandboxPolicy::ReadOnly, &environment).contains("file-write-unlink (literal")
         );
     }
 

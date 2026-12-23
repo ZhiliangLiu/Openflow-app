@@ -26,6 +26,9 @@ const MAX_YIELD_MS: u64 = 600_000;
 const MAX_OUTPUT_CHARS: usize = 24_000;
 const MAX_CAPTURE_HEAD_BYTES: usize = 512 * 1024;
 const MAX_CAPTURE_TAIL_BYTES: usize = 512 * 1024;
+const CAPTURE_GRACE: Duration = Duration::from_millis(500);
+const CAPTURE_TIMEOUT_NOTICE: &str =
+    "\n[output capture timed out; trailing output may be incomplete]";
 const UPDATE_PLAN_GUIDELINE: &str = "Use update_plan for work with several dependent stages, not for simple or repetitive tasks.";
 
 #[derive(Default)]
@@ -404,12 +407,13 @@ impl Tool for ExecCommandTool {
                     Ok(Some(status)) => {
                         let exited = child.take();
                         drop(exited);
-                        join_capture_handles(stdout_handle.take(), stderr_handle.take()).await;
+                        let captured =
+                            join_capture_handles(stdout_handle.take(), stderr_handle.take()).await;
                         let stdout = take_text(&stdout, output_limit);
                         let stderr = take_text(&stderr, output_limit);
                         let code = status.code();
                         let signal = exit_signal(&status);
-                        return Ok(command_output(
+                        let mut output = command_output(
                             code,
                             signal,
                             &stdout,
@@ -417,7 +421,11 @@ impl Tool for ExecCommandTool {
                             false,
                             false,
                             !unsandboxed,
-                        ));
+                        );
+                        if !captured {
+                            append_capture_timeout_notice(&mut output);
+                        }
+                        return Ok(output);
                     }
                     Ok(None) => {}
                     Err(_) => return Err(ToolError::Failed("命令状态未知".to_owned())),
@@ -648,7 +656,7 @@ impl Tool for WriteStdinTool {
                         let removed = sessions.remove(session_id);
                         drop(sessions);
                         if let Some(mut finished) = removed {
-                            join_capture_handles(
+                            let captured = join_capture_handles(
                                 finished.stdout_handle.take(),
                                 finished.stderr_handle.take(),
                             )
@@ -675,6 +683,9 @@ impl Tool for WriteStdinTool {
                                 "stderrBytes": stderr.len(),
                                 "elapsedMs": elapsed,
                             }));
+                            if !captured {
+                                append_capture_timeout_notice(&mut output);
+                            }
                             return Ok(output);
                         }
                         return Ok(ToolOutput::failure("命令会话不存在"));
@@ -899,7 +910,7 @@ fn update_plan_definition() -> ToolDefinition {
             "additionalProperties": false
         }),
     )
-    .with_access(ToolAccess::Mutating)
+    .with_access(ToolAccess::ReadOnly)
     .with_execution_mode(crate::contracts::ExecutionMode::Sequential)
     .with_guideline(UPDATE_PLAN_GUIDELINE)
 }
@@ -1204,8 +1215,9 @@ fn capture<T: std::io::Read + Send + 'static>(
 async fn join_capture_handles(
     stdout_handle: Option<std::thread::JoinHandle<()>>,
     stderr_handle: Option<std::thread::JoinHandle<()>>,
-) {
-    let deadline = Instant::now() + Duration::from_millis(200);
+) -> bool {
+    let deadline = Instant::now() + CAPTURE_GRACE;
+    let mut captured = true;
     for handle in [stdout_handle, stderr_handle].into_iter().flatten() {
         while !handle.is_finished() && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -1214,7 +1226,16 @@ async fn join_capture_handles(
             match handle.join() {
                 Ok(()) | Err(_) => {}
             }
+        } else {
+            captured = false;
         }
+    }
+    captured
+}
+
+fn append_capture_timeout_notice(output: &mut ToolOutput) {
+    if let Some(crate::contracts::ToolContent::Text(text)) = output.content.last_mut() {
+        text.push_str(CAPTURE_TIMEOUT_NOTICE);
     }
 }
 
@@ -1459,6 +1480,7 @@ mod tests {
     fn update_plan_guideline_is_english_and_optional() {
         let definition = update_plan_definition();
         assert_eq!(definition.name, "update_plan");
+        assert_eq!(definition.access, ToolAccess::ReadOnly);
         assert_eq!(
             definition.prompt_guidelines,
             vec![UPDATE_PLAN_GUIDELINE.to_owned()]
@@ -1571,6 +1593,25 @@ mod tests {
         assert!(text.starts_with("AAAA"));
         assert!(text.contains("[输出已截断]"));
         assert!(text.ends_with("TAIL_MARKER"));
+    }
+
+    #[tokio::test]
+    async fn unfinished_output_capture_is_reported() {
+        let finished = std::thread::spawn(|| {});
+        assert!(join_capture_handles(Some(finished), None).await);
+
+        let (release, held_open) = std::sync::mpsc::channel::<()>();
+        let blocked = std::thread::spawn(move || {
+            assert!(held_open.recv().is_err());
+        });
+        assert!(!join_capture_handles(None, Some(blocked)).await);
+        drop(release);
+
+        let mut output = command_output(Some(0), None, "partial", "", false, false, true);
+        append_capture_timeout_notice(&mut output);
+        assert!(output.text_content().ends_with(
+            "partial\n[output capture timed out; trailing output may be incomplete]"
+        ));
     }
 
     #[test]
