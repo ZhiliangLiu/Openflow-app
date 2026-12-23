@@ -971,6 +971,147 @@ async fn automatic_cascade_adopts_each_layer_before_compiling_next() {
 }
 
 #[tokio::test]
+async fn editing_a_planned_prompt_stops_the_run_before_submission() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("edited-plan");
+    create_node_project(&handle, &directory, "solo", "solo NODE_SOLO").await;
+    provider.set_project_directory(directory.clone());
+    provider.push_complete("NODE_SOLO", b"solo-bytes");
+    let quote = plan(&handle, vec![node_key("solo")]).await.expect("plan");
+    edit_file(
+        &handle,
+        "canvases/main/nodes/solo.xml",
+        r#"<image-gen id="solo" name="solo">
+  <params provider="studio" model="image-preview" />
+  <prompt>edited NODE_SOLO</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    let error = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect_err("the planned recipe changed");
+    assert_eq!(error.code().as_str(), "project_model.stale_plan");
+    assert_eq!(provider.generate_calls(), 0);
+
+    let quote = plan(&handle, vec![node_key("solo")]).await.expect("replan");
+    handle
+        .run_semantic_plan(quote.clone(), CascadeMode::Single)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("the replanned recipe runs");
+    assert_eq!(provider.generate_calls(), 1);
+    let error = handle
+        .run_semantic_plan(quote, CascadeMode::Single)
+        .expect("replay handle")
+        .result()
+        .await
+        .expect_err("a quote is admitted once");
+    assert_eq!(error.code().as_str(), "project_model.stale_plan");
+    assert_eq!(provider.generate_calls(), 1);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn editing_a_later_layer_during_a_gate_stops_before_that_layer() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("edited-layer");
+    create_chain_project(&handle, &directory).await;
+    provider.set_project_directory(directory.clone());
+    provider.push_complete("NODE_A", b"image-a-bytes");
+    provider.push_complete("NODE_B", b"image-b-bytes");
+    let quote = plan(&handle, vec![node_key("b")]).await.expect("plan");
+    let (_snapshot, mut events) = handle.subscribe();
+    let run = handle
+        .run_semantic_plan(quote, CascadeMode::StepWithGate)
+        .expect("run handle");
+    let (gate_id, _gate) = wait_for_approval(&handle, &mut events, is_gate).await;
+    let takes = handle
+        .semantic_candidate_takes(node_key("a"))
+        .expect("candidate handle")
+        .result()
+        .await
+        .expect("candidate takes");
+    adopt_candidate(&handle, node_key("a"), takes[0].id().clone())
+        .await
+        .expect("adopt upstream");
+    edit_file(
+        &handle,
+        "canvases/main/nodes/b.xml",
+        r#"<image-gen id="b" name="B">
+  <params provider="studio" model="image-preview" />
+  <prompt>edited @{a} NODE_B</prompt>
+</image-gen>
+"#,
+    )
+    .await;
+    handle
+        .answer_approval(gate_id, app::ApprovalDecision::Approve)
+        .expect("approve gate");
+    let error = run.result().await.expect_err("the second layer changed");
+    assert_eq!(error.code().as_str(), "project_model.stale_plan");
+    assert_eq!(provider.generate_calls(), 1);
+    assert!(directory.join("canvases/main/results/a.json").is_file());
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn adopting_an_upstream_layer_keeps_the_downstream_recipe_fingerprint() {
+    let temp = tempfile::tempdir().expect("temp");
+    let facts = Arc::new(TestFacts::new());
+    let provider = Arc::new(TestProvider::new());
+    let (mut app, handle) = start_with_ports(&temp, semantic_ports(facts, provider.clone())).await;
+    let directory = temp.path().join("adopted-layer");
+    create_chain_project(&handle, &directory).await;
+    provider.set_project_directory(directory.clone());
+    provider.push_complete("NODE_A", b"image-a-bytes");
+    provider.push_complete("NODE_B", b"image-b-bytes");
+    let in_batch = [node_key("a"), node_key("b")].into_iter().collect();
+    let fingerprint = || {
+        let snapshot = handle.semantic_snapshot().expect("snapshot");
+        project_model::compute_batch_recipe_fingerprint(
+            snapshot.core(),
+            &node_key("b"),
+            &in_batch,
+        )
+        .expect("downstream fingerprint")
+    };
+    let quote = plan(&handle, vec![node_key("b")]).await.expect("plan");
+    let entry = quote
+        .entries()
+        .iter()
+        .find(|entry| entry.node() == &node_key("b"))
+        .expect("downstream entry");
+    assert!(matches!(entry.quote(), RunQuoteState::PendingUpstream));
+    let planned = fingerprint();
+    let summary = handle
+        .run_semantic_plan(quote, CascadeMode::Automatic)
+        .expect("run handle")
+        .result()
+        .await
+        .expect("run summary");
+    assert!(
+        summary
+            .outcomes()
+            .iter()
+            .all(|outcome| outcome.disposition() == RunDisposition::Adopted)
+    );
+    assert_eq!(provider.generate_calls(), 2);
+    assert_eq!(fingerprint(), planned);
+    app.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
 async fn automatic_cascade_keeps_independent_branches_and_blocks_failed_descendants() {
     let temp = tempfile::tempdir().expect("temp");
     let facts = Arc::new(TestFacts::new());

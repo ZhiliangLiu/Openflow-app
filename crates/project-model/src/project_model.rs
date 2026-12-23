@@ -1,4 +1,5 @@
 pub mod assemble_film;
+pub mod batch_recipe;
 pub mod compiler;
 pub mod contracts;
 pub mod creative_ops;
@@ -11,6 +12,7 @@ pub mod storyboard;
 pub mod syntax;
 
 pub use assemble_film::{FilmClip, FilmTimeline, MissingVideoShot, order_shot_symbols};
+pub use batch_recipe::compute_batch_recipe_fingerprint;
 pub use compiler::{
     AudioMode, BoundSlot, CandidateSlot, CompileMode, CompilePlan, CompileResult, Consumer,
     EffectFragment, InputRole, MediaFactCategory, MediaFactEntry, MediaFactError,
