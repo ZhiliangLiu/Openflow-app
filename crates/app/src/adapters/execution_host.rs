@@ -1725,4 +1725,22 @@ mod tests {
         assert!(is_protected_agent_path("canvases/MainScene.JSON", &found));
         assert!(is_protected_agent_path("canvases/mainscene.json", &found));
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn commands_cannot_read_saved_keys_or_home_credentials() {
+        let paths = unreadable_paths(Path::new("/data"), Some(Path::new("/home/user")));
+        let expected = [
+            "/data/credentials.json",
+            "/data/media-connections",
+            "/home/user/.ssh",
+            "/home/user/.aws",
+            "/home/user/.gnupg",
+            "/home/user/.netrc",
+            "/home/user/.config/gh",
+        ]
+        .map(PathBuf::from);
+        assert_eq!(paths, expected);
+        assert_eq!(unreadable_paths(Path::new("/data"), None), expected[..2]);
+    }
 }
