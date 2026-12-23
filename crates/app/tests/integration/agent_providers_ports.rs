@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use agent::{
     AttachmentStore, ImageInput, MentionMedia, ModelResolveRequest, ModelResolver, SessionStore,
     TeamCatalog, WorkspaceId,
