@@ -80,6 +80,15 @@ seam_review.show_frames:
 seam_review.open_assemble_film:
   en: 'Open Assemble film'
   zh-CN: '打开拼接成片'
+seam_review.vlm_check:
+  en: 'Run VLM Seam Check'
+  zh-CN: 'AI 审片（5 题快查）'
+seam_review.vlm_check_needs_results:
+  en: 'Both shots need a result before the AI can check the seam.'
+  zh-CN: '两个镜头都有结果后才能进行 AI 审片。'
+seam_review.vlm_prompt:
+  en: "Check the seam between \"%{outgoing}\" and \"%{incoming}\" with the visual-review skill. This is a read-only review: do not edit files, change prompts, or generate anything.\n\nLook at these frames first: view_reference(%{arguments}). If subtitles or distant faces are too small to judge, view that frame again with crop. Describe what is visible before comparing it with the plan.\n\nAnswer each closed question with Pass, Fail, or Uncertain, plus the frame address that shows it.\n\nFive questions about the seam:\n1. Is the number of people the same across the seam, and is each person the same identity?\n2. Do the front and back order, facing directions, and body contact match?\n3. Does each prop stay with the same holder and in the same state?\n4. If this is a cut, does the framing or angle visibly change? If it is a continuation, do the poses line up?\n5. Are the frames free of baked-in subtitles, stray text, and visual artifacts?\n\nOne more question about the incoming shot:\n6. Is its last frame a clear, held ending pose that can be handed over?\n\nMark camera motion and lip sync as Uncertain, and ask me to play the clips for those. If anything fails, name only the single most likely primary cause and suggest one repair for it."
+  zh-CN: "请用 visual-review 技能检查「%{outgoing}」与「%{incoming}」之间的接缝。这是只读审片：不要修改文件、不要改提示词、不要生成任何内容。\n\n先查看这些画面：view_reference(%{arguments})。如果字幕或远处人脸太小看不清，请用 crop 再看该帧。先描述画面里看得见的内容，再与计划对照。\n\n以下每个封闭问题都用 Pass、Fail 或 Uncertain 回答，并附上对应的画面地址。\n\n接缝 5 题：\n1. 接缝两侧人数是否一致，每个人是否是同一身份？\n2. 前后站位、朝向和身体接触是否一致？\n3. 每件道具是否仍由同一人持有，且状态一致？\n4. 如果是硬切，景别或角度是否明显变化？如果是承接，姿势是否对得上？\n5. 画面是否没有烧录字幕、多余文字和瑕疵？\n\n下一镜补充 1 题：\n6. 它的尾帧是否是清晰、定住、可以交接的结束姿势？\n\n运镜和口型一律标为 Uncertain，并请我播放片段确认。如有 Fail，只指出最可能的一个主要原因，并只给出一条修复建议。"
 seam_review.open_prompt_help:
   en: 'AI help for incoming shot'
   zh-CN: '为下一镜打开 AI 帮写'

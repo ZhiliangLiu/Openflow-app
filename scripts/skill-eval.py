@@ -58,6 +58,15 @@ THREE_KEYS = ["integrated_multimodal_description", "overall_soundscape", "non_di
 SIX_KEYS = ["subject_definitions", "summary", "retention_analysis", "detailed_description", "overall_soundscape", "non_diegetic_music"]
 FRAME_LINE = re.compile(r"(For|How the reference pictures align with) the target video.*\n\n")
 CLOCK = re.compile(r"\d+(?:\.\d+)?\s?(?:seconds|秒)|(?<!\] )\b[Aa]t \d\d:\d\d\.\d+")
+CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
+QUOTED = re.compile(r'<d>.*?</d>|“[^”]*”|「[^」]*」|"[^"]*"', re.S)
+SPOKEN_CHINESE = re.compile(r'(?<!reading )(?<!reads )["“「][^"”」]*[\u4e00-\u9fff]')
+NATIVE_MARKER = re.compile(
+    r"<(?:Picture|Video|Audio) \d+>|</?(?:FIRST|LAST)_FRAME>|<(?:IMAGE|VIDEO|AUDIO)_REF_\d+>|<<<\w+>>>|\{\{ref \d+\}\}|\[(?:Image|Video|Audio) ?\d+\]"
+)
+FORMAT_RULES = "references/methods/formatRules"
+FORMAT_CUTOFF = "<!-- openflow:prompt-help-cutoff -->"
+FORMAT_FILES = {"minimax-h3": "minimaxH3.md", "gemini-omni": "geminiOmni.md", "seedance": "seedance.md", "generic": "generic.md"}
 HELD_ENDING = re.compile(r"through the end of the video|last second|final frame|last frame|to the end|保持|定格")
 
 
@@ -119,6 +128,49 @@ def prepare_commit(target: Path, commit: str) -> None:
         prepare(target, Path(folder))
 
 
+def format_for_model(family: str, model: str, provider: str) -> str:
+    """Mirror video_format_reference_for_model in builtin_assets.rs."""
+    for name in (f"{family} {model}".lower(), provider.lower()):
+        if "gemini-omni" in name or "gemini_omni" in name:
+            return "gemini-omni"
+        if "seedance" in name:
+            return "seedance"
+        if any(needle in name for needle in ("minimax", "hailuo", "h3")):
+            return "minimax-h3"
+        if "veo" in name or "kling" in name:
+            break
+    return "generic"
+
+
+def format_rules(skills: Path, name: str) -> str:
+    """Mirror format_rule_for_prompt_help in builtin_assets.rs. Empty when an old commit has no such file."""
+    reference = f"{FORMAT_RULES}/{FORMAT_FILES[name]}"
+    path = skills / "workflow" / reference
+    if not path.exists():
+        return ""
+    front, cutoff, _ = path.read_text().partition(FORMAT_CUTOFF)
+    body = escape(front.strip() if cutoff else front)
+    return f'<format_rules reference="{reference}" scope="builtin">\n{body}\n</format_rules>\n'
+
+
+def help_node(case: dict) -> tuple[str, set]:
+    """The prompt format and the input roles of the node in a prompt-help request."""
+    context = case["request"].split("</prompt_help_context>")[0] + "</prompt_help_context>"
+    node = ET.fromstring(context.strip()).find("node")
+    if node is None or not node.get("model"):
+        sys.exit(f"case {case['id']} has no node with a model")
+    name = format_for_model(node.get("family", ""), node.get("model", ""), node.get("provider", ""))
+    return name, {given.get("role") for given in node.iter("input")}
+
+
+def request_text(case: dict, skills: Path) -> str:
+    skill = (skills / "video-prompting/SKILL.md").read_text().split("---", 2)[2].strip()
+    request = case["request"]
+    if case.get("prompt_help"):
+        request = request.replace("</skill>\n", "</skill>\n" + format_rules(skills, help_node(case)[0]), 1)
+    return request.replace("{{skill}}", escape(skill))
+
+
 def run(case: dict, version: str, number: int, model: str, scratch: Path) -> tuple[str, bool]:
     name = f"{case['id']}-{version}-{number}"
     project = scratch / name
@@ -130,7 +182,6 @@ def run(case: dict, version: str, number: int, model: str, scratch: Path) -> tup
     for folder in ("skills", "templates"):
         shutil.copytree(source / folder, project / folder)
     prompt_help = case.get("prompt_help", False)
-    skill = (source / "skills/video-prompting/SKILL.md").read_text().split("---", 2)[2].strip()
     agent = {
         "description": "Openflow",
         "mode": "primary",
@@ -157,7 +208,7 @@ def run(case: dict, version: str, number: int, model: str, scratch: Path) -> tup
     started = time.monotonic()
     with open(output / "events.jsonl", "wb") as events, open(output / "stderr.txt", "wb") as errors:
         process = subprocess.Popen(
-            [*command, case["request"].replace("{{skill}}", escape(skill))],
+            [*command, request_text(case, source / "skills")],
             cwd=project, env=environment, stdin=subprocess.DEVNULL, stdout=events, stderr=errors, start_new_session=True,
         )
         try:
@@ -201,7 +252,7 @@ def read_events(path: Path, project: Path) -> tuple[str, list[str]]:
 def measure(case: dict, project: Path) -> str:
     if case.get("prompt_help"):
         proposal = project / "proposal.md"
-        return measure_prompt(proposal.read_text(), "minimax-h3", set()) if proposal.exists() else "NO PROPOSAL"
+        return measure_prompt(proposal.read_text(), *help_node(case)) if proposal.exists() else "NO PROPOSAL"
     facts = []
     for node in case.get("check", []):
         path = project / f"canvases/ep01/nodes/{node}.xml"
@@ -211,19 +262,27 @@ def measure(case: dict, project: Path) -> str:
             facts.append(f"{node}: UNREADABLE {type(problem).__name__}")
             continue
         parameters = root.find("params")
-        model = parameters.get("model", "") if parameters is not None else ""
+        given = parameters.attrib if parameters is not None else {}
+        name = format_for_model("", given.get("model", ""), given.get("provider", ""))
         roles = {reference.get("role") for reference in root.iter("ref")}
-        facts.append(f"{node}: " + measure_prompt(root.findtext("prompt") or "", model, roles))
+        facts.append(f"{node}: " + measure_prompt(root.findtext("prompt") or "", name, roles))
     return " | ".join(facts)
 
 
 def measure_prompt(prompt: str, model: str, roles: set) -> str:
-    unquoted = re.sub(r'<d>.*?</d>|“[^”]*”|「[^」]*」|"[^"]*"', "", prompt, flags=re.S)
+    """model is a key of FORMAT_FILES."""
+    unquoted = QUOTED.sub("", prompt)
     prose = re.sub(r"@\{[^}]*\}|\s", "", unquoted).lower()
     chinese = len(re.findall(r"[\u4e00-\u9fff]", prose)) / max(1, len(prose))
     facts = [f"{len(prompt)} characters", f"{chinese:.0%} Chinese"]
     if names := [name for name in character_names() if name in prose]:
         facts.append(f"NAMES OUTSIDE DIALOGUE {names}")
+    if model in ("minimax-h3", "gemini-omni") and (stray := len(CJK.findall(prose))):
+        facts.append(f"NON-QUOTED CJK {stray}")
+    # H3 names a bound frame as <Picture N> in the frame line and in the opening anchor.
+    allowed = r"<Picture \d+>" if model == "minimax-h3" and not roles.isdisjoint({"first-frame", "last-frame"}) else r"(?!)"
+    if markers := [marker for marker in NATIVE_MARKER.findall(prompt) if not re.fullmatch(allowed, marker)]:
+        facts.append(f"HAND-WRITTEN NATIVE MARKERS {sorted(set(markers))}")
     if model == "minimax-h3":
         framed = not roles.isdisjoint({"first-frame", "last-frame"})
         referenced = not framed and ("@{" in prompt or "reference-image" in roles)
@@ -239,9 +298,12 @@ def measure_prompt(prompt: str, model: str, roles: set) -> str:
             facts.append(f"TIMES INSIDE A SHOT {len(clock)}")
         if len(prompt) > HOSTED_H3_LIMIT:
             facts.append(f"OVER {HOSTED_H3_LIMIT}")
-    if model == "gemini-omni" and "single continuous shot" not in prompt.lower():
-        facts.append("NO ONE-TAKE LINE")
-    if "seedance" in model:
+    if model == "gemini-omni":
+        if "single continuous shot" not in prompt.lower():
+            facts.append("NO ONE-TAKE LINE")
+        if SPOKEN_CHINESE.search(prompt) and "no subtitles" not in prompt.lower():
+            facts.append("NO SUBTITLES GUARD")
+    if model == "seedance":
         facts.append(f"{len(re.findall(r'^【', prompt, re.M))} blocks")
     facts.append("held ending" if HELD_ENDING.search(prompt) else "NO HELD ENDING")
     return ", ".join(facts)
@@ -256,6 +318,30 @@ def check_measurements() -> None:
         assert not re.search(r"[A-Z]{4}", facts), f"the example in {name} fails its own checks: {facts}"
         assert "NO HELD ENDING" in measure_prompt("She waves.", model, set())
     assert "TIMES INSIDE A SHOT" in measure_prompt("[Shot 1] She waves at 2.5 seconds.", "minimax-h3", set())
+
+    assert format_for_model("", "MiniMax-H3", "studio") == format_for_model("", "video-1", "hailuo") == "minimax-h3"
+    assert format_for_model("", "veo-3", "minimax") == format_for_model("", "unknown", "studio") == "generic"
+    for name in FORMAT_FILES:
+        assert FORMAT_CUTOFF not in format_rules(REPO / "resources/skills", name)
+    for case in tomllib.loads(CASES.read_text())["case"]:
+        if case.get("prompt_help"):
+            text = request_text(case, REPO / "resources/skills")
+            context = ET.fromstring(text.split("</prompt_help_context>")[0].strip() + "</prompt_help_context>")
+            assert FORMAT_FILES[help_node(case)[0]] in context.find("format_rules").get("reference")
+
+    for name in ("minimax-h3", "gemini-omni"):
+        assert "NON-QUOTED CJK 2" in measure_prompt("她 waves @{林月#image}. 他 waits.", name, set())
+        assert "NON-QUOTED CJK" not in measure_prompt('He says, <d>[Chinese] 别走了</d> by "营业中".', name, set())
+    assert "NON-QUOTED CJK" not in measure_prompt("她挥手。", "seedance", set())
+    frame = "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\n"
+    assert "MARKERS" not in measure_prompt(frame, "minimax-h3", {"first-frame"})
+    assert "MARKERS ['<Picture 1>']" in measure_prompt(frame, "minimax-h3", set())
+    assert "MARKERS ['<Picture 1>']" in measure_prompt("<Picture 1> waves.", "generic", {"first-frame"})
+    assert "MARKERS ['<FIRST_FRAME>']" in measure_prompt("<FIRST_FRAME> She waves.", "gemini-omni", set())
+    spoken = 'He says, "别走了。"'
+    assert "NO SUBTITLES GUARD" in measure_prompt(spoken, "gemini-omni", set())
+    assert "GUARD" not in measure_prompt(spoken + " No subtitles, no on-screen text.", "gemini-omni", set())
+    assert "GUARD" not in measure_prompt('He says, "Stay." A sign reading "营业中".', "gemini-omni", set())
 
 
 def character_names() -> list[str]:

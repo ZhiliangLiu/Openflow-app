@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,7 +10,7 @@ use media::probe::{
 use project_model::{CanvasSelectionPrompt, Diagnostic, FilmTimeline, SemanticSnapshot};
 use types::CancellationToken;
 use uuid::Uuid;
-use workspace::{Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot};
+use workspace::{Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode};
 
 use crate::{AppError, AppHandle, ErrorCode, app_error};
 
@@ -89,20 +90,319 @@ pub fn assemble_film_timestamp(now: DateTime<Local>) -> String {
 }
 
 pub fn assemble_film_output_relative_path(project_name: &str, timestamp: &str) -> String {
-    assemble_film_output_relative_path_with_suffix(project_name, timestamp, 1)
+    assemble_film_output_relative_path_with_suffix(project_name, timestamp, 1, "mp4")
 }
 
 fn assemble_film_output_relative_path_with_suffix(
     project_name: &str,
     timestamp: &str,
     suffix: u32,
+    extension: &str,
 ) -> String {
     let stem = sanitize_film_file_stem(project_name);
     if suffix <= 1 {
-        format!("media/outputs/{stem}-{timestamp}.mp4")
+        format!("media/outputs/{stem}-{timestamp}.{extension}")
     } else {
-        format!("media/outputs/{stem}-{timestamp}-{suffix}.mp4")
+        format!("media/outputs/{stem}-{timestamp}-{suffix}.{extension}")
     }
+}
+
+const STORYBOARD_COLUMN_COUNT: usize = 11;
+const SOUND_LABELS: [&str; 10] = [
+    "音效", "声效", "音乐", "配乐", "环境", "bgm", "sfx", "sound", "music", "ambien",
+];
+const SIGN_CUES: [&str; 5] = ["reading", "reads", "labeled", "写着", "印着"];
+const QUOTE_PAIRS: [(char, char); 4] = [('"', '"'), ('“', '”'), ('「', '」'), ('『', '』')];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct DialogueBeat {
+    duration_ms: Option<u64>,
+    lines: Vec<String>,
+}
+
+pub fn build_srt_from_timeline_and_storyboard<'a>(
+    timeline: &FilmTimeline,
+    documents: &[&str],
+    prompt_for_node: impl Fn(&str) -> Option<&'a str>,
+) -> String {
+    let mut storyboards = documents
+        .iter()
+        .map(|document| storyboard_beats(document))
+        .collect::<Vec<_>>();
+    storyboards.sort_by_key(|beats| {
+        std::cmp::Reverse(
+            timeline
+                .clips
+                .iter()
+                .filter(|clip| beats.contains_key(&clip.node_id))
+                .count(),
+        )
+    });
+    let mut film_start = 0u64;
+    let mut cues = Vec::new();
+    for clip in &timeline.clips {
+        let effective = clip.effective_duration_ms().unwrap_or_default();
+        let window_end = clip.trim_start_ms.saturating_add(effective);
+        let source_duration = clip.duration_ms.unwrap_or(window_end);
+        let beats = storyboards
+            .iter()
+            .find_map(|beats| beats.get(&clip.node_id).cloned())
+            .unwrap_or_else(|| {
+                vec![DialogueBeat {
+                    duration_ms: None,
+                    lines: prompt_for_node(&clip.node_id)
+                        .map(prompt_dialogue)
+                        .unwrap_or_default(),
+                }]
+            });
+        for (start, end, line) in timed_lines(&beats, source_duration) {
+            let start = start.max(clip.trim_start_ms);
+            let end = end.min(window_end);
+            if start < end {
+                let offset = |at: u64| film_start.saturating_add(at - clip.trim_start_ms);
+                cues.push(format!(
+                    "{}\n{} --> {}\n{line}\n",
+                    cues.len() + 1,
+                    srt_timestamp(offset(start)),
+                    srt_timestamp(offset(end)),
+                ));
+            }
+        }
+        film_start = film_start.saturating_add(effective);
+    }
+    cues.join("\n")
+}
+
+fn timed_lines(beats: &[DialogueBeat], source_duration: u64) -> Vec<(u64, u64, &str)> {
+    let durations = beats
+        .iter()
+        .map(|beat| beat.duration_ms)
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_else(|| vec![1; beats.len()]);
+    let spans = weighted_spans(0, source_duration, &durations);
+    beats
+        .iter()
+        .zip(spans)
+        .flat_map(|(beat, (start, end))| {
+            let lengths = beat
+                .lines
+                .iter()
+                .map(|line| line.chars().count() as u64)
+                .collect::<Vec<_>>();
+            weighted_spans(start, end, &lengths)
+                .into_iter()
+                .zip(&beat.lines)
+                .map(|((start, end), line)| (start, end, line.as_str()))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn weighted_spans(start: u64, end: u64, weights: &[u64]) -> Vec<(u64, u64)> {
+    let total = weights
+        .iter()
+        .fold(0u64, |total, weight| total.saturating_add(*weight))
+        .max(1);
+    let length = end.saturating_sub(start);
+    let mut passed = 0u64;
+    weights
+        .iter()
+        .map(|weight| {
+            let from = start + length.saturating_mul(passed) / total;
+            passed = passed.saturating_add(*weight);
+            (from, start + length.saturating_mul(passed) / total)
+        })
+        .collect()
+}
+
+fn srt_timestamp(milliseconds: u64) -> String {
+    let seconds = milliseconds / 1000;
+    format!(
+        "{:02}:{:02}:{:02},{:03}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60,
+        milliseconds % 1000
+    )
+}
+
+fn storyboard_beats(document: &str) -> HashMap<String, Vec<DialogueBeat>> {
+    let mut beats = HashMap::<String, Vec<DialogueBeat>>::new();
+    let mut columns = None;
+    for line in document.lines() {
+        let cells = table_cells(line);
+        if cells.is_empty() {
+            columns = None;
+            continue;
+        }
+        let column = |name: &str| cells.iter().position(|cell| cell == name);
+        if let (Some(node), Some(dialogue)) = (column("片段/生成方式"), column("台词/声音")) {
+            columns = Some((node, column("时长"), dialogue));
+            continue;
+        }
+        let standard = (cells.len() == STORYBOARD_COLUMN_COUNT).then_some((1, Some(2), 9));
+        let Some((node, duration, dialogue)) = columns.or(standard) else {
+            continue;
+        };
+        let (Some(node), Some(dialogue)) = (cells.get(node), cells.get(dialogue)) else {
+            continue;
+        };
+        let node = node
+            .split(['/', '／'])
+            .next()
+            .unwrap_or_default()
+            .trim_matches(|character: char| character == '`' || character.is_whitespace());
+        if node.is_empty() {
+            continue;
+        }
+        beats
+            .entry(node.to_owned())
+            .or_default()
+            .push(DialogueBeat {
+                duration_ms: duration
+                    .and_then(|index| cells.get(index))
+                    .and_then(|cell| storyboard_duration_ms(cell)),
+                lines: storyboard_dialogue(dialogue),
+            });
+    }
+    beats
+}
+
+fn table_cells(line: &str) -> Vec<String> {
+    let Some(row) = line.trim().strip_prefix('|') else {
+        return Vec::new();
+    };
+    let mut cells = vec![String::new()];
+    let mut characters = row.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '\\' if characters.peek() == Some(&'|') => {
+                characters.next();
+                if let Some(cell) = cells.last_mut() {
+                    cell.push('|');
+                }
+            }
+            '|' => cells.push(String::new()),
+            _ => {
+                if let Some(cell) = cells.last_mut() {
+                    cell.push(character);
+                }
+            }
+        }
+    }
+    if cells.last().is_some_and(|cell| cell.trim().is_empty()) {
+        cells.pop();
+    }
+    cells.iter().map(|cell| cell.trim().to_owned()).collect()
+}
+
+fn storyboard_duration_ms(cell: &str) -> Option<u64> {
+    let seconds = cell
+        .trim_end_matches(|character: char| {
+            matches!(character, 's' | 'S' | '秒') || character.is_whitespace()
+        })
+        .parse::<f64>()
+        .ok()?;
+    let milliseconds = (seconds * 1000.0).round();
+    (milliseconds.is_finite() && milliseconds >= 1.0).then_some(milliseconds as u64)
+}
+
+fn storyboard_dialogue(cell: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for part in cell.split("<br").enumerate().map(|(index, part)| {
+        if index == 0 {
+            part
+        } else {
+            part.trim_start_matches([' ', '/', '>'])
+        }
+    }) {
+        let labelled = part.split_once(['：', ':']).filter(|(label, _)| {
+            let label = label.trim();
+            !label.is_empty()
+                && label.chars().count() <= 24
+                && !label.chars().all(|character| character.is_ascii_digit())
+        });
+        if labelled.is_some_and(|(label, _)| is_sound_label(label)) {
+            continue;
+        }
+        let quoted = quoted_lines(part);
+        if !quoted.is_empty() {
+            lines.extend(quoted);
+        } else if let Some((_, spoken)) = labelled {
+            lines.extend(spoken_lines(spoken));
+        }
+    }
+    lines
+}
+
+fn is_sound_label(label: &str) -> bool {
+    let label = label.to_lowercase();
+    SOUND_LABELS.iter().any(|sound| label.contains(sound))
+}
+
+fn spoken_lines(spoken: &str) -> Vec<String> {
+    let kept = spoken
+        .split_inclusive(['；', ';'])
+        .enumerate()
+        .take_while(|(index, part)| {
+            *index == 0 || !(part.contains('声') || is_sound_label(part))
+        })
+        .map(|(_, part)| part)
+        .collect::<String>();
+    let kept = kept.trim().trim_end_matches(['；', ';']);
+    let line = match kept.strip_prefix(['（', '(']) {
+        Some(rest) => rest.split_once(['）', ')']).map_or(kept, |(_, line)| line),
+        None => kept,
+    };
+    subtitle_line(line).into_iter().collect()
+}
+
+fn prompt_dialogue(prompt: &str) -> Vec<String> {
+    let tagged = prompt
+        .split("<d>")
+        .skip(1)
+        .filter_map(|rest| rest.split_once("</d>"))
+        .filter_map(|(line, _)| {
+            let line = line.trim();
+            let line = match line.strip_prefix('[') {
+                Some(rest) => rest.split_once(']').map_or(line, |(_, line)| line),
+                None => line,
+            };
+            subtitle_line(line)
+        })
+        .collect::<Vec<_>>();
+    if tagged.is_empty() {
+        quoted_lines(prompt)
+    } else {
+        tagged
+    }
+}
+
+fn quoted_lines(text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut rest = text;
+    while let Some((index, open, close)) = rest.char_indices().find_map(|(index, character)| {
+        QUOTE_PAIRS
+            .iter()
+            .find(|(open, _)| *open == character)
+            .map(|(open, close)| (index, *open, *close))
+    }) {
+        let before = rest[..index].trim_end().to_lowercase();
+        let quoted = &rest[index + open.len_utf8()..];
+        let Some((line, after)) = quoted.split_once(close) else {
+            break;
+        };
+        if !SIGN_CUES.iter().any(|cue| before.ends_with(cue)) {
+            lines.extend(subtitle_line(line));
+        }
+        rest = after;
+    }
+    lines
+}
+
+fn subtitle_line(line: &str) -> Option<String> {
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!line.is_empty()).then_some(line)
 }
 
 impl AppHandle {
@@ -186,7 +486,12 @@ impl AppHandle {
         let mut suffix = 1u32;
         loop {
             let final_relative =
-                assemble_film_output_relative_path_with_suffix(&project_name, &timestamp, suffix);
+                assemble_film_output_relative_path_with_suffix(
+                    &project_name,
+                    &timestamp,
+                    suffix,
+                    "mp4",
+                );
             let final_workspace_path = match WorkspacePath::parse(&final_relative) {
                 Ok(path) => path,
                 Err(error) => {
@@ -216,6 +521,82 @@ impl AppHandle {
                     discard_render_temp(&workspace, &temp_relative).await;
                     return Err(error.into());
                 }
+            }
+        }
+    }
+
+    pub async fn export_assembled_film_srt(
+        &self,
+        timeline: &FilmTimeline,
+    ) -> Result<Option<WorkspacePath>, AppError> {
+        let handle = self.clone();
+        let timeline = timeline.clone();
+        self.on_runtime(async move { handle.export_assembled_film_srt_in_runtime(timeline).await })
+            .await
+    }
+
+    async fn export_assembled_film_srt_in_runtime(
+        &self,
+        mut timeline: FilmTimeline,
+    ) -> Result<Option<WorkspacePath>, AppError> {
+        let (workspace, root) = self.current_project()?;
+        let snapshot = self.semantic_snapshot()?;
+        let segments = assemble_concat_segments(root.path(), &timeline)?;
+        let settings = self.settings().await.ok();
+        let tools = crate::media_generation::resolve_ffmpeg_tools(
+            settings.as_ref().map(crate::Settings::values),
+        );
+        let segments = tokio::task::spawn_blocking(move || {
+            let renderer = tools.map(|tools| FfmpegRenderer::new(tools.ffmpeg, tools.ffprobe));
+            resolve_segment_durations(renderer.as_ref(), segments, &CancellationToken::new())
+        })
+        .await
+        .map_err(|_| app_error("media.probe_failed"))??;
+        for (clip, segment) in timeline.clips.iter_mut().zip(&segments) {
+            clip.duration_ms = Some(segment.duration_ms);
+            clip.trim_end_ms = clip.trim_end_ms.map(|_| segment.end_ms());
+        }
+
+        let core = snapshot.core();
+        let documents = core
+            .symbols()
+            .map(|row| row.file())
+            .filter(|file| file.starts_with("docs/") && file.ends_with(".md"))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|file| core.text(file))
+            .collect::<Vec<_>>();
+        let subtitles = build_srt_from_timeline_and_storyboard(&timeline, &documents, |node| {
+            core.resolve_row(node)
+                .and_then(|row| row.generation_prompt())
+        });
+        if subtitles.is_empty() {
+            return Ok(None);
+        }
+
+        match workspace
+            .create_directory(&WorkspacePath::parse("media/outputs")?)
+            .await
+        {
+            Ok(()) | Err(WorkspaceError::AlreadyExists) => {}
+            Err(error) => return Err(error.into()),
+        }
+        let timestamp = assemble_film_timestamp(Local::now());
+        let mut suffix = 1u32;
+        loop {
+            let path = WorkspacePath::parse(&assemble_film_output_relative_path_with_suffix(
+                snapshot.manifest().name(),
+                &timestamp,
+                suffix,
+                "srt",
+            ))?;
+            match workspace
+                .write(&path, subtitles.as_bytes(), WriteMode::CreateNew)
+                .await
+            {
+                Ok(_) => return Ok(Some(path)),
+                Err(WorkspaceError::AlreadyExists) if suffix < u32::MAX => suffix += 1,
+                Err(error) => return Err(error.into()),
             }
         }
     }
@@ -857,9 +1238,90 @@ mod tests {
             assemble_film_output_relative_path_with_suffix(
                 "Night / Courier",
                 "20260304-050607",
-                2
+                2,
+                "mp4"
             ),
             "media/outputs/Night-Courier-20260304-050607-2.mp4"
+        );
+        assert_eq!(
+            assemble_film_output_relative_path_with_suffix(
+                "Night / Courier",
+                "20260304-050607",
+                1,
+                "srt"
+            ),
+            "media/outputs/Night-Courier-20260304-050607.srt"
+        );
+    }
+
+    fn subtitle_timeline(clips: &[(&str, u64, u64, Option<u64>)]) -> FilmTimeline {
+        FilmTimeline {
+            fps: 24,
+            width: 1920,
+            height: 1080,
+            clips: clips
+                .iter()
+                .enumerate()
+                .map(|(order, (node, duration, trim_start_ms, trim_end_ms))| FilmClip {
+                    order,
+                    node_id: (*node).to_owned(),
+                    duration_ms: Some(*duration),
+                    trim_start_ms: *trim_start_ms,
+                    trim_end_ms: *trim_end_ms,
+                    ..Default::default()
+                })
+                .collect(),
+            missing_video: Vec::new(),
+            total_duration_ms: 0,
+        }
+    }
+
+    const STORYBOARD: &str = "\
+| 镜号 | 片段/生成方式 | 时长 | 接上一镜 | 画面任务 | 镜头 | 开始状态 | 画面与动作 | 结束状态 | 台词/声音 | 关联资产 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| S01 | shot01 / 参考图 | 6s | 开场 | 任务 | 全景 | 站 | 走 | 停 | 列车远去声 | @{linyue} |
+| S02 | shot02 / 参考图 | 4s | 切镜头 | 任务 | 中景 | 站 | 走 | 停 | 陈浩（低声）：别走了；留下来。 | @{chenhao} |
+| S03 | shot02 / 参考图 | 2s | 切镜头 | 任务 | 近景 | 站 | 走 | 停 | 林月：“好。”<br>音效：雨声 | @{linyue} |
+";
+
+    #[test]
+    fn subtitles_follow_trimmed_clip_durations_and_skip_ambience() {
+        let timeline = subtitle_timeline(&[
+            ("shot01", 6000, 500, Some(5500)),
+            ("shot02", 6000, 1000, None),
+        ]);
+        assert_eq!(
+            build_srt_from_timeline_and_storyboard(&timeline, &["", STORYBOARD], |_| {
+                Some("<d>[Chinese] 不应出现</d>")
+            }),
+            "1\n00:00:05,000 --> 00:00:08,000\n别走了；留下来。\n\n\
+             2\n00:00:08,000 --> 00:00:10,000\n好。\n"
+        );
+        let trimmed = subtitle_timeline(&[("shot02", 6000, 0, Some(4000))]);
+        assert_eq!(
+            build_srt_from_timeline_and_storyboard(&trimmed, &[STORYBOARD], |_| None),
+            "1\n00:00:00,000 --> 00:00:04,000\n别走了；留下来。\n"
+        );
+    }
+
+    #[test]
+    fn subtitles_fall_back_to_the_prompt_without_a_storyboard_row() {
+        let timeline = subtitle_timeline(&[("shot08", 5000, 0, None), ("shot09", 2000, 0, None)]);
+        let prompts = |node: &str| match node {
+            "shot08" => Some(
+                "The man (S1) says, <d>[Chinese] 走吧</d> under a sign reading \"营业中\". \
+                 The woman (S2) says, <d>[English] Not yet</d>",
+            ),
+            _ => Some("A red sign reading \"OPEN\". She says: \"Is this all?\""),
+        };
+        assert_eq!(
+            build_srt_from_timeline_and_storyboard(&timeline, &[STORYBOARD], prompts),
+            "1\n00:00:00,000 --> 00:00:01,111\n走吧\n\n\
+             2\n00:00:01,111 --> 00:00:05,000\nNot yet\n\n\
+             3\n00:00:05,000 --> 00:00:07,000\nIs this all?\n"
+        );
+        assert!(
+            build_srt_from_timeline_and_storyboard(&timeline, &[], |_| None).is_empty()
         );
     }
 

@@ -13,7 +13,7 @@ use canvas::{
     CanvasDocument, CanvasNode, CanvasNodeData, CanvasNodeType, MediaContent, NodeId,
     NoteContent, Point, PrevizContent, ViewPatch, Viewport,
 };
-use media::contracts::{FrameLocation, MediaFacts as ProbedMediaFacts};
+use media::contracts::{FrameLocation, MAX_FRAME_EDGE, MediaFacts as ProbedMediaFacts};
 use project_model::{
     Diagnostic, MarkerTime, MediaFactEntry, MediaFactError, MediaType as SemanticMediaType,
     RenameSubject, ResolvedTarget, SearchForms, SelectorValue,
@@ -29,7 +29,9 @@ use workspace::{
 
 use crate::adapters::execution_host::collect_agent_diagnostics;
 use crate::platform_entry::{
-    extract_reference_video_frame, probe_reference_video_facts, select_reference_video_frame,
+    LANGUAGE_MODEL_FRAME_EDGE, ReferenceCrop, crop_reference_image,
+    extract_reference_video_frame_within, probe_reference_video_facts,
+    select_reference_video_frame,
 };
 use crate::project_library::LegacyMigrationSource;
 use crate::project_transaction::{
@@ -1467,7 +1469,7 @@ impl Tool for ViewReferenceTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "view_reference",
-            "Inspect actual reference images from semantic media addresses. Takes 1-8 unbraced addresses such as alice/winter#image, shot07#at=80%, shot07#last, shot07#f=0, shot07#t=2.5s, shot07#first or media:imports/name.png, and returns ordered labelled images with source, version and actual frame facts. Pass canvas for canvas-local nodes; global entities and media:imports/outputs resolve without it. Video references require a frame selector and #image means the first frame. Duplicate references refer back to the first ordinal; failed items are reported without an ordinal. Viewing is separate from binding media to generation.",
+            "Inspect actual reference images from semantic media addresses. Takes 1-8 unbraced addresses such as alice/winter#image, shot07#at=80%, shot07#last, shot07#f=0, shot07#t=2.5s, shot07#first or media:imports/name.png, and returns ordered labelled images with source, version and actual frame facts. Pass canvas for canvas-local nodes; global entities and media:imports/outputs resolve without it. Video references require a frame selector and #image means the first frame. Duplicate references refer back to the first ordinal; failed items are reported without an ordinal. Pass crop to read small text or distant faces: the region is cut from the full-resolution frame instead of the 1024-pixel overview, and it applies to every reference in the call. Viewing is separate from binding media to generation.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1481,6 +1483,18 @@ impl Tool for ViewReferenceTool {
                         "minItems": 1,
                         "maxItems": MAX_VIEW_REFERENCES,
                         "description": "Unbraced semantic addresses to view, in order. Supports #image, #first, #last, #f=<index>, #t=<time>, #at=<percent>, adopted generation outputs, entity/variant primary media and media:imports/... or media:outputs/... paths."
+                    },
+                    "crop": {
+                        "type": "object",
+                        "properties": {
+                            "x": { "type": "number", "minimum": 0, "maximum": 1 },
+                            "y": { "type": "number", "minimum": 0, "maximum": 1 },
+                            "w": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+                            "h": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+                        },
+                        "required": ["x", "y", "w", "h"],
+                        "additionalProperties": false,
+                        "description": "Optional region to view, as fractions of the image width and height measured from the top-left corner; x + w and y + h must not exceed 1. Omit it to view the whole image."
                     }
                 },
                 "required": ["references"],
@@ -1489,7 +1503,7 @@ impl Tool for ViewReferenceTool {
         )
         .with_access(ToolAccess::ReadOnly)
         .with_execution_mode(ExecutionMode::Parallel)
-        .with_guideline("View a reference again only if it changed or its image is no longer in the conversation.")
+        .with_guideline("View a reference again only if it changed, its image is no longer in the conversation, or you need a crop to read a small detail.")
     }
 
     fn execute(
@@ -1501,6 +1515,7 @@ impl Tool for ViewReferenceTool {
             self.run.verify_active(&context, false)?;
             let canvas = parse_view_canvas_argument(&call.arguments)?;
             let references = parse_view_reference_arguments(&call.arguments)?;
+            let crop = parse_view_crop_argument(&call.arguments)?;
             let snapshot = self.run.snapshot()?;
             let handle = self.run.app_handle()?;
             let (workspace, root) = handle
@@ -1518,6 +1533,7 @@ impl Tool for ViewReferenceTool {
                 root: &root,
                 scope: &scope,
                 canvas: canvas_text.as_deref(),
+                crop,
                 cancel: &context.cancel,
             };
             let mut batch = ViewReferenceBatch::default();
@@ -1629,6 +1645,41 @@ fn parse_view_reference_arguments(arguments: &Value) -> Result<Vec<String>, Tool
     Ok(references)
 }
 
+fn parse_view_crop_argument(arguments: &Value) -> Result<Option<ReferenceCrop>, ToolError> {
+    let invalid = || ToolError::InvalidArguments("crop".to_owned());
+    let region = match arguments.get("crop") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Object(region)) => region,
+        Some(_) => return Err(invalid()),
+    };
+    let side = |name: &str| region.get(name).and_then(Value::as_f64).ok_or_else(invalid);
+    ReferenceCrop::new(side("x")?, side("y")?, side("w")?, side("h")?)
+        .map(Some)
+        .ok_or_else(invalid)
+}
+
+async fn crop_view_image(
+    bytes: Vec<u8>,
+    crop: ReferenceCrop,
+) -> Result<(Vec<u8>, Value), ViewItemFailure> {
+    let cropped = crop_reference_image(bytes, crop).await.map_err(|error| {
+        ViewItemFailure::new(
+            error.code().as_str(),
+            "the image could not be decoded for cropping; view it without crop",
+        )
+    })?;
+    let [x, y, w, h] = crop.rectangle();
+    let region = json!({
+        "x": x,
+        "y": y,
+        "w": w,
+        "h": h,
+        "imageWidth": cropped.width,
+        "imageHeight": cropped.height,
+    });
+    Ok((cropped.png, region))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ViewItemFailure {
     code: String,
@@ -1666,6 +1717,7 @@ struct ViewReferenceExecutionContext<'a> {
     root: &'a WorkspaceRoot,
     scope: &'a SymbolScope,
     canvas: Option<&'a str>,
+    crop: Option<ReferenceCrop>,
     cancel: &'a CancellationToken,
 }
 
@@ -1711,6 +1763,7 @@ struct ReferenceImageFacts {
     version: String,
     width: Option<u32>,
     height: Option<u32>,
+    crop: Option<Value>,
     video: Option<ReferenceVideoFacts>,
 }
 
@@ -2073,15 +2126,24 @@ async fn load_still_reference(
             "unsupported still image format; supported formats are PNG, JPEG, WebP and GIF",
         ));
     };
-    let image_facts = ReferenceImageFacts {
+    let mut image_facts = ReferenceImageFacts {
         mime_type,
         size_bytes,
         source_size_bytes: None,
         version: digest,
         width: fact.and_then(MediaFactEntry::width),
         height: fact.and_then(MediaFactEntry::height),
+        crop: None,
         video: None,
     };
+    if let Some(crop) = execution.crop {
+        let (cropped, region) = crop_view_image(bytes, crop).await?;
+        image_facts.mime_type = "image/png";
+        image_facts.size_bytes = u64::try_from(cropped.len()).unwrap_or(u64::MAX);
+        image_facts.source_size_bytes = Some(size_bytes);
+        image_facts.crop = Some(region);
+        return Ok((cropped, image_facts));
+    }
     Ok((bytes, image_facts))
 }
 
@@ -2181,25 +2243,35 @@ async fn process_video_reference(
     if execution.cancel.is_cancelled() {
         return Err(ToolError::Cancelled);
     }
-    let extracted = extract_reference_video_frame(
+    let extracted = extract_reference_video_frame_within(
         execution.handle,
         execution.root,
         &info.media_path,
         &digest,
         location,
+        execution
+            .crop
+            .map_or(LANGUAGE_MODEL_FRAME_EDGE, |_| MAX_FRAME_EDGE),
         execution.cancel,
     )
-    .await;
+    .await
+    .map_err(|error| app_error_failure(&error));
+    let extracted = match (extracted, execution.crop) {
+        (Ok(bytes), Some(crop)) => crop_view_image(bytes, crop)
+            .await
+            .map(|(bytes, region)| (bytes, Some(region))),
+        (Ok(bytes), None) => Ok((bytes, None)),
+        (Err(failure), _) => Err(failure),
+    };
     if execution.cancel.is_cancelled() {
         return Err(ToolError::Cancelled);
     }
-    let bytes = match extracted {
-        Ok(bytes) => bytes,
-        Err(error) if error.code().as_str() == "app.cancelled" => {
+    let (bytes, crop) = match extracted {
+        Ok(extracted) => extracted,
+        Err(failure) if failure.code == "app.cancelled" => {
             return Err(ToolError::Cancelled);
         }
-        Err(error) => {
-            let failure = app_error_failure(&error);
+        Err(failure) => {
             batch.failures.insert(identity, failure.clone());
             let value = omitted_item_value(position, &info.reference, Some(&info), &failure);
             return Ok(ProcessedViewReference {
@@ -2217,6 +2289,7 @@ async fn process_video_reference(
         version: digest,
         width: dimensions.map(|size| size.0),
         height: dimensions.map(|size| size.1),
+        crop,
         video: Some(video_facts),
     };
     let ordinal = batch.next_ordinal.saturating_add(1);
@@ -2388,6 +2461,9 @@ fn success_item_value(
     }
     if let Some(height) = image.height {
         object.insert("height".to_owned(), json!(height));
+    }
+    if let Some(crop) = &image.crop {
+        object.insert("crop".to_owned(), crop.clone());
     }
     if let Some(file) = &info.source_file {
         object.insert("sourceFile".to_owned(), json!(file.as_str()));
@@ -3045,7 +3121,7 @@ fn symbol_selectors(category: SymbolCategory) -> Vec<&'static str> {
             vec!["first", "last", "image", "name", "summary", "desc"]
         }
         SymbolCategory::Entity | SymbolCategory::Variant => {
-            vec!["name", "summary", "desc", "image"]
+            vec!["name", "summary", "desc", "image", "anchor"]
         }
         SymbolCategory::TimeMarker => vec!["name", "image"],
         SymbolCategory::Project
@@ -4398,6 +4474,7 @@ mod tests {
             version: "digest".to_owned(),
             width: Some(640),
             height: Some(360),
+            crop: None,
             video: Some(ReferenceVideoFacts {
                 duration_ms: Some(1200),
                 fps: Some(25.0),
@@ -4540,6 +4617,44 @@ mod tests {
                 .expect("canvas")
                 .is_some()
         );
+    }
+
+    #[test]
+    fn view_reference_crop_accepts_only_regions_inside_the_image() {
+        for absent in [json!({}), json!({"crop": null})] {
+            assert_eq!(parse_view_crop_argument(&absent).expect("no crop"), None);
+        }
+        let region = |x: f64, y: f64, w: f64, h: f64| {
+            json!({"crop": {"x": x, "y": y, "w": w, "h": h}})
+        };
+        for valid in [
+            region(0.0, 0.0, 1.0, 1.0),
+            region(0.7, 0.8, 0.3, 0.2),
+            region(0.1, 0.75, 0.8, 0.25),
+        ] {
+            assert!(
+                parse_view_crop_argument(&valid)
+                    .expect("valid crop")
+                    .is_some(),
+                "{valid}"
+            );
+        }
+        for invalid in [
+            region(-0.1, 0.0, 0.5, 0.5),
+            region(0.0, 0.0, 0.0, 0.5),
+            region(0.0, 0.0, 0.5, -0.5),
+            region(0.6, 0.0, 0.5, 0.5),
+            region(0.0, 0.6, 0.5, 0.5),
+            region(1.0, 0.0, 0.1, 0.5),
+            json!({"crop": {"x": 0.0, "y": 0.0, "w": 0.5}}),
+            json!({"crop": {"x": "0", "y": 0.0, "w": 0.5, "h": 0.5}}),
+            json!({"crop": [0.0, 0.0, 0.5, 0.5]}),
+        ] {
+            assert!(parse_view_crop_argument(&invalid).is_err(), "{invalid}");
+        }
+        for category in [SymbolCategory::Entity, SymbolCategory::Variant] {
+            assert!(symbol_selectors(category).contains(&"anchor"));
+        }
     }
 
     #[test]

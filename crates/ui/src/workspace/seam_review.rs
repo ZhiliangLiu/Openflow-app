@@ -36,6 +36,32 @@ pub(crate) enum SeamReviewEvent {
     OpenAssembleFilm,
     LocateNode(app::NodeKey),
     OpenPromptHelp(app::NodeKey),
+    RunVlmCheck { prompt: String },
+}
+
+fn vlm_check_prompt(
+    outgoing: (&app::NodeKey, &str),
+    incoming: (&app::NodeKey, &str),
+) -> String {
+    let previous = outgoing.0.id().as_str();
+    let next = incoming.0.id().as_str();
+    let references = [
+        format!("{previous}#last"),
+        format!("{next}#first"),
+        format!("{next}#at=50%"),
+        format!("{next}#last"),
+    ];
+    let mut arguments = serde_json::json!({ "references": references });
+    if let app::SymbolScope::Canvas(canvas) = incoming.0.scope() {
+        arguments["canvas"] = serde_json::Value::from(canvas.as_str());
+    }
+    t!(
+        "seam_review.vlm_prompt",
+        outgoing = outgoing.1,
+        incoming = incoming.1,
+        arguments = arguments
+    )
+    .into_owned()
 }
 
 pub(crate) fn frame_label(edge: app::SeamEdge, time: Duration) -> String {
@@ -679,6 +705,23 @@ impl SeamReview {
                 t!("seam_review.play_needs_frame")
             });
         }
+        let mut check = action_button("seam-review-vlm-check", !missing, cx)
+            .ghost()
+            .label(t!("seam_review.vlm_check"))
+            .on_click(cx.listener(|review, _, _, cx| {
+                if let Some(seam) = review.seams.get(review.selected) {
+                    let (outgoing, incoming) = (seam.outgoing(), seam.incoming());
+                    cx.emit(SeamReviewEvent::RunVlmCheck {
+                        prompt: vlm_check_prompt(
+                            (outgoing.node(), outgoing.title()),
+                            (incoming.node(), incoming.title()),
+                        ),
+                    });
+                }
+            }));
+        if missing {
+            check = check.tooltip(t!("seam_review.vlm_check_needs_results"));
+        }
         let incoming = seam.incoming().node().clone();
         h_flex()
             .w_full()
@@ -694,6 +737,7 @@ impl SeamReview {
                         .on_click(cx.listener(|review, _, _, cx| review.stop_playback(cx))),
                 )
             })
+            .child(check)
             .child(
                 action_button("seam-review-assemble-film", true, cx)
                     .ghost()
@@ -828,7 +872,39 @@ mod tests {
     use app::SeamEdge;
     use app::playback::PlaybackStatus;
 
-    use super::{PlaybackStage, PlaybackStep, playback_step};
+    use super::{PlaybackStage, PlaybackStep, playback_step, vlm_check_prompt};
+    use crate::i18n::{LocalePreference, scope_locale};
+
+    #[test]
+    fn vlm_check_names_the_seam_frames_and_stays_read_only() {
+        let canvas = app::SymbolId::parse("ep01").expect("canvas");
+        let node = |id: &str| {
+            app::NodeKey::new(
+                app::SymbolScope::Canvas(canvas.clone()),
+                app::SymbolId::parse(id).expect("node"),
+            )
+        };
+        for (locale, read_only) in [
+            (LocalePreference::En, "do not edit files"),
+            (LocalePreference::ZhCn, "不要修改文件"),
+        ] {
+            let _locale = scope_locale(locale, None);
+            let prompt = vlm_check_prompt((&node("shot01"), "Rain"), (&node("shot02"), "Door"));
+            for expected in [
+                r##"["shot01#last","shot02#first","shot02#at=50%","shot02#last"]"##,
+                r#""canvas":"ep01""#,
+                "Rain",
+                "Door",
+                "visual-review",
+                "crop",
+                "Uncertain",
+                read_only,
+            ] {
+                assert!(prompt.contains(expected), "{expected} missing in {prompt}");
+            }
+            assert!(!prompt.contains("%{"));
+        }
+    }
 
     #[test]
     fn preview_plays_the_outgoing_tail_then_one_second_of_the_incoming_clip() {

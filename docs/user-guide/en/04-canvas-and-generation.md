@@ -142,7 +142,7 @@ Video frame wires show clear edge labels such as `First · Last`, `First · 2.5s
 
 ### Seam Inspection
 
-`Seam inspection` shows how two adjacent video shots meet. It uses no AI and no credits. Select one video generation card on a canvas with at least two of them, then click `Inspect seams` in the canvas toolbar or in the Inspector's `Shot sequence` section.
+`Seam inspection` shows how two adjacent video shots meet. Opening it uses no AI and no credits. Select one video generation card on a canvas with at least two of them, then click `Inspect seams` in the canvas toolbar or in the Inspector's `Shot sequence` section.
 
 The dialog puts the last frame of the outgoing shot on the left and the first frame of the incoming shot on the right, with each shot's title and frame time. `Continues` means the incoming shot's `First frame` input is the last frame of the outgoing shot; every other join is a `Cut`. Adjacent shots come from `First frame` links and from [shot order](07-creative-studio-workflows.md#shots-and-order); when the selected shot has more than one seam, choose it from the list at the top.
 
@@ -153,8 +153,18 @@ The dialog puts the last frame of the outgoing shot on the left and the first fr
 | `Locate outgoing shot` / `Locate incoming shot` | Closes the dialog and selects that card on the canvas. |
 | `Open Assemble film` | Closes the dialog and opens the `Assemble film` panel, where you can trim the clips. |
 | `AI help for incoming shot` | Closes the dialog and opens `AI help` on the incoming shot's prompt. A locked shot opens in the Inspector without `AI help`. |
+| `Run VLM Seam Check` | Closes the dialog and sends the Assistant a read-only request to inspect the outgoing shot's last frame and the incoming shot's first, middle, and last frames. It answers short questions about people, positions, props, the cut, on-screen text, and the ending with `Pass`, `Fail`, or `Uncertain`. Available when both shots have a result. It runs only when you click it and uses your language model quota; it does not generate media. |
 
 Reading frames requires FFmpeg. When a frame cannot be read, its side shows the reason and `Retry`.
+
+### Locking a Keyframe First
+
+`Lock Keyframe First` creates a still image card for a video shot, so you can settle the composition before paying for video. Right-click a video generation card, open `Lock Keyframe First`, and choose `Opening frame`, `Ending frame`, or `Opening and ending frames`. The canvas toolbar button creates an opening frame directly.
+
+- The new image generation cards appear to the left of the video. Their prompts already reference the video's characters, locations, and props, plus the previous shot's last frame when the video is linked to one.
+- If the video already has a `First frame`, the new opening frame replaces it. When that was the previous shot's last frame, the video keeps its place in the shot order.
+- Openflow connects the card as `First frame` or `Last frame`. When the video already uses reference images that its model cannot mix with frame inputs, the card is connected as `Reference image` instead, and a notice asks you to name the frame in the video prompt. If no input is free, the card stays unconnected and a notice says so.
+- Nothing is generated until you click `Generate`. One Undo removes the cards and their connections.
 
 ### The 15 Typed `InputRole` Slots
 
