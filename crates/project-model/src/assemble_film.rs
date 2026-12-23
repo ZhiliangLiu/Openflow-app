@@ -1,12 +1,14 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
+use std::str::FromStr;
 
+use roxmltree::{Document, Node};
 use serde::{Deserialize, Serialize};
 
 use crate::compiler::MediaFactEntry;
 use crate::contracts::{
     MediaType, NodeKey, SemanticSnapshot, SymbolId, SymbolRow, UsageOrigin,
 };
-use crate::schema::GenerationKind;
+use crate::schema::{GenerationKind, escape_xml_attribute};
 use crate::syntax::{SelectorValue, TimeMilliseconds};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +114,395 @@ impl FilmTimeline {
             total_duration_ms,
         }
     }
+}
+
+pub const FILM_DOCUMENT_VERSION: u32 = 1;
+const LOUDNESS_TARGET_OFF: &str = "off";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FilmDocument {
+    pub version: u32,
+    pub clip_order: Vec<String>,
+    pub excluded_nodes: Vec<String>,
+    pub clip_trims: Vec<PersistedClipTrim>,
+    pub tracks: FilmAudioTracks,
+    pub mix: FilmMixSettings,
+}
+
+impl Default for FilmDocument {
+    fn default() -> Self {
+        Self {
+            version: FILM_DOCUMENT_VERSION,
+            clip_order: Vec::new(),
+            excluded_nodes: Vec::new(),
+            clip_trims: Vec::new(),
+            tracks: FilmAudioTracks::default(),
+            mix: FilmMixSettings::default(),
+        }
+    }
+}
+
+impl FilmDocument {
+    pub fn audible(&self) -> Self {
+        let mut tracks = self.tracks.clone();
+        for track in FilmAudioTrack::ALL {
+            for clip in tracks.clips_mut(track) {
+                clip.title.clear();
+                clip.duration_ms = None;
+                clip.subtitle_text = None;
+            }
+        }
+        Self {
+            tracks,
+            mix: FilmMixSettings {
+                burn_subtitles: false,
+                ..self.mix.clone()
+            },
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PersistedClipTrim {
+    pub node_id: String,
+    pub visual_path: String,
+    pub trim_start_ms: u64,
+    pub trim_end_ms: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FilmAudioTrack {
+    #[default]
+    Dialogue,
+    Sfx,
+    Bgm,
+}
+
+impl FilmAudioTrack {
+    pub const ALL: [Self; 3] = [Self::Dialogue, Self::Sfx, Self::Bgm];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dialogue => "dialogue",
+            Self::Sfx => "sfx",
+            Self::Bgm => "bgm",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FilmAudioTracks {
+    pub source_gain_tenths_db: i32,
+    pub source_muted: bool,
+    pub dialogue: Vec<FilmAudioClip>,
+    pub sfx: Vec<FilmAudioClip>,
+    pub bgm: Vec<FilmAudioClip>,
+}
+
+impl FilmAudioTracks {
+    pub fn clips(&self, track: FilmAudioTrack) -> &Vec<FilmAudioClip> {
+        match track {
+            FilmAudioTrack::Dialogue => &self.dialogue,
+            FilmAudioTrack::Sfx => &self.sfx,
+            FilmAudioTrack::Bgm => &self.bgm,
+        }
+    }
+
+    pub fn clips_mut(&mut self, track: FilmAudioTrack) -> &mut Vec<FilmAudioClip> {
+        match track {
+            FilmAudioTrack::Dialogue => &mut self.dialogue,
+            FilmAudioTrack::Sfx => &mut self.sfx,
+            FilmAudioTrack::Bgm => &mut self.bgm,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FilmAudioClip {
+    pub id: String,
+    pub node_id: Option<String>,
+    pub audio_path: String,
+    pub title: String,
+    pub start_ms: u64,
+    pub trim_start_ms: u64,
+    pub trim_end_ms: Option<u64>,
+    pub duration_ms: Option<u64>,
+    pub gain_tenths_db: i32,
+    pub fade_in_ms: u64,
+    pub fade_out_ms: u64,
+    pub subtitle_text: Option<String>,
+}
+
+impl FilmAudioClip {
+    pub fn effective_duration_ms(&self) -> Option<u64> {
+        self.trim_end_ms
+            .into_iter()
+            .chain(self.duration_ms)
+            .min()
+            .map(|end| end.saturating_sub(self.trim_start_ms))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FilmMixSettings {
+    pub bgm_ducking_enabled: bool,
+    pub bgm_ducking_tenths_db: i32,
+    pub target_loudness_tenths_lufs: Option<i32>,
+    pub burn_subtitles: bool,
+}
+
+impl Default for FilmMixSettings {
+    fn default() -> Self {
+        Self {
+            bgm_ducking_enabled: true,
+            bgm_ducking_tenths_db: -120,
+            target_loudness_tenths_lufs: Some(-140),
+            burn_subtitles: false,
+        }
+    }
+}
+
+pub fn parse_film_document(xml: &str) -> Result<FilmDocument, String> {
+    let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
+    let parsed = Document::parse(xml).map_err(|error| error.to_string())?;
+    let film = parsed.root_element();
+    if !film.has_tag_name("film") {
+        return Err("expected a <film> root element".to_owned());
+    }
+    let version = required_attribute(film, "version")?;
+    if version != FILM_DOCUMENT_VERSION.to_string() {
+        return Err(format!("unsupported film version \"{version}\""));
+    }
+    let mut document = FilmDocument {
+        clip_order: film_node_ids(film, "clip-order")?,
+        excluded_nodes: film_node_ids(film, "excluded")?,
+        ..FilmDocument::default()
+    };
+    for trim in film_section(film, "trims", "trim") {
+        document.clip_trims.push(PersistedClipTrim {
+            node_id: required_attribute(trim, "node")?.to_owned(),
+            visual_path: required_attribute(trim, "path")?.to_owned(),
+            trim_start_ms: attribute_or(trim, "start-ms", 0)?,
+            trim_end_ms: optional_attribute(trim, "end-ms")?,
+        });
+    }
+    if let Some(tracks) = film_child(film, "tracks") {
+        document.tracks.source_gain_tenths_db = attribute_or(tracks, "source-gain-tenths-db", 0)?;
+        document.tracks.source_muted = attribute_or(tracks, "source-muted", false)?;
+        let mut clip_ids = HashSet::new();
+        for track in FilmAudioTrack::ALL {
+            for audio in film_section(tracks, track.as_str(), "audio") {
+                let clip = parse_film_audio_clip(audio)?;
+                if !clip_ids.insert(clip.id.clone()) {
+                    return Err(format!("duplicate audio clip id \"{}\"", clip.id));
+                }
+                document.tracks.clips_mut(track).push(clip);
+            }
+        }
+    }
+    if let Some(mix) = film_child(film, "mix") {
+        document.mix = parse_film_mix(mix)?;
+    }
+    Ok(document)
+}
+
+fn parse_film_audio_clip(audio: Node<'_, '_>) -> Result<FilmAudioClip, String> {
+    Ok(FilmAudioClip {
+        id: required_attribute(audio, "id")?.to_owned(),
+        node_id: audio.attribute("node").map(str::to_owned),
+        audio_path: required_attribute(audio, "path")?.to_owned(),
+        title: audio.attribute("title").unwrap_or_default().to_owned(),
+        start_ms: attribute_or(audio, "start-ms", 0)?,
+        trim_start_ms: attribute_or(audio, "trim-start-ms", 0)?,
+        trim_end_ms: optional_attribute(audio, "trim-end-ms")?,
+        duration_ms: optional_attribute(audio, "duration-ms")?,
+        gain_tenths_db: attribute_or(audio, "gain-tenths-db", 0)?,
+        fade_in_ms: attribute_or(audio, "fade-in-ms", 0)?,
+        fade_out_ms: attribute_or(audio, "fade-out-ms", 0)?,
+        subtitle_text: audio.attribute("subtitle").map(str::to_owned),
+    })
+}
+
+fn parse_film_mix(mix: Node<'_, '_>) -> Result<FilmMixSettings, String> {
+    let defaults = FilmMixSettings::default();
+    let target_loudness_tenths_lufs = match mix.attribute("target-loudness-tenths-lufs") {
+        Some(LOUDNESS_TARGET_OFF) => None,
+        Some(_) | None => optional_attribute(mix, "target-loudness-tenths-lufs")?
+            .or(defaults.target_loudness_tenths_lufs),
+    };
+    if target_loudness_tenths_lufs.is_some_and(|target| !(-700..=-50).contains(&target)) {
+        return Err("the loudness target must be between -70 and -5 LUFS".to_owned());
+    }
+    Ok(FilmMixSettings {
+        bgm_ducking_enabled: attribute_or(mix, "bgm-ducking", defaults.bgm_ducking_enabled)?,
+        bgm_ducking_tenths_db: attribute_or(
+            mix,
+            "bgm-ducking-tenths-db",
+            defaults.bgm_ducking_tenths_db,
+        )?,
+        target_loudness_tenths_lufs,
+        burn_subtitles: attribute_or(mix, "burn-subtitles", defaults.burn_subtitles)?,
+    })
+}
+
+fn film_child<'a, 'input>(parent: Node<'a, 'input>, name: &str) -> Option<Node<'a, 'input>> {
+    parent.children().find(|child| child.has_tag_name(name))
+}
+
+fn film_section<'a, 'input>(
+    parent: Node<'a, 'input>,
+    section: &str,
+    item: &str,
+) -> Vec<Node<'a, 'input>> {
+    film_child(parent, section)
+        .map(|section| {
+            section
+                .children()
+                .filter(|child| child.has_tag_name(item))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn film_node_ids(film: Node<'_, '_>, section: &str) -> Result<Vec<String>, String> {
+    film_section(film, section, "clip")
+        .into_iter()
+        .map(|clip| required_attribute(clip, "node").map(str::to_owned))
+        .collect()
+}
+
+fn required_attribute<'a>(node: Node<'a, '_>, name: &str) -> Result<&'a str, String> {
+    node.attribute(name)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("<{}> requires \"{name}\"", node.tag_name().name()))
+}
+
+fn optional_attribute<T: FromStr>(node: Node<'_, '_>, name: &str) -> Result<Option<T>, String> {
+    node.attribute(name)
+        .map(|value| {
+            value.parse::<T>().map_err(|_| {
+                format!(
+                    "<{}> has an invalid \"{name}\" value \"{value}\"",
+                    node.tag_name().name()
+                )
+            })
+        })
+        .transpose()
+}
+
+fn attribute_or<T: FromStr>(node: Node<'_, '_>, name: &str, default: T) -> Result<T, String> {
+    optional_attribute(node, name).map(|value| value.unwrap_or(default))
+}
+
+pub fn serialize_film_document(document: &FilmDocument) -> String {
+    let mut xml = format!("<film version=\"{}\">\n", document.version);
+    for (section, nodes) in [
+        ("clip-order", &document.clip_order),
+        ("excluded", &document.excluded_nodes),
+    ] {
+        xml.push_str(&format!("  <{section}>\n"));
+        for node in nodes {
+            xml.push_str("    <clip");
+            push_attribute(&mut xml, "node", node);
+            xml.push_str(" />\n");
+        }
+        xml.push_str(&format!("  </{section}>\n"));
+    }
+    xml.push_str("  <trims>\n");
+    for trim in &document.clip_trims {
+        xml.push_str("    <trim");
+        push_attribute(&mut xml, "node", &trim.node_id);
+        push_attribute(&mut xml, "path", &trim.visual_path);
+        push_attribute(&mut xml, "start-ms", &trim.trim_start_ms.to_string());
+        if let Some(end) = trim.trim_end_ms {
+            push_attribute(&mut xml, "end-ms", &end.to_string());
+        }
+        xml.push_str(" />\n");
+    }
+    xml.push_str("  </trims>\n  <tracks");
+    push_attribute(
+        &mut xml,
+        "source-gain-tenths-db",
+        &document.tracks.source_gain_tenths_db.to_string(),
+    );
+    push_attribute(&mut xml, "source-muted", &document.tracks.source_muted.to_string());
+    xml.push_str(">\n");
+    for track in FilmAudioTrack::ALL {
+        xml.push_str(&format!("    <{}>\n", track.as_str()));
+        for clip in document.tracks.clips(track) {
+            push_film_audio_clip(&mut xml, clip);
+        }
+        xml.push_str(&format!("    </{}>\n", track.as_str()));
+    }
+    xml.push_str("  </tracks>\n  <mix");
+    push_attribute(
+        &mut xml,
+        "bgm-ducking",
+        &document.mix.bgm_ducking_enabled.to_string(),
+    );
+    push_attribute(
+        &mut xml,
+        "bgm-ducking-tenths-db",
+        &document.mix.bgm_ducking_tenths_db.to_string(),
+    );
+    push_attribute(
+        &mut xml,
+        "target-loudness-tenths-lufs",
+        &document.mix
+            .target_loudness_tenths_lufs
+            .map_or_else(|| LOUDNESS_TARGET_OFF.to_owned(), |target| target.to_string()),
+    );
+    push_attribute(
+        &mut xml,
+        "burn-subtitles",
+        &document.mix.burn_subtitles.to_string(),
+    );
+    xml.push_str(" />\n</film>\n");
+    xml
+}
+
+fn push_film_audio_clip(xml: &mut String, clip: &FilmAudioClip) {
+    xml.push_str("      <audio");
+    push_attribute(xml, "id", &clip.id);
+    if let Some(node_id) = &clip.node_id {
+        push_attribute(xml, "node", node_id);
+    }
+    push_attribute(xml, "path", &clip.audio_path);
+    push_attribute(xml, "title", &clip.title);
+    push_attribute(xml, "start-ms", &clip.start_ms.to_string());
+    push_attribute(xml, "trim-start-ms", &clip.trim_start_ms.to_string());
+    if let Some(end) = clip.trim_end_ms {
+        push_attribute(xml, "trim-end-ms", &end.to_string());
+    }
+    if let Some(duration) = clip.duration_ms {
+        push_attribute(xml, "duration-ms", &duration.to_string());
+    }
+    push_attribute(xml, "gain-tenths-db", &clip.gain_tenths_db.to_string());
+    push_attribute(xml, "fade-in-ms", &clip.fade_in_ms.to_string());
+    push_attribute(xml, "fade-out-ms", &clip.fade_out_ms.to_string());
+    if let Some(subtitle) = &clip.subtitle_text {
+        push_attribute(xml, "subtitle", subtitle);
+    }
+    xml.push_str(" />\n");
+}
+
+fn push_attribute(xml: &mut String, name: &str, value: &str) {
+    let printable = value
+        .chars()
+        .filter(|character| !character.is_control() || matches!(character, '\n' | '\r' | '\t'))
+        .collect::<String>();
+    let escaped = escape_xml_attribute(&printable)
+        .replace('\n', "&#10;")
+        .replace('\r', "&#13;")
+        .replace('\t', "&#9;");
+    xml.push_str(&format!(" {name}=\"{escaped}\""));
 }
 
 pub fn order_shot_symbols(
@@ -483,6 +874,127 @@ mod tests {
         assert_eq!(clip.trim_start_ms, 0);
         assert_eq!(clip.trim_end_ms, None);
         assert_eq!(clip.effective_duration_ms(), Some(900));
+    }
+
+    #[test]
+    fn film_document_round_trips_every_field_with_escaped_text() {
+        let document = FilmDocument {
+            clip_order: vec!["shot_b".to_owned(), "shot_a".to_owned()],
+            excluded_nodes: vec!["shot_a".to_owned()],
+            clip_trims: vec![PersistedClipTrim {
+                node_id: "shot_b".to_owned(),
+                visual_path: "media/outputs/a & \"b\" <c>'s.mp4".to_owned(),
+                trim_start_ms: 42,
+                trim_end_ms: Some(1_900),
+            }],
+            tracks: FilmAudioTracks {
+                source_gain_tenths_db: -60,
+                source_muted: true,
+                dialogue: vec![FilmAudioClip {
+                    id: "voice-1".to_owned(),
+                    node_id: Some("voice".to_owned()),
+                    audio_path: "media/outputs/voice.wav".to_owned(),
+                    title: "林月 <旁白>".to_owned(),
+                    start_ms: 500,
+                    trim_start_ms: 20,
+                    trim_end_ms: Some(1_200),
+                    duration_ms: Some(1_500),
+                    gain_tenths_db: 15,
+                    fade_in_ms: 10,
+                    fade_out_ms: 30,
+                    subtitle_text: Some("别走了\n\t\"留下来\" & 'wait'".to_owned()),
+                }],
+                sfx: vec![FilmAudioClip {
+                    id: "rain-1".to_owned(),
+                    audio_path: "media/outputs/rain.wav".to_owned(),
+                    ..FilmAudioClip::default()
+                }],
+                bgm: Vec::new(),
+            },
+            mix: FilmMixSettings {
+                bgm_ducking_enabled: false,
+                bgm_ducking_tenths_db: -90,
+                target_loudness_tenths_lufs: None,
+                burn_subtitles: true,
+            },
+            ..FilmDocument::default()
+        };
+        let xml = serialize_film_document(&document);
+        assert!(xml.starts_with("<film version=\"1\">"), "{xml}");
+        assert_eq!(parse_film_document(&xml), Ok(document));
+        assert_eq!(
+            parse_film_document(&serialize_film_document(&FilmDocument::default())),
+            Ok(FilmDocument::default())
+        );
+    }
+
+    #[test]
+    fn film_document_fills_missing_sections_with_defaults() {
+        assert_eq!(
+            parse_film_document("<film version=\"1\" />"),
+            Ok(FilmDocument::default())
+        );
+        let mix = FilmMixSettings::default();
+        assert!(mix.bgm_ducking_enabled && !mix.burn_subtitles);
+        assert_eq!(mix.bgm_ducking_tenths_db, -120);
+        assert_eq!(mix.target_loudness_tenths_lufs, Some(-140));
+    }
+
+    #[test]
+    fn film_document_refuses_what_it_cannot_represent() {
+        for xml in [
+            "",
+            "<timeline version=\"1\" />",
+            "<film />",
+            "<film version=\"2\" />",
+            "<film version=\"1\"><trims><trim node=\"a\" path=\"a.mp4\" start-ms=\"-1\" /></trims></film>",
+            "<film version=\"1\"><tracks><sfx><audio id=\"a\" /></sfx></tracks></film>",
+            "<film version=\"1\"><tracks><sfx><audio id=\"a\" path=\"a.wav\" /></sfx><bgm><audio id=\"a\" path=\"b.wav\" /></bgm></tracks></film>",
+            "<film version=\"1\"><mix target-loudness-tenths-lufs=\"0\" /></film>",
+        ] {
+            assert!(parse_film_document(xml).is_err(), "{xml}");
+        }
+    }
+
+    #[test]
+    fn audible_film_keeps_only_what_changes_the_sound() {
+        let mut document = FilmDocument {
+            clip_order: vec!["shot_a".to_owned()],
+            ..FilmDocument::default()
+        };
+        document.mix.burn_subtitles = true;
+        document.tracks.dialogue = vec![FilmAudioClip {
+            id: "voice-1".to_owned(),
+            audio_path: "voice.wav".to_owned(),
+            title: "Voice".to_owned(),
+            duration_ms: Some(900),
+            subtitle_text: Some("Wait".to_owned()),
+            ..FilmAudioClip::default()
+        }];
+        let audible = document.audible();
+        assert!(audible.clip_order.is_empty() && !audible.mix.burn_subtitles);
+        let mut relabelled = document.clone();
+        relabelled.tracks.dialogue[0].duration_ms = None;
+        relabelled.tracks.dialogue[0].subtitle_text = None;
+        relabelled.tracks.dialogue[0].title.clear();
+        assert_eq!(relabelled.audible(), audible);
+        relabelled.tracks.dialogue[0].start_ms = 10;
+        assert_ne!(relabelled.audible(), audible);
+    }
+
+    #[test]
+    fn audio_clip_duration_never_exceeds_the_file() {
+        let mut clip = FilmAudioClip {
+            trim_start_ms: 200,
+            trim_end_ms: Some(5_000),
+            ..FilmAudioClip::default()
+        };
+        assert_eq!(clip.effective_duration_ms(), Some(4_800));
+        clip.duration_ms = Some(1_000);
+        assert_eq!(clip.effective_duration_ms(), Some(800));
+        clip.trim_end_ms = None;
+        clip.duration_ms = None;
+        assert_eq!(clip.effective_duration_ms(), None);
     }
 
     #[test]

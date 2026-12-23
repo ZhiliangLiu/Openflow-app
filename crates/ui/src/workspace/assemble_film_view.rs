@@ -7,15 +7,21 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use app::creative_workflow::{GeneratedSubtitles, SubtitleTimingSource};
 use app::playback::{PlaybackSnapshot, PlaybackStatus};
-use app::{AppError, AssetType, CancellationToken, FilmPreviewFile, WorkspacePath};
+use app::{
+    AppError, AppHandle, AssetType, CancellationToken, FilmPreviewFile, ProjectEpoch, WorkspacePath,
+};
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{Selectable as _, Size as ControlSize, Sizable as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use project_model::{FilmClip, FilmTimeline, SemanticSnapshot, SymbolId};
+use project_model::{
+    FilmAudioClip, FilmAudioTrack, FilmClip, FilmDocument, FilmTimeline, SemanticSnapshot, SymbolId,
+};
 use rust_i18n::t;
 use theme::{AppTheme, MediaBackdrop, ResolvedMode, TypographyRole};
 
@@ -29,16 +35,19 @@ use crate::design::media::frame::{
 use crate::design::media::playback::{PlaybackOrigin, PlaybackSource, resolve_source_path};
 use crate::design::media::video::VideoPlayer;
 use crate::design::{
-    AppMenu, AppMenuItem, CheckboxField, EmptyState, EmptyStateVariant, IconButton, InlineAlert, Row,
-    ScrollRegion, StatusBadge, StatusTone, Surface, SurfaceVariant, action_button, action_button_sized,
-    typography,
+    ActionButton, AppMenu, AppMenuItem, CheckboxField, EmptyState, EmptyStateVariant, FormSection,
+    IconButton, InlineAlert, Row, ScrollRegion, SegmentedControl, SegmentedItem, SettingRow,
+    StatusBadge, StatusTone, Surface, SurfaceVariant, SwitchField, action_button,
+    action_button_sized, menu_item, typography,
 };
 use crate::format;
 use crate::i18n::localize_error;
 use crate::layout::HeightClass;
 use crate::shell::menu_and_window::OpenSettings;
-use crate::state::{AppState, AppStateEvent};
-use crate::workspace::assemble_film::{AssembleFilmState, ClipTrimOverride, TrimEdge, TrimStep};
+use crate::state::{AppState, AppStateEvent, ErrorCenter};
+use crate::workspace::assemble_film::{
+    AssembleFilmState, ClipTrimOverride, FilmAudioSource, TrimEdge, TrimStep, shifted_gain,
+};
 
 const ASSEMBLE_THUMBNAIL_WIDTH: Pixels = px(64.);
 const ASSEMBLE_MEDIA_ASPECT: f32 = 16.0 / 9.0;
@@ -47,6 +56,10 @@ const PREVIEW_VIEWPORT_HEIGHT_RATIO: f32 = 0.31;
 const PREVIEW_SHORT_WARNING_REDUCTION: f32 = 0.045;
 const PREVIEW_MIN_VIEWPORT_HEIGHT_RATIO: f32 = 0.18;
 const PREVIEW_MIN_HEIGHT: Pixels = px(96.);
+const UNREAD_CLIP_DURATION_MS: u64 = 3_600_000;
+const GAIN_STEP_TENTHS_DB: i32 = 10;
+const LOUDNESS_TARGETS_TENTHS_LUFS: [Option<i32>; 4] =
+    [Some(-140), Some(-160), Some(-230), None];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct PreviewStage {
@@ -110,6 +123,84 @@ pub enum AssembleFilmEvent {
     StartRender,
     CancelRender,
     ExportSubtitles,
+    FilmLoaded,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FilmLocation {
+    epoch: ProjectEpoch,
+    canvas: SymbolId,
+}
+
+#[derive(Debug, Default)]
+enum FilmStorage {
+    #[default]
+    Detached,
+    Loading(FilmLocation),
+    Ready(FilmLocation),
+    Failed {
+        location: FilmLocation,
+        error: AppError,
+    },
+}
+
+impl FilmStorage {
+    fn location(&self) -> Option<&FilmLocation> {
+        match self {
+            Self::Detached => None,
+            Self::Loading(location) | Self::Ready(location) | Self::Failed { location, .. } => {
+                Some(location)
+            }
+        }
+    }
+}
+
+enum FilmStorageRequest {
+    Load(FilmLocation),
+    Save(FilmLocation, FilmDocument),
+}
+
+type FilmStorageRequests = tokio::sync::mpsc::UnboundedSender<FilmStorageRequest>;
+
+fn serve_film_storage(handle: AppHandle, cx: &mut Context<AssembleFilmPanel>) -> FilmStorageRequests {
+    let (sender, mut requests) = tokio::sync::mpsc::unbounded_channel::<FilmStorageRequest>();
+    cx.spawn(async move |this, cx| {
+        let cancel = CancellationToken::new();
+        while let Some(request) = requests.recv().await {
+            match request {
+                FilmStorageRequest::Load(location) => {
+                    let result = handle
+                        .load_canvas_film(&location.epoch, &location.canvas, &cancel)
+                        .await;
+                    let updated = this.update(cx, |panel, cx| {
+                        panel.finish_film_load(location, result, cx);
+                    });
+                    if let Err(error) = updated {
+                        logging::debug!(reason = %error, "assemble film load dropped");
+                    }
+                }
+                FilmStorageRequest::Save(location, document) => {
+                    if let Err(error) = handle
+                        .save_canvas_film(&location.epoch, &location.canvas, &document, &cancel)
+                        .await
+                    {
+                        cx.update(|cx| {
+                            ErrorCenter::report("workspace.assemble_film.save", error, cx);
+                        });
+                    }
+                }
+            }
+        }
+    })
+    .detach();
+    sender
+}
+
+#[derive(PartialEq)]
+struct SubtitleInputs {
+    snapshot_version: Option<u64>,
+    timeline: FilmTimeline,
+    dialogue: Vec<FilmAudioClip>,
 }
 
 #[derive(Default)]
@@ -296,6 +387,7 @@ struct ClipPreview {
 enum FilmPreviewState {
     Preparing {
         timeline: FilmTimeline,
+        audible: FilmDocument,
         progress: f32,
         cancel: CancellationToken,
         generation: u64,
@@ -303,6 +395,7 @@ enum FilmPreviewState {
     },
     Ready {
         timeline: FilmTimeline,
+        audible: FilmDocument,
         file: FilmPreviewFile,
         player: Entity<VideoPlayer>,
         subscription: Option<Subscription>,
@@ -319,6 +412,10 @@ pub struct AssembleFilmPanel {
     cache: Entity<ThumbnailCache>,
     posters: FilmPosters,
     state: AssembleFilmState,
+    film_storage: FilmStorage,
+    film_requests: FilmStorageRequests,
+    subtitle_inputs: Option<SubtitleInputs>,
+    subtitles: Option<GeneratedSubtitles>,
     media_revisions: Rc<RefCell<HashMap<String, u64>>>,
     cancel_token: Option<CancellationToken>,
     preview: Option<FilmPreviewState>,
@@ -335,7 +432,8 @@ impl AssembleFilmPanel {
     pub fn new(app_state: Entity<AppState>, cx: &mut Context<Self>) -> Self {
         let handle = app_state.read(cx).handle().clone();
         let cache = cx.new(|cx| ThumbnailCache::new(handle.clone(), THUMBNAIL_CACHE_BYTES, cx));
-        let extractor = ExtractionService::ensure(cx, Some(handle));
+        let extractor = ExtractionService::ensure(cx, Some(handle.clone()));
+        let film_requests = serve_film_storage(handle, cx);
         let subscriptions = vec![
             cx.observe(&cache, |_, _, cx| cx.notify()),
             cx.observe(&extractor, |_, _, cx| cx.notify()),
@@ -357,6 +455,10 @@ impl AssembleFilmPanel {
                 active: Rc::default(),
             },
             state: AssembleFilmState::new(),
+            film_storage: FilmStorage::default(),
+            film_requests,
+            subtitle_inputs: None,
+            subtitles: None,
             media_revisions: Rc::new(RefCell::new(HashMap::new())),
             cancel_token: None,
             preview: None,
@@ -409,6 +511,178 @@ impl AssembleFilmPanel {
         &mut self.state
     }
 
+    pub fn is_loading_film(&self) -> bool {
+        matches!(self.film_storage, FilmStorage::Loading(_))
+    }
+
+    pub fn open_canvas_film(&mut self, canvas: Option<SymbolId>, cx: &mut Context<Self>) {
+        let epoch = self.app_state.read(cx).handle().project_epoch().ok();
+        let location = canvas
+            .zip(epoch)
+            .map(|(canvas, epoch)| FilmLocation { epoch, canvas });
+        if self.film_storage.location() == location.as_ref() {
+            return;
+        }
+        self.stop_preview(cx);
+        self.state.document = FilmDocument::default();
+        self.trim_editor = None;
+        self.film_storage = FilmStorage::Detached;
+        if let Some(location) = location {
+            self.load_film(location, cx);
+        }
+    }
+
+    fn load_film(&mut self, location: FilmLocation, cx: &mut Context<Self>) {
+        self.film_storage = FilmStorage::Loading(location.clone());
+        self.request_film_storage(FilmStorageRequest::Load(location));
+        cx.notify();
+    }
+
+    fn retry_film_load(&mut self, cx: &mut Context<Self>) {
+        if let Some(location) = self.film_storage.location().cloned() {
+            self.load_film(location, cx);
+        }
+    }
+
+    fn request_film_storage(&self, request: FilmStorageRequest) {
+        if self.film_requests.send(request).is_err() {
+            logging::warn!("assemble film storage is unavailable");
+        }
+    }
+
+    fn finish_film_load(
+        &mut self,
+        location: FilmLocation,
+        result: Result<Option<FilmDocument>, AppError>,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(&self.film_storage, FilmStorage::Loading(active) if *active == location) {
+            return;
+        }
+        match result {
+            Ok(document) => {
+                self.state.document = document.unwrap_or_default();
+                self.film_storage = FilmStorage::Ready(location);
+                self.measure_audio(cx);
+                cx.emit(AssembleFilmEvent::FilmLoaded);
+            }
+            Err(error) => self.film_storage = FilmStorage::Failed { location, error },
+        }
+        cx.notify();
+    }
+
+    fn edit_film(
+        &mut self,
+        edit: impl FnOnce(&mut AssembleFilmState) -> bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.is_loading_film() || !edit(&mut self.state) {
+            return false;
+        }
+        if matches!(
+            self.preview.as_ref(),
+            Some(FilmPreviewState::Preparing { .. })
+        ) && !self.preview_selection_matches()
+        {
+            self.stop_preview(cx);
+        }
+        self.refresh_subtitle_timing(cx);
+        if let FilmStorage::Ready(location) = &self.film_storage {
+            self.request_film_storage(FilmStorageRequest::Save(
+                location.clone(),
+                self.state.document.clone(),
+            ));
+        }
+        cx.notify();
+        true
+    }
+
+    fn attach_audio(
+        &mut self,
+        track: FilmAudioTrack,
+        source: &FilmAudioSource,
+        cx: &mut Context<Self>,
+    ) {
+        if self.edit_film(|state| state.attach_audio(track, source), cx) {
+            self.measure_audio(cx);
+        }
+    }
+
+    fn measure_audio(&mut self, cx: &mut Context<Self>) {
+        for audio_path in self.state.unmeasured_audio_paths() {
+            let handle = self.app_state.read(cx).handle().clone();
+            let location = self.film_storage.location().cloned();
+            cx.spawn(async move |this, cx| {
+                let result = handle.probe_film_audio_duration_ms(&audio_path).await;
+                let updated = this.update(cx, |panel, cx| {
+                    if panel.film_storage.location() != location.as_ref() {
+                        return;
+                    }
+                    match result {
+                        Ok(duration_ms) => {
+                            panel.edit_film(
+                                |state| state.set_audio_duration(&audio_path, duration_ms),
+                                cx,
+                            );
+                        }
+                        Err(error) if error.code().as_str() == "media.capability_unavailable" => {
+                            logging::debug!("assemble film audio duration needs ffprobe");
+                        }
+                        Err(error) => {
+                            ErrorCenter::report("workspace.assemble_film.audio", error, cx);
+                        }
+                    }
+                });
+                if let Err(error) = updated {
+                    logging::debug!(reason = %error, "assemble film audio duration dropped");
+                }
+            })
+            .detach();
+        }
+    }
+
+    fn refresh_subtitle_timing(&mut self, cx: &App) {
+        let app_state = self.app_state.read(cx);
+        let dialogue = self.state.document.tracks.dialogue.clone();
+        let inputs = self
+            .state
+            .selected_timeline()
+            .filter(|timeline| {
+                !timeline.clips.is_empty()
+                    && (dialogue.is_empty()
+                        || timeline.clips.iter().all(|clip| clip.duration_ms.is_some()))
+            })
+            .map(|mut timeline| {
+                for clip in &mut timeline.clips {
+                    clip.duration_ms.get_or_insert(UNREAD_CLIP_DURATION_MS);
+                }
+                SubtitleInputs {
+                    snapshot_version: app_state.semantic_snapshot_version(),
+                    timeline,
+                    dialogue,
+                }
+            });
+        if self.subtitle_inputs == inputs {
+            return;
+        }
+        self.subtitles = inputs.as_ref().and_then(|inputs| {
+            match app_state
+                .handle()
+                .film_subtitles(&inputs.timeline, &inputs.dialogue)
+            {
+                Ok(subtitles) => Some(subtitles),
+                Err(error) => {
+                    logging::debug!(
+                        error.code = %error.code(),
+                        "assemble film subtitle timing unavailable"
+                    );
+                    None
+                }
+            }
+        });
+        self.subtitle_inputs = inputs;
+    }
+
     pub fn refresh_timeline(
         &mut self,
         snapshot: &SemanticSnapshot,
@@ -450,6 +724,15 @@ impl AssembleFilmPanel {
         self.media_revisions
             .borrow_mut()
             .retain(|path, _| active.contains(path));
+        self.state.audio_sources = self
+            .film_storage
+            .location()
+            .map(|location| FilmAudioSource::on_canvas(snapshot, &location.canvas))
+            .unwrap_or_default();
+        if self.edit_film(AssembleFilmState::follow_adopted_audio, cx) {
+            self.measure_audio(cx);
+        }
+        self.refresh_subtitle_timing(cx);
     }
 
     pub fn is_open(&self) -> bool {
@@ -463,6 +746,7 @@ impl AssembleFilmPanel {
 
     pub fn close_panel(&mut self, cx: &mut Context<Self>) {
         self.stop_preview(cx);
+        self.film_storage = FilmStorage::Detached;
         self.state.open = false;
         cx.notify();
     }
@@ -473,6 +757,7 @@ impl AssembleFilmPanel {
 
     pub fn begin_render(&mut self, cx: &mut Context<Self>) -> Option<CancellationToken> {
         if self.state.rendering
+            || self.is_loading_film()
             || self
                 .state
                 .selected_timeline()
@@ -524,6 +809,9 @@ impl AssembleFilmPanel {
             cancel.cancel();
         }
         self.state = AssembleFilmState::new();
+        self.film_storage = FilmStorage::Detached;
+        self.subtitle_inputs = None;
+        self.subtitles = None;
         self.trim_editor = None;
         self.media_revisions.borrow_mut().clear();
         self.cache.update(cx, |cache, cx| cache.clear(cx));
@@ -536,6 +824,9 @@ impl AssembleFilmPanel {
     }
 
     fn start_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_loading_film() {
+            return;
+        }
         let Some(timeline) = self
             .state
             .selected_timeline()
@@ -550,6 +841,7 @@ impl AssembleFilmPanel {
         let window_handle = window.window_handle();
         self.preview = Some(FilmPreviewState::Preparing {
             timeline: timeline.clone(),
+            audible: self.state.document.audible(),
             progress: 0.0,
             cancel: cancel.clone(),
             generation,
@@ -581,6 +873,7 @@ impl AssembleFilmPanel {
         let renderer = self.preview_renderer.clone();
         let app_handle = self.app_state.read(cx).handle().clone();
         let render_timeline = timeline;
+        let render_document = self.state.document.clone();
         let render_cancel = cancel;
         let render_progress = progress_callback;
         cx.spawn(async move |this, cx| {
@@ -590,7 +883,12 @@ impl AssembleFilmPanel {
                 }
                 None => {
                     app_handle
-                        .render_film_preview(&render_timeline, render_progress, &render_cancel)
+                        .render_film_preview(
+                            &render_timeline,
+                            &render_document,
+                            render_progress,
+                            &render_cancel,
+                        )
                         .await
                 }
             };
@@ -730,23 +1028,25 @@ impl AssembleFilmPanel {
         player: Entity<VideoPlayer>,
         cx: &mut Context<Self>,
     ) {
-        let timeline = match self.preview.as_ref() {
+        let (timeline, audible) = match self.preview.as_ref() {
             Some(FilmPreviewState::Preparing {
                 timeline,
+                audible,
                 generation: active,
                 ..
-            }) if *active == generation => timeline.clone(),
+            }) if *active == generation => (timeline.clone(), audible.clone()),
             _ => {
                 player.update(cx, |player, cx| player.close(cx));
                 return;
             }
         };
-        self.show_ready_preview(timeline, file, player, cx);
+        self.show_ready_preview(timeline, audible, file, player, cx);
     }
 
     fn show_ready_preview(
         &mut self,
         timeline: FilmTimeline,
+        audible: FilmDocument,
         file: FilmPreviewFile,
         player: Entity<VideoPlayer>,
         cx: &mut Context<Self>,
@@ -758,6 +1058,7 @@ impl AssembleFilmPanel {
         });
         self.preview = Some(FilmPreviewState::Ready {
             timeline,
+            audible,
             file,
             player,
             subscription: Some(subscription),
@@ -832,30 +1133,13 @@ impl AssembleFilmPanel {
     }
 
     fn set_clip_selected(&mut self, node_id: &str, selected: bool, cx: &mut Context<Self>) {
-        if self.state.set_clip_selected(node_id, selected) {
-            if matches!(
-                self.preview.as_ref(),
-                Some(FilmPreviewState::Preparing { .. })
-            ) {
-                self.stop_preview(cx);
-            } else {
-                self.scroll_current_clip_into_view();
-                cx.notify();
-            }
+        if self.edit_film(|state| state.set_clip_selected(node_id, selected), cx) {
+            self.scroll_current_clip_into_view();
         }
     }
 
     fn set_clip_trim(&mut self, clip: &FilmClip, trim: ClipTrimOverride, cx: &mut Context<Self>) {
-        if self.state.set_clip_trim(clip, trim) {
-            if matches!(
-                self.preview.as_ref(),
-                Some(FilmPreviewState::Preparing { .. })
-            ) {
-                self.stop_preview(cx);
-            } else {
-                cx.notify();
-            }
-        }
+        self.edit_film(|state| state.set_clip_trim(clip, trim), cx);
     }
 
     fn toggle_trim_editor(&mut self, node_id: &str, cx: &mut Context<Self>) {
@@ -1147,7 +1431,14 @@ impl AssembleFilmPanel {
             return false;
         };
         match self.preview.as_ref() {
-            Some(FilmPreviewState::Ready { timeline, .. }) => timeline.clips == current.clips,
+            Some(
+                FilmPreviewState::Preparing {
+                    timeline, audible, ..
+                }
+                | FilmPreviewState::Ready {
+                    timeline, audible, ..
+                },
+            ) => timeline.clips == current.clips && *audible == self.state.document.audible(),
             Some(FilmPreviewState::Fallback(preview)) => preview.clips == current.clips,
             _ => true,
         }
@@ -1170,6 +1461,7 @@ impl AssembleFilmPanel {
         let generation = self.next_preview_generation();
         self.preview = Some(FilmPreviewState::Preparing {
             timeline,
+            audible: self.state.document.audible(),
             progress: progress.clamp(0., 1.),
             cancel: CancellationToken::new(),
             generation,
@@ -1223,7 +1515,8 @@ impl AssembleFilmPanel {
             .loop_(false)
             .markers(markers)
         });
-        self.show_ready_preview(timeline, file, player, cx);
+        let audible = self.state.document.audible();
+        self.show_ready_preview(timeline, audible, file, player, cx);
         Ok(())
     }
 
@@ -2130,6 +2423,541 @@ impl AssembleFilmPanel {
             .child(rows)
             .into_any_element()
     }
+
+    fn film_step(
+        &self,
+        id: String,
+        subject: &str,
+        label: String,
+        enabled: bool,
+        edit: impl Fn(&mut AssembleFilmState) -> bool + 'static,
+        cx: &Context<Self>,
+    ) -> ActionButton {
+        let button = action_button_sized(
+            SharedString::from(id),
+            enabled,
+            ControlSize::Small,
+            cx,
+        )
+        .accessibility_label(format!("{subject} {label}"))
+        .label(label)
+        .outline()
+        .flex_shrink_0()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.edit_film(&edit, cx);
+        }));
+        if enabled {
+            button
+        } else {
+            button.tooltip(t!("assemble_film.trim.limit").to_string())
+        }
+    }
+
+    fn render_gain(
+        &self,
+        id: &str,
+        subject: &str,
+        gain_tenths_db: i32,
+        shift: impl Fn(&mut AssembleFilmState, i32) -> bool + Clone + 'static,
+        cx: &Context<Self>,
+    ) -> Div {
+        let step = |name: &str, label: String, delta: i32| {
+            let shift = shift.clone();
+            self.film_step(
+                format!("{id}-gain-{name}"),
+                subject,
+                label,
+                shifted_gain(gain_tenths_db, delta) != gain_tenths_db,
+                move |state| shift(state, delta),
+                cx,
+            )
+        };
+        film_control_row(cx)
+            .child(film_caption(
+                t!("assemble_film.mix.volume").to_string(),
+                false,
+                cx,
+            ))
+            .child(step(
+                "down",
+                t!("assemble_film.mix.volume_down").to_string(),
+                -GAIN_STEP_TENTHS_DB,
+            ))
+            .child(film_caption(decibels_display(gain_tenths_db), true, cx))
+            .child(step(
+                "up",
+                t!("assemble_film.mix.volume_up").to_string(),
+                GAIN_STEP_TENTHS_DB,
+            ))
+    }
+
+    fn render_audio_clip(
+        &self,
+        clip: &FilmAudioClip,
+        shots: &[(String, u64)],
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>();
+        let space = theme.style.space.clone();
+        let id = format!("assemble-film-audio-{}", clip.id);
+        let duration = clip
+            .effective_duration_ms()
+            .map(duration_from_milliseconds)
+            .map(format::media_duration)
+            .unwrap_or_else(|| t!("assemble_film.duration_unknown").to_string());
+        let start_step = |name: &str, label: String, delta_ms: i64| {
+            let clip_id = clip.id.clone();
+            self.film_step(
+                format!("{id}-start-{name}"),
+                &clip.title,
+                label,
+                delta_ms > 0 || clip.start_ms > 0,
+                move |state| state.shift_audio_start(&clip_id, delta_ms),
+                cx,
+            )
+        };
+        let panel = cx.weak_entity();
+        let menu_clip_id = clip.id.clone();
+        let menu_shots = shots.to_vec();
+        let align = action_button_sized(
+            SharedString::from(format!("{id}-align")),
+            !shots.is_empty(),
+            ControlSize::Small,
+            cx,
+        )
+        .label(t!("assemble_film.mix.align_to_shot").to_string())
+        .outline()
+        .flex_shrink_0()
+        .when(shots.is_empty(), |button| {
+            button.tooltip(t!("assemble_film.disabled.no_selection").to_string())
+        })
+        .dropdown_menu(move |menu, _, cx| {
+            menu_shots.iter().fold(menu, |menu, (title, start_ms)| {
+                let panel = panel.clone();
+                let clip_id = menu_clip_id.clone();
+                let start_ms = *start_ms;
+                menu.item(menu_item(title.clone(), true, cx).on_click(move |_, _, cx| {
+                    if let Some(panel) = panel.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            panel.edit_film(|state| state.set_audio_start(&clip_id, start_ms), cx);
+                        });
+                    }
+                }))
+            })
+        });
+        let detach_clip_id = clip.id.clone();
+        let remove_label = t!("assemble_film.mix.remove", title = clip.title.clone()).to_string();
+        let gain_clip_id = clip.id.clone();
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(space.field_detail_gap)
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap(space.control_gap)
+                    .child(
+                        typography(
+                            div().flex_1().min_w_0().truncate(),
+                            TypographyRole::Control,
+                            ControlSize::Small,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.primary)
+                        .child(clip.title.clone()),
+                    )
+                    .child(film_caption(duration, false, cx))
+                    .child(
+                        IconButton::new(
+                            SharedString::from(format!("{id}-remove")),
+                            concept(Concept::Close),
+                            remove_label.clone(),
+                        )
+                        .with_size(ControlSize::Small)
+                        .tooltip(remove_label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.edit_film(|state| state.detach_audio(&detach_clip_id), cx);
+                        })),
+                    ),
+            )
+            .child(
+                film_control_row(cx)
+                    .child(film_caption(
+                        t!("assemble_film.mix.starts_at").to_string(),
+                        false,
+                        cx,
+                    ))
+                    .child(start_step(
+                        "back-1s",
+                        t!("assemble_film.mix.back_1s").to_string(),
+                        -1_000,
+                    ))
+                    .child(start_step(
+                        "back-100ms",
+                        t!("assemble_film.trim.back_100ms").to_string(),
+                        -100,
+                    ))
+                    .child(film_caption(
+                        t!(
+                            "assemble_film.trim.position",
+                            milliseconds = milliseconds_display(clip.start_ms)
+                        )
+                        .to_string(),
+                        true,
+                        cx,
+                    ))
+                    .child(start_step(
+                        "forward-100ms",
+                        t!("assemble_film.trim.forward_100ms").to_string(),
+                        100,
+                    ))
+                    .child(start_step(
+                        "forward-1s",
+                        t!("assemble_film.mix.forward_1s").to_string(),
+                        1_000,
+                    ))
+                    .child(align),
+            )
+            .child(self.render_gain(
+                &id,
+                &clip.title,
+                clip.gain_tenths_db,
+                move |state, delta| state.shift_audio_gain(&gain_clip_id, delta),
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    fn render_audio_track(
+        &self,
+        track: FilmAudioTrack,
+        shots: &[(String, u64)],
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let space = cx.global::<AppTheme>().style.space.clone();
+        let clips = self.state.document.tracks.clips(track);
+        v_flex()
+            .id(SharedString::from(format!(
+                "assemble-film-track-{}",
+                track.as_str()
+            )))
+            .w_full()
+            .min_w_0()
+            .gap(space.control_gap)
+            .child(film_group_title(film_track_label(track), cx))
+            .when(clips.is_empty(), |group| {
+                group.child(film_caption(
+                    t!("assemble_film.mix.track_empty").to_string(),
+                    false,
+                    cx,
+                ))
+            })
+            .children(
+                clips
+                    .iter()
+                    .map(|clip| self.render_audio_clip(clip, shots, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn render_audio_sources(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>();
+        let space = theme.style.space.clone();
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(space.control_gap)
+            .child(film_group_title(
+                t!("assemble_film.mix.sources").to_string(),
+                cx,
+            ))
+            .when(self.state.audio_sources.is_empty(), |group| {
+                group.child(
+                    typography(
+                        div().w_full(),
+                        TypographyRole::Caption,
+                        ControlSize::Small,
+                        cx,
+                    )
+                    .text_color(theme.colors.text.secondary)
+                    .child(t!("assemble_film.mix.sources_empty").to_string()),
+                )
+            })
+            .children(self.state.audio_sources.iter().map(|source| {
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(space.field_detail_gap)
+                    .child(
+                        typography(
+                            div().w_full().truncate(),
+                            TypographyRole::Control,
+                            ControlSize::Small,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.primary)
+                        .child(source.title.clone()),
+                    )
+                    .child(film_control_row(cx).children(FilmAudioTrack::ALL.map(|track| {
+                        let label = film_track_label(track);
+                        let attached = source.clone();
+                        action_button_sized(
+                            SharedString::from(format!(
+                                "assemble-film-attach-{}-{}",
+                                track.as_str(),
+                                source.node_id
+                            )),
+                            true,
+                            ControlSize::Small,
+                            cx,
+                        )
+                        .accessibility_label(
+                            t!(
+                                "assemble_film.mix.attach",
+                                title = source.title.clone(),
+                                track = label.clone()
+                            )
+                            .to_string(),
+                        )
+                        .label(label)
+                        .icon(concept(Concept::Add))
+                        .outline()
+                        .flex_shrink_0()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.attach_audio(track, &attached, cx);
+                        }))
+                    })))
+            }))
+            .into_any_element()
+    }
+
+    fn render_mix(&self, cx: &Context<Self>) -> AnyElement {
+        let space = cx.global::<AppTheme>().style.space.clone();
+        let tracks = &self.state.document.tracks;
+        let mix = &self.state.document.mix;
+        let shots = self.state.shot_starts();
+        let source_label = t!("assemble_film.track.source").to_string();
+        let loudness = LOUDNESS_TARGETS_TENTHS_LUFS.into_iter().fold(
+            SegmentedControl::new(
+                "assemble-film-loudness",
+                mix.target_loudness_tenths_lufs,
+            )
+            .with_size(ControlSize::Small),
+            |control, target| {
+                let (name, label) = match target {
+                    Some(target) => {
+                        let lufs = format::integer(i64::from(target / 10));
+                        (lufs.clone(), lufs)
+                    }
+                    None => (
+                        "off".to_owned(),
+                        t!("assemble_film.mix.loudness_off").to_string(),
+                    ),
+                };
+                control.item(
+                    SegmentedItem::text(target, label)
+                        .id(SharedString::from(format!("assemble-film-loudness-{name}"))),
+                )
+            },
+        );
+        FormSection::new("assemble-film-mix")
+            .title(t!("assemble_film.mix.title").to_string())
+            .collapsible(true)
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(space.control_gap)
+                    .child(film_group_title(source_label.clone(), cx))
+                    .child(
+                        SwitchField::new("assemble-film-source-muted", tracks.source_muted)
+                            .label(t!("assemble_film.mix.mute_source").to_string())
+                            .with_size(ControlSize::Small)
+                            .on_change(cx.listener(|this, muted: &bool, _, cx| {
+                                let muted = *muted;
+                                this.edit_film(
+                                    |state| {
+                                        let stored = &mut state.document.tracks.source_muted;
+                                        std::mem::replace(stored, muted) != muted
+                                    },
+                                    cx,
+                                );
+                            })),
+                    )
+                    .when(!tracks.source_muted, |group| {
+                        group.child(self.render_gain(
+                            "assemble-film-source",
+                            &source_label,
+                            tracks.source_gain_tenths_db,
+                            AssembleFilmState::shift_source_gain,
+                            cx,
+                        ))
+                    }),
+            )
+            .children(
+                FilmAudioTrack::ALL
+                    .into_iter()
+                    .map(|track| self.render_audio_track(track, &shots, cx)),
+            )
+            .child(self.render_audio_sources(cx))
+            .child(
+                SwitchField::new("assemble-film-ducking", mix.bgm_ducking_enabled)
+                    .label(t!("assemble_film.mix.ducking").to_string())
+                    .description(t!("assemble_film.mix.ducking_description").to_string())
+                    .on_change(cx.listener(|this, enabled: &bool, _, cx| {
+                        let enabled = *enabled;
+                        this.edit_film(
+                            |state| {
+                                let stored = &mut state.document.mix.bgm_ducking_enabled;
+                                std::mem::replace(stored, enabled) != enabled
+                            },
+                            cx,
+                        );
+                    })),
+            )
+            .child(
+                SettingRow::new(t!("assemble_film.mix.loudness").to_string())
+                    .description(t!("assemble_film.mix.loudness_description").to_string())
+                    .divider(false)
+                    .control(loudness.on_change(cx.listener(
+                        |this, target: &Option<i32>, _, cx| {
+                            let target = *target;
+                            this.edit_film(
+                                |state| {
+                                    let stored =
+                                        &mut state.document.mix.target_loudness_tenths_lufs;
+                                    std::mem::replace(stored, target) != target
+                                },
+                                cx,
+                            );
+                        },
+                    ))),
+            )
+            .child(
+                SwitchField::new("assemble-film-burn-subtitles", mix.burn_subtitles)
+                    .label(t!("assemble_film.mix.burn_subtitles").to_string())
+                    .description(t!("assemble_film.mix.burn_subtitles_description").to_string())
+                    .on_change(cx.listener(|this, burn: &bool, _, cx| {
+                        let burn = *burn;
+                        this.edit_film(
+                            |state| {
+                                let stored = &mut state.document.mix.burn_subtitles;
+                                std::mem::replace(stored, burn) != burn
+                            },
+                            cx,
+                        );
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_film_load_error(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let FilmStorage::Failed { error, .. } = &self.film_storage else {
+            return None;
+        };
+        let localized = localize_error(error);
+        let mut alert = InlineAlert::new(
+            "assemble-film-load-error",
+            t!("assemble_film.load_failed").to_string(),
+        )
+        .title(localized.message)
+        .tone(StatusTone::Danger)
+        .action(
+            action_button_sized("assemble-film-load-retry", true, ControlSize::Small, cx)
+                .label(t!("assemble_film.action.retry").to_string())
+                .outline()
+                .on_click(cx.listener(|this, _, _, cx| this.retry_film_load(cx))),
+        );
+        if let Some(quote) = localized.external_quote {
+            alert = alert.detail(SharedString::from(quote));
+        }
+        Some(alert.into_any_element())
+    }
+}
+
+fn film_control_row(cx: &App) -> Div {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .flex_wrap()
+        .items_center()
+        .gap(cx.global::<AppTheme>().style.space.control_gap)
+}
+
+fn film_caption(text: String, emphasized: bool, cx: &App) -> Div {
+    let colors = &cx.global::<AppTheme>().colors;
+    typography(
+        div().flex_shrink_0().whitespace_nowrap(),
+        TypographyRole::Caption,
+        ControlSize::Small,
+        cx,
+    )
+    .text_color(if emphasized {
+        colors.text.primary
+    } else {
+        colors.text.secondary
+    })
+    .child(text)
+}
+
+fn film_group_title(text: String, cx: &App) -> Div {
+    typography(
+        div().child(text),
+        TypographyRole::Eyebrow,
+        ControlSize::Small,
+        cx,
+    )
+}
+
+fn film_track_label(track: FilmAudioTrack) -> String {
+    match track {
+        FilmAudioTrack::Dialogue => t!("assemble_film.track.dialogue"),
+        FilmAudioTrack::Sfx => t!("assemble_film.track.sfx"),
+        _ => t!("assemble_film.track.bgm"),
+    }
+    .to_string()
+}
+
+fn decibels_display(tenths: i32) -> String {
+    let sign = match tenths.signum() {
+        1 => "+",
+        -1 => "−",
+        _ => "",
+    };
+    let magnitude = tenths.unsigned_abs();
+    let value = if magnitude % 10 == 0 {
+        format!("{sign}{}", magnitude / 10)
+    } else {
+        format!("{sign}{}.{}", magnitude / 10, magnitude % 10)
+    };
+    t!("assemble_film.mix.decibels", value = value).to_string()
+}
+
+pub(crate) fn subtitle_timing_label(subtitles: &GeneratedSubtitles) -> Option<(StatusTone, String)> {
+    if subtitles.srt.is_empty() {
+        return None;
+    }
+    Some(match subtitles.timing_source {
+        SubtitleTimingSource::MeasuredAudio => (
+            StatusTone::Success,
+            t!("assemble_film.subtitle_timing.measured").to_string(),
+        ),
+        SubtitleTimingSource::EstimatedFromTextWeight => (
+            StatusTone::Warning,
+            t!("assemble_film.subtitle_timing.estimated").to_string(),
+        ),
+        _ => (
+            StatusTone::Warning,
+            t!(
+                "assemble_film.subtitle_timing.mixed",
+                measured = count_display(subtitles.measured_cue_count),
+                estimated = count_display(subtitles.estimated_cue_count)
+            )
+            .to_string(),
+        ),
+    })
 }
 
 fn panel_width_probe(panel: WeakEntity<AssembleFilmPanel>, known: Option<Pixels>) -> AnyElement {
@@ -2356,6 +3184,14 @@ impl Render for AssembleFilmPanel {
                             .child(self.render_missing_video(timeline, cx)),
                     );
                 }
+                if !timeline.clips.is_empty() {
+                    region = region.child(
+                        div()
+                            .w_full()
+                            .pt(space.control_gap)
+                            .child(self.render_mix(cx)),
+                    );
+                }
                 region.into_any_element()
             }
         };
@@ -2421,6 +3257,7 @@ impl Render for AssembleFilmPanel {
                     .w_full()
                     .flex_1()
                     .min_h_0()
+                    .when_some(self.render_film_load_error(cx), |area, alert| area.child(alert))
                     .when_some(preview_area, |area, preview| area.child(preview))
                     .child(div().flex_1().min_h_0().child(body)),
             )
@@ -2466,6 +3303,14 @@ impl Render for AssembleFilmPanel {
                                 ),
                         )
                     })
+                    .when_some(
+                        self.subtitles.as_ref().and_then(subtitle_timing_label),
+                        |footer, (tone, label)| {
+                            footer.child(
+                                StatusBadge::new(tone, label).id("assemble-film-subtitle-timing"),
+                            )
+                        },
+                    )
                     .child(
                         h_flex()
                             .w_full()
@@ -2504,7 +3349,7 @@ mod tests {
     use project_model::{FilmClip, FilmTimeline};
 
     use super::{
-        ASSEMBLE_MEDIA_ASPECT, clip_index_for_position, fit_preview_stage,
+        ASSEMBLE_MEDIA_ASPECT, clip_index_for_position, decibels_display, fit_preview_stage,
         preview_max_media_height, preview_percent, snapshot_preview_file, studio_media_source,
         timeline_aspect_ratio,
     };
@@ -2620,6 +3465,14 @@ mod tests {
             2
         );
         assert_eq!(clip_index_for_position(&[], Duration::from_secs(2)), 0);
+    }
+
+    #[test]
+    fn decibels_keep_their_sign_and_a_single_decimal() {
+        let _locale_guard = crate::i18n::scope_locale(crate::i18n::LocalePreference::En, None);
+        for (tenths, expected) in [(0, "0 dB"), (30, "+3 dB"), (-65, "−6.5 dB"), (-5, "−0.5 dB")] {
+            assert_eq!(decibels_display(tenths), expected);
+        }
     }
 
     #[test]

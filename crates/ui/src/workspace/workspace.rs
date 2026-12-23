@@ -55,7 +55,9 @@ use crate::shell::root::{Navigate, Route, SettingsSection};
 use crate::snapshot::{SnapshotFixture, SnapshotOverlay};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences, WorkspaceLayoutState};
 use crate::workspace::assemble_film::{AssembleFilmState, title_card_placement};
-use crate::workspace::assemble_film_view::{AssembleFilmEvent, AssembleFilmPanel};
+use crate::workspace::assemble_film_view::{
+    AssembleFilmEvent, AssembleFilmPanel, subtitle_timing_label,
+};
 use crate::workspace::file_tree::{
     DeleteEntry, FileTreeEvent, LeftSidebarPanel, RenameEntry, is_canvas_path,
 };
@@ -4459,7 +4461,9 @@ impl WorkspaceShell {
                 });
             }
             AssembleFilmEvent::StartRender => {
-                let Some(timeline) = self.assemble_film.read(cx).state().selected_timeline() else {
+                let film = self.assemble_film.read(cx).state();
+                let document = film.document.clone();
+                let Some(timeline) = film.selected_timeline() else {
                     return;
                 };
                 if timeline.clips.is_empty() {
@@ -4475,7 +4479,10 @@ impl WorkspaceShell {
                 let expected_project = self.active_project_key.clone();
                 let handle = self.app_state.read(cx).handle().clone();
                 cx.spawn_in(window, async move |this, cx| {
-                    match handle.render_assembled_film(&timeline, &cancel).await {
+                    match handle
+                        .render_assembled_film(&timeline, &document, &cancel)
+                        .await
+                    {
                         Ok(output_path) => {
                             let accepted = match this.update(cx, |workspace, cx| {
                                 if workspace.assemble_film_generation != generation
@@ -4603,27 +4610,40 @@ impl WorkspaceShell {
                     .update(cx, |panel, cx| panel.cancel_render(cx));
             }
             AssembleFilmEvent::ExportSubtitles => self.export_film_subtitles(window, cx),
+            AssembleFilmEvent::FilmLoaded => self.refresh_assemble_film(cx),
         }
     }
 
     fn export_film_subtitles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(timeline) = self.assemble_film.read(cx).state().selected_timeline() else {
+        let panel = self.assemble_film.read(cx);
+        let loading = panel.is_loading_film();
+        let document = panel.state().document.clone();
+        let Some(timeline) = panel.state().selected_timeline() else {
             return;
         };
-        if timeline.clips.is_empty() {
+        if loading || timeline.clips.is_empty() {
             return;
         }
         let expected_project = self.active_project_key.clone();
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn_in(window, async move |this, cx| {
-            let result = handle.export_assembled_film_srt(&timeline).await;
+            let result = handle
+                .export_assembled_film_srt(&timeline, &document)
+                .await;
             if let Err(error) = this.update_in(cx, |workspace, window, cx| {
                 if workspace.active_project_key != expected_project {
                     return;
                 }
                 match result {
-                    Ok(Some(path)) => {
-                        let saved = t!("assemble_film.subtitles_saved", path = path.as_str());
+                    Ok(Some((path, subtitles))) => {
+                        let timing = subtitle_timing_label(&subtitles)
+                            .map(|(_, label)| label)
+                            .unwrap_or_default();
+                        let saved = t!(
+                            "assemble_film.subtitles_saved",
+                            path = path.as_str(),
+                            timing = timing
+                        );
                         Toast::success(saved.into_owned())
                             .action(assemble_film_reveal_label(), move |_, cx| {
                                 let handle = handle.clone();
@@ -4998,7 +5018,18 @@ impl WorkspaceShell {
             return;
         };
         let ordered = self.canvas_ordered_shot_symbols(cx, &snapshot);
+        let canvas = self
+            .semantic_canvas
+            .as_ref()
+            .and_then(|canvas| {
+                crate::state::app_state::canvas_scope_for_path(canvas.read(cx).path())
+            })
+            .and_then(|scope| match scope {
+                app::SymbolScope::Canvas(canvas) => Some(canvas),
+                _ => None,
+            });
         self.assemble_film.update(cx, |panel, cx| {
+            panel.open_canvas_film(canvas, cx);
             panel.refresh_timeline(snapshot.core(), &ordered, cx);
             cx.notify();
         });

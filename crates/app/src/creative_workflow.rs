@@ -5,17 +5,25 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Local};
 use media::probe::{
-    AssembledFilmProfile, ConcatAudio, ConcatSegment, FfmpegRenderer, MediaProbeError,
+    AssembledFilmMixOptions, AssembledFilmProfile, AudioMixTrackRole, AudioOverlayClip,
+    ConcatAudio, ConcatSegment, FfmpegRenderer, MediaProbeError,
 };
-use project_model::{CanvasSelectionPrompt, Diagnostic, FilmTimeline, SemanticSnapshot};
+use project_model::{
+    CanvasSelectionPrompt, Diagnostic, FilmAudioClip, FilmAudioTrack, FilmAudioTracks,
+    FilmDocument, FilmTimeline, SemanticSnapshot, SymbolId, parse_film_document,
+    parse_storyboard_rows, serialize_film_document,
+};
 use types::CancellationToken;
 use uuid::Uuid;
-use workspace::{Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode};
+use workspace::{
+    Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot, WriteMode, WriteOptions,
+};
 
-use crate::{AppError, AppHandle, ErrorCode, app_error};
+use crate::{AppError, AppHandle, ErrorCode, ProjectEpoch, app_error};
 
 const FILM_PREVIEW_PROFILE_VERSION: u32 = 2;
 const FILM_PREVIEW_CACHE_KEEP: usize = 3;
+const MAX_FILM_DOCUMENT_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -107,7 +115,6 @@ fn assemble_film_output_relative_path_with_suffix(
     }
 }
 
-const STORYBOARD_COLUMN_COUNT: usize = 11;
 const SOUND_LABELS: [&str; 10] = [
     "音效", "声效", "音乐", "配乐", "环境", "bgm", "sfx", "sound", "music", "ambien",
 ];
@@ -121,11 +128,71 @@ struct DialogueBeat {
     lines: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SubtitleTimingSource {
+    MeasuredAudio,
+    #[default]
+    EstimatedFromTextWeight,
+    Mixed,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct GeneratedSubtitles {
+    pub srt: String,
+    pub timing_source: SubtitleTimingSource,
+    pub measured_cue_count: usize,
+    pub estimated_cue_count: usize,
+}
+
+struct SubtitleCue {
+    start_ms: u64,
+    end_ms: u64,
+    line: String,
+}
+
+fn measured_cues(dialogue: &[FilmAudioClip], film_end_ms: u64) -> Vec<SubtitleCue> {
+    dialogue
+        .iter()
+        .filter_map(|clip| {
+            let line = subtitle_line(clip.subtitle_text.as_deref()?)?;
+            let end_ms = clip
+                .start_ms
+                .saturating_add(clip.effective_duration_ms()?)
+                .min(film_end_ms);
+            (clip.start_ms < end_ms).then_some(SubtitleCue {
+                start_ms: clip.start_ms,
+                end_ms,
+                line,
+            })
+        })
+        .collect()
+}
+
 pub fn build_srt_from_timeline_and_storyboard<'a>(
     timeline: &FilmTimeline,
     documents: &[&str],
     prompt_for_node: impl Fn(&str) -> Option<&'a str>,
 ) -> String {
+    build_subtitles_with_timing_report(timeline, &[], documents, prompt_for_node).srt
+}
+
+pub fn build_subtitles_with_timing_report<'a>(
+    timeline: &FilmTimeline,
+    dialogue: &[FilmAudioClip],
+    documents: &[&str],
+    prompt_for_node: impl Fn(&str) -> Option<&'a str>,
+) -> GeneratedSubtitles {
+    let film_end_ms = timeline
+        .clips
+        .iter()
+        .try_fold(0u64, |total, clip| {
+            clip.effective_duration_ms()
+                .map(|effective| total.saturating_add(effective))
+        })
+        .unwrap_or(u64::MAX);
+    let measured = measured_cues(dialogue, film_end_ms);
     let mut storyboards = documents
         .iter()
         .map(|document| storyboard_beats(document))
@@ -143,6 +210,20 @@ pub fn build_srt_from_timeline_and_storyboard<'a>(
     let mut cues = Vec::new();
     for clip in &timeline.clips {
         let effective = clip.effective_duration_ms().unwrap_or_default();
+        let clip_film_start = film_start;
+        film_start = film_start.saturating_add(effective);
+        if measured
+            .iter()
+            .any(|cue| (clip_film_start..film_start).contains(&cue.start_ms))
+        {
+            continue;
+        }
+        let measured_until = measured
+            .iter()
+            .filter(|cue| cue.start_ms < clip_film_start)
+            .map(|cue| cue.end_ms)
+            .max()
+            .unwrap_or_default();
         let window_end = clip.trim_start_ms.saturating_add(effective);
         let source_duration = clip.duration_ms.unwrap_or(window_end);
         let beats = storyboards
@@ -157,21 +238,65 @@ pub fn build_srt_from_timeline_and_storyboard<'a>(
                 }]
             });
         for (start, end, line) in timed_lines(&beats, source_duration) {
-            let start = start.max(clip.trim_start_ms);
-            let end = end.min(window_end);
-            if start < end {
-                let offset = |at: u64| film_start.saturating_add(at - clip.trim_start_ms);
-                cues.push(format!(
-                    "{}\n{} --> {}\n{line}\n",
-                    cues.len() + 1,
-                    srt_timestamp(offset(start)),
-                    srt_timestamp(offset(end)),
-                ));
+            let in_film = |at: u64| {
+                clip_film_start.saturating_add(at.saturating_sub(clip.trim_start_ms))
+            };
+            let start_ms = in_film(start).max(measured_until);
+            let end_ms = in_film(end.min(window_end));
+            if start_ms < end_ms {
+                cues.push(SubtitleCue {
+                    start_ms,
+                    end_ms,
+                    line: line.to_owned(),
+                });
             }
         }
-        film_start = film_start.saturating_add(effective);
     }
-    cues.join("\n")
+    let measured_cue_count = measured.len();
+    let estimated_cue_count = cues.len();
+    cues.extend(measured);
+    cues.sort_by_key(|cue| cue.start_ms);
+    let srt = cues
+        .iter()
+        .enumerate()
+        .map(|(index, cue)| {
+            format!(
+                "{}\n{} --> {}\n{}\n",
+                index + 1,
+                srt_timestamp(cue.start_ms),
+                srt_timestamp(cue.end_ms),
+                cue.line
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    GeneratedSubtitles {
+        srt,
+        timing_source: match (measured_cue_count, estimated_cue_count) {
+            (0, _) => SubtitleTimingSource::EstimatedFromTextWeight,
+            (_, 0) => SubtitleTimingSource::MeasuredAudio,
+            _ => SubtitleTimingSource::Mixed,
+        },
+        measured_cue_count,
+        estimated_cue_count,
+    }
+}
+
+pub fn standalone_dialogue_text(prompt: &str) -> Option<String> {
+    let tagged = tagged_dialogue(prompt);
+    if !tagged.is_empty() {
+        return Some(tagged.join(" "));
+    }
+    let mut spoken = String::new();
+    let mut rest = prompt;
+    while let Some((before, reference)) = rest.split_once("@{") {
+        spoken.push_str(before);
+        rest = reference
+            .split_once('}')
+            .map_or("", |(_, after)| after);
+    }
+    spoken.push_str(rest);
+    subtitle_line(&spoken)
 }
 
 fn timed_lines(beats: &[DialogueBeat], source_duration: u64) -> Vec<(u64, u64, &str)> {
@@ -229,72 +354,19 @@ fn srt_timestamp(milliseconds: u64) -> String {
 
 fn storyboard_beats(document: &str) -> HashMap<String, Vec<DialogueBeat>> {
     let mut beats = HashMap::<String, Vec<DialogueBeat>>::new();
-    let mut columns = None;
-    for line in document.lines() {
-        let cells = table_cells(line);
-        if cells.is_empty() {
-            columns = None;
-            continue;
-        }
-        let column = |name: &str| cells.iter().position(|cell| cell == name);
-        if let (Some(node), Some(dialogue)) = (column("片段/生成方式"), column("台词/声音")) {
-            columns = Some((node, column("时长"), dialogue));
-            continue;
-        }
-        let standard = (cells.len() == STORYBOARD_COLUMN_COUNT).then_some((1, Some(2), 9));
-        let Some((node, duration, dialogue)) = columns.or(standard) else {
+    for row in parse_storyboard_rows(document) {
+        let Some(node) = &row.clip_node_id else {
             continue;
         };
-        let (Some(node), Some(dialogue)) = (cells.get(node), cells.get(dialogue)) else {
-            continue;
-        };
-        let node = node
-            .split(['/', '／'])
-            .next()
-            .unwrap_or_default()
-            .trim_matches(|character: char| character == '`' || character.is_whitespace());
-        if node.is_empty() {
-            continue;
-        }
         beats
-            .entry(node.to_owned())
+            .entry(node.as_str().to_owned())
             .or_default()
             .push(DialogueBeat {
-                duration_ms: duration
-                    .and_then(|index| cells.get(index))
-                    .and_then(|cell| storyboard_duration_ms(cell)),
-                lines: storyboard_dialogue(dialogue),
+                duration_ms: storyboard_duration_ms(&row.duration),
+                lines: storyboard_dialogue(&row.audio_dialogue),
             });
     }
     beats
-}
-
-fn table_cells(line: &str) -> Vec<String> {
-    let Some(row) = line.trim().strip_prefix('|') else {
-        return Vec::new();
-    };
-    let mut cells = vec![String::new()];
-    let mut characters = row.chars().peekable();
-    while let Some(character) = characters.next() {
-        match character {
-            '\\' if characters.peek() == Some(&'|') => {
-                characters.next();
-                if let Some(cell) = cells.last_mut() {
-                    cell.push('|');
-                }
-            }
-            '|' => cells.push(String::new()),
-            _ => {
-                if let Some(cell) = cells.last_mut() {
-                    cell.push(character);
-                }
-            }
-        }
-    }
-    if cells.last().is_some_and(|cell| cell.trim().is_empty()) {
-        cells.pop();
-    }
-    cells.iter().map(|cell| cell.trim().to_owned()).collect()
 }
 
 fn storyboard_duration_ms(cell: &str) -> Option<u64> {
@@ -401,7 +473,16 @@ fn spoken_line(spoken: &str) -> Option<String> {
 }
 
 fn prompt_dialogue(prompt: &str) -> Vec<String> {
-    let tagged = prompt
+    let tagged = tagged_dialogue(prompt);
+    if tagged.is_empty() {
+        quoted_lines(prompt)
+    } else {
+        tagged
+    }
+}
+
+fn tagged_dialogue(prompt: &str) -> Vec<String> {
+    prompt
         .split("<d>")
         .skip(1)
         .filter_map(|rest| rest.split_once("</d>"))
@@ -413,12 +494,7 @@ fn prompt_dialogue(prompt: &str) -> Vec<String> {
             };
             subtitle_line(line)
         })
-        .collect::<Vec<_>>();
-    if tagged.is_empty() {
-        quoted_lines(prompt)
-    } else {
-        tagged
-    }
+        .collect()
 }
 
 fn quoted_lines(text: &str) -> Vec<String> {
@@ -448,18 +524,140 @@ fn subtitle_line(line: &str) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
+struct ResolvedFilm {
+    timeline: FilmTimeline,
+    tracks: FilmAudioTracks,
+    segments: Vec<ConcatSegment>,
+}
+
 impl AppHandle {
+    fn film_workspace(&self, epoch: &ProjectEpoch) -> Result<Workspace, AppError> {
+        let state = self.state();
+        let project = state.project()?;
+        if project.semantic.epoch() != epoch {
+            return Err(app_error("project_model.stale_plan"));
+        }
+        Ok(project.workspace.clone())
+    }
+
+    pub async fn load_canvas_film(
+        &self,
+        epoch: &ProjectEpoch,
+        canvas_id: &SymbolId,
+        cancel: &CancellationToken,
+    ) -> Result<Option<FilmDocument>, AppError> {
+        let workspace = self.film_workspace(epoch)?;
+        let path = canvas_film_path(canvas_id)?;
+        let cancel = cancel.clone();
+        self.on_runtime(async move {
+            let content = match workspace
+                .read_limited(&path, MAX_FILM_DOCUMENT_BYTES, &cancel)
+                .await
+            {
+                Ok(content) => content,
+                Err(WorkspaceError::NotFound) => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+            let (bytes, _) = content.into_parts();
+            let xml = String::from_utf8(bytes).map_err(|_| app_error("app.invalid_utf8"))?;
+            parse_film_document(&xml).map(Some).map_err(|reason| {
+                AppError::builder(ErrorCode::from_static("project_model.invalid_schema"))
+                    .external_message(&reason)
+                    .build()
+            })
+        })
+        .await
+    }
+
+    pub async fn save_canvas_film(
+        &self,
+        epoch: &ProjectEpoch,
+        canvas_id: &SymbolId,
+        document: &FilmDocument,
+        cancel: &CancellationToken,
+    ) -> Result<(), AppError> {
+        let workspace = self.film_workspace(epoch)?;
+        let path = canvas_film_path(canvas_id)?;
+        let xml = serialize_film_document(document);
+        let cancel = cancel.clone();
+        self.on_runtime(async move {
+            workspace
+                .write_with_options(
+                    &path,
+                    xml.as_bytes(),
+                    WriteMode::Overwrite { expected: None },
+                    WriteOptions::default().with_cancel(cancel),
+                )
+                .await?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn probe_film_audio_duration_ms(&self, audio_path: &str) -> Result<u64, AppError> {
+        let (_, root) = self.current_project()?;
+        let handle = self.clone();
+        let audio_path = audio_path.to_owned();
+        self.on_runtime(async move {
+            let renderer = handle
+                .film_renderer()
+                .await
+                .ok_or_else(|| app_error("media.capability_unavailable"))?;
+            tokio::task::spawn_blocking(move || {
+                let path = resolve_project_media_path(root.path(), Path::new(&audio_path))?;
+                renderer.probe_duration_ms(&path).map_err(probe_error)
+            })
+            .await
+            .map_err(|_| app_error("media.probe_failed"))?
+        })
+        .await
+    }
+
+    async fn film_renderer(&self) -> Option<FfmpegRenderer> {
+        let settings = self.settings().await.ok();
+        crate::media_generation::resolve_ffmpeg_tools(settings.as_ref().map(crate::Settings::values))
+            .map(|tools| FfmpegRenderer::new(tools.ffmpeg, tools.ffprobe))
+    }
+
+    pub fn film_subtitles(
+        &self,
+        timeline: &FilmTimeline,
+        dialogue: &[FilmAudioClip],
+    ) -> Result<GeneratedSubtitles, AppError> {
+        let snapshot = self.semantic_snapshot()?;
+        let core = snapshot.core();
+        let documents = core
+            .symbols()
+            .map(|row| row.file())
+            .filter(|file| file.starts_with("docs/") && file.ends_with(".md"))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|file| core.text(file))
+            .collect::<Vec<_>>();
+        Ok(build_subtitles_with_timing_report(
+            timeline,
+            dialogue,
+            &documents,
+            |node| {
+                core.resolve_row(node)
+                    .and_then(|row| row.generation_prompt())
+            },
+        ))
+    }
+
     pub async fn render_assembled_film(
         &self,
         timeline: &FilmTimeline,
+        document: &FilmDocument,
         cancel: &CancellationToken,
     ) -> Result<WorkspacePath, AppError> {
         let handle = self.clone();
         let timeline = timeline.clone();
+        let document = document.clone();
         let cancel = cancel.clone();
         self.on_runtime(async move {
             handle
-                .render_assembled_film_in_runtime(&timeline, &cancel)
+                .render_assembled_film_in_runtime(timeline, document, &cancel)
                 .await
         })
         .await
@@ -467,21 +665,29 @@ impl AppHandle {
 
     async fn render_assembled_film_in_runtime(
         &self,
-        timeline: &FilmTimeline,
+        timeline: FilmTimeline,
+        document: FilmDocument,
         cancel: &CancellationToken,
     ) -> Result<WorkspacePath, AppError> {
         let (workspace, root) = self.current_project()?;
         let project_name = self.semantic_snapshot()?.manifest().name().to_owned();
         let root_path = root.path().to_path_buf();
-        let segments = assemble_concat_segments(&root_path, timeline)?;
-        if segments.is_empty() {
+        if timeline.clips.is_empty() {
             return Err(app_error("media.render_failed"));
         }
-        let settings = self.settings().await.ok();
-        let tools = crate::media_generation::resolve_ffmpeg_tools(
-            settings.as_ref().map(crate::Settings::values),
+        let renderer = self
+            .film_renderer()
+            .await
+            .ok_or_else(|| app_error("media.capability_unavailable"))?;
+        let film = resolve_film(
+            Some(renderer.clone()),
+            root_path.clone(),
+            timeline,
+            document.tracks.clone(),
+            cancel.clone(),
         )
-        .ok_or_else(|| app_error("media.capability_unavailable"))?;
+        .await?;
+        let mut mix = film_mix_options(&root_path, &film.tracks, &document)?;
 
         let outputs_directory = WorkspacePath::parse("media/outputs")?;
         match workspace.create_directory(&outputs_directory).await {
@@ -495,24 +701,36 @@ impl AppHandle {
         let temp_relative = format!("media/outputs/.assemble-film-{batch}.tmp.mp4");
         let temp_workspace_path = WorkspacePath::parse(&temp_relative)?;
         let temp_path = validate_project_output_path(&root_path, Path::new(&temp_relative))?;
-        let width = timeline.width;
-        let height = timeline.height;
-        let fps = timeline.fps;
+        let subtitle_relative = format!("media/outputs/.assemble-film-{batch}.tmp.srt");
+        if document.mix.burn_subtitles {
+            let subtitles = self.film_subtitles(&film.timeline, &film.tracks.dialogue)?;
+            if !subtitles.srt.is_empty() {
+                let subtitle_path =
+                    validate_project_output_path(&root_path, Path::new(&subtitle_relative))?;
+                workspace
+                    .write(
+                        &WorkspacePath::parse(&subtitle_relative)?,
+                        subtitles.srt.as_bytes(),
+                        WriteMode::CreateNew,
+                    )
+                    .await?;
+                mix.burn_subtitles_srt = Some(subtitle_path);
+            }
+        }
+        let has_subtitle_file = mix.burn_subtitles_srt.is_some();
         let render_cancel = cancel.clone();
         let rendered = self
             .on_runtime(async move {
                 tokio::task::spawn_blocking(move || {
-                    let renderer = FfmpegRenderer::new(tools.ffmpeg, tools.ffprobe);
-                    let resolved =
-                        resolve_segment_durations(Some(&renderer), segments, &render_cancel)?;
                     renderer
-                        .render_assembled_film(
-                            &resolved,
-                            width,
-                            height,
-                            fps,
+                        .render_assembled_film_with_mix(
+                            &film.segments,
+                            film.timeline.width,
+                            film.timeline.height,
+                            film.timeline.fps,
                             &temp_path,
                             AssembledFilmProfile::Export,
+                            Some(&mix),
                             &render_cancel,
                             Arc::new(|_: f32| {}),
                         )
@@ -522,6 +740,9 @@ impl AppHandle {
                 .map_err(|_| app_error("media.render_failed"))?
             })
             .await;
+        if has_subtitle_file {
+            discard_render_temp(&workspace, &subtitle_relative).await;
+        }
         if let Err(error) = rendered {
             discard_render_temp(&workspace, &temp_relative).await;
             return Err(error);
@@ -571,49 +792,38 @@ impl AppHandle {
     pub async fn export_assembled_film_srt(
         &self,
         timeline: &FilmTimeline,
-    ) -> Result<Option<WorkspacePath>, AppError> {
+        document: &FilmDocument,
+    ) -> Result<Option<(WorkspacePath, GeneratedSubtitles)>, AppError> {
         let handle = self.clone();
         let timeline = timeline.clone();
-        self.on_runtime(async move { handle.export_assembled_film_srt_in_runtime(timeline).await })
-            .await
+        let tracks = document.tracks.clone();
+        self.on_runtime(async move {
+            handle
+                .export_assembled_film_srt_in_runtime(timeline, tracks)
+                .await
+        })
+        .await
     }
 
     async fn export_assembled_film_srt_in_runtime(
         &self,
-        mut timeline: FilmTimeline,
-    ) -> Result<Option<WorkspacePath>, AppError> {
+        timeline: FilmTimeline,
+        mut tracks: FilmAudioTracks,
+    ) -> Result<Option<(WorkspacePath, GeneratedSubtitles)>, AppError> {
         let (workspace, root) = self.current_project()?;
         let snapshot = self.semantic_snapshot()?;
-        let segments = assemble_concat_segments(root.path(), &timeline)?;
-        let settings = self.settings().await.ok();
-        let tools = crate::media_generation::resolve_ffmpeg_tools(
-            settings.as_ref().map(crate::Settings::values),
-        );
-        let segments = tokio::task::spawn_blocking(move || {
-            let renderer = tools.map(|tools| FfmpegRenderer::new(tools.ffmpeg, tools.ffprobe));
-            resolve_segment_durations(renderer.as_ref(), segments, &CancellationToken::new())
-        })
-        .await
-        .map_err(|_| app_error("media.probe_failed"))??;
-        for (clip, segment) in timeline.clips.iter_mut().zip(&segments) {
-            clip.duration_ms = Some(segment.duration_ms);
-            clip.trim_end_ms = clip.trim_end_ms.map(|_| segment.end_ms());
-        }
-
-        let core = snapshot.core();
-        let documents = core
-            .symbols()
-            .map(|row| row.file())
-            .filter(|file| file.starts_with("docs/") && file.ends_with(".md"))
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .filter_map(|file| core.text(file))
-            .collect::<Vec<_>>();
-        let subtitles = build_srt_from_timeline_and_storyboard(&timeline, &documents, |node| {
-            core.resolve_row(node)
-                .and_then(|row| row.generation_prompt())
-        });
-        if subtitles.is_empty() {
+        tracks.sfx.clear();
+        tracks.bgm.clear();
+        let film = resolve_film(
+            self.film_renderer().await,
+            root.path().to_path_buf(),
+            timeline,
+            tracks,
+            CancellationToken::new(),
+        )
+        .await?;
+        let subtitles = self.film_subtitles(&film.timeline, &film.tracks.dialogue)?;
+        if subtitles.srt.is_empty() {
             return Ok(None);
         }
 
@@ -634,10 +844,10 @@ impl AppHandle {
                 "srt",
             ))?;
             match workspace
-                .write(&path, subtitles.as_bytes(), WriteMode::CreateNew)
+                .write(&path, subtitles.srt.as_bytes(), WriteMode::CreateNew)
                 .await
             {
-                Ok(_) => return Ok(Some(path)),
+                Ok(_) => return Ok(Some((path, subtitles))),
                 Err(WorkspaceError::AlreadyExists) if suffix < u32::MAX => suffix += 1,
                 Err(error) => return Err(error.into()),
             }
@@ -647,15 +857,17 @@ impl AppHandle {
     pub async fn render_film_preview(
         &self,
         timeline: &FilmTimeline,
+        document: &FilmDocument,
         progress: Arc<dyn Fn(f32) + Send + Sync>,
         cancel: &CancellationToken,
     ) -> Result<FilmPreviewFile, AppError> {
         let handle = self.clone();
         let timeline = timeline.clone();
+        let document = document.clone();
         let cancel = cancel.clone();
         self.on_runtime(async move {
             handle
-                .render_film_preview_in_runtime(&timeline, progress, &cancel)
+                .render_film_preview_in_runtime(&timeline, &document, progress, &cancel)
                 .await
         })
         .await
@@ -664,6 +876,7 @@ impl AppHandle {
     async fn render_film_preview_in_runtime(
         &self,
         timeline: &FilmTimeline,
+        document: &FilmDocument,
         progress: Arc<dyn Fn(f32) + Send + Sync>,
         cancel: &CancellationToken,
     ) -> Result<FilmPreviewFile, AppError> {
@@ -676,7 +889,7 @@ impl AppHandle {
         if segments.is_empty() {
             return Err(app_error("media.render_failed"));
         }
-        let key = film_preview_key(&root_path, timeline)?;
+        let key = film_preview_key(&root_path, timeline, document)?;
         let cache_directory = self.playback_cache_directory()?.join("film-preview");
         let cache_workspace_root = WorkspaceRoot::open_or_create(&cache_directory).await?;
         let cache_directory = cache_workspace_root.path().to_path_buf();
@@ -742,38 +955,41 @@ impl AppHandle {
             });
         }
 
-        let settings = self.settings().await.ok();
-        let tools = crate::media_generation::resolve_ffmpeg_tools(
-            settings.as_ref().map(crate::Settings::values),
+        let renderer = self
+            .film_renderer()
+            .await
+            .ok_or_else(|| app_error("media.capability_unavailable"))?;
+        let film = resolve_film(
+            Some(renderer.clone()),
+            root_path.clone(),
+            timeline.clone(),
+            document.tracks.clone(),
+            cancel.clone(),
         )
-        .ok_or_else(|| app_error("media.capability_unavailable"))?;
+        .await?;
+        let mix = film_mix_options(&root_path, &film.tracks, document)?;
         let temp_name = format!(".assemble-preview-{}.tmp.mp4", new_batch_id());
         let temp_workspace_path = WorkspacePath::parse(&temp_name)?;
         let temp_path = cache_directory.join(&temp_name);
-        let width = timeline.width;
-        let height = timeline.height;
-        let fps = timeline.fps;
         let render_cancel = cancel.clone();
         let render_progress = progress.clone();
         let rendered = self
             .on_runtime(async move {
                 tokio::task::spawn_blocking(move || {
-                    let renderer = FfmpegRenderer::new(tools.ffmpeg, tools.ffprobe);
-                    let resolved =
-                        resolve_segment_durations(Some(&renderer), segments, &render_cancel)?;
                     renderer
-                        .render_assembled_film(
-                            &resolved,
-                            width,
-                            height,
-                            fps,
+                        .render_assembled_film_with_mix(
+                            &film.segments,
+                            film.timeline.width,
+                            film.timeline.height,
+                            film.timeline.fps,
                             &temp_path,
                             AssembledFilmProfile::Preview,
+                            Some(&mix),
                             &render_cancel,
                             render_progress,
                         )
                         .map_err(render_error)?;
-                    Ok::<_, AppError>(effective_durations(&resolved))
+                    Ok::<_, AppError>(effective_durations(&film.segments))
                 })
                 .await
                 .map_err(|_| app_error("media.render_failed"))?
@@ -821,32 +1037,154 @@ impl AppHandle {
     }
 }
 
-fn film_preview_key(root: &Path, timeline: &FilmTimeline) -> Result<String, AppError> {
+fn canvas_film_path(canvas_id: &SymbolId) -> Result<WorkspacePath, AppError> {
+    WorkspacePath::parse(&format!("canvases/{canvas_id}/film.xml")).map_err(AppError::from)
+}
+
+async fn resolve_film(
+    renderer: Option<FfmpegRenderer>,
+    root: PathBuf,
+    mut timeline: FilmTimeline,
+    mut tracks: FilmAudioTracks,
+    cancel: CancellationToken,
+) -> Result<ResolvedFilm, AppError> {
+    tokio::task::spawn_blocking(move || {
+        let segments = resolve_segment_durations(
+            renderer.as_ref(),
+            assemble_concat_segments(&root, &timeline)?,
+            &cancel,
+        )?;
+        for (clip, segment) in timeline.clips.iter_mut().zip(&segments) {
+            clip.duration_ms = Some(segment.duration_ms);
+            clip.trim_end_ms = clip.trim_end_ms.map(|_| segment.end_ms());
+        }
+        resolve_audio_durations(renderer.as_ref(), &root, &mut tracks, &cancel)?;
+        Ok(ResolvedFilm {
+            timeline,
+            tracks,
+            segments,
+        })
+    })
+    .await
+    .map_err(|_| app_error("media.probe_failed"))?
+}
+
+fn resolve_audio_durations(
+    renderer: Option<&FfmpegRenderer>,
+    root: &Path,
+    tracks: &mut FilmAudioTracks,
+    cancel: &CancellationToken,
+) -> Result<(), AppError> {
+    for track in FilmAudioTrack::ALL {
+        for clip in tracks.clips_mut(track) {
+            if cancel.is_cancelled() {
+                return Err(app_error("app.cancelled"));
+            }
+            if clip.duration_ms.is_none_or(|duration| duration == 0) {
+                let renderer = renderer.ok_or_else(|| app_error("media.capability_unavailable"))?;
+                let path = resolve_project_media_path(root, Path::new(&clip.audio_path))?;
+                clip.duration_ms = Some(renderer.probe_duration_ms(&path).map_err(probe_error)?);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn film_mix_options(
+    root: &Path,
+    tracks: &FilmAudioTracks,
+    document: &FilmDocument,
+) -> Result<AssembledFilmMixOptions, AppError> {
+    let from_tenths = |tenths: i32| tenths as f32 / 10.0;
+    let mut mix = AssembledFilmMixOptions::default();
+    mix.source_gain_db = from_tenths(tracks.source_gain_tenths_db);
+    mix.source_muted = tracks.source_muted;
+    mix.bgm_ducking_db = document
+        .mix
+        .bgm_ducking_enabled
+        .then(|| from_tenths(document.mix.bgm_ducking_tenths_db));
+    mix.target_lufs = document.mix.target_loudness_tenths_lufs.map(from_tenths);
+    for track in FilmAudioTrack::ALL {
+        let role = match track {
+            FilmAudioTrack::Sfx => AudioMixTrackRole::Sfx,
+            FilmAudioTrack::Bgm => AudioMixTrackRole::Bgm,
+            _ => AudioMixTrackRole::Dialogue,
+        };
+        for clip in tracks.clips(track) {
+            let mut overlay = AudioOverlayClip::default();
+            overlay.path = resolve_project_media_path(root, Path::new(&clip.audio_path))?;
+            overlay.role = role;
+            overlay.start_ms = clip.start_ms;
+            overlay.trim_start_ms = clip.trim_start_ms;
+            overlay.trim_end_ms = clip.trim_end_ms;
+            overlay.duration_ms = clip.duration_ms.unwrap_or_default();
+            overlay.gain_db = from_tenths(clip.gain_tenths_db);
+            overlay.fade_in_ms = clip.fade_in_ms;
+            overlay.fade_out_ms = clip.fade_out_ms;
+            mix.overlays.push(overlay);
+        }
+    }
+    Ok(mix)
+}
+
+fn film_preview_key(
+    root: &Path,
+    timeline: &FilmTimeline,
+    document: &FilmDocument,
+) -> Result<String, AppError> {
     let mut clips = Vec::with_capacity(timeline.clips.len());
     for clip in &timeline.clips {
-        let resolved = resolve_project_media_path(root, Path::new(&clip.visual_path))?;
-        let metadata = std::fs::metadata(&resolved).map_err(|_| app_error("media.render_failed"))?;
-        let modified = metadata
-            .modified()
-            .map_err(|_| app_error("media.render_failed"))?
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        clips.push(FilmPreviewClipFingerprint {
-            visual_path: resolved.to_string_lossy().into_owned(),
-            size_bytes: metadata.len(),
-            modified_seconds: modified.as_secs(),
-            modified_nanos: modified.subsec_nanos(),
-            duration_ms: clip.duration_ms,
-            trim_start_ms: clip.trim_start_ms,
-            trim_end_ms: clip.trim_end_ms,
-        });
+        clips.push(film_preview_fingerprint(
+            root,
+            &clip.visual_path,
+            clip.duration_ms,
+            clip.trim_start_ms,
+            clip.trim_end_ms,
+        )?);
     }
-    Ok(film_preview_cache_key(
-        timeline.width,
-        timeline.height,
-        timeline.fps,
-        &clips,
-    ))
+    for track in FilmAudioTrack::ALL {
+        for clip in document.tracks.clips(track) {
+            clips.push(film_preview_fingerprint(
+                root,
+                &clip.audio_path,
+                clip.duration_ms,
+                clip.trim_start_ms,
+                clip.trim_end_ms,
+            )?);
+        }
+    }
+    let mut hasher = blake3::Hasher::new();
+    update_preview_hash_text(
+        &mut hasher,
+        &film_preview_cache_key(timeline.width, timeline.height, timeline.fps, &clips),
+    );
+    update_preview_hash_text(&mut hasher, &serialize_film_document(&document.audible()));
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+fn film_preview_fingerprint(
+    root: &Path,
+    media_path: &str,
+    duration_ms: Option<u64>,
+    trim_start_ms: u64,
+    trim_end_ms: Option<u64>,
+) -> Result<FilmPreviewClipFingerprint, AppError> {
+    let resolved = resolve_project_media_path(root, Path::new(media_path))?;
+    let metadata = std::fs::metadata(&resolved).map_err(|_| app_error("media.render_failed"))?;
+    let modified = metadata
+        .modified()
+        .map_err(|_| app_error("media.render_failed"))?
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    Ok(FilmPreviewClipFingerprint {
+        visual_path: resolved.to_string_lossy().into_owned(),
+        size_bytes: metadata.len(),
+        modified_seconds: modified.as_secs(),
+        modified_nanos: modified.subsec_nanos(),
+        duration_ms,
+        trim_start_ms,
+        trim_end_ms,
+    })
 }
 
 fn film_preview_cache_key(
@@ -1383,6 +1721,173 @@ mod tests {
         );
     }
 
+    fn dialogue_clip(
+        audio_path: &str,
+        start_ms: u64,
+        duration_ms: Option<u64>,
+        subtitle: &str,
+    ) -> FilmAudioClip {
+        let mut clip = FilmAudioClip::default();
+        clip.id = format!("{audio_path}-{start_ms}");
+        clip.audio_path = audio_path.to_owned();
+        clip.start_ms = start_ms;
+        clip.duration_ms = duration_ms;
+        clip.subtitle_text = Some(subtitle.to_owned());
+        clip
+    }
+
+    #[test]
+    fn standalone_dialogue_uses_its_measured_window_and_native_audio_stays_estimated() {
+        let timeline = subtitle_timeline(&[("shot01", 6000, 0, None), ("shot02", 6000, 0, None)]);
+        let mut voice = dialogue_clip("voice.wav", 700, Some(5800), "站台\n已经空了。");
+        voice.trim_start_ms = 100;
+        let subtitles =
+            build_subtitles_with_timing_report(&timeline, &[voice], &[STORYBOARD], |_| None);
+        assert_eq!(
+            subtitles.srt,
+            "1\n00:00:00,700 --> 00:00:06,400\n站台 已经空了。\n\n\
+             2\n00:00:06,400 --> 00:00:10,000\n别走了；留下来。\n\n\
+             3\n00:00:10,000 --> 00:00:12,000\n好。\n"
+        );
+        assert_eq!(subtitles.timing_source, SubtitleTimingSource::Mixed);
+        assert_eq!(subtitles.measured_cue_count, 1);
+        assert_eq!(subtitles.estimated_cue_count, 2);
+    }
+
+    #[test]
+    fn standalone_dialogue_replaces_the_estimate_of_the_shot_it_starts_in() {
+        let timeline = subtitle_timeline(&[("shot02", 6000, 0, None)]);
+        let voice = dialogue_clip("voice.wav", 5000, Some(3000), "别走了");
+        let measured =
+            build_subtitles_with_timing_report(&timeline, &[voice], &[STORYBOARD], |_| None);
+        assert_eq!(
+            measured.srt,
+            "1\n00:00:05,000 --> 00:00:06,000\n别走了\n"
+        );
+        assert_eq!(measured.timing_source, SubtitleTimingSource::MeasuredAudio);
+        let unmeasured = dialogue_clip("voice.wav", 0, None, "别走了");
+        let estimated =
+            build_subtitles_with_timing_report(&timeline, &[unmeasured], &[STORYBOARD], |_| None);
+        assert_eq!(
+            estimated.timing_source,
+            SubtitleTimingSource::EstimatedFromTextWeight
+        );
+        assert_eq!(estimated.measured_cue_count, 0);
+        assert_eq!(estimated.estimated_cue_count, 2);
+    }
+
+    #[test]
+    fn standalone_dialogue_text_keeps_only_what_is_spoken() {
+        for (prompt, expected) in [
+            ("Low voice. <d>[Chinese] 走吧</d> <d>别回头</d>", Some("走吧 别回头")),
+            ("@{linyue} 站台已经\n空了。", Some("站台已经 空了。")),
+            ("  @{linyue} ", None),
+        ] {
+            assert_eq!(standalone_dialogue_text(prompt).as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn film_audio_becomes_mix_overlays_with_resolved_paths_and_decibels() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let root = directory.path();
+        std::fs::write(root.join("music.wav"), b"music").expect("audio");
+        let mut document = FilmDocument::default();
+        let mut music = dialogue_clip("music.wav", 250, Some(4000), "");
+        music.gain_tenths_db = -65;
+        document.tracks.bgm = vec![music];
+        document.tracks.source_muted = true;
+        let mix = film_mix_options(root, &document.tracks, &document).expect("mix");
+        assert!(mix.source_muted);
+        assert_eq!(mix.bgm_ducking_db, Some(-12.0));
+        assert_eq!(mix.target_lufs, Some(-14.0));
+        assert_eq!(mix.overlays.len(), 1);
+        assert_eq!(mix.overlays[0].role, AudioMixTrackRole::Bgm);
+        assert_eq!(mix.overlays[0].gain_db, -6.5);
+        assert_eq!(mix.overlays[0].start_ms, 250);
+        document.tracks.bgm[0].audio_path = "../outside.wav".to_owned();
+        assert!(film_mix_options(root, &document.tracks, &document).is_err());
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn canvas_film_round_trips_and_never_reaches_another_project() {
+        let harness = crate::test_support::TestAppHarness::start()
+            .await
+            .expect("harness");
+        let handle = harness.handle();
+        let directory = tempfile::tempdir().expect("tempdir");
+        let first = directory.path().join("first");
+        let second = directory.path().join("second");
+        std::fs::create_dir_all(&first).expect("first directory");
+        std::fs::create_dir_all(&second).expect("second directory");
+        handle
+            .create_semantic_project(crate::NewSemanticProject::new(first.clone(), "First"))
+            .await
+            .expect("first project");
+        let epoch = handle.project_epoch().expect("epoch");
+        let canvas = SymbolId::parse("main").expect("canvas");
+        let cancel = CancellationToken::new();
+        assert_eq!(
+            handle
+                .load_canvas_film(&epoch, &canvas, &cancel)
+                .await
+                .expect("missing film"),
+            None
+        );
+        let mut document = FilmDocument::default();
+        document.excluded_nodes = vec!["shot_a".to_owned()];
+        document.tracks.dialogue = vec![dialogue_clip("voice.wav", 40, Some(900), "走 & 停")];
+        handle
+            .save_canvas_film(&epoch, &canvas, &document, &cancel)
+            .await
+            .expect("saved film");
+        assert_eq!(
+            handle
+                .load_canvas_film(&epoch, &canvas, &cancel)
+                .await
+                .expect("stored film"),
+            Some(document.clone())
+        );
+        let film_path = first.join("canvases/main/film.xml");
+        std::fs::write(&film_path, "<film version=\"9\" />").expect("unsupported film");
+        let error = handle
+            .load_canvas_film(&epoch, &canvas, &cancel)
+            .await
+            .expect_err("unsupported version");
+        assert_eq!(error.code().as_str(), "project_model.invalid_schema");
+        handle
+            .create_semantic_project(crate::NewSemanticProject::new(second.clone(), "Second"))
+            .await
+            .expect("second project");
+        let error = handle
+            .save_canvas_film(&epoch, &canvas, &document, &cancel)
+            .await
+            .expect_err("stale project");
+        assert_eq!(error.code().as_str(), "project_model.stale_plan");
+        assert!(!second.join("canvases/main/film.xml").exists());
+        harness.shutdown().await.expect("shutdown");
+    }
+
+    #[test]
+    fn unknown_audio_duration_requires_a_probe() {
+        let mut tracks = FilmAudioTracks::default();
+        tracks.dialogue = vec![dialogue_clip("voice.wav", 0, None, "")];
+        let error = resolve_audio_durations(
+            None,
+            Path::new("."),
+            &mut tracks,
+            &CancellationToken::new(),
+        )
+        .expect_err("missing renderer");
+        assert_eq!(error.code().as_str(), "media.capability_unavailable");
+        tracks.dialogue[0].duration_ms = Some(900);
+        assert!(
+            resolve_audio_durations(None, Path::new("."), &mut tracks, &CancellationToken::new())
+                .is_ok()
+        );
+    }
+
     #[test]
     fn render_destination_is_under_media_outputs() {
         let directory = tempfile::tempdir().expect("tempdir");
@@ -1548,13 +2053,32 @@ mod tests {
             missing_video: Vec::new(),
             total_duration_ms: 2000,
         };
-        let first = film_preview_key(root, &timeline).expect("key");
+        let mut document = FilmDocument::default();
+        let first = film_preview_key(root, &timeline, &document).expect("key");
         std::fs::write(&clip_path, b"second-clip-bytes").expect("clip changed");
-        let second = film_preview_key(root, &timeline).expect("key");
+        let second = film_preview_key(root, &timeline, &document).expect("key");
         assert_ne!(first, second);
         timeline.clips[0].trim_start_ms = 42;
-        let trimmed = film_preview_key(root, &timeline).expect("key");
+        let trimmed = film_preview_key(root, &timeline, &document).expect("key");
         assert_ne!(second, trimmed);
+        document.mix.burn_subtitles = true;
+        assert_eq!(
+            trimmed,
+            film_preview_key(root, &timeline, &document).expect("key")
+        );
+        document.mix.target_loudness_tenths_lufs = None;
+        let unnormalized = film_preview_key(root, &timeline, &document).expect("key");
+        assert_ne!(trimmed, unnormalized);
+        let audio_path = root.join("voice.wav");
+        std::fs::write(&audio_path, b"voice").expect("audio");
+        document.tracks.dialogue = vec![dialogue_clip("voice.wav", 0, Some(500), "")];
+        let voiced = film_preview_key(root, &timeline, &document).expect("key");
+        assert_ne!(unnormalized, voiced);
+        std::fs::write(&audio_path, b"second-voice").expect("audio changed");
+        assert_ne!(
+            voiced,
+            film_preview_key(root, &timeline, &document).expect("key")
+        );
     }
 
     #[test]
