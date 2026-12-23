@@ -5,7 +5,7 @@ use crate::contracts::{LogError, LogEvents};
 
 const REDACTED: &str = "[redacted]";
 pub(crate) const MAX_TEXT_BYTES: usize = 1024;
-const MODULES: &[&str] = &[
+pub(crate) const MODULES: &[&str] = &[
     "agent",
     "app",
     "canvas",
