@@ -1053,17 +1053,21 @@ fn normalize_cancelled_outcome(
     let cancelled = handle
         .task(task_id)
         .is_some_and(|snapshot| snapshot.cancellation_requested());
-    let session_missing = match &outcome {
-        RunOutcome::ResultUnknown(AgentError::SessionNotFound) => true,
+    if (project_changed || cancelled) && is_session_missing(&outcome) {
+        RunOutcome::Cancelled
+    } else {
+        outcome
+    }
+}
+
+fn is_session_missing(outcome: &RunOutcome) -> bool {
+    match outcome {
+        RunOutcome::Failed(AgentError::SessionNotFound)
+        | RunOutcome::ResultUnknown(AgentError::SessionNotFound) => true,
         RunOutcome::ResultUnknown(AgentError::ToolResultUnknown(message)) => {
             message == "agent.session_not_found"
         }
         _ => false,
-    };
-    if (project_changed || cancelled) && session_missing {
-        RunOutcome::Cancelled
-    } else {
-        outcome
     }
 }
 
@@ -1566,6 +1570,20 @@ fn resolve_bound_scope(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_lost_while_saving_counts_as_missing() {
+        assert!(is_session_missing(&RunOutcome::Failed(
+            AgentError::SessionNotFound
+        )));
+        assert!(is_session_missing(&RunOutcome::ResultUnknown(
+            AgentError::SessionNotFound
+        )));
+        assert!(!is_session_missing(&RunOutcome::Failed(
+            AgentError::RunFailed
+        )));
+        assert!(!is_session_missing(&RunOutcome::Completed));
+    }
 
     #[test]
     fn scheduled_scope_is_not_overwritten_by_prompt_help_node() {
