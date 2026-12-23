@@ -9,7 +9,8 @@ use agent::ModelStream;
 use chrono::{SecondsFormat, Utc};
 use futures::future::BoxFuture;
 use project_model::{
-    GenerationKind, NodeKey, PromptPart, SlotSource, SymbolCategory, SymbolScope,
+    CompilePlan, GenerationKind, NodeKey, PromptPart, SlotSource, SymbolCategory, SymbolScope,
+    Target, resolve_in_scope,
 };
 use providers::{
     GeneratedMedia, InlineAssetDelivery, MediaCheckpoint, MediaClient, MediaProviderConfig,
@@ -5984,6 +5985,7 @@ impl CurrentRecipe {
     fn from_prepared(
         prepared: &PreparedSemanticRequest,
         engine: StoredSemanticEngine,
+        sources: Vec<(String, Option<String>)>,
         upstream_text_changed: bool,
     ) -> Self {
         let plan = prepared.plan();
@@ -5991,16 +5993,6 @@ impl CurrentRecipe {
             StoredSemanticEngine::Media => plan.rendered_prompt().map(str::to_owned),
             StoredSemanticEngine::Text => Some(text_plan_body(plan.prompt())),
         };
-        let sources = plan
-            .slots()
-            .iter()
-            .filter_map(|slot| match slot.source() {
-                SlotSource::Media { path, .. } => {
-                    Some((path.clone(), slot.digest().map(str::to_owned)))
-                }
-                _ => None,
-            })
-            .collect();
         Self {
             prompt,
             provider: prepared.provider().provider_id().to_owned(),
@@ -6013,6 +6005,28 @@ impl CurrentRecipe {
             upstream_text_changed,
         }
     }
+}
+
+fn slot_media_sources(
+    core: &project_model::SemanticSnapshot,
+    scope: &SymbolScope,
+    plan: &CompilePlan,
+) -> Option<Vec<(String, Option<String>)>> {
+    let mut sources = Vec::new();
+    for slot in plan.slots() {
+        let path = match slot.source() {
+            SlotSource::Media { path, .. } => path.clone(),
+            SlotSource::Marker { address } => {
+                let target = Target::parse(address).ok()?;
+                let resolved = resolve_in_scope(core, scope, &target).ok()?;
+                resolved.media()?.path().to_owned()
+            }
+            SlotSource::TextOutput { .. } => continue,
+            _ => return None,
+        };
+        sources.push((path, slot.digest().map(str::to_owned)));
+    }
+    Some(sources)
 }
 
 fn text_plan_body(parts: &[PromptPart]) -> String {
@@ -6407,32 +6421,29 @@ impl AppHandle {
         if !plan.content_bound() {
             return Ok(NodeStaleness::Indeterminate);
         }
+        let Some(sources) = slot_media_sources(core, node.scope(), plan) else {
+            return Ok(NodeStaleness::Indeterminate);
+        };
+        let mut media = Vec::with_capacity(sources.len());
+        for (path, _) in &sources {
+            let path = WorkspacePath::parse(path)?;
+            let Some(info) = workspace.stat(&path).await? else {
+                return Ok(NodeStaleness::Indeterminate);
+            };
+            media.push((path, info.size(), info.modified()));
+        }
         let fingerprint_matches = plan.matches_recorded(&record.fingerprint);
         let upstream_text_changed = !fingerprint_matches
             && upstream_text_changed_after(workspace, core, node, record.created_at_milliseconds)
                 .await?;
         let current =
-            CurrentRecipe::from_prepared(&prepared, record.engine, upstream_text_changed);
+            CurrentRecipe::from_prepared(&prepared, record.engine, sources, upstream_text_changed);
         let staleness = recorded_staleness(
             &record,
             binding.output_index,
             fingerprint_matches,
             &current,
         );
-        let mut media = Vec::new();
-        for slot in plan.slots() {
-            match slot.source() {
-                SlotSource::Media { path, .. } => {
-                    let path = WorkspacePath::parse(path)?;
-                    let Some(info) = workspace.stat(&path).await? else {
-                        return Ok(NodeStaleness::Indeterminate);
-                    };
-                    media.push((path, info.size(), info.modified()));
-                }
-                SlotSource::TextOutput { .. } => {}
-                _ => return Ok(staleness),
-            }
-        }
         self.0.media.staleness_cache().insert(
             node.clone(),
             CachedStaleness {

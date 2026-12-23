@@ -8400,7 +8400,10 @@ fn input_picker_bound_targets(
     generation_input_bindings(snapshot, row)
         .into_iter()
         .filter(|binding| binding.role() == role)
-        .map(|binding| canonical_target(binding.target()))
+        .flat_map(|binding| {
+            let base = (role == "first-frame").then(|| target_base_address(binding.target()));
+            std::iter::once(canonical_target(binding.target())).chain(base)
+        })
         .collect()
 }
 
@@ -20573,7 +20576,8 @@ mod tests {
         alias_replacement, canvas_image_candidates, compact_candidate_title, compact_path,
         description_replacement, empty_state_variant, entity_name_value_range, fenced_markdown,
         generation_model_options, generation_outcome_error, generation_provider_options,
-        generation_warning_kind, image_extension, input_picker_filtered_candidates,
+        generation_warning_kind, image_extension, input_picker_bound_targets,
+        input_picker_filtered_candidates,
         input_primary_image_path, input_target_display_name, is_multi_select_role, line_diff,
         media_display_name, media_element, media_filename, media_info_rows, media_insertion,
         media_path, media_primary_badge_label, media_reference, media_reorder_replacement,
@@ -22875,6 +22879,37 @@ summary: First episode
                 "lip-sync-audio",
             ]
         );
+    }
+
+    #[gpui_kit::test]
+    fn first_frame_picker_marks_a_video_bound_by_its_last_frame(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        let project = start_inspector_project(cx);
+        write_inspector_source(
+            &project,
+            "canvases/main/nodes/clipgen.xml",
+            "<video-gen id=\"clipgen\" name=\"Clipgen\">\n  <params provider=\"studio\" model=\"video-preview\" />\n  <inputs>\n    <ref role=\"first-frame\" target=\"opening#last\" />\n  </inputs>\n  <prompt>animate</prompt>\n</video-gen>\n",
+            cx,
+        );
+        let snapshot = cx.update(|cx| {
+            project
+                .state
+                .read(cx)
+                .semantic_snapshot()
+                .cloned()
+                .expect("snapshot")
+        });
+        let row = snapshot.resolve_row("clipgen").expect("clipgen row");
+        assert_eq!(
+            input_picker_bound_targets(&snapshot, row, "first-frame"),
+            BTreeSet::from(["opening".to_owned(), "opening#last".to_owned()])
+        );
+        assert!(input_picker_bound_targets(&snapshot, row, "last-frame").is_empty());
+        project
+            .runtime
+            .block_on(project.harness.shutdown())
+            .expect("test shutdown");
     }
 
     #[gpui_kit::test]

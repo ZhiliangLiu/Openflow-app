@@ -1531,7 +1531,10 @@ impl AppHandle {
                     resolve_binding_target(&snapshot, request.node.scope(), &target)?;
                 ensure_role_matches_target(role, &resolved, target.selector())?;
                 let bound = default_frame_binding(&file.inputs, role, &resolved, &target)
-                    .unwrap_or_else(|| request.target.clone());
+                    .filter(|bound| {
+                        resolve_binding_target(&snapshot, request.node.scope(), bound).is_ok()
+                    })
+                    .map_or_else(|| request.target.clone(), |bound| bound.as_str().to_owned());
                 file.inputs = updated_inputs(&file.inputs, role, &bound);
             }
             let mut patches = Vec::with_capacity(pending.len());
@@ -3260,8 +3263,8 @@ fn default_frame_binding(
     role: project_model::InputRole,
     resolved: &project_model::ResolvedTarget,
     target: &Target,
-) -> Option<String> {
-    if role != project_model::InputRole::FirstFrame || selector_is_frame(target.selector()) {
+) -> Option<Target> {
+    if role != project_model::InputRole::FirstFrame || target.selector().is_some() {
         return None;
     }
     let is_video = match resolved.media() {
@@ -3276,8 +3279,6 @@ fn default_frame_binding(
         target
             .clone()
             .with_selector(project_model::SelectorValue::Last)
-            .as_str()
-            .to_owned()
     })
 }
 
@@ -3805,6 +3806,12 @@ mod tests {
         .await;
         write_new(
             &handle,
+            "entities/walker.xml",
+            "<entity id=\"walker\" kind=\"character\" name=\"Walker\">\n  <variant id=\"default\" name=\"Default\">\n    <desc>Rain</desc>\n    <media id=\"clip\" src=\"media/imports/walker.mp4\" name=\"Clip\" />\n  </variant>\n</entity>\n",
+        )
+        .await;
+        write_new(
+            &handle,
             "canvases/main/nodes/fresh.xml",
             &video_node("fresh", ""),
         )
@@ -3829,6 +3836,9 @@ mod tests {
             ("first-frame", "opening", "opening#last"),
             ("first-frame", "opening#first", "opening#first"),
             ("first-frame", "opening#t=2.5s", "opening#t=2.5s"),
+            ("first-frame", "opening#output", "opening#output"),
+            ("first-frame", "walker", "walker"),
+            ("first-frame", "walker/default/clip", "walker/default/clip#last"),
             ("first-frame", "still", "still"),
             ("last-frame", "opening", "opening"),
             ("sequence", "opening", "opening"),
